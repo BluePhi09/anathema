@@ -4,7 +4,7 @@ use anathema_xboot::acpi::{
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, commpage_enter_blob_fits, loadkexts_blob_fits,
-    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, prepare_commpage_enter_blob,
+    patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx, patch_tsc_ratio_site, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place,
     relocate_placeholder, Patch, PatchOutcome, AMD_PATCHES, COMMPAGE_ENTER_PLACEHOLDER,
     EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX,
@@ -331,4 +331,21 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     let mut too_big = [0u8; MARKER_CAVE_MAX + 1];
     assert!(!relocate_marker_cave_in_place(&mut too_big, 0xe000_0000, 1024, LOG_PA));
     assert!(too_big.iter().all(|&b| b == 0));
+}
+
+#[test]
+fn xhci_intx_patch_skips_the_msi_branch_once() {
+    let site = [0xf6, 0x45, 0xce, 0x01, 0x75, 0x37, 0x45, 0x8d, 0x74, 0x24, 0x01];
+    let index = [0x41, 0x89, 0xd8, 0xe8, 1, 2, 3, 4, 0x49, 0x89, 0x85, 0x80, 0x0e, 0, 0, 0x48, 0x85, 0xc0];
+    let mut one = vec![0u8; 96];
+    one[20..31].copy_from_slice(&site);
+    one[50..68].copy_from_slice(&index);
+    assert_eq!(patch_xhci_intx(&mut one), 1);
+    assert_eq!(&one[24..26], &[0x66, 0x90]);
+    assert_eq!(&one[50..53], &[0x45, 0x31, 0xc0]);
+    // the branch alone, without the index site: nothing changes
+    let mut half = vec![0u8; 96];
+    half[20..31].copy_from_slice(&site);
+    assert_ne!(patch_xhci_intx(&mut half), 1);
+    assert_eq!(&half[24..26], &[0x75, 0x37]);
 }
