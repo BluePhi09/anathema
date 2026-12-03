@@ -87,6 +87,7 @@ pub fn build_device_tree(
     sysid: &[u8; 16],
     cfg_tables: &[([u8; 16], u64)],
     boot_uuid: Option<&str>,
+    fsb_hz: u64,
 ) -> Vec<u8> {
     let memory_map = node(&[("name", b"memory-map\0")], &[]);
     let uuid_z = boot_uuid.map(|u| format!("{u}\0"));
@@ -96,7 +97,7 @@ pub fn build_device_tree(
         chosen_props.push(("boot-uuid", u.as_bytes()));
     }
     let chosen = node(&chosen_props, &[memory_map]);
-    let fsb = 100_000_000u64.to_le_bytes();
+    let fsb = fsb_hz.to_le_bytes();
     let platform = node(
         &[
             ("name", b"platform\0"),
