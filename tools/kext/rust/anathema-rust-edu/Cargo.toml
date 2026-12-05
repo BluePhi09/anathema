@@ -1,0 +1,13 @@
+[package]
+name = "anathema-rust-edu"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "proof of concept: a kext driver in Rust for QEMU's edu device"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+anathema-kernel = { path = "../anathema-kernel" }

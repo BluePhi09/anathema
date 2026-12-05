@@ -1,0 +1,7 @@
+[package]
+name = "anathema-kernel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "kernel services for kext drivers in Rust: log, panic, heap, PCI, MMIO, DMA, interrupts, timers, locks"
+publish = false

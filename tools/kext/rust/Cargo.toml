@@ -1,0 +1,14 @@
+# Rust drivers for kexts. Its own workspace: these crates only build for x86_64-anathema-kext.json with
+# build-std, see docs/rust-kexts.md.
+[workspace]
+resolver = "2"
+members = ["anathema-kernel", "anathema-rust-edu"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+panic = "abort"
