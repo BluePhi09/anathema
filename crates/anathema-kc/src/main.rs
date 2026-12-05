@@ -66,6 +66,7 @@ fn parse(args: &[String]) -> Result<(Config, PathBuf)> {
             }
             "codeless" => c.codeless.push(value),
             "prefer-last" => c.prefer_last.push(value),
+            "patch-vtables" => c.patch_vtables.push(value),
             other => bail!("unknown option --{other}"),
         }
         i += 1;
