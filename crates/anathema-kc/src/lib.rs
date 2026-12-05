@@ -1,6 +1,7 @@
 //! Kext collection linker for anathema-xboot: a port of `tools/kcbuild.py`.
 
 pub mod bundles;
+pub mod kext_object;
 pub mod link;
 pub mod macho;
 pub mod plistxml;

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
+default-run = "anathema-kc"
 description = "Link Intel kexts from a Kernel Debug Kit into the prelinked block anathema-xboot loads (port of tools/kcbuild.py)"
 
 [dependencies]
