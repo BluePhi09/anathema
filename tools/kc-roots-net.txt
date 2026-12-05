@@ -1,0 +1,18 @@
+# USB networking roots to append to the base kernel collection (kc-roots.txt).
+# AppleUSBNetworking and IONetworkingFamily are pulled in automatically as dependencies.
+
+# Standard USB CDC Ethernet (ECM, NCM, EEM) + multi-config selector (skips RNDIS 02/02/ff)
+com.apple.driver.usb.cdc
+com.apple.driver.usb.cdc.ecm
+com.apple.driver.usb.cdc.ncm
+com.apple.driver.usb.cdc.eem
+
+# Apple / ASIX AX88772, AX88772A, AX88178 USB Ethernet
+com.apple.driver.usb.ethernet.asix
+
+# Realtek RTL8152/8153/8155/8156 (+ OEM VIDs) firmware patcher before CDC-ECM/NCM bind
+com.apple.driver.usb.realtek8153patcher
+
+# iPhone / iPad USB tethering (Personal Hotspot over USB)
+com.apple.macos.driver.AppleUSBEthernetHost
+com.apple.driver.usb.AppleUSBHostiOSDevice
