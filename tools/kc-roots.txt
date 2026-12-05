@@ -50,3 +50,8 @@ com.apple.AppleFSCompression.AppleFSCompressionTypeZlib
 com.apple.AppleFSCompression.AppleFSCompressionTypeDataless
 com.apple.iokit.IONDRVSupport
 com.apple.filesystems.lifs
+com.apple.AppleGPUWrangler
+com.apple.iokit.IOSurface
+com.apple.driver.AppleVirtIO
+com.apple.driver.AppleDiskImages2
+com.apple.Dont_Steal_Mac_OS_X
