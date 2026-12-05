@@ -18,6 +18,17 @@
 	<string>1.0.0</string>
 	<key>IOKitPersonalities</key>
 	<dict>
+		<key>AnathemaBattery</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>com.anathema.kext.smc</string>
+			<key>IOClass</key>
+			<string>AnathemaBattery</string>
+			<key>IONameMatch</key>
+			<string>PNP0C0A</string>
+			<key>IOProviderClass</key>
+			<string>IOACPIPlatformDevice</string>
+		</dict>
 		<key>AnathemaSMC</key>
 		<dict>
 			<key>CFBundleIdentifier</key>

@@ -4,6 +4,8 @@
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOCommandGate.h>
 #include "AppleSMCFamily.h"
+#include "AnathemaPower.h"
+#include "acpica.h"
 
 static_assert(sizeof(AppleSMC) == 0x2f8, "AppleSMC instance size");
 static_assert(sizeof(SMCKeyInfoData) == 12, "SMCKeyInfoData size");
@@ -28,33 +30,75 @@ struct Key {
 	UInt8 data[6];
 };
 
-// sorted by key, as a real SMC enumerates them; values are big-endian like a real SMC's
-static constexpr Key keys[] = {
-	{fourcc("#KEY"), fourcc("ui32"), 4, {0, 0, 0, 6}},
-	{fourcc("$Num"), fourcc("ui8 "), 1, {1}},
-	{fourcc("AC-N"), fourcc("ui8 "), 1, {0}},
-	{fourcc("MSLD"), fourcc("ui8 "), 1, {0}},
-	{fourcc("REV "), fourcc("rev "), 6, {0x02, 0x00, 0x0f, 0x00, 0x00, 0x01}},
+// sorted by key, as a real SMC enumerates them; values are big-endian like a real SMC's. AC-N stays 0 whatever the
+// power state: a non-zero count sends AppleUSBHostResourcesTypeC after USB-C port controller keys.
+#define ANATHEMA_KEYS \
+	{fourcc("#KEY"), fourcc("ui32"), 4, {0, 0, 0, 17}}, \
+	{fourcc("$Num"), fourcc("ui8 "), 1, {1}}, \
+	{fourcc("AC-N"), fourcc("ui8 "), 1, {0}}, \
+	{fourcc("AC-W"), fourcc("si8 "), 1, {1}}, \
+	{fourcc("ACIN"), fourcc("flag"), 1, {1}}, \
+	{fourcc("B0AC"), fourcc("si16"), 2, {}}, \
+	{fourcc("B0AV"), fourcc("ui16"), 2, {}}, \
+	{fourcc("B0CT"), fourcc("ui16"), 2, {}}, \
+	{fourcc("B0FC"), fourcc("ui16"), 2, {}}, \
+	{fourcc("B0RM"), fourcc("ui16"), 2, {}}, \
+	{fourcc("BATP"), fourcc("flag"), 1, {0}}, \
+	{fourcc("BBIN"), fourcc("flag"), 1, {0}}, \
+	{fourcc("BNum"), fourcc("ui8 "), 1, {0}}, \
+	{fourcc("BRSC"), fourcc("ui16"), 2, {}}, \
+	{fourcc("MSLD"), fourcc("ui8 "), 1, {0}}, \
+	{fourcc("REV "), fourcc("rev "), 6, {0x02, 0x00, 0x0f, 0x00, 0x00, 0x01}}, \
 	{fourcc("RGEN"), fourcc("ui8 "), 1, {2}},
-};
-static constexpr UInt32 keyCount = sizeof(keys) / sizeof(keys[0]);
-static_assert(keyCount == 6, "#KEY holds the key count");
+// the constant copy is for the checks below; AnathemaBattery writes the power keys of the other
+static constexpr Key defaults[] = {ANATHEMA_KEYS};
+static Key keys[] = {ANATHEMA_KEYS};
+static constexpr UInt32 keyCount = sizeof(defaults) / sizeof(defaults[0]);
+static_assert(keyCount == 17 && defaults[0].data[3] == keyCount, "#KEY holds the key count");
 
 static constexpr bool sorted()
 {
 	for (UInt32 i = 1; i < keyCount; i++)
-		if (keys[i - 1].key >= keys[i].key)
+		if (defaults[i - 1].key >= defaults[i].key)
 			return false;
 	return true;
 }
 static_assert(sorted(), "keys must be sorted and unique");
 
-static const Key *findKey(UInt32 key)
+static Key *findKey(UInt32 key)
 {
-	for (const Key &k : keys)
+	for (Key &k : keys)
 		if (k.key == key)
 			return &k;
 	return nullptr;
+}
+
+// shortcut: no lock, each value is one or two bytes written with a single store while user clients read;
+// a reader can see keys from two polls side by side. Take a lock when a key wider than two bytes becomes live.
+static void put(UInt32 key, UInt16 value)
+{
+	Key *k = findKey(key);
+	if (k->size == 1) {
+		k->data[0] = UInt8(value);
+	} else {
+		value = __builtin_bswap16(value);
+		memcpy(k->data, &value, 2);
+	}
+}
+
+void anathemaSMCSetPower(const AnathemaPower &p)
+{
+	put(fourcc("AC-W"), p.external);
+	put(fourcc("ACIN"), p.external);
+	put(fourcc("B0AC"), UInt16(p.milliamps));
+	put(fourcc("B0AV"), p.millivolts);
+	put(fourcc("B0CT"), p.cycles);
+	put(fourcc("B0FC"), p.fullCapacity);
+	put(fourcc("B0RM"), p.remaining);
+	put(fourcc("BATP"), p.installed && !p.external);
+	put(fourcc("BBIN"), p.installed);
+	put(fourcc("BNum"), p.installed);
+	put(fourcc("BRSC"), p.percent);
 }
 
 class AnathemaSMC : public AppleSMC {
@@ -81,11 +125,7 @@ private:
 OSDefineMetaClassAndStructors(AnathemaSMC, AppleSMC)
 
 // IONameMatch APP0001 is how Apple's AppleSMC finds a real SMC (or QEMU's isa-applesmc). When AppleACPIPlatform
-// publishes the ACPI resource we match, its namespace is loaded but the device nubs do not exist yet, so ask ACPICA:
-// AcpiGetDevices matches _HID and _CID and skips devices whose _STA says they are absent.
-extern "C" UInt32 AcpiGetDevices(char *hid, UInt32 (*callback)(void *, UInt32, void *, void **), void *context,
-                                 void **ret);
-
+// publishes the ACPI resource we match, its namespace is loaded but the device nubs do not exist yet, so ask ACPICA.
 static UInt32 noteDevice(void *, UInt32, void *found, void **)
 {
 	*static_cast<bool *>(found) = true;
