@@ -268,6 +268,11 @@ fn serializes_device_tree_nodes_and_guids() {
     let root = parse_dt_node(&dt, &mut dt_off);
     assert_eq!(dt_off, dt.len());
     assert_eq!(root.props[0], ("name".into(), b"device-tree\0".to_vec()));
+    let (serial_name, serial) = &root.props[3];
+    assert_eq!(serial_name, "serial-number");
+    assert_eq!(serial.len(), 21);
+    assert_eq!(&serial[0..3], b"001");
+    assert_eq!(&serial[13..21], b"ANATHEMA");
     assert_eq!(root.children.len(), 3);
     // chosen -> memory-map
     assert_eq!(root.children[0].props[0], ("name".into(), b"chosen\0".to_vec()));

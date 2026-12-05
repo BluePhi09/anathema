@@ -72,6 +72,8 @@ pub fn build_device_tree(
             ("name", b"device-tree\0"),
             ("compatible", b"ACPI\0"),
             ("model", b"Anathema1,1\0"),
+            // IODTPlatformExpert::createSystemSerialNumberString joins bytes 13..21 and 0..3 into "ANATHEMA001"
+            ("serial-number", b"001\0\0\0\0\0\0\0\0\0\0ANATHEMA"),
         ],
         &[chosen, efi, options],
     )
