@@ -6,6 +6,7 @@
 #include <IOKit/network/IOEthernetInterface.h>
 #include <IOKit/network/IOGatedOutputQueue.h>
 #include <IOKit/IOLib.h>
+#include <net/kpi_interface.h>
 #include "aks.h"
 
 class AnathemaRustEthernet : public IOEthernetController {
@@ -15,6 +16,8 @@ class AnathemaRustEthernet : public IOEthernetController {
 	IOEthernetInterface *interface;
 	OSDictionary *media;
 	IONetworkStats *stats;
+	uint32_t received;
+	uint64_t counted; // input packets this driver added to the ifnet's count
 public:
 	bool start(IOService *provider) override;
 	void stop(IOService *provider) override;
@@ -163,9 +166,22 @@ void AnathemaRustEthernet::receive(const uint8_t *frame, size_t len)
 		freePacket(packet);
 		return;
 	}
-	// counted first: inputPacket hands the stack the difference to the last count it saw
 	stats->inputPackets++;
-	interface->inputPacket(packet, (UInt32)len);
+	ifnet_t ifp = interface->getIfnet();
+	struct ifnet_stats_param before = {}, after = {};
+	ifnet_stat(ifp, &before);
+	UInt32 handed = interface->inputPacket(packet, (UInt32)len);
+	// netstat's Ipkts is the ifnet's packets_in. The 26B131 kernel's compat netif path never adds to it (QEMU:
+	// 0 after 17 frames the stack took), unlike xnu-12377's source, so count here while nobody else does
+	if (before.packets_in == counted) {
+		ifnet_stat_increment_in(ifp, 1, (u_int32_t)len, 0);
+		counted++;
+	}
+	if (++received <= 3) {
+		ifnet_stat(ifp, &after);
+		IOLog("AnathemaRustEthernet: rx frame %u, %lu bytes: inputPacket %u, ifnet packets_in %llu -> %llu\n",
+		    received, len, handed, before.packets_in, after.packets_in);
+	}
 }
 
 void AnathemaRustEthernet::link(bool up, uint32_t mbit)

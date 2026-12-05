@@ -1,9 +1,12 @@
 //! Proof of concept: QEMU's `edu` device (1234:11e8) driven from Rust in a kext. `start` walks through every
-//! kernel service once and logs what it saw with the prefix `AnathemaRustEdu:`; the Ethernet side has no data
-//! path, it counts transmitted frames and answers ARP requests itself.
+//! kernel service once and logs what it saw with the prefix `AnathemaRustEdu:`; the Ethernet side has no device
+//! behind it: a made-up peer (`peer`) answers ARP, ping and DHCP, and its frames come in from a work-loop timer,
+//! the way a polled Wi-Fi driver hands frames up.
 #![no_std]
 
 extern crate alloc;
+
+mod peer;
 
 use alloc::{boxed::Box, format, vec::Vec};
 use anathema_kernel::{
@@ -30,8 +33,6 @@ const DMA_IRQ: u64 = 4;
 const DEVICE_BUFFER: u64 = 0x40000;
 /// edu's default `dma_mask`: it reaches 28 bits of address.
 const DMA_LIMIT: u64 = (1 << 28) - 1;
-/// The station that answers ARP.
-const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xed, 0x00, 0x02];
 
 /// What the interrupt path shares with the rest; boxed so its address outlives `start`.
 struct Shared {
@@ -39,6 +40,19 @@ struct Shared {
     interrupts: AtomicU32,
     causes: SpinLock<u32>,
     timer_fired: AtomicU32,
+    ethernet: Ethernet,
+    /// the peer's answers, handed up by `deliver` on the work loop
+    pending: Mutex<Vec<Vec<u8>>>,
+    received: AtomicU32,
+}
+
+unsafe extern "C" fn deliver(ctx: *mut c_void) {
+    let shared = &*ctx.cast::<Shared>();
+    let frames = core::mem::take(&mut *shared.pending.lock());
+    for frame in frames {
+        shared.ethernet.receive(&frame);
+        shared.received.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 unsafe extern "C" fn filter(ctx: *mut c_void) -> c_int {
@@ -71,13 +85,13 @@ fn wait_ms(limit: u32, mut done: impl FnMut() -> bool) -> bool {
 }
 
 pub struct Edu {
-    shared: Box<Shared>,
-    ethernet: Ethernet,
     transmitted: Mutex<u64>,
-    // dropped before `shared`, which their callbacks point into
+    // fields drop in order: these before `shared`, which their callbacks point into
     _irq: Irq,
     _timer: Timer,
+    replies: Timer,
     _dma: Dma,
+    shared: Box<Shared>,
 }
 
 impl EthernetDriver for Edu {
@@ -120,6 +134,9 @@ impl EthernetDriver for Edu {
             interrupts: AtomicU32::new(0),
             causes: SpinLock::new(0),
             timer_fired: AtomicU32::new(0),
+            ethernet,
+            pending: Mutex::new(Vec::new()),
+            received: AtomicU32::new(0),
         });
         let ctx = (&*shared as *const Shared).cast_mut().cast::<c_void>();
 
@@ -191,10 +208,14 @@ impl EthernetDriver for Edu {
             (uptime_ns() - armed) / 1000
         );
 
+        let Some(replies) = (unsafe { device.timer(deliver, ctx) }) else {
+            klog!("AnathemaRustEdu: no timer");
+            return None;
+        };
         ethernet.link(true, 1000);
         Some(Self {
+            replies,
             shared,
-            ethernet,
             transmitted: Mutex::new(0),
             _irq: irq,
             _timer: timer,
@@ -216,26 +237,18 @@ impl EthernetDriver for Edu {
 
     fn disable(&mut self) {
         klog!(
-            "AnathemaRustEdu: interface disabled after {} frames",
-            *self.transmitted.lock()
+            "AnathemaRustEdu: interface disabled after {} frames out, {} in",
+            *self.transmitted.lock(),
+            self.shared.received.load(Ordering::Relaxed)
         );
     }
 
     fn transmit(&mut self, frame: &[u8]) -> bool {
         let mut count = self.transmitted.lock();
         *count += 1;
-        // the only data path: every ARP request is answered from a made-up station, so the receive path shows
-        // (the stack then sends its IP packets to that address)
-        if frame.len() >= 42 && frame[12..14] == [0x08, 0x06] && frame[20..22] == [0, 1] {
-            let mut reply = [0u8; 60];
-            reply[..6].copy_from_slice(&frame[6..12]);
-            reply[6..12].copy_from_slice(&PEER);
-            reply[12..20].copy_from_slice(&frame[12..20]);
-            reply[20..22].copy_from_slice(&[0, 2]);
-            reply[22..28].copy_from_slice(&PEER);
-            reply[28..32].copy_from_slice(&frame[38..42]);
-            reply[32..42].copy_from_slice(&frame[22..32]);
-            self.ethernet.receive(&reply);
+        if let Some(reply) = peer::answer(frame) {
+            self.shared.pending.lock().push(reply);
+            self.replies.arm_ms(1);
         }
         if *count <= 4 && frame.len() >= 14 {
             klog!(
