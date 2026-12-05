@@ -39,6 +39,8 @@ pub struct Config {
     pub add_lib: Vec<(String, String, String)>,
     pub codeless: Vec<String>,
     pub prefer_last: Vec<String>,
+    /// bundle ids whose inherited vtable slots take the parent's entry, as kxld does
+    pub patch_vtables: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -123,6 +125,85 @@ fn put64(img: &mut [u8], at: u64, v: u64, what: &str) -> Result<()> {
 fn get64(img: &[u8], at: u64, what: &str) -> Result<u64> {
     let at = at as usize;
     Ok(u64::from_le_bytes(img.get(at..at + 8).ok_or_else(|| anyhow!("{what} at {at:#x} is outside the image"))?.try_into().unwrap()))
+}
+
+/// `18IOHIDDevice` or `N3foo3BarE` -> the name inside `__ZN...E` (`18IOHIDDevice`, `3foo3Bar`).
+fn class_inner(mangled: &str) -> &str {
+    mangled.strip_prefix('N').and_then(|m| m.strip_suffix('E')).unwrap_or(mangled)
+}
+
+/// The vtable symbol for a class named as in `__ZN<inner>10gMetaClassE`.
+fn vtable_of(inner: &str) -> String {
+    let digits = inner.bytes().take_while(u8::is_ascii_digit).count();
+    let single = inner[..digits].parse::<usize>().is_ok_and(|n| digits + n == inner.len());
+    if single { format!("__ZTV{inner}") } else { format!("__ZTVN{inner}E") }
+}
+
+/// Records every vtable this kext defines (its slots after relocation) for kexts linked later and, when `patch` is
+/// set, does kxld's vtable patching first: a slot relocated against a symbol the kext does not define (an inherited
+/// method or a reserved pad, not a pure virtual) takes the parent class's final entry. A kext built against older
+/// headers then calls what the parent has in that slot now, not a reserved pad (the loader's do-nothing stub) or
+/// the grandparent's method. The parent is found through `<Class>::superClass`. Returns the inherited slot sites.
+fn vtables(
+    bid: &str,
+    x: &mut Exe,
+    sites: &HashMap<u64, Option<(String, bool)>>,
+    known: &mut HashMap<String, Vec<u64>>,
+    patch: bool,
+    report: &mut Report,
+) -> Result<HashSet<u64>> {
+    let mut defined: HashMap<String, u64> = HashMap::new();
+    let mut at_off: HashMap<u64, String> = HashMap::new();
+    for i in 0..x.m.nsyms() {
+        let s = x.m.sym_at(i)?;
+        if s.n_type & 0x0e == 0x0e {
+            at_off.entry(s.value).or_insert_with(|| s.name.clone());
+            defined.entry(s.name).or_insert(s.value);
+        }
+    }
+    let slots_at = |off: u64| -> Vec<u64> { (0..).map(|i| off + 16 + 8 * i).take_while(|a| sites.contains_key(a)).collect() };
+    // (vtable, its offset, parent vtable)
+    let mut pending: Vec<(String, u64, Option<String>)> = Vec::new();
+    for (name, &off) in defined.iter().filter(|(n, _)| n.starts_with("__ZTV")) {
+        let inner = class_inner(&name[5..]);
+        let parent = defined.get(&format!("__ZN{inner}10superClassE")).and_then(|&sup| {
+            let meta = match sites.get(&sup)? {
+                Some((sym, _)) => sym.clone(),
+                None => at_off.get(&get64(&x.img, sup, "superClass").ok()?.wrapping_sub(x.load))?.clone(),
+            };
+            Some(vtable_of(meta.strip_prefix("__ZN")?.strip_suffix("10gMetaClassE")?))
+        });
+        pending.push((name.clone(), off, parent));
+    }
+    pending.sort();
+    let mut inherited = HashSet::new();
+    let local_parent = |p: &Option<String>, pending: &[(String, u64, Option<String>)]| p.as_ref().is_some_and(|p| pending.iter().any(|(n, _, _)| n == p));
+    while !pending.is_empty() {
+        // parents first: a vtable waits while its parent is one of this kext's still unpatched vtables
+        let Some(i) = pending.iter().position(|(_, _, p)| !local_parent(p, &pending)) else { break };
+        let (name, off, parent) = pending.remove(i);
+        let slots = slots_at(off);
+        if let Some(pv) = parent.as_ref().and_then(|p| known.get(p)).filter(|_| patch) {
+            let mut changed = 0;
+            for (k, &at) in slots.iter().enumerate().take(pv.len()) {
+                if let Some(Some((sym, false))) = sites.get(&at) {
+                    if sym != "___cxa_pure_virtual" && pv[k] != 0 {
+                        inherited.insert(at);
+                        if get64(&x.img, at, "vtable slot")? != pv[k] {
+                            put64(&mut x.img, at, pv[k], "vtable slot")?;
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+            if changed > 0 {
+                report.lines.push(format!("vtable {name} in {bid}: {changed} inherited slots now hold {}'s entries", parent.as_deref().unwrap_or("")));
+            }
+        }
+        let values = slots.iter().map(|&a| get64(&x.img, a, "vtable slot")).collect::<Result<Vec<_>>>()?;
+        known.insert(name, values);
+    }
+    Ok(inherited)
 }
 
 pub fn link(cfg: &Config) -> Result<Output> {
@@ -254,33 +335,26 @@ pub fn link(cfg: &Config) -> Result<Output> {
     // past the kext block because the plist length is not known yet
     let stub_va = cur + PLIST_RESERVE + 0x1000 + 0x800;
     let mut missing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut known_vtables: HashMap<String, Vec<u64>> = HashMap::new();
     let (mut ext64, mut branch, mut rebase) = (0u64, 0u64, 0u64);
     for e in entries.iter_mut() {
         let Some(x) = e.exe.as_mut() else { continue };
         let mut search = vec![e.bid.clone()];
         search.extend(deps_closure(&e.bid));
         let dy = x.m.dysymtab.ok_or_else(|| anyhow!("{}: no LC_DYSYMTAB", e.bid))?;
-        let mut cache: HashMap<String, u64> = HashMap::new();
-        let mut resolve = |m: &Macho, i: u32| -> Result<u64> {
-            let name = m.sym_at(i)?.name;
-            if let Some(v) = cache.get(&name) {
-                return Ok(*v);
-            }
-            let addr = search
-                .iter()
-                .find_map(|bid| exports_index.get(bid.as_str()).and_then(|&j| exports_by[j].1.get(&name).copied()))
-                .or_else(|| ksyms.get(&name).copied())
-                .or_else(|| exports_by.iter().find_map(|(_, ex)| ex.get(&name).copied()));
-            let addr = match addr {
-                Some(a) => a,
-                None => {
-                    missing.entry(name.clone()).or_default().insert(e.bid.clone());
-                    stub_va
-                }
-            };
-            cache.insert(name, addr);
-            Ok(addr)
+        let mut cache: HashMap<String, Option<u64>> = HashMap::new();
+        let mut resolve = |name: &str| -> Option<u64> {
+            *cache.entry(name.to_string()).or_insert_with(|| {
+                search
+                    .iter()
+                    .find_map(|bid| exports_index.get(bid.as_str()).and_then(|&j| exports_by[j].1.get(name).copied()))
+                    .or_else(|| ksyms.get(name).copied())
+                    .or_else(|| exports_by.iter().find_map(|(_, ex)| ex.get(name).copied()))
+            })
         };
+        // 64-bit relocation sites: Some((symbol, defined in this kext)) for external ones, None for local ones
+        let mut sites: HashMap<u64, Option<(String, bool)>> = HashMap::new();
+        let mut stubbed: Vec<(u64, String)> = Vec::new();
         let (extoff, nextrel, locoff, nlocrel) = (dy[14] as usize, dy[15] as usize, dy[16] as usize, dy[17] as usize);
         for i in 0..nextrel {
             let at = extoff + 8 * i;
@@ -288,12 +362,17 @@ pub fn link(cfg: &Config) -> Result<Output> {
             let ra = i32::from_le_bytes(rec[..4].try_into().unwrap());
             let w = u32::from_le_bytes(rec[4..].try_into().unwrap());
             let (sn, ty, ln, pc) = (w & 0xff_ffff, (w >> 28) & 0xf, (w >> 25) & 3, (w >> 24) & 1);
-            let s = resolve(&x.m, sn)?;
             if ra < 0 {
                 bail!("{}: negative relocation address {ra}", e.bid);
             }
             let ra = ra as u64;
+            let sym = x.m.sym_at(sn)?;
+            let s = resolve(&sym.name).unwrap_or_else(|| {
+                stubbed.push((ra, sym.name.clone()));
+                stub_va
+            });
             if ty == 0 && ln == 3 && pc == 0 {
+                sites.insert(ra, Some((sym.name, sym.n_type & 0x0e == 0x0e)));
                 let add = get64(&x.img, ra, "relocation")?;
                 put64(&mut x.img, ra, s.wrapping_add(add), "relocation")?;
                 ext64 += 1;
@@ -320,7 +399,14 @@ pub fn link(cfg: &Config) -> Result<Output> {
             }
             let v = get64(&x.img, ra as u64, "local relocation")?;
             put64(&mut x.img, ra as u64, v.wrapping_add(x.load), "local relocation")?;
+            sites.insert(ra as u64, None);
             rebase += 1;
+        }
+        let inherited = vtables(&e.bid, x, &sites, &mut known_vtables, cfg.patch_vtables.contains(&e.bid), &mut report)?;
+        for (ra, name) in stubbed {
+            if !inherited.contains(&ra) {
+                missing.entry(name).or_default().insert(e.bid.clone());
+            }
         }
 
         // header: segment and section addresses, drop linkedit, mark in-cache

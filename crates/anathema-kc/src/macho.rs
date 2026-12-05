@@ -176,7 +176,7 @@ impl Macho {
         Ok(Symbol { name, n_type, n_desc, value })
     }
 
-    fn nsyms(&self) -> u32 {
+    pub fn nsyms(&self) -> u32 {
         self.symtab.map(|t| t[1]).unwrap_or(0)
     }
 

@@ -232,3 +232,53 @@ fn unhandled_reloc_kind_is_an_error() {
     let err = link(&cfg(&dir, vec![ext], &["com.test.b"])).unwrap_err().to_string();
     assert_eq!(err, "unhandled ext reloc (1, 2, 0) in com.test.b");
 }
+
+/// Parent kext A: `__ZTV1P` with slots 0 and 1 at 0x4010/0x4018 pointing at its own methods.
+/// Child kext B, built against older headers: `__ZTV1C` whose slot 0 names a reserved pad A no longer exports,
+/// slot 1 its own override; `C::superClass` points at `P::gMetaClass`.
+fn vtable_pair(patch: bool) -> (anathema_kc::Output, u64, u64) {
+    let dir = temp_dir(if patch { "vt-patch" } else { "vt-plain" });
+    let ext = dir.join("ext");
+    let mut a = spec_a();
+    a.exports = vec![("__ZTV1P", 0x4000), ("__ZN1P10gMetaClassE", 0x4100), ("__ZN1P3newEv", 0x1020)];
+    a.kmod_info_at = Some(0x4180);
+    a.data[0x10..0x18].copy_from_slice(&0x1020u64.to_le_bytes());
+    a.data[0x18..0x20].copy_from_slice(&0x1020u64.to_le_bytes());
+    a.local_relocs = vec![0x4010, 0x4018];
+    bundle(&ext, "A", "com.test.a", Some(&build_kext(&a)), &[], "");
+    let mut b = spec_b(vec!["__ZN1P10gMetaClassE", "__ZN1P13_RESERVEDP0Ev"]);
+    b.exports = vec![("__ZTV1C", 0x4000), ("__ZN1C10superClassE", 0x4100), ("__ZN1C3ownEv", 0x1040)];
+    b.kmod_info_at = Some(0x4180);
+    b.data[0x18..0x20].copy_from_slice(&0x1040u64.to_le_bytes());
+    b.ext_relocs = vec![
+        (0x4010, b.import_index("__ZN1P13_RESERVEDP0Ev"), 0, 3, false),
+        (0x4100, b.import_index("__ZN1P10gMetaClassE"), 0, 3, false),
+    ];
+    b.local_relocs = vec![0x4018];
+    bundle(&ext, "B", "com.test.b", Some(&build_kext(&b)), &["com.test.a"], "");
+    let mut c = cfg(&dir, vec![ext], &["com.test.b"]);
+    if patch {
+        c.patch_vtables = vec!["com.test.b".into()];
+    }
+    let out = link(&c).unwrap();
+    let (la, lb) = (map_load(&out.map, "com.test.a"), map_load(&out.map, "com.test.b"));
+    (out, la, lb)
+}
+
+#[test]
+fn patch_vtables_gives_inherited_slots_the_parents_entry() {
+    let (out, la, lb) = vtable_pair(true);
+    assert_eq!(rd64(&out.xkc, at(lb, 0x4010)), la + 0x1020, "inherited slot takes the parent's method");
+    assert_eq!(rd64(&out.xkc, at(lb, 0x4018)), lb + 0x1040, "the override stays");
+    let text = out.report.to_string();
+    assert!(!text.contains("UNRESOLVED"), "{text}");
+    assert!(text.contains("vtable __ZTV1C in com.test.b: 1 inherited slots now hold __ZTV1P's entries"), "{text}");
+}
+
+#[test]
+fn without_patch_vtables_the_pad_stays_unresolved() {
+    let (out, _, lb) = vtable_pair(false);
+    let total = rd64(&out.xkc, 16);
+    assert_eq!(rd64(&out.xkc, at(lb, 0x4010)), BASE + total + link::PLIST_RESERVE + 0x1800);
+    assert!(out.report.to_string().contains("UNRESOLVED symbols (1):\n   __ZN1P13_RESERVEDP0Ev ['com.test.b']\n"));
+}
