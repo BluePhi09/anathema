@@ -253,6 +253,71 @@ pub const WORK_INTERVAL_PATCHES: &[Patch] = &[Patch {
     why: "work_interval_ctl: allow creating work intervals without the PRIV_WORK_INTERVAL grant (no amfi to grant it)",
 }];
 
+// always applied: csops hands out a process's code signature blob, identity and entitlements only when the
+// process is CS_VALID or CS_DEBUGGED. with the amfi stand-in nothing is, so SecTaskCopyValueForEntitlement finds no
+// entitlements in any process (and launchd none in its callers): FSKit then gives diskarbitrationd its reduced
+// interface and diskarbitrationd dies on an unrecognized selector. the three checks go; the blobs come from the
+// unverified signature, so these entitlements are trusted without any signature check.
+pub const CSOPS_PATCHES: &[Patch] = &[
+    Patch {
+        va: 0xffff_ff80_007f_6b3c,
+        expect: &[0x0f, 0x84, 0x24, 0x09, 0x00, 0x00],
+        replace: &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+        why: "csops CS_OPS_IDENTITY/TEAMID: answer for processes that are not CS_VALID (no amfi sets it)",
+    },
+    Patch {
+        va: 0xffff_ff80_007f_6fb8,
+        expect: &[0x0f, 0x84, 0x96, 0x04, 0x00, 0x00],
+        replace: &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+        why: "csops CS_OPS_ENTITLEMENTS_BLOB (op 7): answer for processes that are not CS_VALID (no amfi sets it)",
+    },
+    Patch {
+        va: 0xffff_ff80_007f_711a,
+        expect: &[0x0f, 0x84, 0x34, 0x03, 0x00, 0x00],
+        replace: &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+        why: "csops CS_OPS_DER_ENTITLEMENTS_BLOB: answer for processes that are not CS_VALID (no amfi sets it)",
+    },
+    // the same three answer nothing either unless the process is CS_SIGNED
+    Patch {
+        va: 0xffff_ff80_007f_6b56,
+        expect: &[0x0f, 0x84, 0xcb, 0x09, 0x00, 0x00],
+        replace: &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+        why: "csops CS_OPS_IDENTITY/TEAMID: answer for processes that are not CS_SIGNED",
+    },
+    Patch {
+        va: 0xffff_ff80_007f_6fd2,
+        expect: &[0x0f, 0x84, 0x55, 0x05, 0x00, 0x00],
+        replace: &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+        why: "csops CS_OPS_ENTITLEMENTS_BLOB (op 7): answer for processes that are not CS_SIGNED",
+    },
+    Patch {
+        va: 0xffff_ff80_007f_7134,
+        expect: &[0x0f, 0x84, 0xf3, 0x03, 0x00, 0x00],
+        replace: &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+        why: "csops CS_OPS_DER_ENTITLEMENTS_BLOB: answer for processes that are not CS_SIGNED",
+    },
+    // CS_OPS_STATUS: launchd (LASSProperties4RB 0x2c8) and RunningBoard require CS_VALID | CS_PLATFORM_BINARY | CS_SIGNED;
+    // without amfi neither CS_SIGNED nor csb_platform_binary is set, so report them for any process that has a cs_blob
+    Patch {
+        va: 0xffff_ff80_007f_6ed9,
+        expect: &[0x74, 0x37],
+        replace: &[0x90, 0x90],
+        why: "csops CS_OPS_STATUS: enter the cs_blob status block without CS_SIGNED in p_csflags",
+    },
+    Patch {
+        va: 0xffff_ff80_007f_6ee9,
+        expect: &[0x74, 0x0e],
+        replace: &[0x90, 0x90],
+        why: "csops CS_OPS_STATUS: report platform status for any process with a cs_blob (no amfi sets csb_platform_binary)",
+    },
+    Patch {
+        va: 0xffff_ff80_007f_6eeb,
+        expect: &[0x41, 0x81, 0xce, 0x00, 0x00, 0x00, 0x04],
+        replace: &[0x41, 0x81, 0xce, 0x01, 0x00, 0x00, 0x24],
+        why: "csops CS_OPS_STATUS: include CS_VALID | CS_SIGNED | CS_PLATFORM_BINARY for processes with a cs_blob",
+    },
+];
+
 // always applied: necp drops socket traffic on interfaces it treats as management interfaces unless the
 // process holds the management entitlement. with the amfi stand-in no process holds it, so every send fails with
 // EHOSTUNREACH (ping, curl) and nothing reaches the NIC. necp_drop_management_level starts at 3 in __DATA;
