@@ -2,3 +2,4 @@
 # anathema-hwcheck corpora (regenerate with `anathema-hwcheck record`)
 hw-corpus*.bin
 /tools/kext/*/build/
+/tools/kext/rust/target/
