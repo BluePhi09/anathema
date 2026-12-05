@@ -174,17 +174,59 @@ fn objects_resolve_each_others_symbols_and_unwind_tables_are_dropped() {
         &[
             Sec { seg: "__TEXT", name: "__text", data: vec![0xe8, 0, 0, 0, 0], flags: 0, relocs: vec![(1, 0, true, 2, 2, true)] },
             Sec { seg: "__LD", name: "__compact_unwind", data: vec![0; 8], flags: 0, relocs: vec![(0, 0, true, 0, 3, false)] },
+            Sec { seg: ".llvmbc", name: "e", data: vec![0x42; 8], flags: 0, relocs: vec![] },
         ],
         &[("_b_fn", 0x01, 0, 0)],
     );
     let b = object(&[Sec { seg: "__TEXT", name: "__text", data: vec![0xc3], flags: 0, relocs: vec![] }], &[("_b_fn", 0x0f, 1, 0)]);
     let kext = mkkext(vec![a, b]).unwrap();
     let m = Macho::parse(kext.clone()).unwrap();
-    assert!(m.sects.iter().all(|s| s.seg != "__LD"));
+    assert!(m.sects.iter().all(|s| s.seg != "__LD" && s.seg != ".llvmbc"));
     let text = m.sects.iter().find(|s| s.name == "__text").unwrap().addr;
     let b_fn = m.exports().unwrap().into_iter().find(|(n, _)| n == "_b_fn").unwrap().1;
     assert_eq!(rd32(&kext, text as usize + 1) as i64, b_fn as i64 - (text + 5) as i64);
     assert_eq!(m.dysymtab.unwrap()[15], 0, "no external relocations left");
+}
+
+#[test]
+fn a_difference_of_two_own_addresses_is_position_independent() {
+    // __text (8 bytes at 0) holds _target at 4; __const (16 bytes at 8, another segment, so the distance changes)
+    // is a table of offsets from _table, as Rust's relative lookup tables are: .long _target - _table (extern
+    // pair), the same against a section-relative SUBTRACTOR (the object stores minus the table's old address),
+    // then a 64-bit pair with addend 2
+    let mut table = vec![0u8; 16];
+    table[4..8].copy_from_slice(&(-8i32).to_le_bytes());
+    table[8..16].copy_from_slice(&2u64.to_le_bytes());
+    let syms = [("_target", 0x0e, 1, 4), ("_table", 0x0e, 2, 8)];
+    let pair = |at: u32, sub: (u32, bool)| [(at, sub.0, sub.1, 5, 2, false), (at, 0, true, 0, 2, false)];
+    let mut relocs: Vec<_> = pair(0, (1, true)).into_iter().chain(pair(4, (2, false))).collect();
+    relocs.extend([(8, 1, true, 5, 3, false), (8, 0, true, 0, 3, false)]);
+    let obj = object(
+        &[
+            Sec { seg: "__TEXT", name: "__text", data: vec![0x90; 8], flags: 0, relocs: vec![] },
+            Sec { seg: "__DATA", name: "__const", data: table, flags: 0, relocs },
+        ],
+        &syms,
+    );
+    let kext = mkkext(vec![obj]).unwrap();
+    let m = Macho::parse(kext.clone()).unwrap();
+    let text = m.sects.iter().find(|s| s.name == "__text").unwrap().addr;
+    let table = m.sects.iter().find(|s| s.name == "__const").unwrap().addr;
+    let want = (text + 4) as i64 - table as i64;
+    assert_ne!(want, 4 - 8, "the layout moves the sections apart");
+    assert_eq!(rd32(&kext, table as usize) as i64, want);
+    assert_eq!(rd32(&kext, table as usize + 4) as i64, want);
+    assert_eq!(rd64(&kext, table as usize + 8) as i64, want + 2);
+    assert_eq!(m.dysymtab.unwrap()[17], 0, "no local relocations for differences");
+}
+
+#[test]
+fn a_subtractor_without_its_unsigned_is_refused() {
+    let obj = object(
+        &[Sec { seg: "__TEXT", name: "__const", data: vec![0; 4], flags: 0, relocs: vec![(0, 0, true, 5, 2, false)] }],
+        &[("_table", 0x0e, 1, 0)],
+    );
+    assert!(mkkext(vec![obj]).unwrap_err().to_string().contains("SUBTRACTOR"));
 }
 
 fn tempdir() -> std::path::PathBuf {

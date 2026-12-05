@@ -23,8 +23,10 @@ What it accepts from `clang -c`:
 | `BRANCH`, `SIGNED`, `SIGNED_1/2/4` inside the kext | resolved, no relocation left |
 | `GOT_LOAD`, `GOT` | a `__DATA,__got` slot per target, filled by one of the above |
 
-A pc-relative reference to another kext's data without the GOT, a `SUBTRACTOR` pair or thread-local variables
-are refused with a message. Unwind and debug sections (`__LD`, `__eh_frame`, `__DWARF`) are dropped. Several
+A `SUBTRACTOR` + `UNSIGNED` pair between two of the kext's own addresses (Rust's relative lookup tables) is
+resolved. A pc-relative reference to another kext's data without the GOT, a difference with a symbol outside the
+kext or thread-local variables are refused with a message. Unwind and debug sections (`__LD`, `__eh_frame`,
+`__DWARF`) and embedded LLVM bitcode are dropped. Several
 objects can go into one kext; they resolve each other's symbols.
 
 ## Building one

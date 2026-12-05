@@ -4,8 +4,9 @@
 //! on Linux goes through the collection linker like one of Apple's.
 //!
 //! What the objects may contain: `UNSIGNED` 64-bit pointers, `BRANCH` calls, `SIGNED*` references to the kext's
-//! own symbols, and `GOT`/`GOT_LOAD` to anything (a `__DATA,__got` slot is made per target). Unwind and debug
-//! sections are dropped.
+//! own symbols, `GOT`/`GOT_LOAD` to anything (a `__DATA,__got` slot is made per target), and `SUBTRACTOR` +
+//! `UNSIGNED` pairs between two of the kext's own addresses (Rust's relative lookup tables). Unwind and debug
+//! sections and embedded LLVM bitcode are dropped.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -36,6 +37,7 @@ const SIGNED: u32 = 1;
 const BRANCH: u32 = 2;
 const GOT_LOAD: u32 = 3;
 const GOT: u32 = 4;
+const SUBTRACTOR: u32 = 5;
 const SIGNED_1: u32 = 6;
 const SIGNED_2: u32 = 7;
 const SIGNED_4: u32 = 8;
@@ -69,7 +71,8 @@ impl Sect {
         matches!(self.flags & SECTION_TYPE, S_ZEROFILL | S_GB_ZEROFILL)
     }
     fn dropped(&self) -> bool {
-        self.seg == "__LD" || self.seg == "__DWARF" || self.name == "__eh_frame" || self.flags & S_ATTR_DEBUG != 0
+        // .llvmbc/.llvmcmd: the bitcode rustc embeds in compiler_builtins, which nothing reads at run time
+        self.seg == "__LD" || self.seg == "__DWARF" || self.seg.starts_with(".llvm") || self.name == "__eh_frame" || self.flags & S_ATTR_DEBUG != 0
     }
 }
 
@@ -304,6 +307,8 @@ pub fn mkkext(objects: Vec<Vec<u8>>) -> Result<Vec<u8>> {
             if s.dropped() {
                 continue;
             }
+            // a SUBTRACTOR's site and its part, waiting for the UNSIGNED that follows it
+            let mut minus: Option<(u64, i64)> = None;
             for r in relocs_in(o, s) {
                 let r = r?;
                 let p_obj = s.addr + r.addr as u64;
@@ -316,7 +321,46 @@ pub fn mkkext(objects: Vec<Vec<u8>>) -> Result<Vec<u8>> {
                         bail!("needs a symbol")
                     }
                 };
+                // what one side of a difference adds once the kext is laid out: an extern symbol's address (the
+                // object stores only the addend), or a section's move (the object stores the old address)
+                let part = || -> Result<i64> {
+                    if r.ext {
+                        match target()? {
+                            Target::Addr(a) => Ok(a as i64),
+                            Target::Import(n) => bail!("{}: a difference with {n}, which is outside the kext", what()),
+                        }
+                    } else {
+                        let si = r.sym as usize - 1;
+                        let old = objs[oi].sects.get(si).ok_or_else(|| anyhow!("{}: no section {}", what(), r.sym))?.addr;
+                        Ok(new_addr(oi, si, old)? as i64 - old as i64)
+                    }
+                };
                 match r.ty {
+                    SUBTRACTOR => {
+                        if minus.is_some() || r.pcrel {
+                            bail!("{}: SUBTRACTOR not followed by UNSIGNED", what());
+                        }
+                        minus = Some((p, part()?));
+                    }
+                    UNSIGNED if minus.is_some() => {
+                        let (at, sub) = minus.take().unwrap();
+                        if at != p || r.pcrel {
+                            bail!("{}: SUBTRACTOR not followed by UNSIGNED at the same place", what());
+                        }
+                        let delta = part()? - sub;
+                        match r.len {
+                            3 => {
+                                let v = (rd64(&img, p as usize)? as i64).wrapping_add(delta);
+                                put(&mut img, p, &v.to_le_bytes())?
+                            }
+                            2 => {
+                                let v = rd32(&img, p as usize)? as i32 as i64 + delta;
+                                let v = i32::try_from(v).map_err(|_| anyhow!("{}: difference out of range", what()))?;
+                                put(&mut img, p, &v.to_le_bytes())?
+                            }
+                            _ => bail!("{}: a difference must be 32 or 64 bits", what()),
+                        }
+                    }
                     UNSIGNED => {
                         if r.len != 3 || r.pcrel {
                             bail!("{}: only 64-bit absolute pointers are supported", what());
@@ -364,9 +408,11 @@ pub fn mkkext(objects: Vec<Vec<u8>>) -> Result<Vec<u8>> {
                         let v = i32::try_from(dest - pc).map_err(|_| anyhow!("{}: displacement out of range", what()))?;
                         put(&mut img, p, &v.to_le_bytes())?;
                     }
-                    // shortcut: no SUBTRACTOR pairs (only unwind/eh tables use them, and those are dropped); add if code needs them
                     _ => bail!("{}: unsupported relocation type", what()),
                 }
+            }
+            if minus.is_some() {
+                bail!("{},{}: SUBTRACTOR at the end of the relocations", s.seg, s.name);
             }
         }
     }
