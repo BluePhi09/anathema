@@ -18,6 +18,7 @@ Open work, roughly in order. Pick one and say so in `dev-talk`.
 - [ ] **Real hardware.** First tests on an AMD Ryzen PC: the kernel and launchd boot, WindowServer doesn't (see above). More boards, NVMe and USB wanted, with notes in `hardware-support`.
 - [ ] **AMFI (weakens security).** The AMFI stand-in returns 0 everywhere except two slots. Slot `0x1e8` looks entitlements up in the process's XML entitlements blob as written, without checking its signature (`tools/amfi_entitlement.c`), and slot `0x1a8` puts every code signature in the platform validation category. A more faithful stub or the real thing would help.
 - [ ] **Signature check stand-in (weakens security).** The Sandbox stand-in's `mpo_vnode_check_signature` hook (`tools/loadkexts.c`) marks every code signature `CS_VALID | CS_SIGNED | CS_PLATFORM_BINARY` without checking it, so every binary with a signature blob, valid or not, counts as an Apple platform binary.
+- [ ] **Launch constraints (weakens security).** The `"AMFI"` stand-in policy in `xcp3.bin` (`tools/loadkexts.c`) answers every launch-constraint match (`__mac_syscall("AMFI", 0x66)`, used by libxpc for its peers) with `AICMR_MATCH` without evaluating the constraint.
 - [ ] **NVRAM and EFI runtime.** Proper runtime services instead of the stub table.
 - [ ] **Wi-Fi, audio, Bluetooth.** Not started.
 

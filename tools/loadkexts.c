@@ -22,14 +22,14 @@ static const char k3[] __attribute__((section(".text"))) = "com.apple.AppleFSCom
 /* fskitd refuses to start without the LiveFS kext, and diskarbitrationd then blocks waiting for it */
 static const char k4[] __attribute__((section(".text"))) = "com.apple.filesystems.lifs";
 static const char fmt[] __attribute__((section(".text"))) = "anx loadkext %s: %d\n";
-static const char fmt2[] __attribute__((section(".text"))) = "anx sandbox stand-in registered: %d\n";
+static const char fmt2[] __attribute__((section(".text"))) = "anx sbx: %d\n";
 static const char fmt3[] __attribute__((section(".text"))) = "anx uuid: %p\n";
 static const char nm[] __attribute__((section(".text"))) = "Sandbox";
-static const char fn[] __attribute__((section(".text"))) = "Sandbox stand-in";
 /* the policy names libquarantine and the entitlement checks look for */
 static const char qn[] __attribute__((section(".text"))) = "Quarantine";
-static const char qfn[] __attribute__((section(".text"))) = "Quarantine stand-in";
 /* security.mac.sandbox.sentinel: libsandbox reads it to build extension tokens (cfprefsd exits 254 without it) */
+/* libxpc asks __mac_syscall("AMFI", 0x66, ...) whether a peer matches its launch constraint; Dock aborts without it */
+static const char an[] __attribute__((section(".text"))) = "AMFI";
 static const char sn[] __attribute__((section(".text"))) = "sandbox";
 static const char sen[] __attribute__((section(".text"))) = "sentinel";
 static const char fmt_n[] __attribute__((section(".text"))) = "N";
@@ -73,6 +73,15 @@ static int sbx_syscall(void *p, int call, void *arg)
 			return ((int (*)(const void *, u64, u64))COPYOUT)(&hit, a[0], 4) ? 14 : 0;
 		return 0;
 	}
+	if (call == 0x66) {
+		/* AMFI launch-constraint match: error_code 0 (AICMR_MATCH) into the result at args + 0x30 */
+		int z = 0;
+		if (((int (*)(u64, void *, u64))COPYIN)(uarg, a, 0x40))
+			return 14;
+		return a[6] && ((int (*)(const void *, u64, u64))COPYOUT)(&z, a[6], 4) ? 14 : 0;
+	}
+	if (call >= 0x5f && call <= 0x68)
+		return 103; /* ENOPOLICY, as without the AMFI stand-in */
 	if (call == 5) {
 		/* sandbox_extension_issue_*: the token goes to the caller's buffer at args + 0x20.
 		 * shortcut: the caller's buffer size is not checked (which argument holds it is not known);
@@ -115,7 +124,7 @@ static void register_sandbox(void)
 	unsigned char *conf = base;
 	unsigned char *ops = conf + 0x60;
 	*(const char **)(conf + 0x0) = nm;
-	*(const char **)(conf + 0x8) = fn;
+	*(const char **)(conf + 0x8) = nm;
 	*(void **)(conf + 0x20) = ops;
 	*(void **)(ops + 0x3a8) = (void *)sbx_syscall;
 	*(void **)(ops + 0x980) = (void *)sbx_vnode_check_signature;
@@ -124,9 +133,15 @@ static void register_sandbox(void)
 	/* the Quarantine stand-in shares the sandbox ops table */
 	unsigned char *q = conf + 0x1800;
 	*(const char **)(q + 0x0) = qn;
-	*(const char **)(q + 0x8) = qfn;
+	*(const char **)(q + 0x8) = qn;
 	*(void **)(q + 0x20) = ops;
 	((reg_t)MAC_POLICY_REGISTER)(q, q + 0x50, 0);
+	/* the AMFI stand-in shares it too (its call numbers 0x5f-0x68 do not collide with the sandbox's) */
+	unsigned char *am = conf + 0x1900;
+	*(const char **)(am + 0x0) = an;
+	*(const char **)(am + 0x8) = an;
+	*(void **)(am + 0x20) = ops;
+	((reg_t)MAC_POLICY_REGISTER)(am, am + 0x50, 0);
 	/* sysctl node security.mac.sandbox and the string leaf sentinel (struct sysctl_oid, 0x50 bytes each) */
 	unsigned char *node = conf + 0x1000, *leaf = conf + 0x1060, *kids = conf + 0x10c0;
 	char *val = (char *)(conf + 0x10d0);
