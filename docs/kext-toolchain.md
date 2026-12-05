@@ -87,8 +87,8 @@ nothing calls `Dispatch` on a metaclass.
 
 ## Subclassing a class from Apple's kexts
 
-`tools/kext/AnathemaSMCProbe` subclasses `AppleSMCFamily` from `AppleSMC.kext`, which has no header. Its
-`AppleSMCFamily.h` is a stand-in built from the Tahoe AppleSMC binary: the instance size (0xc0, from its
+`tools/kext/AnathemaSMCProbe` subclasses `AppleSMCFamily` from `AppleSMC.kext`, which has no header. The
+`tools/kext/include/AppleSMCFamily.h` stand-in is built from the Tahoe AppleSMC binary: the instance size (0xc0, from its
 `MetaClass` constructor), the IOService slots it overrides and its 32 own slots in vtable order. A subclass must:
 
 - declare every override of the parent, or its vtable falls back to the grandparent's method (vtcheck shows it);
