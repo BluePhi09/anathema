@@ -83,6 +83,28 @@ static int sbx_syscall(void *p, int call, void *arg)
 	return 0;
 }
 
+/* mpo_vnode_check_signature (ops + 0x980): without AMFI no MAC policy marks a signed binary
+ * CS_VALID | CS_SIGNED | CS_PLATFORM_BINARY, so csb_platform_binary and p_csflags stay 0. */
+static int sbx_vnode_check_signature(
+	void *vp, void *vlabel, int cpu_type, void *cs_blob,
+	unsigned int *cs_flags, unsigned int *signer_type,
+	int flags, unsigned int platform,
+	char **fatal_failure_desc, unsigned long *fatal_failure_desc_len)
+{
+	(void)vp;
+	(void)vlabel;
+	(void)cpu_type;
+	(void)cs_blob;
+	(void)signer_type;
+	(void)flags;
+	(void)platform;
+	(void)fatal_failure_desc;
+	(void)fatal_failure_desc_len;
+	if (cs_flags)
+		*cs_flags |= 0x24000001u;
+	return 0;
+}
+
 static void register_sandbox(void)
 {
 	/* volatile: keeps the compiler from folding SBXBASE + offset into new constants the loader cannot relocate */
@@ -93,6 +115,7 @@ static void register_sandbox(void)
 	*(const char **)(conf + 0x8) = fn;
 	*(void **)(conf + 0x20) = ops;
 	*(void **)(ops + 0x3a8) = (void *)sbx_syscall;
+	*(void **)(ops + 0x980) = (void *)sbx_vnode_check_signature;
 	int r = ((reg_t)MAC_POLICY_REGISTER)(conf, conf + 0x50, 0);
 	((int (*)(const char *, ...))KPRINTF)(fmt2, r);
 	/* the Quarantine stand-in shares the sandbox ops table */
