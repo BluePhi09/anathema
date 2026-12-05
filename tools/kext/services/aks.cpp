@@ -7,6 +7,8 @@
 #include <IOKit/IOFilterInterruptEventSource.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <kern/debug.h>
+#include <pexpert/pexpert.h>
+#include <sys/random.h>
 #include "aks.h"
 
 struct aks_dma {
@@ -75,6 +77,77 @@ void *aks_spin_new(void) { return IOSimpleLockAlloc(); }
 void aks_spin_free(void *s) { IOSimpleLockFree((IOSimpleLock *)s); }
 uint64_t aks_spin_lock(void *s) { return IOSimpleLockLockDisableInterrupt((IOSimpleLock *)s); }
 void aks_spin_unlock(void *s, uint64_t state) { IOSimpleLockUnlockEnableInterrupt((IOSimpleLock *)s, (IOInterruptState)state); }
+
+// LLVM lowers fill loops to this libc call on Darwin targets; the kernel does not export it to kexts
+void memset_pattern16(void *buffer, const void *pattern, size_t len)
+{
+	for (size_t i = 0; i < len; i++)
+		((uint8_t *)buffer)[i] = ((const uint8_t *)pattern)[i % 16];
+}
+
+void aks_random(void *buffer, size_t len)
+{
+	read_random(buffer, (u_int)len);
+}
+
+int aks_boot_arg(const char *name, char *buffer, size_t len)
+{
+	bzero(buffer, len);
+	if (!PE_parse_boot_arg_str(name, buffer, (int)len))
+		return -1;
+	return (int)strnlen(buffer, len);
+}
+
+int aks_pci_bus_reset(aks_device *d, aks_bus_reset *r)
+{
+	bzero(r, sizeof(*r));
+	r->bridge_link_control = 0xffff;
+	IOService *parent = OSDynamicCast(IOService, d->pci->getParentEntry(gIOServicePlane));
+	IOPCIDevice *bridge = parent ? OSDynamicCast(IOPCIDevice, parent->getProvider()) : NULL;
+	if (!bridge)
+		return -1;
+	r->bus = bridge->getBusNumber();
+	r->device = bridge->getDeviceNumber();
+	r->function = bridge->getFunctionNumber();
+	if ((bridge->configRead8(kIOPCIConfigHeaderType) & 0x7f) != 1)
+		return -2;
+	if (bridge->configRead8(0x19) != d->pci->getBusNumber())
+		return -3;
+	// the reset hits every function below the bridge, not only ours
+	if (OSIterator *children = parent->getChildIterator(gIOServicePlane)) {
+		while (OSObject *child = children->getNextObject())
+			if (OSDynamicCast(IOPCIDevice, child) && child != d->pci)
+				r->others++;
+		children->release();
+	}
+	if (r->others)
+		return -4;
+	UInt8 express = 0;
+	if (bridge->findPCICapability(kIOPCICapabilityIDPCIExpress, &express) && express)
+		r->bridge_link_control = bridge->configRead16(express + 0x10);
+	uint32_t id = d->pci->configRead32(kIOPCIConfigVendorID);
+	r->saved = d->pci->saveDeviceState();
+	if (r->saved != kIOReturnSuccess)
+		return -5;
+	uint16_t control = bridge->configRead16(0x3e);
+	r->bridge_control = control;
+	bridge->configWrite16(0x3e, control | 0x40);
+	(void)bridge->configRead16(0x3e);
+	IOSleep(2);
+	bridge->configWrite16(0x3e, control & ~0x40);
+	// PCIe: 100 ms before the first configuration request, then the function may still answer with retry status
+	IOSleep(100);
+	r->waited_ms = 100;
+	while ((r->id_after = d->pci->configRead32(kIOPCIConfigVendorID)) != id && r->waited_ms < 1000) {
+		IOSleep(10);
+		r->waited_ms += 10;
+	}
+	int status = r->id_after == id ? 0 : -6;
+	r->restored = d->pci->restoreDeviceState();
+	if (status == 0 && r->restored != kIOReturnSuccess)
+		status = -7;
+	return status;
+}
 
 uint32_t aks_pci_read(aks_device *d, uint16_t offset, uint8_t width)
 {

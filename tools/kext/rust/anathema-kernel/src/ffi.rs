@@ -22,6 +22,21 @@ pub struct aks_eth {
     _opaque: [u8; 0],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct aks_bus_reset {
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+    pub others: u8,
+    pub bridge_control: u16,
+    pub bridge_link_control: u16,
+    pub id_after: u32,
+    pub waited_ms: u32,
+    pub saved: i32,
+    pub restored: i32,
+}
+
 pub type Callback = unsafe extern "C" fn(*mut c_void);
 pub type Filter = unsafe extern "C" fn(*mut c_void) -> c_int;
 
@@ -33,6 +48,8 @@ extern "C" {
     pub fn aks_uptime_ns() -> u64;
     pub fn aks_sleep_ms(ms: u32);
     pub fn aks_delay_us(us: u32);
+    pub fn aks_random(buffer: *mut u8, len: usize);
+    pub fn aks_boot_arg(name: *const core::ffi::c_char, buffer: *mut u8, len: usize) -> c_int;
     pub fn aks_mutex_new() -> *mut c_void;
     pub fn aks_mutex_free(m: *mut c_void);
     pub fn aks_mutex_lock(m: *mut c_void);
@@ -45,6 +62,7 @@ extern "C" {
     pub fn aks_pci_write(d: *mut aks_device, offset: u16, width: u8, value: u32);
     pub fn aks_pci_enable(d: *mut aks_device, memory: c_int, bus_master: c_int);
     pub fn aks_pci_location(d: *mut aks_device, bus: *mut u8, device: *mut u8, function: *mut u8);
+    pub fn aks_pci_bus_reset(d: *mut aks_device, report: *mut aks_bus_reset) -> c_int;
     pub fn aks_bar_map(d: *mut aks_device, reg: u8, virt: *mut *mut u8, len: *mut u64) -> c_int;
     pub fn aks_dma_alloc(
         d: *mut aks_device,

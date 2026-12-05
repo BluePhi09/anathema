@@ -92,6 +92,17 @@ pub fn delay_us(us: u32) {
     unsafe { ffi::aks_delay_us(us) }
 }
 
+/// Fills `buffer` from the kernel's cryptographic generator.
+pub fn random(buffer: &mut [u8]) {
+    unsafe { ffi::aks_random(buffer.as_mut_ptr(), buffer.len()) }
+}
+
+/// The boot argument `name=value` as text, cut to `buffer`'s length less one; None when absent.
+pub fn boot_arg<'a>(name: &core::ffi::CStr, buffer: &'a mut [u8]) -> Option<&'a [u8]> {
+    let len = unsafe { ffi::aks_boot_arg(name.as_ptr(), buffer.as_mut_ptr(), buffer.len()) };
+    usize::try_from(len).ok().map(|len| &buffer[..len])
+}
+
 /// The PCI function the kext was matched to. Valid from `EthernetDriver::start` until `stop` returns.
 #[derive(Clone, Copy)]
 pub struct Device(*mut ffi::aks_device);
@@ -112,6 +123,13 @@ impl Device {
         let (mut b, mut d, mut f) = (0, 0, 0);
         unsafe { ffi::aks_pci_location(self.0, &mut b, &mut d, &mut f) };
         (b, d, f)
+    }
+    /// Secondary Bus Reset through the bridge above, with the function's configuration saved and restored;
+    /// see `aks_pci_bus_reset` for the codes. The report is filled in on failure too.
+    pub fn bus_reset(&self) -> (i32, ffi::aks_bus_reset) {
+        let mut report = ffi::aks_bus_reset::default();
+        let status = unsafe { ffi::aks_pci_bus_reset(self.0, &mut report) };
+        (status, report)
     }
     /// Maps memory BAR `index` (0..=5), uncached. The mapping lasts until the driver stops.
     pub fn map_bar(&self, index: u8) -> Option<Mmio> {
@@ -170,6 +188,10 @@ impl Mmio {
     }
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+    /// The mapping's start, for drivers that bring their own register access.
+    pub fn as_ptr(&self) -> *mut u8 {
+        self.base
     }
     fn at(&self, offset: usize, width: usize) -> *mut u8 {
         assert!(

@@ -26,6 +26,12 @@ uint64_t aks_uptime_ns(void);
 void aks_sleep_ms(uint32_t ms);
 void aks_delay_us(uint32_t us);
 
+/* cryptographic random bytes from the kernel's generator (read_random) */
+void aks_random(void *buffer, size_t len);
+/* a boot argument as a string (PE_parse_boot_arg_str, so digits stay text): its length, -1 when absent. The
+ * value is cut at len - 1 bytes and NUL-terminated. */
+int aks_boot_arg(const char *name, char *buffer, size_t len);
+
 /* locks: a mutex (thread context) and a spin lock that disables interrupts (usable in a filter) */
 void *aks_mutex_new(void);
 void aks_mutex_free(void *m);
@@ -41,6 +47,23 @@ uint32_t aks_pci_read(aks_device *d, uint16_t offset, uint8_t width); /* width 1
 void aks_pci_write(aks_device *d, uint16_t offset, uint8_t width, uint32_t value);
 void aks_pci_enable(aks_device *d, int memory, int bus_master);
 void aks_pci_location(aks_device *d, uint8_t *bus, uint8_t *device, uint8_t *function);
+
+/* Secondary Bus Reset of the bridge above the function, for devices without a function reset. Refuses when the
+ * secondary bus holds another function. Saves the function's configuration (IOPCIDevice::saveDeviceState), pulses
+ * Bridge Control bit 6 for 2 ms, waits until the function answers (at most 1 s, from 100 ms on), and restores
+ * it. 0 on success; the report says what was seen, also on failure. */
+typedef struct aks_bus_reset {
+	uint8_t bus, device, function; /* the bridge */
+	uint8_t others; /* other functions found on its secondary bus */
+	uint16_t bridge_control; /* before the reset */
+	uint16_t bridge_link_control; /* PCIe Link Control of the bridge, 0xffff without a PCIe capability */
+	uint32_t id_after; /* the function's vendor/device dword after the reset */
+	uint32_t waited_ms; /* after deasserting the reset */
+	int32_t saved, restored; /* IOReturn of saveDeviceState and restoreDeviceState */
+} aks_bus_reset;
+/* -1 no bridge above, -2 not a type 1 header, -3 bridge's secondary bus is not the function's,
+ * -4 other functions on the bus, -5 save failed, -6 function did not answer, -7 restore failed */
+int aks_pci_bus_reset(aks_device *d, aks_bus_reset *report);
 
 /* maps the memory BAR at config offset `reg` (0x10, 0x14, ...); the mapping lasts until the driver stops.
  * 0 on success */
