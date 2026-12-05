@@ -223,12 +223,24 @@ pub const NOKEXT_PATCHES: &[Patch] = &[Patch {
 // holds until the kext daemon reports that it finished launching. on this boot that report never comes, so
 // the registry root stays busy and every IOKitWaitQuiet caller without a timeout (WindowServer, bluetoothd)
 // blocks forever in IOService::waitQuiet. the patch turns the tail call into adjustBusy(0).
-pub const KEXTD_BUSY_PATCHES: &[Patch] = &[Patch {
-    va: 0xffff_ff80_009d_42cd,
-    expect: &[0xbe, 0x01, 0x00, 0x00, 0x00],
-    replace: &[0xbe, 0x00, 0x00, 0x00, 0x00],
-    why: "StartIOKitMatching: do not hold the registry root busy waiting for the kext daemon",
-}];
+// the second patch: IOService::initialize makes the gIOServiceMatchDeferred array, which parks every
+// personality with IOMatchDefer (IOUSBHostHIDDevice, so USB keyboards and mice) until the kext daemon reports it
+// launched. without the jne after the array's init the code takes its failure path: release, store NULL, and
+// with no array nothing is deferred.
+pub const KEXTD_BUSY_PATCHES: &[Patch] = &[
+    Patch {
+        va: 0xffff_ff80_009d_42cd,
+        expect: &[0xbe, 0x01, 0x00, 0x00, 0x00],
+        replace: &[0xbe, 0x00, 0x00, 0x00, 0x00],
+        why: "StartIOKitMatching: do not hold the registry root busy waiting for the kext daemon",
+    },
+    Patch {
+        va: 0xffff_ff80_009f_0ff3,
+        expect: &[0x75, 0x0b],
+        replace: &[0x90, 0x90],
+        why: "IOService::initialize: keep gIOServiceMatchDeferred NULL so IOMatchDefer kexts (USB HID) match without iokitDaemonLaunched",
+    },
+];
 
 // always applied: work_interval_ctl() asks priv_check_cred(PRIV_WORK_INTERVAL) before creating a work
 // interval. the privilege is normally granted by a MAC policy from the caller's entitlements; with the amfi

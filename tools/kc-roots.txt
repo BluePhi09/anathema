@@ -55,3 +55,6 @@ com.apple.iokit.IOSurface
 com.apple.driver.AppleVirtIO
 com.apple.driver.AppleDiskImages2
 com.apple.Dont_Steal_Mac_OS_X
+com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot
+com.apple.iokit.IOHIDEventDriverSafeBoot
+com.apple.iokit.IOHIDEventDriver

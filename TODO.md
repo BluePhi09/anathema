@@ -9,7 +9,7 @@ Open work, roughly in order. Pick one and say so in `dev-talk`.
 - [ ] **Power management.** `pmset`/powerd have nothing to talk to, so the recovery system reboots. We stub `pmset` for now.
 - [ ] **Graphics.** The kext collection now includes the graphics kexts it was missing (IONDRVSupport, AppleGPUWrangler with AppleGraphicsDeviceControl, IOSurface), and Apple's generic framebuffer driver lets WindowServer draw in QEMU. Next is the NVIDIA driver (built on NullMoth's macOS 27 driver) for real hardware.
 - [x] **Kext daemon and LiveFS.** The loader no longer holds the IOKit registry root busy while waiting for the kext daemon, and the LiveFS kext (lifs) is added to the collection and loaded at boot. work_interval_ctl can now create work intervals without the PRIV_WORK_INTERVAL grant.
-- [ ] **USB keyboard and mouse** (HID) in the recovery environment. In QEMU, recovery is waiting on this at its setup screen.
+- [ ] **USB keyboard and mouse** (HID) in the recovery environment. In QEMU, with `IOUSBHostHIDDeviceSafeBoot`, `IOHIDEventDriverSafeBoot` and `IOHIDEventDriver` in the collection and `gIOServiceMatchDeferred` kept NULL, QEMU's `usb-kbd` and `usb-mouse` get `IOHIDEventDriver`s and work. Not tried on real hardware.
 - [ ] **Installer app** launching on top of the above.
 
 ## Platform
