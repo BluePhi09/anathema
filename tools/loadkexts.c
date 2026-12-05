@@ -7,6 +7,9 @@ typedef unsigned long u64;
 #define SYSCTL_REGISTER_OID 0xffffff800080fb10ul
 #define SYSCTL_HANDLE_STRING 0xffffff8000810370ul
 #define SYSCTL_SECURITY_MAC_CHILDREN 0xffffff8001184f78ul
+#define COPYIN 0xffffff80003f32c0ul
+#define COPYOUT 0xffffff80003f3470ul
+#define PROC_PID 0xffffff80007f1d00ul
 
 typedef int (*load_t)(const char *, int, int, unsigned short, unsigned short, void *);
 typedef int (*reg_t)(void *, void *, void *);
@@ -29,12 +32,55 @@ static const char sen[] __attribute__((section(".text"))) = "sentinel";
 static const char fmt_n[] __attribute__((section(".text"))) = "N";
 static const char fmt_a[] __attribute__((section(".text"))) = "A";
 static const char sentinel[] __attribute__((section(".text"))) = "anathema-sandbox-sentinel-0001";
+/* shortcut: one fixed extension token for every sandbox_extension_issue call (secinitd, containermanagerd) */
+static const char tok[] __attribute__((section(".text"))) =
+	"00000000;00;0;0;0;0;anathema;01;0;0;0;/";
+static const char tmp[] __attribute__((section(".text"))) = "/tmp";
 
 static int sbx_syscall(void *p, int call, void *arg)
 {
-	(void)p;
-	(void)arg;
-	return call == 4 ? 22 : 0;
+	u64 a[8];
+	u64 uarg = (u64)arg;
+	unsigned char *volatile base = (unsigned char *)SBXBASE;
+	/* base + 0x1a00: [0..255] ring of pids that entered a sandbox (calls 0/1), [256] next slot.
+	 * shortcut: pids are never removed on exit, so a reused pid counts as sandboxed and more than
+	 * 256 sandboxed processes push the oldest out; a real policy would track the proc label */
+	int *seen = (int *)(base + 0x1a00);
+	if (call == 0 || call == 1) {
+		int pid = ((int (*)(void *))PROC_PID)(p);
+		for (int i = 0; i < 256; i++)
+			if (seen[i] == pid)
+				return 0;
+		seen[__atomic_fetch_add((unsigned int *)&seen[256], 1u, __ATOMIC_RELAXED) & 255] = pid;
+		return 0;
+	}
+	if (call == 2 || call == 4) {
+		/* call 2: +0 result ptr, +8 pid, +0x10 operation (NULL asks "is pid sandboxed")
+		 * call 4: +0 pid, +8 pidversion, +0x10 buffer, +0x18 bufsize, +0x20 by-audit-token (ignored) */
+		if (((int (*)(u64, void *, u64))COPYIN)(uarg, a, call == 2 ? 0x18 : 0x28))
+			return 14;
+		int pid = (int)a[call == 2], hit = 0;
+		for (int i = 0; i < 256; i++)
+			if (pid > 0 && seen[i] == pid)
+				hit = 1;
+		if (call == 4)
+			/* shortcut: one shared "/tmp" container for every sandboxed pid (PlugInKit checks strlen >= 2) */
+			return !hit ? 22 : a[3] < 5 ? 63 : ((int (*)(const void *, u64, u64))COPYOUT)(tmp, a[2], 5) ? 14 : 0;
+		if (!a[2] && a[0])
+			return ((int (*)(const void *, u64, u64))COPYOUT)(&hit, a[0], 4) ? 14 : 0;
+		return 0;
+	}
+	if (call == 5) {
+		/* sandbox_extension_issue_*: the token goes to the caller's buffer at args + 0x20.
+		 * shortcut: the caller's buffer size is not checked (which argument holds it is not known);
+		 * the token is 40 bytes with its NUL */
+		if (((int (*)(u64, void *, u64))COPYIN)(uarg, a, 0x38))
+			return 14;
+		if (a[4] && ((int (*)(const void *, u64, u64))COPYOUT)(tok, a[4], sizeof tok))
+			return 14;
+		return 0;
+	}
+	return 0;
 }
 
 static void register_sandbox(void)
@@ -56,8 +102,8 @@ static void register_sandbox(void)
 	*(void **)(q + 0x20) = ops;
 	((reg_t)MAC_POLICY_REGISTER)(q, q + 0x50, 0);
 	/* sysctl node security.mac.sandbox and the string leaf sentinel (struct sysctl_oid, 0x50 bytes each) */
-	unsigned char *node = conf + 0xb00, *leaf = conf + 0xb60, *kids = conf + 0xbc0;
-	char *val = (char *)(conf + 0xbd0);
+	unsigned char *node = conf + 0x1000, *leaf = conf + 0x1060, *kids = conf + 0x10c0;
+	char *val = (char *)(conf + 0x10d0);
 	for (int i = 0; i < 30; i++)
 		val[i] = sentinel[i];
 	val[30] = 0;

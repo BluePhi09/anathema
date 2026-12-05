@@ -304,3 +304,14 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
         KBASE + 0xe000_0000 + (3 * 10 + 4) * 1024 * 4
     );
 }
+
+#[test]
+fn xcp3_asset_fits_and_relocates_cleanly() {
+    let raw = include_bytes!("../../anathema-setup/assets/xcp3.bin");
+    let out = prepare_loadkexts_blob(raw, KBASE + 0x200_8800, KBASE + 0x207_e000)
+        .expect("xcp3.bin must fit within 0x700 bytes and relocate");
+    assert_eq!(out.len(), raw.len());
+    assert!(out.windows(7).any(|w| w == b"Sandbox"));
+    assert!(out.windows(10).any(|w| w == b"Quarantine"));
+    assert!(out.windows(26).any(|w| w == b"com.apple.filesystems.lifs"));
+}
