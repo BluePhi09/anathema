@@ -6,7 +6,7 @@ use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags,
     patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
     relocate_marker_cave, Patch, PatchOutcome, AMD_PATCHES, CSOPS_PATCHES, EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOG_PA,
-    NOKEXT_PATCHES, WORK_INTERVAL_PATCHES,
+    NOKEXT_PATCHES, PLATFORM_UUID_PATCHES, WORK_INTERVAL_PATCHES,
 };
 
 #[test]
@@ -113,6 +113,7 @@ fn static_patch_tables_are_consistent_and_non_overlapping() {
         ("KEXTD_BUSY_PATCHES", KEXTD_BUSY_PATCHES),
         ("WORK_INTERVAL_PATCHES", WORK_INTERVAL_PATCHES),
         ("CSOPS_PATCHES", CSOPS_PATCHES),
+        ("PLATFORM_UUID_PATCHES", PLATFORM_UUID_PATCHES),
     ] {
         assert!(!table.is_empty(), "{name} should not be empty");
         let mut ranges: Vec<(u64, u64, &str)> = Vec::new();
@@ -314,4 +315,28 @@ fn xcp3_asset_fits_and_relocates_cleanly() {
     assert!(out.windows(7).any(|w| w == b"Sandbox"));
     assert!(out.windows(10).any(|w| w == b"Quarantine"));
     assert!(out.windows(26).any(|w| w == b"com.apple.filesystems.lifs"));
+}
+
+#[test]
+fn platform_uuid_patch_nops_only_the_done_flag_branch() {
+    assert_eq!(PLATFORM_UUID_PATCHES.len(), 1);
+    let p = &PLATFORM_UUID_PATCHES[0];
+    assert_eq!(p.expect, &[0x75, 0x7b]);
+    assert_eq!(p.replace, &[0x90, 0x90]);
+
+    // movzx eax, byte [rip+gIOPlatformUUIDAndSerialDone]; test al, 1; jne +0x7b; mov rax, [rbx]
+    let site = [0x0f, 0xb6, 0x05, 0x8f, 0xd0, 0x61, 0x00, 0xa8, 0x01, 0x75, 0x7b, 0x48, 0x8b, 0x03];
+    let base = p.va - 9;
+    let mut buf = site;
+    assert_eq!(apply_patch_in_buf(&mut buf, base, p), PatchOutcome::Applied);
+    assert_eq!(&buf[9..11], &[0x90, 0x90]);
+    assert_eq!(&buf[..9], &site[..9]);
+    assert_eq!(&buf[11..], &site[11..]);
+    assert_eq!(apply_patch_in_buf(&mut buf, base, p), PatchOutcome::SkippedBytesDiffer);
+
+    // another kernel build (je instead of jne) is left alone
+    let mut other = site;
+    other[9] = 0x74;
+    assert_eq!(apply_patch_in_buf(&mut other, base, p), PatchOutcome::SkippedBytesDiffer);
+    assert_eq!(&other[9..11], &[0x74, 0x7b]);
 }

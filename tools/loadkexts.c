@@ -10,6 +10,8 @@ typedef unsigned long u64;
 #define COPYIN 0xffffff80003f32c0ul
 #define COPYOUT 0xffffff80003f3470ul
 #define PROC_PID 0xffffff80007f1d00ul
+#define IO_SERVICE_GET_PLATFORM 0xffffff80009f1a10ul
+#define PE_PUBLISH_UUID_SERIAL 0xffffff8000a35620ul
 
 typedef int (*load_t)(const char *, int, int, unsigned short, unsigned short, void *);
 typedef int (*reg_t)(void *, void *, void *);
@@ -21,6 +23,7 @@ static const char k3[] __attribute__((section(".text"))) = "com.apple.AppleFSCom
 static const char k4[] __attribute__((section(".text"))) = "com.apple.filesystems.lifs";
 static const char fmt[] __attribute__((section(".text"))) = "anx loadkext %s: %d\n";
 static const char fmt2[] __attribute__((section(".text"))) = "anx sandbox stand-in registered: %d\n";
+static const char fmt3[] __attribute__((section(".text"))) = "anx uuid: %p\n";
 static const char nm[] __attribute__((section(".text"))) = "Sandbox";
 static const char fn[] __attribute__((section(".text"))) = "Sandbox stand-in";
 /* the policy names libquarantine and the entitlement checks look for */
@@ -151,6 +154,16 @@ static void register_sandbox(void)
 	((void (*)(void *))SYSCTL_REGISTER_OID)(leaf);
 }
 
+/* x86 XNU publishes IOPlatformUUID and IOPlatformSerialNumber only from registerNVRAMController(), which never
+ * runs without an NVRAM driver; xboot's PLATFORM_UUID_PATCHES lets this call get past the done flag */
+static void publish_platform_uuid(void)
+{
+	void *plat = ((void *(*)(void))IO_SERVICE_GET_PLATFORM)();
+	((int (*)(const char *, ...))KPRINTF)(fmt3, plat);
+	if (plat)
+		((void (*)(void *))PE_PUBLISH_UUID_SERIAL)(plat);
+}
+
 static void one(const char *id)
 {
 	int r = ((load_t)LOAD_KEXT)(id, 0, 0, 0, 2, 0);
@@ -164,6 +177,7 @@ void anx_loadkexts(void)
 	one(k2);
 	one(k3);
 	one(k4);
+	publish_platform_uuid();
 }
 
 __asm__(

@@ -34,7 +34,7 @@ mod uefi_app {
         patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
         relocate_marker_cave, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
-        CP_PA, CP_TEXT_INIT_PA, CSOPS_PATCHES, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, NECP_PATCHES, LOG_PA,
+        CP_PA, CP_TEXT_INIT_PA, CSOPS_PATCHES, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, NECP_PATCHES, PLATFORM_UUID_PATCHES, LOG_PA,
         MARKER_MAGIC, NOKEXT_PATCHES, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA, WORK_INTERVAL_PATCHES,
     };
     use core::arch::asm;
@@ -799,11 +799,12 @@ mod uefi_app {
                 install_markers(&mark_blob);
             }
             let empty: &[Patch] = &[];
-            let lists: [&[Patch]; 7] = [
+            let lists: [&[Patch]; 8] = [
                 EARLY_VM_PATCHES,
                 CSOPS_PATCHES,
                 KEXTD_BUSY_PATCHES,
                 NECP_PATCHES,
+                PLATFORM_UUID_PATCHES,
                 WORK_INTERVAL_PATCHES,
                 if have_kext { empty } else { NOKEXT_PATCHES },
                 if want_amd_patch { AMD_PATCHES } else { empty },

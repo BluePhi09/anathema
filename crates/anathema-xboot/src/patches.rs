@@ -329,6 +329,18 @@ pub const NECP_PATCHES: &[Patch] = &[Patch {
     why: "necp_drop_management_level: 0, so programs without the management entitlement can use the network",
 }];
 
+// always applied: on x86 the kernel publishes IOPlatformUUID and IOPlatformSerialNumber only from
+// publishPlatformUUIDAndSerial(), which only registerNVRAMController() calls; there is no NVRAM driver, so the
+// loader marks that step done (gIOPlatformUUIDAndSerialDone = 1) and the function would return at once. xcp3.bin
+// (tools/loadkexts.c) calls it right before launchd; this patch removes the early return so it derives the uuid
+// from /efi/platform/system-id. without it gethostuuid() blocks forever (opendirectoryd, then loginwindow).
+pub const PLATFORM_UUID_PATCHES: &[Patch] = &[Patch {
+    va: 0xffff_ff80_00a3_5633,
+    expect: &[0x75, 0x7b],
+    replace: &[0x90, 0x90],
+    why: "IOPlatformExpert::publishPlatformUUIDAndSerial: run generatePlatformUUID even with gIOPlatformUUIDAndSerialDone=1",
+}];
+
 // always applied: the stock macOS 27 x86_64 kernel runs its early memory reservations before
 // virtual_space_start/end are set (they stay 0), so the first reserved range is mapped at address 0.
 // the stub asks pmap_virtual_space() for the real range first, then continues into the original code.
