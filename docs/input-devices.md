@@ -59,9 +59,24 @@ anathema-kc --kernel .../26B131/System/Library/Kernels/kernel \
   ...the usual options and roots... $(cat /tmp/input/kc-args-DEBUG)
 ```
 
-The kext folder goes first (`--prefer-last` takes from the last `--ext`, which must stay the 27 KDK). Apple's
-`AppleTopCaseHIDEventDriver` (class `AppleMultitouchTrackpadHIDEventDriver`, which VoodooInput's simulated Magic
-Trackpad matches) is already in the desktop root list.
+The kext folder goes first (`--prefer-last` takes from the last `--ext`, which must stay the 27 KDK).
+
+### The touchpad needs Apple's trackpad personality
+
+VoodooInput publishes a simulated Magic Trackpad 2 (vendor 0x05ac, product 641). The class that drives it,
+`AppleMultitouchTrackpadHIDEventDriver`, is in `AppleTopCaseHIDEventDriver` (a desktop root), but the personality
+that binds it to product 641 (`Mac SPI MT - TopCase - 641`) sits in the codeless `AppleTopCaseDriverV2`, whose
+Info.plist is 1.4 MB and does not fit a collection. Without it VoodooI2C reads the touchpad and the pointer does
+not move. `tools/kext/thirdparty/mk-trackpad-personality.py KDK_EXTENSIONS OUT_EXT_DIR` writes a codeless kext
+with only the two personalities for product 641, taken from the KDK at build time (nothing of it is in the repo).
+Add it and Apple's multitouch driver as roots:
+
+```sh
+tools/kext/thirdparty/mk-trackpad-personality.py .../25G342/System/Library/Extensions /tmp/input/ext-RELEASE
+anathema-kc ... com.anathema.kext.trackpad-personality com.apple.driver.AppleMultitouchDriver
+```
+
+With these and a virtual SMC the plist of the collection is about 720 KB, more than the 512 KiB reserve.
 
 ## Tested in QEMU
 
@@ -95,3 +110,18 @@ From its DSDT and Linux on the same machine:
   interrupt `GpioInt(Level, ActiveLow)` pin 8 on `\_SB.GPIO` (`AMDI0030`). `I2CA._STA` needs `TSOS >= 0x70`
   (`_OSI("Windows 2015")`); the last bare-metal boot's IOKit tree has the `I2CA`, `TPD0` and `GPIO` nubs.
 - `I2CC.SHUB` (`ITE8350`, `PNP0C50`) is a sensor hub; VoodooI2CHID will attach to it too.
+
+## Lenovo 83JN, bare metal
+
+Collection: the desktop roots, the kexts above with `--patch-vtables`, a virtual SMC, linked with a 1 MiB plist
+reserve.
+
+- Keyboard: works. The Keyboard Setup Assistant ran once and stored the type (ISO).
+- Touchpad, DEBUG kexts, without the trackpad personality: VoodooI2C logs `Sending report with touch active ..,
+  finger count 1` for every touch, the pointer does not move.
+- Touchpad, RELEASE kexts, with the trackpad personality and `AppleMultitouchDriver`: pointer and clicks worked
+  in one boot. In the next boot the touchpad and the sensor hub both logged `Timeout waiting for device to
+  complete host initiated reset` and no GPIO interrupt arrived. VoodooI2C's `-vi2c-force-polling` boot argument
+  is the usual way around that; not tested here.
+- The DEBUG kexts log every report and fill the kernel's log ring within seconds; use RELEASE outside of
+  bring-up.
