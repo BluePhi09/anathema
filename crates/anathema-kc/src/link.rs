@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 pub const MAGIC: u64 = 0x434b_5841_4e41;
 pub const PAGE: u64 = 0x4000;
-pub const PLIST_RESERVE: u64 = 0x80000;
+pub const PLIST_RESERVE: u64 = 0x100000;
 pub const SPARE: u64 = 0x2000;
 /// The loader zeroes the last `SBX_TABLES` bytes of the plist reserve and keeps the sandbox stand-in's tables there
 /// (xboot's `SBX_VA`), so the plist must end before them.
