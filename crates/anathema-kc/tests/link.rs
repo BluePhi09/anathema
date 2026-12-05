@@ -232,3 +232,10 @@ fn unhandled_reloc_kind_is_an_error() {
     let err = link(&cfg(&dir, vec![ext], &["com.test.b"])).unwrap_err().to_string();
     assert_eq!(err, "unhandled ext reloc (1, 2, 0) in com.test.b");
 }
+
+#[test]
+fn plist_must_end_before_the_sandbox_tables() {
+    let max = link::PLIST_RESERVE - link::SBX_TABLES;
+    assert!(link::check_plist_len(max).is_ok());
+    assert!(link::check_plist_len(max + 1).is_err());
+}

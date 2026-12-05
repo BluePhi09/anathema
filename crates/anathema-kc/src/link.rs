@@ -17,6 +17,17 @@ pub const MAGIC: u64 = 0x434b_5841_4e41;
 pub const PAGE: u64 = 0x4000;
 pub const PLIST_RESERVE: u64 = 0x80000;
 pub const SPARE: u64 = 0x2000;
+/// The loader zeroes the last `SBX_TABLES` bytes of the plist reserve and keeps the sandbox stand-in's tables there
+/// (xboot's `SBX_VA`), so the plist must end before them.
+pub const SBX_TABLES: u64 = 0x2000;
+
+pub fn check_plist_len(len: u64) -> Result<()> {
+    if len > PLIST_RESERVE - SBX_TABLES {
+        bail!("plist larger than {:#x} bytes: the last {SBX_TABLES:#x} bytes of the {PLIST_RESERVE:#x} reserve hold the sandbox stand-in's tables", PLIST_RESERVE - SBX_TABLES);
+    }
+    Ok(())
+}
+
 const MH_DYLIB_IN_CACHE: u32 = 0x8000_0000;
 
 /// The options of kcbuild.py, one field per flag.
@@ -423,9 +434,7 @@ pub fn link(cfg: &Config) -> Result<Output> {
     }
     let plist = document(&infos);
     let plist_off = (total + PAGE - 1) & !(PAGE - 1);
-    if plist.len() as u64 > PLIST_RESERVE {
-        bail!("plist larger than the reserved {PLIST_RESERVE:#x} bytes");
-    }
+    check_plist_len(plist.len() as u64)?;
     let mut blob = vec![0u8; plist_off as usize];
     blob[..total as usize].copy_from_slice(&block);
     blob.extend_from_slice(&plist);
