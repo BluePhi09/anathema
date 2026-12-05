@@ -16,7 +16,7 @@ Open work, roughly in order. Pick one and say so in `dev-talk`.
 ## Platform
 - [ ] **AMD multi-core.** Update 2026-12-01: in QEMU (WHPX, EPYC-Rome, `-smp 4`) dropping `cpus=1` already works with the current patches: cpus 1 to 3 start and the boot reaches the Language Chooser. Each core shows up as its own package; real topology and the Ryzen are still open. Before: In QEMU the kernel divides by zero while sizing the CPU topology on the EPYC model. The AMD patches avoid it by reporting one core and one thread (`cpus=1`, MSR 0x35 and two topology patches), so real Ryzen runs on one core too. See `docs/notes/amd-patches-review-ee87577.md`.
 - [ ] **Real hardware.** First tests on an AMD Ryzen PC: the kernel and launchd boot, WindowServer doesn't (see above). More boards, NVMe and USB wanted, with notes in `hardware-support`.
-- [ ] **AMFI.** The AMFI stand-in returns 0 everywhere; a more faithful stub or the real thing would help.
+- [ ] **AMFI (weakens security).** The AMFI stand-in returns 0 everywhere except two slots. Slot `0x1e8` looks entitlements up in the process's XML entitlements blob as written, without checking its signature (`tools/amfi_entitlement.c`), and slot `0x1a8` puts every code signature in the platform validation category. A more faithful stub or the real thing would help.
 - [ ] **NVRAM and EFI runtime.** Proper runtime services instead of the stub table.
 - [ ] **Wi-Fi, audio, Bluetooth.** Not started.
 

@@ -50,8 +50,22 @@ fn builds_runtime_stub_amfi_standin_and_fake_system_table() {
     let mut amfi_page = vec![0xffu8; 0x1000];
     write_amfi_standin(&mut amfi_page, amfi_va);
     for i in 0..256 {
-        assert_eq!(rd64(&amfi_page, i * 8), amfi_va + 0x800);
+        let want = if i == 0x1a8 / 8 {
+            amfi_va + 0x9a0
+        } else if i == 0x1e8 / 8 {
+            amfi_va + 0x810
+        } else {
+            amfi_va + 0x800
+        };
+        assert_eq!(rd64(&amfi_page, i * 8), want);
     }
+    assert_eq!(amfi_page[0x810], 0x55); // push rbp
+    assert!(amfi_page[0x803..0x810].iter().all(|&b| b == 0));
+    assert_eq!(
+        &amfi_page[0x9a0..0x9b2],
+        &[0x48, 0x85, 0xf6, 0x74, 0x0a, 0xc7, 0x86, 0xe0, 0, 0, 0, 1, 0, 0, 0, 0x31, 0xc0, 0xc3]
+    );
+    assert!(amfi_page[0x9b2..].iter().all(|&b| b == 0));
     assert_eq!(&amfi_page[0x800..0x803], &[0x31, 0xc0, 0xc3]);
 
     // Fake EFI system table
@@ -183,4 +197,11 @@ fn builds_4gb_identity_page_tables_and_gdt() {
     let gdtr_off = gdt_off + 0x40;
     assert_eq!(u16::from_le_bytes([buf[gdtr_off], buf[gdtr_off + 1]]), 23);
     assert_eq!(rd64(&buf, gdtr_off + 2), tables_pa + gdt_off as u64);
+}
+
+#[test]
+#[should_panic]
+fn write_amfi_standin_panics_on_undersized_buffer() {
+    let mut small = vec![0u8; 0x800];
+    write_amfi_standin(&mut small, KBASE + 0x208_1000);
 }
