@@ -605,15 +605,18 @@ mod uefi_app {
         }
         // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
         // events on interrupters 1-7: make the driver use the INTx pin, which ORs all interrupters
-        let mut single = 0;
+        let mut vectors = Vec::new();
         if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
             for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
                 let n = xhci::msi_vectors(cfg);
                 println!("xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
-                single += (n == 1) as u32;
+                vectors.push(n);
             }
         }
-        if single > 0 {
+        if vectors.contains(&1) && !xhci::intx_wanted(&vectors) {
+            println!("xhci: another xhci has more msi vectors, AppleUSBXHCIPCI keeps msi");
+        }
+        if xhci::intx_wanted(&vectors) {
             let hits = patch_xhci_intx(&mut kext_blob);
             if hits == 1 {
                 println!("xhci: single msi vector, AppleUSBXHCIPCI takes intx");

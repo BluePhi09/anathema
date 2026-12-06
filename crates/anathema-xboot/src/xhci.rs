@@ -3,6 +3,13 @@
 //! interrupter 0 signals, so every transfer completion waits for the next MFINDEX wrap event on interrupter 0, every
 //! 2.048 s. The INTx pin ORs all interrupters, so on such controllers the loader makes the driver take INTx.
 
+/// Whether to patch: some xHCI has a single vector and none has more. The patch changes the shared driver code, so
+/// every controller takes INTx, which can be far slower on ones with more vectors (an A520 board with a GTX 1650:
+/// one-vector USB-C xHCI on the GPU, 8-vector chipset and CPU ones).
+pub fn intx_wanted(vectors: &[u32]) -> bool {
+    vectors.contains(&1) && vectors.iter().all(|&n| n <= 1)
+}
+
 /// ECAM base, first and last bus of PCI segment 0 from an MCFG table
 pub fn mcfg_segment0(mcfg: &[u8]) -> Option<(u64, u8, u8)> {
     mcfg.get(44..)?.chunks_exact(16).find_map(|e| {
