@@ -125,3 +125,20 @@ reserve.
   is the usual way around that; not tested here.
 - The DEBUG kexts log every report and fill the kernel's log ring within seconds; use RELEASE outside of
   bring-up.
+
+## Touchpad sometimes without VoodooInput: AnathemaVoodooInputKick
+
+`VoodooI2CMultitouchEngine::start()` calls `registerService()` before `VoodooI2CNativeEngine::start()` sets
+`VoodooInputSupported`. The matching pass runs asynchronously; when it looks at the engine first, VoodooInput's
+`IOPropertyMatch` personality does not match and nothing matches the engine again, so there is no
+`AppleMultitouchDevice` and the touchpad stays dead (seen on the Lenovo 83JN on 06.12.2026, other boots fine).
+`kmutil load` does not help: the personality is already in the catalogue.
+
+`tools/kext/AnathemaVoodooInputKick` (bundle `com.anathema.kext.voodooinput-kick`) class-matches
+`VoodooI2CNativeEngine` in its own match category, waits up to 2 s for `VoodooInputSupported` and calls
+`registerService()` on it once more. If VoodooInput already attached, the second pass changes nothing. Link it with
+`--ext tools/kext/AnathemaVoodooInputKick/build com.anathema.kext.voodooinput-kick`. A one-line fix in VoodooI2C
+(`registerService()` at the end of `VoodooI2CNativeEngine::start`) would make it unnecessary.
+
+With it linked in, the touchpad worked in the next boot (06.12.2026); whether that boot needed the second pass is
+not known, its `rematch ... after N ms` line had left the kernel's log ring before it was read.
