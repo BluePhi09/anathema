@@ -1,4 +1,4 @@
-use anathema_xboot::xhci::{cfg_addr, mcfg_segment0, msi_vectors};
+use anathema_xboot::xhci::{cfg_addr, intx_wanted, mcfg_segment0, msi_vectors};
 
 fn cfg(caps: &[(usize, u8, u16)]) -> Vec<u8> {
     let mut c = vec![0u8; 0x100];
@@ -34,4 +34,16 @@ fn reads_mcfg_segment0() {
     mcfg[55] = 0x7f;
     assert_eq!(mcfg_segment0(&mcfg), Some((0xe000_0000, 0, 0x7f)));
     assert_eq!(cfg_addr(0xe000_0000, 0, 0x68, 0, 3), 0xe000_0000 + (0x68 << 20) + (3 << 12));
+}
+
+#[test]
+fn patches_only_when_no_xhci_has_more_vectors() {
+    // lenovo 83jn (krackan): four xhcis with one vector each
+    assert!(intx_wanted(&[1, 1, 1, 1]));
+    // a520 with a gtx 1650: the gpu's usb-c xhci has one, the chipset and cpu ones eight
+    assert!(!intx_wanted(&[1, 8, 8, 8]));
+    // one without msi does not get in the way, none with one vector has nothing to fix
+    assert!(intx_wanted(&[0, 1]));
+    assert!(!intx_wanted(&[16]));
+    assert!(!intx_wanted(&[]));
 }
