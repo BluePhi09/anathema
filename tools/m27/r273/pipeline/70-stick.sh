@@ -62,8 +62,13 @@ cp -R "$S/accel_src/AnathemaAccel.kext" "$S/ext_ana/"
 # AppleVmxnet3Ethernet (QEMU -device vmxnet3, VMware) and AppleEthernetRL (Realtek RTL8125 2.5GbE). Proven so far: the
 # collection links with no new unresolved symbols and the vmxnet3 driver starts and activates the NIC; link and DHCP
 # with userspace are untested.
-NET_ROOTS=
-[ "${M27_NET:-0}" = 1 ] && NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleVmxnet3Ethernet com.apple.driver.AppleEthernetRL"
+# IONetworkingFamily gets the entitlement shim (gen_kext_overrides.py): the AMFI stand-in answers NULL to every
+# entitlement lookup, so configd could not open IONetworkStack and never named en0.
+NET_ROOTS=; NET_OVR=
+if [ "${M27_NET:-0}" = 1 ]; then
+  NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleVmxnet3Ethernet com.apple.driver.AppleEthernetRL"
+  NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext"
+fi
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
@@ -73,7 +78,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
-  --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" \
+  --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" $NET_OVR \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
   --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \

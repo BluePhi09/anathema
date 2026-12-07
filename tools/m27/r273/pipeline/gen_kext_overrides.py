@@ -23,6 +23,8 @@ WANT = {
     'com.apple.AppleGPUWrangler': ('AppleGPUWrangler', 0),
     'com.apple.AppleGraphicsDeviceControl': ('AppleGraphicsDeviceControl', 0),
     'com.apple.iokit.IOAcceleratorFamily2': ('IOAcceleratorFamily2', 1),
+    # only used with M27_NET=1: IONetworkStackUserClient needs com.apple.networking.ionetworkstack.user-client
+    'com.apple.iokit.IONetworkingFamily': ('IONetworkingFamily', 1),
 }
 
 
