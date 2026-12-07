@@ -383,6 +383,27 @@ mod uefi_app {
         }
     }
 
+    /// Walks the firmware's 4-level page tables (identity mapped, so table addresses can be read
+    /// directly) for `va`: None if a level is not present, else whether every level allows writes.
+    unsafe fn fw_page_writable(cr3: u64, va: u64) -> Option<bool> {
+        const ADDR: u64 = 0x000f_ffff_ffff_f000;
+        let mut table = cr3 & ADDR;
+        let mut writable = true;
+        for (level, shift) in [(4u32, 39u32), (3, 30), (2, 21), (1, 12)] {
+            let e = *((table + ((va >> shift) & 0x1ff) * 8) as *const u64);
+            if e & 1 == 0 {
+                return None;
+            }
+            writable &= e & 2 != 0;
+            // bit 7 marks a 1 GB (level 3) or 2 MB (level 2) page
+            if level == 1 || (level < 4 && e & 0x80 != 0) {
+                break;
+            }
+            table = e & ADDR;
+        }
+        Some(writable)
+    }
+
     unsafe fn install_commpage(blob: &[u8]) {
         let n = blob.len().min(0x400);
         core::ptr::copy_nonoverlapping(blob.as_ptr(), CP_PA as *mut u8, n);
@@ -878,6 +899,42 @@ mod uefi_app {
                     r.edx
                 ));
             }
+            // the kernel is copied over [kaddr, ksize_end) with the firmware's page tables still live. real
+            // firmware can map loaded images read-only (cr0.wp is on), so list the pages there that would fault
+            hw.push_str(&alloc::format!(
+                "load area {:#x}..{:#x}, cr0.wp {}\n",
+                kaddr,
+                ksize_end,
+                (cr0 >> 16) & 1
+            ));
+            let mut run: Option<(u64, Option<bool>)> = None;
+            let mut bad = 0u32;
+            let mut page = kaddr & !0xfff;
+            let end = (ksize_end + 0xfff) & !0xfff;
+            // one step past the end with state None closes the last run
+            while page <= end {
+                let state = if page < end { Some(fw_page_writable(cr3, page)) } else { None };
+                if let Some((start, s)) = run {
+                    if state != Some(s) {
+                        if s != Some(true) {
+                            bad += 1;
+                            hw.push_str(&alloc::format!(
+                                "  {:#x}..{:#x} {}\n",
+                                start,
+                                page,
+                                if s.is_none() { "not mapped" } else { "read-only" }
+                            ));
+                        }
+                        run = state.map(|st| (page, st));
+                    }
+                } else {
+                    run = state.map(|st| (page, st));
+                }
+                page += 0x1000;
+            }
+            if bad == 0 {
+                hw.push_str("  every page is mapped writable\n");
+            }
         }
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
             hw.push_str(&alloc::format!("memory map entries: {}\n", mm.entries().count()));
@@ -911,6 +968,14 @@ mod uefi_app {
             }
         }
         let copy_len = raw.len().min(mmap_cap as usize);
+
+        // real firmware (seen on an hp prodesk) can leave loaded images mapped read-only with cr0.wp on,
+        // and the kernel load area can cover one of them. the firmware is gone now: allow the writes
+        unsafe {
+            let cr0: u64;
+            asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
+            asm!("mov cr0, {}", in(reg) cr0 & !(1u64 << 16), options(nostack));
+        }
 
         unsafe {
             for s in kern.segs.iter() {
