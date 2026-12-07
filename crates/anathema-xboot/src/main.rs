@@ -976,6 +976,11 @@ mod uefi_app {
             asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
             asm!("mov cr0, {}", in(reg) cr0 & !(1u64 << 16), options(nostack));
         }
+        // progress bands under the magenta handoff band, for hardware without a serial port: a photo of
+        // a hang shows which step after exit_boot_services did not finish
+        unsafe {
+            paint_band(16, 0x0000_00ff); // blue: boot services left, cr0.wp off
+        }
 
         unsafe {
             for s in kern.segs.iter() {
@@ -986,9 +991,11 @@ mod uefi_app {
                     core::ptr::write_bytes(dst.add(take), 0, s.vmsize as usize - take);
                 }
             }
+            paint_band(28, 0x0000_ff00); // green: kernel segments copied
             if have_kext {
                 install_kc(&kext_blob);
             }
+            paint_band(40, 0x00ff_ff00); // yellow: kext block installed
             if want_amd_patch && is_amd {
                 install_amd_cpuid_spoof();
             }
@@ -1050,6 +1057,7 @@ mod uefi_app {
                     }
                 }
             }
+            paint_band(52, 0x0000_ffff); // cyan: stubs and kernel patches applied
             core::ptr::write_bytes(base as *mut u8, 0, (final_end - base) as usize);
             core::ptr::copy_nonoverlapping(dt.as_ptr(), dt_pa as *mut u8, dt.len());
             core::ptr::copy_nonoverlapping(kc.as_ptr(), kc_pa as *mut u8, kc.len());
