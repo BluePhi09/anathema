@@ -35,6 +35,10 @@ on 27.3 they are **untested on real hardware**):
   `exit_boot_services`.
 - Kernel collection: reserved vtable slots are filled from the parent class, and personalities that wait for an
   Apple SMC can be left out (`kcbuild.py --drop-personality`).
+- Boot report for PCs with no serial port: put an empty file `\anathema\xreport` on the stick's EFI partition, and
+  after a kernel panic the PC restarts and the next start writes `\anathema\report.txt` (how far the kernel got,
+  the panic text, the last log lines). See `docs/boot-report.md`. On 27.3 the report itself was
+  tested in emulated boots, and a normal boot with it was checked in QEMU: **untested on real hardware**.
 
 Known issues:
 
