@@ -38,9 +38,11 @@ Known issues:
 - If the installer lists no disk, check that SATA is set to AHCI in your firmware. RAID / Intel RST mode hides SATA
   disks from macOS. NVMe disks show up either way.
 - The installer can't be cancelled once the copy starts. Leave it running until it says Done.
-- No networking by default. Building with `M27_NET=1` adds Ethernet (VMware vmxnet3, Realtek RTL8125-8127). In
-  QEMU with vmxnet3, en0 gets a DHCP address and the internet works: name lookups, ping, TCP, HTTP and HTTPS.
-  The Realtek driver is untested.
+- No networking by default. Building with `M27_NET=1` adds Ethernet: VMware vmxnet3, Realtek RTL8125-8127,
+  Aquantia AQC107/AQC113, Broadcom 57762-57766, USB CDC-ECM dongles and ASIX AX88772/AX88178 USB adapters. In QEMU
+  both vmxnet3 and a USB CDC-ECM device get a DHCP address and the internet works: name lookups, ping, TCP, HTTP and
+  HTTPS. A USB adapter plugged in after boot can take up to 30 seconds to come up. The Realtek, Aquantia, Broadcom
+  and ASIX drivers are untested on real hardware.
 
 ## What you need
 
