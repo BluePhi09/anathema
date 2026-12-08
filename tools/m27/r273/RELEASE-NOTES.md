@@ -101,6 +101,18 @@ download: `mk_helper_stick.sh` reads older commits from the git history).
 4. Boot the PC from the stick. The installer opens by itself. It names the disk it will erase and asks you to type
    its id and confirm. **This erases that disk.** When it says done, restart without the stick.
 
+## Reporting hardware
+
+If you boot on a real PC, the most useful thing to send is the list of PCI devices and the driver each one got.
+Open Terminal on the booted system and run:
+
+```
+ioreg -r -c IOPCIDevice -l -w0 | grep -E '\+-o |"(vendor-id|device-id|subsystem-vendor-id|subsystem-id|class-code|revision-id)" = <' > ~/Desktop/pci.txt
+```
+
+The filter keeps only device names, PCI ids and driver names, so the file has no MAC addresses or serial
+numbers. Say what worked and what didn't (Ethernet, USB ports, sleep), and attach `pci.txt`.
+
 ## Next
 
 - Building without a Mac (Linux and Windows hosts). The pieces exist (portable signing, export lists, APFS
