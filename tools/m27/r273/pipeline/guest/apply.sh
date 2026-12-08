@@ -228,6 +228,34 @@ EOF
 /usr/sbin/chown 0:0 "$NP"; /bin/chmod 644 "$NP"
 say "installed ${NP#$MP/}"
 
+say "== networking: network services for new Ethernet ports"
+# a NIC that shows up after the first boot (a USB Ethernet dongle) gets an interface but no network
+# service, so configd leaves it down. networksetup -detectnewhardware adds the service and DHCP follows.
+# it does nothing when every port already has one, so run it at boot and every 30 s for hot plugs.
+# measured: QEMU usb-net (CDC-ECM) came up as en1 with no service, this fixed it (DHCP, ping, HTTPS).
+DP=$MP/Library/LaunchDaemons/com.anathema.netdetect.plist
+/bin/cat > "$DP" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.anathema.netdetect</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/sbin/networksetup</string>
+		<string>-detectnewhardware</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>30</integer>
+</dict>
+</plist>
+EOF
+/usr/sbin/chown 0:0 "$DP"; /bin/chmod 644 "$DP"
+say "installed ${DP#$MP/}"
+
 say "== checks"
 for f in sbin/launchd usr/lib/dyld System/Library/dyld/dyld_shared_cache_x86_64 \
 	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer \

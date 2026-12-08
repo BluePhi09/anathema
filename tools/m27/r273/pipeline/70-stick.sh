@@ -59,15 +59,18 @@ cp -R "$S/accel_src/AnathemaAccel.kext" "$S/ext_ana/"
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
 # M27_NET=1 (experimental, off by default): add Apple's networking stack and its two x86 PCI Ethernet drivers,
-# AppleVmxnet3Ethernet (QEMU -device vmxnet3, VMware) and AppleEthernetRL (Realtek RTL8125 2.5GbE). Proven so far: the
-# collection links with no new unresolved symbols and the vmxnet3 driver starts and activates the NIC; link and DHCP
-# with userspace are untested.
+# AppleVmxnet3Ethernet (QEMU -device vmxnet3, VMware), AppleEthernetRL (Realtek RTL8125 2.5GbE), AppleEthernetAquantiaAqtion
+# (Aquantia AQC107/AQC113 10GbE), AppleBCM5701Ethernet (Broadcom 57762-57766), plus USB Ethernet: AppleUSBECM (any CDC-ECM
+# dongle, e.g. many RTL8153 ones) and the ASIX AX88772/AX88178 driver. Proven in QEMU: vmxnet3 and usb-net (CDC-ECM) reach
+# the internet (with the NECP and netdetect daemons from guest/apply.sh and the lockdown-mode loader patch). The others link
+# with no new unresolved symbols but are untested.
 # IONetworkingFamily gets the entitlement shim (gen_kext_overrides.py): the AMFI stand-in answers NULL to every
 # entitlement lookup, so configd could not open IONetworkStack and never named en0.
 NET_ROOTS=; NET_OVR=
 if [ "${M27_NET:-0}" = 1 ]; then
-  NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleVmxnet3Ethernet com.apple.driver.AppleEthernetRL"
-  NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext"
+  NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleVmxnet3Ethernet com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet"
+  # USB CDC devices (bDeviceClass 2) and the ECM control interface are IOMatchDefer, which never fires on m27
+  NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext --undefer com.apple.driver.usb.cdc --undefer com.apple.driver.usb.cdc.ecm"
 fi
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
