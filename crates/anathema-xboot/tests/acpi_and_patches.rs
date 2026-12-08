@@ -4,7 +4,7 @@ use anathema_xboot::acpi::{
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
-    patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
+    patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob, loadkexts_dst,
     relocate_marker_cave, Patch, PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES,
     EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOG_PA, NOKEXT_PATCHES, WORK_INTERVAL_PATCHES,
 };
@@ -261,10 +261,13 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
 
     // loadkexts (xcp3.bin)
     assert!(prepare_loadkexts_blob(&[0u8; 0x3f], 0x1000, 0x2000).is_none());
-    assert!(prepare_loadkexts_blob(&[0u8; 0x701], 0x1000, 0x2000).is_none());
+    assert!(prepare_loadkexts_blob(&[0u8; 0xc01], 0x1000, 0x2000).is_none());
     assert!(prepare_loadkexts_blob(&[0u8; 0x50], 0, 0x2000).is_none());
     let mut xcp3 = vec![0u8; 0x100];
     xcp3[32..40].copy_from_slice(&0xaabb_ccdd_eeff_1122u64.to_le_bytes());
+    assert_eq!(loadkexts_dst(0x6ff, KBASE + 0x200_8800, KBASE + 0x207_e000), KBASE + 0x200_8900);
+    assert_eq!(loadkexts_dst(0x700, KBASE + 0x200_8800, KBASE + 0x207_e000), KBASE + 0x200_8900);
+    assert_eq!(loadkexts_dst(0x701, KBASE + 0x200_8800, KBASE + 0x207_e000), KBASE + 0x207_ec00);
     let cp3_out = prepare_loadkexts_blob(&xcp3, KBASE + 0x200_8800, KBASE + 0x207_e000).unwrap();
     assert_eq!(
         u64::from_le_bytes(cp3_out[32..40].try_into().unwrap()),
@@ -364,4 +367,14 @@ fn kputc_cave_and_site_point_where_they_should() {
     // the site as the 27.3 kernel has it loads PE_kputc; the literals above are the crate's constants
     assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fbeb, 0xc4_d200, 0x105_c990));
     assert_eq!(rel(&KPUTC_SITE_BYTES, 3, KPUTC_SITE_PA), PE_KPUTC_PA);
+}
+
+#[test]
+fn xcp3_asset_fits_and_relocates_cleanly() {
+    let raw = include_bytes!("../../anathema-setup/assets/xcp3.bin");
+    let out = prepare_loadkexts_blob(raw, KBASE + 0x200_8800, KBASE + 0x207_e000)
+        .expect("xcp3.bin must fit within 0xc00 bytes and relocate");
+    assert_eq!(out.len(), raw.len());
+    assert!(out.len() <= 0xc00);
+    assert!(out.windows(10).any(|w| w == b"Quarantine"));
 }

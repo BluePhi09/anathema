@@ -38,7 +38,7 @@ mod uefi_app {
     use core::fmt::Write;
     use anathema_xboot::patches::{
         apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
-        patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
+        patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob, loadkexts_dst,
         relocate_marker_cave, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA, LOG_AREA_LEN, LOG_AREA_MAGIC, LOG_HDR_LEN, LOG_AREA_PA, LOG_PANIC_LEN, LOG_RING_LEN, LOG_SERIAL_LEN, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA, build_kputc_cave, kputc_site_patch, MSGBUF_PA, MSG_MAGIC, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
         CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, LOG_PA,
@@ -319,7 +319,7 @@ mod uefi_app {
             com1("anathema-xboot: load_init_program bytes differ, loadkexts not installed\n");
             return;
         }
-        let dst_va = CP_STORE_VA - 0x800 + 0x900;
+        let dst_va = loadkexts_dst(buf.len(), CP_STORE_VA, SBX_VA);
         core::ptr::write_bytes(SBX_VA.wrapping_sub(KBASE) as *mut u8, 0, 0x2000);
         core::ptr::copy_nonoverlapping(buf.as_ptr(), dst_va.wrapping_sub(KBASE) as *mut u8, buf.len());
         let _ = patch_jmp_rel32(site, &want, KBASE + LOAD_INIT_PA, dst_va, 6);
