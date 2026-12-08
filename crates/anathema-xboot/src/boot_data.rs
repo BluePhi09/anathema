@@ -167,6 +167,16 @@ pub fn set_boot_args_video(
     true
 }
 
+/// Bytes of the final UEFI memory map to hand to the kernel: the real map (`map_size`), not the whole backing
+/// buffer, cut to whole descriptors that fit in `cap`.
+pub fn memory_map_copy_len(buf_len: usize, map_size: usize, desc_size: usize, cap: usize) -> usize {
+    if desc_size == 0 {
+        return 0;
+    }
+    let len = map_size.min(buf_len).min(cap);
+    len - len % desc_size
+}
+
 /// Sorts UEFI memory map descriptors by physical start address and clears `EFI_MEMORY_RUNTIME`.
 pub fn prepare_efi_memory_map(raw: &mut [u8], desc_size: usize) {
     if desc_size < 40 || desc_size > 128 {
