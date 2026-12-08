@@ -19,6 +19,23 @@ What works in QEMU (2026-12-07, release candidate `stick-final`):
 - Apple software update is turned off. Apple's updates are arm64 and would overwrite the recompiled system, so
   Anathema ships its own updates.
 
+Loader fixes for real PCs (2026-12-08, ported from the community pull requests on `main`; each was written and
+tested by its author on the 27.2 loader, and here they pass the loader tests and one QEMU boot on an Intel host, so
+on 27.3 they are **untested on real hardware**):
+
+- A framebuffer above 4 GB is passed to the kernel (boards with Resizable BAR on, some AMD laptops). Before, the
+  screen stayed on the loader's last text. The loader's own colour bands stay off in that case.
+- `serial=` is left out of the kernel command line when the PC has no COM1 port, so boot text keeps drawing on
+  screen instead of freezing after "kdp_core zlib memory".
+- COM1 is set to 115200 8n1 by the loader, and a stuck port is given up on instead of hanging the boot.
+- AMD Zen 5 and other multi-core AMD CPUs: two more CPU topology patches against a divide by zero.
+- The measured APIC timer speed is passed as the bus frequency instead of a fixed 100 MHz.
+- xHCI controllers that offer a single MSI vector use the legacy interrupt pin.
+- Intel: CR0.WP is cleared before the kernel is copied (HP ProDesk, i5-9500T), plus progress bands after
+  `exit_boot_services`.
+- Kernel collection: reserved vtable slots are filled from the parent class, and personalities that wait for an
+  Apple SMC can be left out (`kcbuild.py --drop-personality`).
+
 Known issues:
 
 - Keyboard Setup Assistant is turned off (it popped up for every PC keyboard), so the keyboard type stays ANSI. If
@@ -29,7 +46,8 @@ Known issues:
 - Use a USB keyboard and mouse. PS/2 ports have no driver (Apple never shipped one). USB works through Apple's
   generic xHCI driver, which matches any xHCI controller by PCI class, so AMD and Intel chipsets should both work,
   but only QEMU's xHCI has been tried.
-- QEMU's usb-tablet sends no input. Use a relative USB mouse (`-device usb-mouse`).
+- QEMU's usb-tablet moves the pointer and clicks from the monitor's `mouse_button` command arrive, but button
+  events sent over QMP `input-send-event` get lost. A relative USB mouse (`-device usb-mouse`) is the simple choice.
 - In QEMU, moving the mouse doesn't wake a sleeping display (it looks like a frozen frame). Press a key. The
   installer keeps the display awake while it copies.
 - The installer app was clicked through in QEMU with a USB mouse: the six warnings, picking the disk, typing its id,
