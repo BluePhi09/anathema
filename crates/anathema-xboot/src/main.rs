@@ -598,7 +598,9 @@ mod uefi_app {
     }
 
     fn cpu_summary() -> String {
-        use core::arch::x86_64::__cpuid;
+        // unsafe before rust 1.86, safe after: the wrapper builds on both
+        #[allow(unused_unsafe)]
+        let __cpuid = |leaf: u32| unsafe { core::arch::x86_64::__cpuid(leaf) };
         let mut brand = Vec::new();
         for leaf in 0x8000_0002u32..=0x8000_0004 {
             let r = __cpuid(leaf);
