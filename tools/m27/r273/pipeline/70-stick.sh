@@ -68,7 +68,7 @@ cp -R "$S/accel_src/AnathemaAccel.kext" "$S/ext_ana/"
 # entitlement lookup, so configd could not open IONetworkStack and never named en0.
 NET_ROOTS=; NET_OVR=
 if [ "${M27_NET:-0}" = 1 ]; then
-  NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleVmxnet3Ethernet com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet"
+  NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleVmxnet3Ethernet com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet com.apple.driver.AppleVirtIO"
   # USB CDC devices (bDeviceClass 2) and the ECM control interface are IOMatchDefer, which never fires on m27
   NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext --undefer com.apple.driver.usb.cdc --undefer com.apple.driver.usb.cdc.ecm"
   # onboard Realtek RTL8111/8168 and Intel I219 have no Apple driver: Mieze's GPLv2 drivers, built from pinned

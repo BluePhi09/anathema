@@ -38,7 +38,10 @@ Known issues:
 - If the installer lists no disk, check that SATA is set to AHCI in your firmware. RAID / Intel RST mode hides SATA
   disks from macOS. NVMe disks show up either way.
 - The installer can't be cancelled once the copy starts. Leave it running until it says Done.
-- No networking by default. Building with `M27_NET=1` adds Ethernet: VMware vmxnet3, Realtek RTL8125-8127,
+- No networking by default. Building with `M27_NET=1` adds Ethernet: virtio-net (Apple's own AppleVirtIO, for
+  QEMU/KVM and Proxmox VMs: DHCP, HTTPS and about 30 MB/s in QEMU; the same kext also gives VMs sound through
+  virtio-sound and extra disks through virtio-blk, both tested in QEMU, while virtio keyboard and tablet attach
+  but get no input driver, so keep USB input), VMware vmxnet3, Realtek RTL8125-8127,
   Aquantia AQC107/AQC113, Broadcom 57762-57766, USB CDC-ECM dongles and ASIX AX88772/AX88178 USB adapters. In QEMU
   both vmxnet3 and a USB CDC-ECM device get a DHCP address and the internet works: name lookups, ping, TCP, HTTP and
   HTTPS. A USB adapter plugged in after boot can take up to 30 seconds to come up. Onboard Realtek RTL8111/8168 and
