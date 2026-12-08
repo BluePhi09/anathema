@@ -71,6 +71,14 @@ if [ "${M27_NET:-0}" = 1 ]; then
   NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleVmxnet3Ethernet com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet"
   # USB CDC devices (bDeviceClass 2) and the ECM control interface are IOMatchDefer, which never fires on m27
   NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext --undefer com.apple.driver.usb.cdc --undefer com.apple.driver.usb.cdc.ecm"
+  # onboard Realtek RTL8111/8168 and Intel I219 have no Apple driver: Mieze's GPLv2 drivers, built from pinned
+  # sources (kext/thirdparty-net/build.sh). They link cleanly but have not run on hardware yet. M27_NET_3P=0 skips them.
+  if [ "${M27_NET_3P:-1}" = 1 ]; then
+    log "third-party Ethernet drivers (RealtekRTL8111, IntelMausiEthernet)"
+    bash "$M27T/kext/thirdparty-net/build.sh" "$S/net3p" >"$S/net3p_build.log" 2>&1 || { tail -20 "$S/net3p_build.log" >&2; die "third-party Ethernet build failed (log: $S/net3p_build.log)"; }
+    cp -R "$S/net3p/RealtekRTL8111.kext" "$S/net3p/IntelMausiEthernet.kext" "$S/ext_ana/"
+    NET_ROOTS="$NET_ROOTS com.insanelymac.RealtekRTL8111 com.insanelymac.IntelMausiEthernet"
+  fi
 fi
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr

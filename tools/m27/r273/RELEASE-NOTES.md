@@ -41,8 +41,9 @@ Known issues:
 - No networking by default. Building with `M27_NET=1` adds Ethernet: VMware vmxnet3, Realtek RTL8125-8127,
   Aquantia AQC107/AQC113, Broadcom 57762-57766, USB CDC-ECM dongles and ASIX AX88772/AX88178 USB adapters. In QEMU
   both vmxnet3 and a USB CDC-ECM device get a DHCP address and the internet works: name lookups, ping, TCP, HTTP and
-  HTTPS. A USB adapter plugged in after boot can take up to 30 seconds to come up. The Realtek, Aquantia, Broadcom
-  and ASIX drivers are untested on real hardware.
+  HTTPS. A USB adapter plugged in after boot can take up to 30 seconds to come up. Onboard Realtek RTL8111/8168 and
+  Intel I219, which Apple has no driver for, get the open-source RealtekRTL8111 and IntelMausiEthernet drivers
+  (GPLv2, by Laura Müller). The Realtek, Intel, Aquantia, Broadcom and ASIX drivers are untested on real hardware.
 
 ## What you need
 
