@@ -66,7 +66,7 @@ The loader changes the kernel in memory instead of emulating the missing pieces.
 | --- | --- |
 | Kernel collection header | A minimal `MH_FILESET` header (one segment, one `com.apple.kernel` entry) so the kernel takes its boot-kernel-collection code paths. It needs an empty `__PRELINK_INFO` (populated when `xkc.bin` provides plist data) and `__LINKEDIT` or it crashes. The kext block from `xkc.bin` is declared through its own `__PRELINK_TEXT` segment. |
 | Stub EFI runtime services table | Valid signature and checksum, every service returns `EFI_NOT_FOUND`. Lets the NVRAM driver start without real runtime services, which cannot be mapped yet. |
-| AMFI stand-in | The kernel calls through a struct of AMFI function pointers (`AMFI_GLOBAL_PA`). Every entry returns 0 (no entitlement present, nothing denied). |
+| AMFI stand-in | The kernel calls through a struct of AMFI function pointers (`AMFI_GLOBAL_PA`). Every entry returns 0 (nothing denied), except two: slot 0x1e8 (`copyClientEntitlement`, behind `IOTaskHasEntitlement` and friends) looks the key up in the process's XML entitlements (unverified, from its code signature blob), and slot 0x1a8 marks every new cs_blob as platform validation category. The stub's kernel addresses are per kernel (`AMFI_SYMS`, source `tools/amfi_entitlement.c`). |
 | Platform UUID | The kernel waits forever for the platform UUID, which on x86 is published only once the NVRAM driver registers. Until NVRAM has real runtime services, the loader marks that step done. |
 | Early VM stub & PV repair | The stock kernel runs its early memory reservations before `virtual_space_start/end` are set and hits PV/bounds issues on early maps. The stub asks `pmap_virtual_space()` for the real range first and repairs early PV tracking. |
 | Commpage (`xcp.bin`, `xcp2.bin`) | The x86-64 macOS 27 kernel has no code that creates the commpage maps or maps the commpage into exec'd user tasks. `xcp.bin` creates the maps and `xcp2.bin` hooks `vm_map_exec` and the fixed locator to map them. |
@@ -76,7 +76,7 @@ The loader changes the kernel in memory instead of emulating the missing pieces.
 
 ### How patching is made safe
 
-Every patch is a `Patch { va, expect, replace, why }`. The loader writes `replace` only if the bytes at `va` match `expect`, and logs `patch skipped (bytes differ)` otherwise. Many addresses are fixed constants (`AMFI_GLOBAL_PA`, `CP_PA`, `CPUID_FAMILY_PA` and others), so they belong to one specific kernel build. A different kernel build makes patches skip (and the log says so), and the stand-ins written at fixed addresses are only valid for the build they were derived from. When a new kernel misbehaves, check the serial log first and expect to re-derive the addresses.
+Every patch is a `Patch { va, expect, replace, why }`. The loader writes `replace` only if the bytes at `va` match `expect`, and logs `patch skipped (bytes differ)` otherwise (or `already patched in the kernel file` when the bytes already are `replace`). Many addresses are fixed constants (`AMFI_GLOBAL_PA`, `CP_PA`, `CPUID_FAMILY_PA` and others), so they belong to one specific kernel build. A different kernel build makes patches skip (and the log says so), and the stand-ins written at fixed addresses are only valid for the build they were derived from. When a new kernel misbehaves, check the serial log first and expect to re-derive the addresses.
 
 ## Building and running a Design B test disk
 
