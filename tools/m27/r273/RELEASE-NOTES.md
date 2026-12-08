@@ -44,6 +44,11 @@ Known issues:
   HTTPS. A USB adapter plugged in after boot can take up to 30 seconds to come up. Onboard Realtek RTL8111/8168 and
   Intel I219, which Apple has no driver for, get the open-source RealtekRTL8111 and IntelMausiEthernet drivers
   (GPLv2, by Laura Müller). The Realtek, Intel, Aquantia, Broadcom and ASIX drivers are untested on real hardware.
+- No sound by default, and no onboard audio at all: Apple has no x86 driver for HD Audio codecs (Realtek ALC and
+  HDMI/DP audio). Building with `M27_AUDIO=1` adds USB Audio class devices (USB headsets, DACs, audio interfaces). In
+  QEMU a USB audio device plays system sounds. Untested on real hardware.
+- No Wi-Fi on PCs. The only x86 Wi-Fi driver left in macOS 27 is for Apple's own BCM4378 module.
+- macOS uses at most 15 USB ports per controller, so on boards with more, some ports stay dead.
 
 ## What you need
 

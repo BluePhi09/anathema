@@ -80,6 +80,15 @@ if [ "${M27_NET:-0}" = 1 ]; then
     NET_ROOTS="$NET_ROOTS com.insanelymac.RealtekRTL8111 com.insanelymac.IntelMausiEthernet"
   fi
 fi
+# M27_AUDIO=1 (experimental, off by default): USB Audio class devices (headsets, DACs, interfaces) through Apple's
+# AppleUSBAudio + usbaudiod. Its personalities are IOMatchDefer (never fires on m27), and the Tahoe IOUSBHostFamily
+# needs gen_usbhost_override.py so 27's usbaudiod can allocate its stream buffers. Proven in QEMU (usb-audio on a
+# USB2 port below 8: the xHCI driver only makes 15 ports): afplay output reaches the host. No HDA (onboard) driver.
+if [ "${M27_AUDIO:-0}" = 1 ]; then
+  python3 -I "$P/gen_usbhost_override.py" "$S/ext_ovr/IOUSBHostFamily.kext" "$KDKT/Extensions/IOUSBHostFamily.kext" >/dev/null
+  NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
+  NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
+fi
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
