@@ -48,7 +48,9 @@ Known issues:
   HDMI/DP audio). Building with `M27_AUDIO=1` adds USB Audio class devices (USB headsets, DACs, audio interfaces). In
   QEMU a USB audio device plays system sounds. Untested on real hardware.
 - No Wi-Fi on PCs. The only x86 Wi-Fi driver left in macOS 27 is for Apple's own BCM4378 module.
-- macOS uses at most 15 USB ports per controller, so on boards with more, some ports stay dead.
+- macOS uses only the first 15 ports of each USB controller. Intel boards list their USB 2 ports first, so every
+  socket should still work but USB 3 sockets past port 15 may run at USB 2 speed. In QEMU keep `qemu-xhci` at
+  `p2=8,p3=8` or fewer: with more ports the USB 2 ports fall past 15 and the keyboard and mouse vanish.
 
 ## What you need
 
