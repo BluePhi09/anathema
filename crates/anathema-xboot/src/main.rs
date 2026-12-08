@@ -21,7 +21,7 @@ mod uefi_app {
         append_table_to_xsdt, build_amd_cpu_ssdt, scan_aml_for_cpus, update_rsdp_xsdt,
     };
     use anathema_xboot::boot_data::{
-        align_up, build_fake_system_table, finalize_boot_args_mmap, init_boot_args, pages,
+        align_up, build_fake_system_table, finalize_boot_args_mmap, init_boot_args, memory_map_copy_len, pages,
         prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
         without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, DEFAULT_ARGS,
     };
@@ -1298,7 +1298,10 @@ mod uefi_app {
                 phys += d.page_count * 4096;
             }
         }
-        let copy_len = raw.len().min(mmap_cap as usize);
+        // the backing buffer is larger than the map (uefi-rs allocates slack); the bytes past map_size are stale
+        // descriptors. the kernel reads them as real memory ranges: zeroed ones become [0x0:0xffffffff], and
+        // overlapping ones make it hand out the same page twice ("pmap_recycle_page: page is referenced")
+        let copy_len = memory_map_copy_len(raw.len(), meta.map_size, meta.desc_size, mmap_cap as usize);
 
         // real firmware (seen on an hp prodesk) can leave loaded images mapped read-only with cr0.wp on,
         // and the kernel load area can cover one of them. the firmware is gone now: allow the writes
