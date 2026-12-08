@@ -40,7 +40,7 @@ mod uefi_app {
         apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
         relocate_marker_cave, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
-        AMD_SITE_PA, CP2_PA, DEBUG_BUF_BASE_PA, LOG_AREA_LEN, LOG_AREA_MAGIC, LOG_HDR_LEN, LOG_AREA_PA, LOG_PANIC_LEN, LOG_RING_LEN, LOG_SERIAL_LEN, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA, build_kputc_cave, kputc_site_patch, MSGBUF_PA, MSG_MAGIC, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
+        AMD_SITE_PA, CP2_PA, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA, LOG_AREA_LEN, LOG_AREA_MAGIC, LOG_HDR_LEN, LOG_AREA_PA, LOG_PANIC_LEN, LOG_RING_LEN, LOG_SERIAL_LEN, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA, build_kputc_cave, kputc_site_patch, MSGBUF_PA, MSG_MAGIC, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
         CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, LOG_PA,
         MARKER_MAGIC, NOKEXT_PATCHES, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA, WORK_INTERVAL_PATCHES,
     };
@@ -1419,11 +1419,24 @@ mod uefi_app {
                     com1("anathema-xboot: kernel log moved to the log area\n");
                 }
                 let panic_va = KBASE + LOG_AREA_PA + LOG_HDR_LEN + LOG_RING_LEN;
-                core::ptr::write_volatile(DEBUG_BUF_BASE_PA as *mut u64, panic_va);
-                core::ptr::write_volatile((DEBUG_BUF_BASE_PA + 8) as *mut u64, panic_va);
+                // both words must still hold the value from the kernel file: anything else means the constants are
+                // for another kernel, and the write would land on unrelated data
+                let r64 = |pa: u64| core::ptr::read_volatile(pa as *const u64);
+                if r64(DEBUG_BUF_BASE_PA) == DEBUG_BUF_INIT_VA && r64(DEBUG_BUF_BASE_PA + 8) == DEBUG_BUF_INIT_VA {
+                    core::ptr::write_volatile(DEBUG_BUF_BASE_PA as *mut u64, panic_va);
+                    core::ptr::write_volatile((DEBUG_BUF_BASE_PA + 8) as *mut u64, panic_va);
+                } else {
+                    com1("anathema-xboot: panic buffer not moved (debug_buf_base differs)\n");
+                }
                 let site = core::slice::from_raw_parts_mut(KPUTC_SITE_PA as *mut u8, 7);
                 let cave = &kputc_cave;
-                if site == KPUTC_SITE_BYTES {
+                // the cave must be empty padding, as in install_markers
+                let room = core::slice::from_raw_parts(KPUTC_CAVE_PA as *const u8, cave.len());
+                if site != KPUTC_SITE_BYTES {
+                    com1("anathema-xboot: kprintf hook skipped (bytes differ)\n");
+                } else if room.iter().any(|&b| b != 0) {
+                    com1("anathema-xboot: kprintf hook skipped (cave is not empty)\n");
+                } else {
                     core::ptr::copy_nonoverlapping(cave.as_ptr(), KPUTC_CAVE_PA as *mut u8, cave.len());
                     site.copy_from_slice(&kputc_site_patch(KPUTC_SITE_PA, KPUTC_CAVE_PA));
                     com1("anathema-xboot: kprintf copied to the log area\n");

@@ -11,8 +11,9 @@
 use anathema_xboot::macho::{parse_kernel, rd32, rd64, KBASE};
 use anathema_xboot::patches::{
     apply_patch_in_buf, patch_tsc_ratio_site, Patch, PatchOutcome, AMD_CAVE_PA, AMD_PATCHES, AMFI_STANDIN_PATCHES,
-    CP2_PA, CP_INIT_PA, CP_PA, CP_TEXT_INIT_PA, CSR_INTERNAL_PATCHES, EARLY_VM_PATCHES, FIXED_LOCATOR_PA,
-    KEXTD_BUSY_PATCHES, LOAD_INIT_PA, MARKER_MAGIC, NOKEXT_PATCHES, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
+    CP2_PA, CP_INIT_PA, CP_PA, CP_TEXT_INIT_PA, CSR_INTERNAL_PATCHES, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA,
+    EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
+    LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
     WORK_INTERVAL_PATCHES,
 };
 
@@ -118,7 +119,18 @@ fn hook_sites_match_and_caves_are_empty() {
     assert!(is_zero(&img, CP_PA, cp.len().min(0x400)), "commpage stub cave is not empty");
     assert!(is_zero(&img, CP2_PA, cp2.len()), "commpage enter stub cave is not empty");
     assert!(is_zero(&img, AMD_CAVE_PA, 26), "amd cpuid spoof cave is not empty");
+    // boot report: the kprintf site loads PE_kputc, its cave (51 bytes of code) is padding, and the log and panic
+    // buffer words hold what the loader expects before it repoints them
+    assert_eq!(at(KPUTC_SITE_PA, 7), KPUTC_SITE_BYTES);
+    let disp = i32::from_le_bytes(at(KPUTC_SITE_PA + 3, 4).try_into().unwrap()) as i64;
+    assert_eq!((KPUTC_SITE_PA as i64 + 7 + disp) as u64, PE_KPUTC_PA);
+    assert!(is_zero(&img, KPUTC_CAVE_PA, 51), "kprintf cave is not empty");
+    assert_eq!(rd32(&img, MSGBUF_PA as usize), MSG_MAGIC);
+    assert_eq!(rd64(&img, DEBUG_BUF_BASE_PA as usize), DEBUG_BUF_INIT_VA);
+    assert_eq!(rd64(&img, DEBUG_BUF_BASE_PA as usize + 8), DEBUG_BUF_INIT_VA);
     disjoint(&[
+        ("kprintf cave", KPUTC_CAVE_PA, KPUTC_CAVE_PA + 51),
+        ("early vm stubs", 0xc4_d700, 0xc4_d800 + 197),
         ("commpage stub", CP_PA, CP_PA + cp.len() as u64),
         ("commpage enter stub", CP2_PA, CP2_PA + cp2.len() as u64),
         ("amd cpuid spoof cave", AMD_CAVE_PA, AMD_CAVE_PA + 26),
@@ -152,7 +164,7 @@ fn xmark_sites_match_and_caves_are_empty() {
     }
     // and none of them sits on a stub the loader writes itself (the 0xc4d700 early vm stubs, the commpage stubs)
     let (cp, cp2) = (asset("xcp.bin"), asset("xcp2.bin"));
-    let loader = [(0xc4_d700u64, 0xc4_d800 + 197), (CP_PA, CP_PA + cp.len() as u64), (CP2_PA, CP2_PA + cp2.len() as u64), (AMD_CAVE_PA, AMD_CAVE_PA + 26)];
+    let loader = [(KPUTC_CAVE_PA, KPUTC_CAVE_PA + 51), (0xc4_d700u64, 0xc4_d800 + 197), (CP_PA, CP_PA + cp.len() as u64), (CP2_PA, CP2_PA + cp2.len() as u64), (AMD_CAVE_PA, AMD_CAVE_PA + 26)];
     for (lo, hi, i) in &caves {
         for (a, z) in &loader {
             assert!(hi <= a || z <= lo, "entry {i}: cave {lo:#x} overlaps a loader stub at {a:#x}");

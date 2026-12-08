@@ -36,12 +36,14 @@ pub const TSC_RATIO_SITE_PA: u64 = 0x40_3e9d;
 
 pub const LOG_PA: u64 = 0x400_0000;
 pub const MARKER_MAGIC: u32 = 0x4b52_414d;
-// xnu-13432.41.4 RELEASE_X86_64: `struct msgbuf msgbuf` (magic, size, bufx, bufr, bufc) and
+// macOS 27.3, xnu-13432.61.2 RELEASE_X86_64: `struct msgbuf msgbuf` (magic, size, bufx, bufr, bufc) and
 // `debug_buf_base`/`debug_buf_ptr` (panic text) sit at fixed places in the kernel's __DATA, and so do the
 // buffers they point to, so the next loader start can read the previous run's log out of RAM.
-pub const MSGBUF_PA: u64 = 0xe8_fee8;
+pub const MSGBUF_PA: u64 = 0xe9_0ee8;
 pub const MSG_MAGIC: u32 = 0x06_3061;
-pub const DEBUG_BUF_BASE_PA: u64 = 0xe9_9b08;
+pub const DEBUG_BUF_BASE_PA: u64 = 0xe9_ab48;
+// initial value of debug_buf_base and debug_buf_ptr in the 27.3 kernel file: &debug_buf + 0x38
+pub const DEBUG_BUF_INIT_VA: u64 = 0xffff_ff80_00ea_3d28;
 // the loader points both buffers at this area instead (and reports it as part of the kernel image), away from
 // the static ones that firmware reuses while it starts again. layout: 4 KB header with LOG_AREA_MAGIC, the
 // msgbuf ring, then the panic buffer.
@@ -55,11 +57,12 @@ pub const LOG_SERIAL_LEN: u64 = 0x4_0000;
 pub const LOG_HDR_LEN: u64 = 0x8000;
 pub const LOG_AREA_LEN: u64 = LOG_HDR_LEN + LOG_RING_LEN + LOG_PANIC_LEN + LOG_SERIAL_LEN;
 // kprintf passes PE_kputc to _doprnt with `mov PE_kputc(%rip), %rdx`; the loader makes it `lea cave(%rip), %rdx`
-pub const KPUTC_SITE_PA: u64 = 0xab_6f0b;
-pub const KPUTC_SITE_BYTES: [u8; 7] = [0x48, 0x8b, 0x15, 0x5e, 0x4a, 0x5a, 0x00];
-pub const PE_KPUTC_PA: u64 = 0x105_b970;
-// free text after the xcp2.bin stub (0xc42c40 + 747 bytes) up to the end of __TEXT at 0xc43000
-pub const KPUTC_CAVE_PA: u64 = 0xc4_2f40;
+pub const KPUTC_SITE_PA: u64 = 0xab_fbeb;
+pub const KPUTC_SITE_BYTES: [u8; 7] = [0x48, 0x8b, 0x15, 0x9e, 0xcd, 0x59, 0x00];
+pub const PE_KPUTC_PA: u64 = 0x105_c990;
+// zero padding at the end of __TEXT on 27.3 (0xc4d200..0xc4d700); the loader's other users of that page start
+// at 0xc4d700
+pub const KPUTC_CAVE_PA: u64 = 0xc4_d200;
 
 // applied only when \\anathema\\xpatch-amd exists or on AuthenticAMD CPUs: the kernel's cpu
 // identification refuses anything that is not an intel cpu ("Unsupported CPU" in cpuid_set_info).

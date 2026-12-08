@@ -339,19 +339,29 @@ fn xhci_intx_patch_skips_the_msi_branch_once() {
 
 #[test]
 fn kputc_cave_and_site_point_where_they_should() {
-    use anathema_xboot::patches::{build_kputc_cave, kputc_site_patch};
+    use anathema_xboot::patches::{
+        build_kputc_cave, kputc_site_patch, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA,
+    };
     let rel = |b: &[u8], at: usize, base: u64| {
         (base + at as u64 + 4).wrapping_add(i32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as i64 as u64)
     };
-    let cave = build_kputc_cave(0xc4_2f40, 0x300_0008, 0x308_5000, 0x4_0000, 0x105_b970);
+    let cave = build_kputc_cave(0xc4_d200, 0x300_0008, 0x308_5000, 0x4_0000, 0x105_c990);
     assert_eq!(cave.len(), 51);
-    assert_eq!(rel(&cave, 3, 0xc4_2f40), 0x300_0008); // load count
+    assert_eq!(rel(&cave, 3, 0xc4_d200), 0x300_0008); // load count
     assert_eq!(u32::from_le_bytes(cave[11..15].try_into().unwrap()), 0x3_ffff); // ring mask
-    assert_eq!(rel(&cave, 18, 0xc4_2f40), 0x308_5000); // ring
-    assert_eq!(rel(&cave, 32, 0xc4_2f40), 0x300_0008); // store count
-    assert_eq!(rel(&cave, 39, 0xc4_2f40), 0x105_b970); // PE_kputc
+    assert_eq!(rel(&cave, 18, 0xc4_d200), 0x308_5000); // ring
+    assert_eq!(rel(&cave, 32, 0xc4_d200), 0x300_0008); // store count
+    assert_eq!(rel(&cave, 39, 0xc4_d200), 0x105_c990); // PE_kputc
     assert_eq!(&cave[43..], &[0x48, 0x85, 0xc0, 0x74, 0x02, 0xff, 0xe0, 0xc3]);
-    let site = kputc_site_patch(0xab_6f0b, 0xc4_2f40);
-    assert_eq!(&site[..3], &[0x48, 0x8d, 0x15]);
-    assert_eq!(rel(&site, 3, 0xab_6f0b), 0xc4_2f40);
+    // the displacements themselves, for the 27.3 addresses
+    assert_eq!(&cave[3..7], &[0x01, 0x2e, 0x3b, 0x02]);
+    assert_eq!(&cave[18..22], &[0xea, 0x7d, 0x43, 0x02]);
+    assert_eq!(&cave[32..36], &[0xe4, 0x2d, 0x3b, 0x02]);
+    assert_eq!(&cave[39..43], &[0x65, 0xf7, 0x40, 0x00]);
+    let site = kputc_site_patch(0xab_fbeb, 0xc4_d200);
+    assert_eq!(site, [0x48, 0x8d, 0x15, 0x0e, 0xd6, 0x18, 0x00]);
+    assert_eq!(rel(&site, 3, 0xab_fbeb), 0xc4_d200);
+    // the site as the 27.3 kernel has it loads PE_kputc; the literals above are the crate's constants
+    assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fbeb, 0xc4_d200, 0x105_c990));
+    assert_eq!(rel(&KPUTC_SITE_BYTES, 3, KPUTC_SITE_PA), PE_KPUTC_PA);
 }
