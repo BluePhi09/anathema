@@ -198,6 +198,36 @@ done
 /usr/sbin/chown 0:0 "$DP"; /bin/chmod 644 "$DP"
 say "updates blocked"
 
+say "== networking: NECP management drop off"
+# With net.necp.drop_management_level at its default (3) every socket send is refused with EHOSTUNREACH
+# (tcp drop reason NECP), loopback included, even with no NECP policies loaded. Level 0 lets traffic through.
+# Measured on the M27_NET build (vmxnet3): before, no route to host for 127.0.0.1 and the gateway; after,
+# ping, tcp and http work. Harmless without an Ethernet driver.
+NP=$MP/Library/LaunchDaemons/com.anathema.necp.plist
+/bin/mkdir -p "$MP/Library/LaunchDaemons"
+/bin/cat > "$NP" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.anathema.necp</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/sbin/sysctl</string>
+		<string>-w</string>
+		<string>net.necp.drop_management_level=0</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<false/>
+</dict>
+</plist>
+EOF
+/usr/sbin/chown 0:0 "$NP"; /bin/chmod 644 "$NP"
+say "installed ${NP#$MP/}"
+
 say "== checks"
 for f in sbin/launchd usr/lib/dyld System/Library/dyld/dyld_shared_cache_x86_64 \
 	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer \
