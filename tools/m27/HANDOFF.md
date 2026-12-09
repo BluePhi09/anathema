@@ -300,7 +300,7 @@ The layout is `fixN/fix.sh` (#INST-M27 header, mounts M27) plus `fixN/pay/{apply
 ## Open problems
 
 1. loginwindow not launching (next step).
-2. Why the mediaremoted exception path jumps through a non-canonical personality pointer (0x0020019008070c10). Unresolved.
+2. Why the mediaremoted exception path jumps through a non-canonical personality pointer (0x0020019008070c10). Resolved 2026-12-09: libdispatch's own CIE points its personality at itself (Apple bug), `cache273.md` "libdispatch personality", patched in `gen_cache.py`.
 3. Intel `sysret` / return-to-user fault loop: not seen since mediaremoted was disabled.
 
 ## 2026-12-01 late: software GPU reaches IOPresentment (commit 83b6472)
