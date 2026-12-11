@@ -66,3 +66,20 @@ personality CIE in a cache: 27.3 has 773, the libdispatch one is the only bad on
 0 are bad after the patch. Main re-signed on top of all earlier patches (one page hash changes, page 35196).
 `r273/uwtest` reproduces it: `uwtest b` (`@catch` above `dispatch_sync_f`) segfaults before, is caught after;
 `uwtest a` (uncaught) goes from SIGSEGV to `Terminating app due to uncaught exception` and SIGABRT.
+
+## PlugInKit sandbox container (fix273pk)
+
+Every app extension that PlugInKit starts (the speech AUSP plugins SiriAUSP, MacinTalkAUSP, MauiAUSP, KonaSynthesizer
+and WardaSynthesizer, widgets, Spotlight importers) threw `plugin has invalid sandbox or container: error 22 path ?`
+at launch and died with SIGABRT; axassetsd respawned the speech plugins about 25 times each in 6 min. The function at
+0x7ff81811e990 asks `sandbox_container_path_for_pid` for the extension's container, which fails with EINVAL under the
+loader's Sandbox stand-in, so the buffer stays `?`. Neither `PKProtocolAttribute` nor a path of at least 2 characters
+saves it and it throws. The patch takes the "container ok" branch. A fake container path in the stand-in would be
+wrong: cfprefsd and other callers would trust it.
+
+| file | offset | vmaddr | what | old -> new |
+|---|---|---|---|---|
+| main | 403827556 | 0x7ff81811eb64 | PlugInKit: `jne 0x7ff81811ec04` after `testb %r12b,%r12b` (container path >= 2 chars) -> `jmp; nop` | 0f859a000000 -> e99b00000090 |
+
+Main re-signed on top of all earlier patches (one page hash changes). This relaxes a check: extensions run
+unconfined, as there is no sandbox container here anyway.

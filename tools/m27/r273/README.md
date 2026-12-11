@@ -67,8 +67,8 @@ Step 40 recompiles from the build Mac's own /System, now 26C60. Those builds run
 
 Still open:
 - Spotlight has no UI. The 27.3 panel lives in the arm64e-only `Siri AI.app`.
-- `say` writes silence. dasd blocks on `com.apple.OSIntelligence.charging`, and the speech AUSP plugins fail their
-  PlugInKit sandbox check.
+- `say` writes silence. dasd blocks on `com.apple.OSIntelligence.charging`. The speech AUSP plugins no longer fail
+  their PlugInKit sandbox check (fix273pk, `gen_cache.py`); whether that brings any voice back is not checked.
 
 ## First native boots (2026-12-10, Dell OptiPlex 9020, i5-4570, 16 GB, AMI UEFI)
 

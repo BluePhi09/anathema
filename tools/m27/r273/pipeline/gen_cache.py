@@ -40,6 +40,7 @@ PATCHES = [
     (MAIN, 133792766, '7510', 'eb10', 'fix273y libxpc _xpc_objc_main sandbox_check trap skipped'),
     (MAIN, 99416983, '742e', 'eb2e', 'fix273cs SkyLight XSecureCursorPositionTakeAssertion always refused (a UserNotificationCenter alert took it and then every app activation was denied)'),
     (MAIN, 144165337, '9b04000000', '1b48abbbfa', 'unwind273 libdispatch CIE personality -> ___objc_personality_v0'),
+    (MAIN, 403827556, '0f859a000000', 'e99b00000090', 'fix273pk PlugInKit: no sandbox container path is not fatal (every extension threw "invalid sandbox or container")'),
 ]
 
 
