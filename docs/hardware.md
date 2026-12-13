@@ -39,7 +39,7 @@ The Dell controller (`8086:8c31`) logged a 15-port limit. Try another physical p
 
 ### Graphics
 
-The Dell used the firmware framebuffer with software compositing. Seeing the desktop or a moving cursor does not establish Metal acceleration. Report the GPU model, active output and any acceleration test separately. See the [iGPU notes](../tools/m27/drivers/IGPU.md).
+The Dell used the firmware framebuffer with software compositing. Seeing the desktop or a moving cursor does not establish Metal acceleration. Report the GPU model, active output and any acceleration test separately. See the [iGPU notes](../tools/m27/drivers/IGPU.md) and [hybrid NVIDIA notes](nvidia-hybrid.md) (separate noncommercial add-on).
 
 ### Audio (HDA)
 
