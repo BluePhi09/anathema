@@ -51,9 +51,9 @@ Harmless on this path: `Failed to initialize scanout surface buffer at 0` (the b
 - `tools/m27/kext/accel_no_amfi_wait.py` on the override copy of IOAcceleratorFamily2: with AMFI codeless,
   `IOAccelShared2::copyEntitlements` otherwise waits 10 s per call for an AMFI service that never appears.
 - Kexts built from source against older public headers leave some inherited vtable slots pointing at the wrong
-  parent entry (`tools/m27/kext/vtcheck.py` lists them). `anathema-kc` fills the slots that name a `_RESERVED`
+  parent entry (`tools/m27/kext/vtcheck_parent.py` lists them). `anathema-kc` fills the slots that name a `_RESERVED`
   padding method from the parent class. For these runs the linker also filled every other inherited slot from the
-  parent, the way kxld patches vtables at load time. That step is not in this tree, so run `vtcheck.py` on a
+  parent, the way kxld patches vtables at load time. That step is not in this tree, so run `vtcheck_parent.py` on a
   self-built kext and check what is left before linking it.
 
 ## Bring-up on this laptop

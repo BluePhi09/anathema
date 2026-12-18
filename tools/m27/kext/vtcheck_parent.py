@@ -6,9 +6,12 @@ virtual method, every slot after it shifts and calls land in the wrong method. T
 inherited slot must name the same function as the parent's slot, an overridden one is listed with what it
 replaces, and a slot the parent keeps reserved is noted.
 
-usage: vtcheck.py KEXT_EXECUTABLE __ZTV<class> PARENT_BINARY __ZTV<parent>
+usage: vtcheck_parent.py KEXT_EXECUTABLE __ZTV<class> PARENT_BINARY __ZTV<parent>
        (PARENT_BINARY: the kernel or an Apple kext executable, fat or thin)
 exit status 1 when an inherited slot differs.
+
+Not the same as AnxWiFi80211/tools/vtcheck.py, which checks a compiled object against the spec's slot
+table (TSV) before linking; this one reads the linked kext and the real parent binary.
 """
 import struct
 import sys
