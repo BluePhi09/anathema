@@ -2617,7 +2617,7 @@ int Mt76Backend::bssInfo(bool on)
 		s.on = on;
 		s.bssid = on ? cur.r.bssid : nullptr;
 		s.bmc_wcid = kBmcWcid;
-		s.sta_wcid = on && staAdded ? kApWcid : kBmcWcid;
+		s.sta_wcid = on ? kApWcid : kBmcWcid;       /* the access point's, from before its record (sta_add) */
 		s.beacon_int = cur.r.beaconInterval;
 		s.dtim = cur.dtim;
 		s.channel = cur.r.channel;
