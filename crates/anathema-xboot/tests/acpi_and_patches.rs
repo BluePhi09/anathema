@@ -4,7 +4,7 @@ use anathema_xboot::acpi::{
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, commpage_enter_blob_fits, loadkexts_blob_fits,
-    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
+    patch_jmp_rel32, patch_pci_10bit_tags, patch_pci_cap_lookup, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
     EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
@@ -266,6 +266,18 @@ fn patches_pci_10bit_tags_tsc_ratio_and_jumps() {
     assert_eq!(patch_pci_10bit_tags(&mut two), 2);
     assert_eq!(two[12], 0x73);
     assert_eq!(two[36], 0x73);
+
+    // capability lookup: the same unique-site rule, byte +8 from 0x76 (jbe) to 0xeb (jmp)
+    const CAP: [u8; 12] = [0x66, 0x85, 0xd2, 0x74, 0x05, 0x66, 0x39, 0xd0, 0x76, 0xa6, 0x66, 0x89];
+    let mut one = vec![0u8; 64];
+    one[16..28].copy_from_slice(&CAP);
+    assert_eq!(patch_pci_cap_lookup(&mut one), 1);
+    assert_eq!(one[24], 0xeb);
+    let mut two = vec![0u8; 64];
+    two[0..12].copy_from_slice(&CAP);
+    two[40..52].copy_from_slice(&CAP);
+    assert_eq!(patch_pci_cap_lookup(&mut two), 2);
+    assert_eq!((two[8], two[48]), (0x76, 0x76));
 
     // TSC ratio site
     let mut tsc_site = [0x48, 0x8b, 0x0d, 0x11, 0x22, 0x33, 0x44];
