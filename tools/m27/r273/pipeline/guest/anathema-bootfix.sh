@@ -29,3 +29,22 @@ L=/System/Cryptexes/Rosetta/System/Library
 n=0; until diskutil list >/dev/null 2>&1 || [ $n -ge 60 ]; do n=$((n+1)); sleep 1; done
 /usr/local/sbin/anathema-datavol
 : > /var/run/anathema-bootfix.done
+
+# 5. Bluetooth. The image ships with bluetoothd switched off (its plist renamed to .off: a machine with no controller hangs
+#    the session on it). When the stick carries the Bluetooth driver (boot-arg anbt=1 or 2, AnathemaBT) bluetoothd is loaded
+#    here, once the USB controller has shown up, so Settings can list it with no command typed. Nothing happens without anbt.
+case "$(sysctl -n kern.bootargs 2>/dev/null)" in
+*anbt=1*|*anbt=2*)
+	B=/System/Library/LaunchDaemons/com.apple.bluetoothd.plist
+	if ! launchctl print system/com.apple.bluetoothd >/dev/null 2>&1; then
+		[ -e $B ] || B=$B.off
+		if [ -e $B ]; then
+			# AnathemaBT loads the firmware about 20 s into the boot; wait (at most 2 minutes) for the controller to be there
+			n=0; until ioreg -p IOUSB -l 2>/dev/null | grep -q '"idProduct" = 13832' || [ $n -ge 120 ]; do n=$((n+1)); sleep 1; done
+			launchctl bootstrap system $B >/dev/null 2>&1 || launchctl load -w $B >/dev/null 2>&1
+			say "bluetoothd loaded from $B (anbt on the command line)"
+		else
+			say "anbt set but no bluetoothd plist found"
+		fi
+	fi;;
+esac
