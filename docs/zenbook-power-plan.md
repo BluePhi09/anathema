@@ -51,6 +51,11 @@ Sources: the firmware's own AML (`26C62-step40-evidence/seagate-esp-files/firmwa
   (`ANATHEMA_ZENBOOK_ACPI=<dir>`), and the generated table evaluates as `{3, 0, 0, 0}` next to the real tables in acpiexec.
 * `AnathemaPlatform/edp_backlight.h` + test: slider position to eDP DPCD value (gamma 2.2 curve, 8 or 16 bit sinks, an
   OLED may go to 0), and the AUX write sequences. Not wired to hardware.
+* `AnathemaASUSWMI` (PNP0C14, `_UID ATK`, `asus_wmi.h` + test): ASUS's Fn key queue. `WMNB (0, "INIT", 20 bytes)` turns
+  the queue on, `_WED (0xFF)` hands out codes after every `Notify (ATKD, 0xFF)`. The keyboard backlight keys (0xC4, 0xC5,
+  0xC7) move the backlight through `DEVS 0x00050021` (levels 0..3, same semantics as the DSDT's `SLKB`/`GLKB`); the first 32
+  codes of a boot are logged (all with `anasus_trace=1`). Checked against the real AML in acpiexec: `INIT`, `DSTS` and
+  `DEVS` return, `IANE` then `_WED` hands the code out, and `WMNB` needs the full 20-byte buffer.
 * `AnathemaBacklight` publishes `AnathemaBrightnessSlider` and says in `AnathemaBacklightActuator` that only the display
   driver moves the panel.
 
