@@ -101,6 +101,8 @@ int main(int argc, char **argv) {
     { Chip c; c.setAlgs({0x9f206}); c.r[kRevId] = 0xA0; Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::WrongRevision); noWrites(c); }
     { Chip c; c.setAlgs({0x9f206}); c.r[kRestrictSts1] = 2; Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::Restricted); noWrites(c); }
     { Chip c; c.setAlgs({0x9f206}); c.haloAfter = 1000000; Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::NotBooted); noWrites(c); }
+    // bare ROM (PROTECTION_STATUS bit 0, as on the Zenbook): nothing is written at all
+    { Chip c; c.setAlgs({0x9f206}); c.r[kProtectionStatus] = kFirmwareMissing; Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::FirmwareMissing); noWrites(c); }
     // the reset line is used only when the chip is silent
     { Chip c; c.setAlgs({0x9f206}); c.responds = false; Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::Ok && c.resets == 1 && a.info.resetUsed); }
     { Chip c; c.responds = false; c.hasResetPin = false; Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::NoDevice); }

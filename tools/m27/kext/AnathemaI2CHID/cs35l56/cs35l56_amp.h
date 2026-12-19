@@ -47,9 +47,9 @@ constexpr RegVal kAspConfig[] = {
     {kAsp1Frame5, 0x00020100}, {kAsp1Data5, 0x18}, {kAsp1Data1, 0x18}, {kAsp1Enables1, 0},
     {kAsp1Tx1In, 0x18}, {kAsp1Tx2In, 0x19}, {kAsp1Tx3In, 0x20}, {kAsp1Tx4In, 0x28},
 };
-// ASP1_ENABLES1 bits for playback: RX1, RX2 and this amp's TX. Shifts as in Linux's header (RX1 0, RX2 1, TX1 16):
-// CHECK against include/sound/cs35l56.h before the first play.
-constexpr unsigned kRx1En = 0, kRx2En = 1, kTx1En = 16;
+// ASP1_ENABLES1 bits for playback: RX1, RX2 and this amp's TX. Shifts from Linux include/sound/cs35l56.h
+// (CS35L56_ASP_RX1_EN_SHIFT 16, RX2 17, TX1 0 .. TX4 3); the first version of this file had them the wrong way round.
+constexpr unsigned kRx1En = 16, kRx2En = 17, kTx1En = 0;
 
 // What an amp is and where it sits on this laptop: ACPI cirrus,dev-index 0x30..0x33 are amp1..amp4, and the Windows
 // tuning for UM5606 names them: amp1 Right Tweeter, amp2 Right Woofer, amp3 Left Woofer, amp4 Left Tweeter.
@@ -66,7 +66,7 @@ inline bool contains(const uint8_t *h, size_t hn, const char *needle) {
 
 // Bus: bool read(reg, uint32_t&); bool write(reg, uint32_t); bool readBlock(reg, uint8_t*, len);
 //      bool writeBlock(reg, const uint8_t*, len); void resetPin(bool asserted); bool haveResetPin(); void sleepUs(unsigned);
-enum class Step { Ok, NoDevice, WrongDevice, WrongRevision, Restricted, NotBooted, MboxFailed, AlgListFailed, WrongTuning,
+enum class Step { Ok, NoDevice, WrongDevice, WrongRevision, Restricted, NotBooted, MboxFailed, AlgListFailed, WrongTuning, FirmwareMissing,
                   TuningFailed, VolumeFailed, AspFailed, PlayFailed, ProtectionTripped };
 struct Info { uint32_t devId, revId, fwVer, protection, halo, pm, irq; bool firmwareMissing, resetUsed; unsigned tuningWrites, algs, skipped; uint32_t skippedAlg[4]; };
 struct Options { bool play = false; int volumeQ2 = kStartVolumeQ2; };
@@ -143,6 +143,10 @@ public:
         if (!waitHalo(kHaloBootDone)) return Step::NotBooted;
         bus.read(kFwVer, info.fwVer); bus.read(kPmCurState, info.pm); bus.read(kProtectionStatus, info.protection);
         info.firmwareMissing = info.protection & kFirmwareMissing;
+        // PROTECTION_STATUS bit 0 set: the chip runs the bare ROM, nobody has loaded the firmware patch. The tuning file is for
+        // the patched firmware (Linux then insists on the .wmfw as well, shuts the firmware down, loads both, resets and
+        // waits for the boot). Loading tuning into the bare ROM did nothing useful and AUDIO_REINIT never completed, so stop here.
+        if (info.firmwareMissing) return Step::FirmwareMissing;
         if (!tuningIsForThisAmp(tuning, tuningLen)) return Step::WrongTuning;
         listResult = readAlgList([&](uint32_t reg, uint8_t *b, uint32_t n) { return bus.readBlock(reg, b, n); }, algs);
         if (listResult != ListResult::Ok) return Step::AlgListFailed;

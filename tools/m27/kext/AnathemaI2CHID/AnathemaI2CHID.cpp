@@ -174,7 +174,7 @@ static const char *ampStep(cs35l56::Step s) {
     case Step::Ok: return "ok"; case Step::NoDevice: return "no answer"; case Step::WrongDevice: return "not a CS35L56";
     case Step::WrongRevision: return "not revision B0"; case Step::Restricted: return "restricted mode";
     case Step::NotBooted: return "firmware not booted"; case Step::MboxFailed: return "mailbox command failed";
-    case Step::AlgListFailed: return "algorithm list unreadable"; case Step::WrongTuning: return "tuning file is not for this amp";
+    case Step::AlgListFailed: return "algorithm list unreadable"; case Step::FirmwareMissing: return "bare ROM firmware (no patch loaded): the .wmfw patch is needed first, nothing written"; case Step::WrongTuning: return "tuning file is not for this amp";
     case Step::TuningFailed: return "tuning file does not fit the chip"; case Step::VolumeFailed: return "volume or mute write failed";
     case Step::AspFailed: return "serial port set-up failed"; case Step::PlayFailed: return "AUDIO_PLAY failed";
     case Step::ProtectionTripped: return "protection status set after play, paused";
