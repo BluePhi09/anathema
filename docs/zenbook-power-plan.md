@@ -74,3 +74,19 @@ Sources: the firmware's own AML (`26C62-step40-evidence/seagate-esp-files/firmwa
 * The panel brightness actuator (the display driver, GPU thread). `edp_backlight.h` is for it.
 * S0ix/Modern Standby: out of scope, macOS has no such sleep.
 * USB-C power-delivery state and the charge limit in `_QA2` (`PDST`): later, after step 1 tells which events arrive.
+
+## Shut Down boots twice (ihall stick log)
+
+After Shut Down the machine reset into the loader, which found no shutdown mark (HDR_HALT) and booted macOS again; the
+second Shut Down powered off. The kernel log of that run reached `vfs_unmountall(system) end` and `done` (the kernel's own
+shutdown work finished, `IOServicePH::systemHalt` ran), yet no reset hook ran, so the reset came between `done` and the
+`_halt_all_cpus` hook (or the hook's byte was lost). The loader also reported `_vfs_unmountall` (symbol not found) and
+`_PE_halt_restart` (first instructions cannot be moved) as unhookable; those two checkpoints are gone. `_reboot_kernel`
+"not reached" is not proof: a reset without wbinvd loses unflushed checkpoint counters.
+
+Fix: `AnathemaACPIPlatform` maps the loader's log area (physical 0x600_0000, magic `ANXLOG01`) at start, and when IOKit
+announces a power off (`systemWillShutdown(kIOMessageSystemWillPowerOff)`, and again in `haltRestart` for
+`kPEHaltCPU`) it sets HDR_HALT (+0x11) and runs wbinvd. The loader then powers off on the next start as before. A restart
+never sets it. Where the loader left the area off the magic is missing and nothing is written. `anahalt=0` turns it off.
+Untested on hardware: needs a stick write (typed go), a Shut Down, and the log lines `shutdown mark ready` at start and
+`shutdown marked (...)` before the reset; the next start should print `previous run was a shutdown ... powering off`.
