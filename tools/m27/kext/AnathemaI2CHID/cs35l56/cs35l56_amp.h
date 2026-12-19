@@ -12,6 +12,7 @@
 //      only when play is asked for (boot-arg level 2), and the volume never goes above kMaxVolumeQ2 (-30 dB).
 //   5. After the first AUDIO_PLAY the protection status and the interrupt status are read; an error leaves the amp paused.
 #include "cs35l56_tuning.h"
+#include "cs35l56_patch.h"
 
 namespace cs35l56 {
 
@@ -67,9 +68,11 @@ inline bool contains(const uint8_t *h, size_t hn, const char *needle) {
 // Bus: bool read(reg, uint32_t&); bool write(reg, uint32_t); bool readBlock(reg, uint8_t*, len);
 //      bool writeBlock(reg, const uint8_t*, len); void resetPin(bool asserted); bool haveResetPin(); void sleepUs(unsigned);
 enum class Step { Ok, NoDevice, WrongDevice, WrongRevision, Restricted, NotBooted, MboxFailed, AlgListFailed, WrongTuning, FirmwareMissing,
-                  TuningFailed, VolumeFailed, AspFailed, PlayFailed, ProtectionTripped };
-struct Info { uint32_t devId, revId, fwVer, protection, halo, pm, irq; bool firmwareMissing, resetUsed; unsigned tuningWrites, algs, skipped; uint32_t skippedAlg[4]; };
-struct Options { bool play = false; int volumeQ2 = kStartVolumeQ2; };
+                  TuningFailed, VolumeFailed, AspFailed, PlayFailed, ProtectionTripped,
+                  PatchFailed, ShutdownFailed, BootFailed };
+struct Info { uint32_t devId, revId, fwVer, protection, halo, pm, irq; bool firmwareMissing, resetUsed; unsigned tuningWrites, algs, skipped, patchWrites; uint32_t skippedAlg[4], patchBytes; bool patched; };
+// patch/patchLen: the .wmfw firmware patch. Only used when the chip reports FIRMWARE_MISSING, and only when given.
+struct Options { bool play = false; int volumeQ2 = kStartVolumeQ2; const uint8_t *patch = nullptr; size_t patchLen = 0; };
 
 template <class Bus>
 class Amp {
@@ -137,34 +140,99 @@ public:
         return contains(s.name, s.nameLen, "UM5606") && contains(s.name, s.nameLen, placeOf(amp).role);
     }
 
+    // Linux cs35l56_system_reset() for rev B0: HALO_STATE to 0, then the SYSTEM_RESET mailbox command (no read back: the chip
+    // reboots from the RAM patch). The control port is ready again 2.2 ms later; the boot is done when HALO_STATE reads >= 2.
+    bool systemReset() {
+        if (!bus.write(kHaloState, 0)) return false;
+        bus.write(kVirtualMbox1, MboxSystemReset);
+        bus.sleepUs(kControlPortReadyUs);
+        for (unsigned t = 0; t <= kHaloStateTimeoutUs; t += 1000) {
+            uint32_t v = 0;
+            if (bus.read(kHaloState, v) && v >= kHaloBootDone && v < 0xFFFF) { info.halo = v; return true; }
+            bus.sleepUs(1000);
+        }
+        return false;
+    }
+    bool waitShutdown() {
+        for (unsigned t = 0; t <= kHaloStateTimeoutUs; t += 1000) {
+            uint32_t v = 0;
+            if (bus.read(kPmCurState, v) && v == kHaloShutdown) return true;
+            bus.sleepUs(1000);
+        }
+        return false;
+    }
+
+    // Tuning against the algorithm list the chip reports now. Dry run first, then the writes.
+    Step loadTuning(const uint8_t *tuning, size_t tuningLen, const Options *quiet = nullptr) {
+        listResult = readAlgList([&](uint32_t reg, uint8_t *b, uint32_t n) { return bus.readBlock(reg, b, n); }, algs);
+        if (listResult != ListResult::Ok) return Step::AlgListFailed;
+        info.algs = algs.n;
+        Summary dry;
+        planResult = plan(tuning, tuningLen, [&](uint32_t id) { return algs.find(id); }, [](const Write &) { return true; }, dry, nullptr, true);
+        if (planResult != Plan::Ok || dry.writes == 0) return Step::TuningFailed;
+        info.skipped = dry.skipped;
+        for (unsigned i = 0; i < 4; ++i) info.skippedAlg[i] = dry.skippedAlg[i];
+        if (quiet) {      // amp already running a patched firmware: quiet before anything is loaded
+            if (!mbox(MboxPreventHibernate)) return Step::MboxFailed;
+            if (!setMute(true) || !setVolume(quiet->volumeQ2)) return Step::VolumeFailed;
+        }
+        Summary sum;
+        planResult = plan(tuning, tuningLen, [&](uint32_t id) { return algs.find(id); },
+                          [&](const Write &w) { return bus.writeBlock(w.reg, w.data, w.len); }, sum, nullptr, true);
+        if (planResult != Plan::Ok) return Step::TuningFailed;
+        info.tuningWrites = sum.writes;
+        return Step::Ok;
+    }
+
+    // The Linux sequence for a chip the BIOS did not patch (cs35l56_hda_fw_load, firmware_missing case):
+    //   shut the firmware down, write patch and tuning into DSP memory, system reset, wait for boot,
+    //   prevent auto-hibernate, restore mute and volume, clear FIRMWARE_MISSING. The caller then sends AUDIO_REINIT.
+    // Everything is checked before the first write that matters: both files are planned in full (the patch here, the tuning
+    // against the list the patched firmware reports only after the patch is in, so a tuning that does not fit is the one
+    // thing found late). If anything fails after the shutdown the chip is left shut down, which is silent, and is NOT reset:
+    // a reset would boot whatever half-written patch is in RAM.
+    Step patchAndTune(const uint8_t *tuning, size_t tuningLen, const Options &opt) {
+        PatchSummary ps;
+        if (planPatch(opt.patch, opt.patchLen, [](const Write &) { return true; }, ps) != PatchPlan::Ok) return Step::PatchFailed;
+        if (!setMute(true) || !setVolume(opt.volumeQ2)) return Step::VolumeFailed;
+        if (!mbox(MboxShutdown)) return Step::MboxFailed;
+        if (!waitShutdown()) return Step::ShutdownFailed;
+        PatchSummary done;
+        if (planPatch(opt.patch, opt.patchLen, [&](const Write &w) { return bus.writeBlock(w.reg, w.data, w.len); }, done) != PatchPlan::Ok)
+            return Step::PatchFailed;
+        info.patchWrites = done.writes; info.patchBytes = done.bytes;
+        Step st = loadTuning(tuning, tuningLen);
+        if (st != Step::Ok) return st;
+        if (!systemReset()) return Step::BootFailed;
+        // booted from the RAM patch: it must still be the same chip, then put the amp back to quiet
+        uint32_t id = 0;
+        if (!bus.read(kDevId, id) || (id & kDevIdMask) != kDevIdCs35l56) return Step::BootFailed;
+        if (!mbox(MboxPreventHibernate)) return Step::MboxFailed;
+        if (!setMute(true) || !setVolume(opt.volumeQ2)) return Step::VolumeFailed;
+        uint32_t prot = 0;
+        if (!bus.read(kProtectionStatus, prot) || !bus.write(kProtectionStatus, prot & ~kFirmwareMissing)) return Step::BootFailed;
+        bus.read(kFwVer, info.fwVer); bus.read(kProtectionStatus, info.protection);
+        info.patched = true;
+        return Step::Ok;
+    }
+
     Step bringUp(const uint8_t *tuning, size_t tuningLen, const Options &opt) {
         Step st = identify();
         if (st != Step::Ok) return st;
         if (!waitHalo(kHaloBootDone)) return Step::NotBooted;
         bus.read(kFwVer, info.fwVer); bus.read(kPmCurState, info.pm); bus.read(kProtectionStatus, info.protection);
         info.firmwareMissing = info.protection & kFirmwareMissing;
-        // PROTECTION_STATUS bit 0 set: the chip runs the bare ROM, nobody has loaded the firmware patch. The tuning file is for
-        // the patched firmware (Linux then insists on the .wmfw as well, shuts the firmware down, loads both, resets and
-        // waits for the boot). Loading tuning into the bare ROM did nothing useful and AUDIO_REINIT never completed, so stop here.
-        if (info.firmwareMissing) return Step::FirmwareMissing;
         if (!tuningIsForThisAmp(tuning, tuningLen)) return Step::WrongTuning;
-        listResult = readAlgList([&](uint32_t reg, uint8_t *b, uint32_t n) { return bus.readBlock(reg, b, n); }, algs);
-        if (listResult != ListResult::Ok) return Step::AlgListFailed;
-        info.algs = algs.n;
-        // Dry run first: every block resolves, nothing is written.
-        Summary dry;
-        planResult = plan(tuning, tuningLen, [&](uint32_t id) { return algs.find(id); }, [](const Write &) { return true; }, dry, nullptr, true);
-        if (planResult != Plan::Ok || dry.writes == 0) return Step::TuningFailed;
-        info.skipped = dry.skipped;
-        for (unsigned i = 0; i < 4; ++i) info.skippedAlg[i] = dry.skippedAlg[i];
-        // Quiet before anything is loaded.
-        if (!mbox(MboxPreventHibernate)) return Step::MboxFailed;
-        if (!setMute(true) || !setVolume(opt.volumeQ2)) return Step::VolumeFailed;
-        Summary sum;
-        planResult = plan(tuning, tuningLen, [&](uint32_t id) { return algs.find(id); },
-                          [&](const Write &w) { return bus.writeBlock(w.reg, w.data, w.len); }, sum, nullptr, true);
-        if (planResult != Plan::Ok) return Step::TuningFailed;
-        info.tuningWrites = sum.writes;
+        if (info.firmwareMissing) {
+            // Bare ROM. The tuning is for the patched firmware, so without a patch nothing is written (loading it into the ROM did
+            // nothing and AUDIO_REINIT never completed on the first boot).
+            if (!opt.patch || !opt.patchLen) return Step::FirmwareMissing;
+            st = patchAndTune(tuning, tuningLen, opt);
+            if (st != Step::Ok) return st;
+        } else {
+            st = loadTuning(tuning, tuningLen, &opt);   // dry run inside; nothing written if it does not fit
+            if (st != Step::Ok) return st;
+        }
         if (!mbox(MboxAudioReinit)) return Step::MboxFailed;         // the firmware reads the new tuning
         if (!opt.play) return Step::Ok;                              // loaded, muted, not playing
         for (const auto &rv : kAspConfig) if (!bus.write(rv.reg, rv.val)) return Step::AspFailed;

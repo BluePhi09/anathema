@@ -380,7 +380,9 @@ if [ "${M27_LAPTOP:-0}" = 1 ]; then
   [ -n "$KEXT_BUILD" ] || die "M27_LAPTOP=1 builds its drivers from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
   # M27_AMP_FW_DIR=dir holding the four cirrus/cs35l56-b0-dsp1-misc-10431df3-amp{1..4}.bin files (linux-firmware; SHA-256 pinned in
   # kext/AnathemaI2CHID/amp_fw.py) builds the Zenbook speaker tuning into AnathemaI2CHID. Even then nothing touches the amps unless the
-  # boot-arg anamp=1 (load tuning, stay muted, never play) or anamp=2 (also play, volume capped at -30 dB) is added by hand.
+  # boot-arg is added by hand: anamp=1 (tuning only, on an amp the BIOS patched; a bare-ROM amp is only reported), anamp=2 (also load the
+  # firmware patch CS35L56_Rev3.11.16.wmfw, which must be in M27_AMP_FW_DIR too, then tuning; muted, not playing), anamp=3 (also play,
+  # volume capped at -30 dB).
   [ -z "${M27_AMP_FW_DIR:-}" ] || [ -d "$M27_AMP_FW_DIR" ] || die "M27_AMP_FW_DIR=$M27_AMP_FW_DIR is not a directory"
   for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
   LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.platform net.summyt.anathema.i2chid net.summyt.anathema.amdgpio"; LAPTOP_ARGS=" anacpi_events=1"

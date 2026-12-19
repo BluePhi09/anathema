@@ -129,6 +129,8 @@ OSDefineMetaClassAndStructors(AnathemaI2CDevice, IOHIDDevice)
  * The reset line (GPIO 9) is not driven: the firmware leaves the amps running, and a silent amp is reported, not reset. */
 extern "C" const unsigned char anamp_fw1[], anamp_fw2[], anamp_fw3[], anamp_fw4[];
 extern "C" const unsigned int anamp_fw1_size, anamp_fw2_size, anamp_fw3_size, anamp_fw4_size;
+extern "C" const unsigned char anamp_patch[];
+extern "C" const unsigned int anamp_patch_size;
 
 struct AmpBus {
     Controller *c;
@@ -178,6 +180,9 @@ static const char *ampStep(cs35l56::Step s) {
     case Step::TuningFailed: return "tuning file does not fit the chip"; case Step::VolumeFailed: return "volume or mute write failed";
     case Step::AspFailed: return "serial port set-up failed"; case Step::PlayFailed: return "AUDIO_PLAY failed";
     case Step::ProtectionTripped: return "protection status set after play, paused";
+    case Step::PatchFailed: return "firmware patch refused or a write failed (amp left shut down, silent)";
+    case Step::ShutdownFailed: return "firmware did not shut down, nothing written";
+    case Step::BootFailed: return "did not boot again after the patch";
     }
     return "?";
 }
@@ -186,14 +191,21 @@ static void setupAmps(Controller *c, const uint8_t *addr, size_t n, unsigned lev
     static const unsigned char *const fw[4] = {anamp_fw1, anamp_fw2, anamp_fw3, anamp_fw4};
     const unsigned fwSize[4] = {anamp_fw1_size, anamp_fw2_size, anamp_fw3_size, anamp_fw4_size};
     cs35l56::Options opt;
-    opt.play = level >= 2;
+    // level 1: tuning only on an amp the BIOS already patched (the bare ROM is reported, nothing written);
+    // level 2: also load the firmware patch into a bare-ROM amp (shutdown, patch, tuning, reset), muted, not playing;
+    // level 3: also play, at low volume.
+    opt.play = level >= 3;
+    if (level >= 2 && anamp_patch_size) { opt.patch = anamp_patch; opt.patchLen = anamp_patch_size; }
     for (size_t i = 0; i < n; ++i) {
         const unsigned amp = addr[i] >= 0x30 && addr[i] <= 0x33 ? addr[i] - 0x2f : 0;
         if (!amp) { IOLog("AnathemaAmp: address 0x%x is not one of the four amps, left alone\n", addr[i]); continue; }
         if (!fwSize[amp - 1]) { IOLog("AnathemaAmp: amp%u at 0x%x: no tuning built in, nothing done\n", amp, addr[i]); continue; }
         AmpBus bus{c, addr[i]};
         cs35l56::Amp<AmpBus> a(bus, amp);
+        if (opt.patch) IOLog("AnathemaAmp: amp%u: if the chip runs the bare ROM its firmware patch (%u bytes) goes in now, this takes a while\n", amp, (unsigned)opt.patchLen);
         cs35l56::Step st = a.bringUp(fw[amp - 1], fwSize[amp - 1], opt);
+        if (a.info.patched) IOLog("AnathemaAmp: amp%u: patch loaded, %u memory writes, %u bytes; firmware now %08x, protection %08x\n", amp,
+                                  a.info.patchWrites, a.info.patchBytes, a.info.fwVer, a.info.protection);
         IOLog("AnathemaAmp: amp%u at 0x%x (%s): %s; dev %05x rev %02x fw %08x algs %u tuning writes %u%s\n", amp, addr[i],
               cs35l56::placeOf(amp).role, ampStep(st), a.info.devId, a.info.revId, a.info.fwVer, a.info.algs,
               a.info.tuningWrites, st == cs35l56::Step::Ok ? (opt.play ? ", playing at low volume" : ", muted, not playing") : "");
@@ -318,7 +330,7 @@ class AnathemaI2CHID : public IOService {
         if (!address || count >= kMaxDevices) return;
         unsigned ampLevel = 0;
         if (child->getName() && !strcmp(child->getName(), "SPKR") && PE_parse_boot_argn("anamp", &ampLevel, sizeof(ampLevel)) &&
-            (ampLevel == 1 || ampLevel == 2)) {
+            (ampLevel >= 1 && ampLevel <= 3)) {
             OSObject *hid = evaluate(child, "_HID");
             OSString *hs = OSDynamicCast(OSString, hid);
             bool csc = hs && hs->isEqualTo("CSC3556");
