@@ -62,10 +62,10 @@ struct Ec {
     void readMailbox(unsigned off, uint8_t *d, unsigned n) { assert(off + n <= kMailbox); memcpy(d, shm + off, n); }
     bool dsm(DsmFn f) {
         if (failDsm) return false;
-        if (f == DsmWrite) { exec(); memset(shm + kCci, 0, 4); return true; }
+        if (f == DsmWrite) { exec(); return true; }   // like the real EC: CCI keeps the old answer until the new one is ready
         if (f == DsmRead) {
             if (mute) return true;
-            if (pollsLeft) { --pollsLeft; return true; }   // EC still working: CCI stays 0
+            if (pollsLeft) { --pollsLeft; return true; }   // EC still working: CCI and MESSAGE_IN are still the old ones
             memcpy(shm + kCci, ecCci, 4); memcpy(shm + kMsgIn, ecIn, 16); return true;
         }
         return true;

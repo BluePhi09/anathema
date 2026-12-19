@@ -132,7 +132,7 @@ template <class Ppm>
 class Client {
 public:
     explicit Client(Ppm &p) : ppm(p) {}
-    unsigned pollMs = 2, timeoutMs = 1000;
+    unsigned pollMs = 2, timeoutMs = 1000, settleMs = 5;   // settleMs: a stale ack bit can end the ack wait early
     uint32_t lastCci = 0;
     unsigned pendingChange = 0;    // connector change seen on any CCI, for the caller to look at
 
@@ -147,7 +147,13 @@ public:
             uint8_t b[4]; ppm.readMailbox(kCci, b, 4);
             lastCci = le32(b);
             if (cciConnectorChange(lastCci)) pendingChange = cciConnectorChange(lastCci);
-            if (reset ? (lastCci & kCciReset) : (lastCci & (kCciComplete | kCciAck | kCciError | kCciNotSupported))) break;
+            // The EC leaves the previous answer in CCI until it has the next one, so only the bit that belongs to
+            // this command ends the wait: reset-complete for a PPM reset, ack-complete for ACK_CC_CI, command-complete
+            // (or error / not-supported) for the rest. Taking any completion bit made GET_CAPABILITY end at once on the
+            // ack-complete left by the previous command's acknowledgement, with no data (seen on the Zenbook: CCI 20000000).
+            const uint32_t done = reset ? kCciReset : (ctl & 0xff) == AckCcCi ? kCciAck
+                                                                                : (kCciComplete | kCciError | kCciNotSupported);
+            if (lastCci & done) break;
             if (t >= timeoutMs) return (lastCci & kCciBusy) ? Result::Busy : Result::Timeout;
             ppm.sleepMs(pollMs);
         }
@@ -206,7 +212,7 @@ private:
         for (unsigned t = 0; t <= timeoutMs; t += pollMs) {
             if (!ppm.dsm(DsmRead)) return false;
             uint8_t b[4]; ppm.readMailbox(kCci, b, 4);
-            if (le32(b) & kCciAck) return true;
+            if (le32(b) & kCciAck) { ppm.sleepMs(settleMs); return true; }
             ppm.sleepMs(pollMs);
         }
         return false;
