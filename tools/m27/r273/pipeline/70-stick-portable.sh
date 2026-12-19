@@ -406,6 +406,16 @@ if [ "${M27_UCSI:-0}" = 1 ]; then
   log "AnathemaUCSI ($KEXT_BUILD build)"; kext_build AnathemaUCSI
   LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.ucsi"
 fi
+# M27_ACP=1 (needs M27_LAPTOP=1; experimental, never run on the laptop): kext/AnathemaACP, the AMD Audio CoProcessor (PCI 1022:15e2) as a
+# PDM microphone. Inert unless a boot-arg is added by hand: anacp=1 only reads (PCI revision, ACP_PIN_CONFIG and the other state registers
+# go to the log, nothing is written), anacp=2 powers the block on and publishes "Internal Microphone (AMD ACP)" next to AnathemaHDA's
+# devices. anacpgain=0..3 sets the PDM gain bits. Read the anacp=1 log first: the BIOS tables on this laptop say no PDM microphone (see
+# docs/zenbook-io-drivers.md), in which case the microphone is the codec's and AnathemaHDA already lists it.
+if [ "${M27_ACP:-0}" = 1 ]; then
+  [ "${M27_LAPTOP:-0}" = 1 ] || die "M27_ACP=1 needs M27_LAPTOP=1"
+  log "AnathemaACP ($KEXT_BUILD build)"; kext_build AnathemaACP
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.acp"
+fi
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
 log "kcbuild (a few minutes)"
