@@ -40,6 +40,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-19
+
+- Modern VirtIO on stock QEMU ([#182](https://github.com/summythq/anathema/issues/182)): boot-arg `anpcicap=1` has the loader turn the `jbe` in `IOPCIDevice::lookupCapability`'s cache match into a `jmp` (signature found once in the 26C62 collection), so a lookup with a non-zero start walks the chain. Tested on Proxmox's stock QEMU 11.1.3, 26C62 desktop, `virtio-net-pci` with `disable-legacy=on`: without it AppleVirtIOPCITransport stays unregistered; with it AppleVirtIONetwork attaches, the interface gets a DHCP address and pings answer. Off by default: it changes the lookup for every PCI device, and no real PC has run it.
+
 ### 2026-12-18
 
 - [Ryzen 5 5500 / A520MHP](docs/hardware.md#tested-machines) with a GTX 1650 (TU116), native, 26C5056a, 12 threads: NVClean, our own clean-room MIT driver, lit the card at its native 1920x1080, 143.981 Hz over DisplayPort, and macOS reached the desktop. **One boot** of build `8487728b4d03`, on branch [`agent/nvclean`](https://github.com/summythq/anathema/tree/agent/nvclean/tools/m27/kext/NVClean) (`4033433b`), not merged. Its record says `result ok`, `stage display up`, lit 15.0 s after the driver loaded. Tester photos show the desktop and Displays with "Odyssey G30B", "1080p (Default)". Display only: WindowServer still draws in software. Repeat boots, other cards, HDMI, 26C62 and the failure paths on real hardware are untested. Turing cards only for now. It relaxes no security check. [Handoff](https://github.com/summythq/anathema/blob/agent/nvclean/tools/m27/kext/NVClean/HANDOFF.md)

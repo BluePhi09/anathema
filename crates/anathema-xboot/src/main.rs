@@ -44,7 +44,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_pci_cap_lookup, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -1774,6 +1774,16 @@ mod uefi_app {
                 println!("amd: pci 10-bit tags disabled");
             } else {
                 println!("amd: pci 10-bit tag site found {} times, not patched", hits);
+            }
+        }
+        // anpcicap=1 (vms on stock qemu, issue #182): modern virtio devices start without the ascending-capabilities
+        // qemu patch. opt-in because it changes the capability lookup of every pci device
+        if args.split_whitespace().any(|a| a == "anpcicap=1") {
+            let hits = patch_pci_cap_lookup(&mut kext_blob);
+            if hits == 1 {
+                println!("pci: capability lookup walks the chain (anpcicap=1)");
+            } else {
+                println!("pci: capability lookup site found {} times, not patched", hits);
             }
         }
         // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer

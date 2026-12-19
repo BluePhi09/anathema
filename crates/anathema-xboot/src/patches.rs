@@ -609,19 +609,34 @@ fn apply_bytes(buf: &mut [u8], buf_base_va: u64, va: u64, expect: &[u8], replace
     PatchOutcome::Applied
 }
 
-/// Disables PCIe 10-bit tags in `IOPCIeFamily::probeBusGated` when uniquely matched in `xkc.bin`.
-pub fn patch_pci_10bit_tags(kext_blob: &mut [u8]) -> usize {
-    const SIG: [u8; 12] = [0x0f, 0xba, 0xe3, 0x11, 0x73, 0x4a, 0x48, 0x8b, 0x41, 0x78, 0x48, 0x8b];
+/// Writes `byte` at `at` past `sig` when `sig` occurs exactly once in `kext_blob`. Returns the number of hits.
+fn patch_unique_site(kext_blob: &mut [u8], sig: &[u8], at: usize, byte: u8) -> usize {
     let hits: Vec<usize> = kext_blob
-        .windows(SIG.len())
+        .windows(sig.len())
         .enumerate()
-        .filter(|(_, w)| *w == SIG)
+        .filter(|(_, w)| *w == sig)
         .map(|(i, _)| i)
         .collect();
     if hits.len() == 1 {
-        kext_blob[hits[0] + 4] = 0xeb;
+        kext_blob[hits[0] + at] = byte;
     }
     hits.len()
+}
+
+/// Disables PCIe 10-bit tags in `IOPCIeFamily::probeBusGated` when uniquely matched in `xkc.bin`.
+pub fn patch_pci_10bit_tags(kext_blob: &mut [u8]) -> usize {
+    const SIG: [u8; 12] = [0x0f, 0xba, 0xe3, 0x11, 0x73, 0x4a, 0x48, 0x8b, 0x41, 0x78, 0x48, 0x8b];
+    patch_unique_site(kext_blob, &SIG, 4, 0xeb)
+}
+
+/// Makes `IOPCIDevice::lookupCapability` with a non-zero start skip its capability cache, so the configurator walks
+/// the chain in the order it is linked, when uniquely matched in `xkc.bin`. Stock QEMU links capabilities from the
+/// highest offset down, and the cache's "first one above the start" then sends AppleVirtIOPCITransport round two
+/// vendor capabilities forever (issue #182). A start of 0 is unchanged.
+pub fn patch_pci_cap_lookup(kext_blob: &mut [u8]) -> usize {
+    // test dx,dx; je take; cmp ax,dx; jbe skip (cached capability at or below the start) -> jmp skip; take: mov [rcx],ax
+    const SIG: [u8; 12] = [0x66, 0x85, 0xd2, 0x74, 0x05, 0x66, 0x39, 0xd0, 0x76, 0xa6, 0x66, 0x89];
+    patch_unique_site(kext_blob, &SIG, 8, 0xeb)
 }
 
 /// Makes `AppleUSBXHCIPCI::start` skip its MSI interrupt and take the INTx one, when both sites match exactly once in

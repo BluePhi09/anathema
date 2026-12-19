@@ -28,6 +28,11 @@ what is listed there.
 
 Legacy VirtIO devices (`disable-modern=on,disable-legacy=off`) work on stock QEMU and do not need the second fix.
 
+Without that QEMU patch, `anpcicap=1` in `\anathema\xargs.txt` has the loader change one byte of IOPCIFamily instead
+([#182](https://github.com/summythq/anathema/issues/182)): a capability lookup with a non-zero start walks the chain
+rather than the cache, so modern VirtIO devices start on stock QEMU. It changes the lookup for every PCI device, so it is
+off by default and meant for VMs.
+
 ## Use
 
 Wi-Fi, on a stick built with `M27_NET=1 M27_WIFI=native` (or `intel`), see [WIFI.md](../tools/m27/drivers/WIFI.md):
