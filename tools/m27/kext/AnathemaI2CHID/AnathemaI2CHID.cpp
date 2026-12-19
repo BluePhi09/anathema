@@ -197,6 +197,14 @@ static void setupAmps(Controller *c, const uint8_t *addr, size_t n, unsigned lev
         IOLog("AnathemaAmp: amp%u at 0x%x (%s): %s; dev %05x rev %02x fw %08x algs %u tuning writes %u%s\n", amp, addr[i],
               cs35l56::placeOf(amp).role, ampStep(st), a.info.devId, a.info.revId, a.info.fwVer, a.info.algs,
               a.info.tuningWrites, st == cs35l56::Step::Ok ? (opt.play ? ", playing at low volume" : ", muted, not playing") : "");
+        if (a.info.skipped) IOLog("AnathemaAmp: amp%u: %u tuning blocks skipped, algorithm not in the chip's ROM (first: %x %x %x %x)\n", amp,
+                                  a.info.skipped, a.info.skippedAlg[0], a.info.skippedAlg[1], a.info.skippedAlg[2], a.info.skippedAlg[3]);
+        if (st == cs35l56::Step::TuningFailed || (amp == 1 && a.info.algs)) {
+            IOLog("AnathemaAmp: amp%u plan result %d, list result %d\n", amp, (int)a.planResult, (int)a.listResult);
+            if (amp == 1) for (unsigned j = 0; j < a.algs.n; j += 6) IOLog("AnathemaAmp: rom algs %x %x %x %x %x %x\n", a.algs.alg[j].id,
+                j + 1 < a.algs.n ? a.algs.alg[j + 1].id : 0, j + 2 < a.algs.n ? a.algs.alg[j + 2].id : 0, j + 3 < a.algs.n ? a.algs.alg[j + 3].id : 0,
+                j + 4 < a.algs.n ? a.algs.alg[j + 4].id : 0, j + 5 < a.algs.n ? a.algs.alg[j + 5].id : 0);
+        }
         if (st == cs35l56::Step::Ok) continue;
         if (a.info.protection) IOLog("AnathemaAmp: amp%u protection status %08x, interrupt %08x\n", amp, a.info.protection, a.info.irq);
     }

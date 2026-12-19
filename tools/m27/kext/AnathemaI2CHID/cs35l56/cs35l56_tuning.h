@@ -71,12 +71,15 @@ struct Summary {
     unsigned blocks = 0, writes = 0, bytes = 0;
     const uint8_t *name = nullptr; uint32_t nameLen = 0;
     bool requiresReinit = false;
+    unsigned skipped = 0;                 // blocks of algorithms the chip's ROM does not list (skipUnknown only)
+    uint32_t skippedAlg[4] = {0, 0, 0, 0};  // the first few of those algorithm ids, for the log
 };
 enum class Plan { Ok, BadFile, UnknownType, UnknownAlg, BadLength, AbsoluteRefused, OutOfRange };
 
+// skipUnknown: a block whose algorithm is not in `algs` is skipped and counted instead of failing the plan.
 // Turns the file into register writes (whole 32-bit registers). sink(Write) gets each write in file order and may refuse (false).
 template <class Algs, class Sink>
-Plan plan(const uint8_t *b, size_t n, const Algs &algs, Sink sink, Summary &sum, uint32_t *badAlg = nullptr) {
+Plan plan(const uint8_t *b, size_t n, const Algs &algs, Sink sink, Summary &sum, uint32_t *badAlg = nullptr, bool skipUnknown = false) {
     sum = Summary{};
     Plan res = Plan::Ok;
     bool ok = forEachBlock(b, n, [&](const Block &k) {
@@ -93,6 +96,11 @@ Plan plan(const uint8_t *b, size_t n, const Algs &algs, Sink sink, Summary &sum,
         if (k.type == kAbsolute) { res = Plan::AbsoluteRefused; return false; }
         else {
             const Alg *a = algs(k.alg);
+            // Linux cs_dsp skips (warns about) blocks of an algorithm the running firmware does not have; skipUnknown does the same.
+            if (!a && skipUnknown) {
+                if (sum.skipped < 4) sum.skippedAlg[sum.skipped] = k.alg;
+                ++sum.skipped; return true;
+            }
             if (!a) { res = Plan::UnknownAlg; if (badAlg) *badAlg = k.alg; return false; }
             if (!regionAddress(k.type, *a, k.offset, reg)) { res = Plan::UnknownType; return false; }
             // cs_dsp writes the block as raw bytes; it must be whole 32-bit registers.

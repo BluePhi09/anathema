@@ -43,6 +43,7 @@ unless its boot-arg is set. IDs come from the 26C62 native boot logs (`26C62-ste
 - **Guards:** DEVID 0x35A56 and REVID B0 and not-restricted before any write; no reset when the chip answers; the tuning file must name UM5606 and the amp's role; the ROM
   algorithm list is read from the chip and a dry-run plan runs before the first write; absolute-register blocks and anything outside the DSP memory windows are refused; muted and -40 dB before loading;
   volume capped at -30 dB; protection status read after play, any trip pauses the amp.
+- **First boot result (touch stick):** all four amps answered (dev 35a56, rev b0, fw 00030404, 37 ROM algorithms) but the tuning plan failed ("does not fit the chip"), so nothing was written. The 24 algorithms in the tuning file are not all in the ROM list; the plan was strict. It now skips blocks of unlisted algorithms (what Linux cs_dsp does), logs how many and which, and refuses only if nothing at all fits. The log also prints the ROM algorithm ids (amp1) and the plan result code.
 - **Not done:** the reset GPIO (9) is not driven (a silent chip is reported, not reset), the ALC codec's I2S routing to the amps (so `anamp=2` may be silent), the ASP enable bit
   positions are from memory and unconfirmed, the ROM algorithm bases are tested only against made-up tables, and the AMD ACP microphone (1022:15e2) is not started.
   Remaining risk: nothing here has run on the amps and the tuning is Windows-derived; wrong tuning can damage speakers. Use `anamp=1` first and read the `AnathemaAmp:` log before `anamp=2`.

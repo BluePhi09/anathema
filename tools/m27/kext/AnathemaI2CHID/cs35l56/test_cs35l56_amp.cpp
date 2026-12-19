@@ -108,7 +108,12 @@ int main(int argc, char **argv) {
     { Chip c; c.setAlgs({0x9f206}); Amp<Chip> a(c, 1); auto o = tiny("C:\\X\\UM9999\\Right_Tweeter-init.bin");
       assert(a.bringUp(o.data(), o.size(), mute) == Step::WrongTuning); noWrites(c); }
     { Chip c; c.setAlgs({0x9f206}); Amp<Chip> a(c, 2); assert(a.bringUp(t.data(), t.size(), mute) == Step::WrongTuning); noWrites(c); }   // Right_Tweeter file on the woofer
-    { Chip c; c.setAlgs({0x9f222}); Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::TuningFailed && a.planResult == Plan::UnknownAlg); noWrites(c); }
+    // algorithms the ROM does not list are skipped (as Linux cs_dsp does), the rest is written
+    { auto t2 = t; put16(t2, 0x10); put16(t2, kHaloXmPacked); put32(t2, 0x777); put32(t2, 0); put32(t2, 0); put32(t2, 12); for (int i = 0; i < 12; ++i) t2.push_back(uint8_t(i));
+      Chip c; c.setAlgs({0x9f206}); Amp<Chip> a(c, 1); Step r = a.bringUp(t2.data(), t2.size(), mute);
+      assert(r == Step::Ok && a.info.skipped == 1 && a.info.skippedAlg[0] == 0x777 && a.info.tuningWrites == 1); }
+    // none of the file's algorithms in the ROM: nothing to load, refused with no writes
+    { Chip c; c.setAlgs({0x123456}); Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::TuningFailed); noWrites(c); }
     { Chip c; c.setAlgs({0x9f206}); Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size() - 1, mute) == Step::TuningFailed && a.planResult == Plan::BadFile); noWrites(c); }
     { Chip c; c.setAlgs({0x9f206}); c.xm.back() ^= 0xff; Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::AlgListFailed && a.listResult == ListResult::BadEnd); noWrites(c); }
     { Chip c; c.setAlgs({0x9f206}); c.xm[39] = 0; Amp<Chip> a(c, 1); assert(a.bringUp(t.data(), t.size(), mute) == Step::AlgListFailed && a.listResult == ListResult::BadCount); noWrites(c); }

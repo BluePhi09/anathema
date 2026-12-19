@@ -68,7 +68,7 @@ inline bool contains(const uint8_t *h, size_t hn, const char *needle) {
 //      bool writeBlock(reg, const uint8_t*, len); void resetPin(bool asserted); bool haveResetPin(); void sleepUs(unsigned);
 enum class Step { Ok, NoDevice, WrongDevice, WrongRevision, Restricted, NotBooted, MboxFailed, AlgListFailed, WrongTuning,
                   TuningFailed, VolumeFailed, AspFailed, PlayFailed, ProtectionTripped };
-struct Info { uint32_t devId, revId, fwVer, protection, halo, pm, irq; bool firmwareMissing, resetUsed; unsigned tuningWrites, algs; };
+struct Info { uint32_t devId, revId, fwVer, protection, halo, pm, irq; bool firmwareMissing, resetUsed; unsigned tuningWrites, algs, skipped; uint32_t skippedAlg[4]; };
 struct Options { bool play = false; int volumeQ2 = kStartVolumeQ2; };
 
 template <class Bus>
@@ -78,6 +78,7 @@ public:
     Info info{};
     ListResult listResult = ListResult::Ok;
     Plan planResult = Plan::Ok;
+    AlgList algs;                            // what the chip's ROM firmware lists, kept for the log
 
     bool mbox(uint32_t cmd) {
         uint32_t v = 0;
@@ -143,20 +144,21 @@ public:
         bus.read(kFwVer, info.fwVer); bus.read(kPmCurState, info.pm); bus.read(kProtectionStatus, info.protection);
         info.firmwareMissing = info.protection & kFirmwareMissing;
         if (!tuningIsForThisAmp(tuning, tuningLen)) return Step::WrongTuning;
-        AlgList algs;
         listResult = readAlgList([&](uint32_t reg, uint8_t *b, uint32_t n) { return bus.readBlock(reg, b, n); }, algs);
         if (listResult != ListResult::Ok) return Step::AlgListFailed;
         info.algs = algs.n;
         // Dry run first: every block resolves, nothing is written.
         Summary dry;
-        planResult = plan(tuning, tuningLen, [&](uint32_t id) { return algs.find(id); }, [](const Write &) { return true; }, dry);
-        if (planResult != Plan::Ok) return Step::TuningFailed;
+        planResult = plan(tuning, tuningLen, [&](uint32_t id) { return algs.find(id); }, [](const Write &) { return true; }, dry, nullptr, true);
+        if (planResult != Plan::Ok || dry.writes == 0) return Step::TuningFailed;
+        info.skipped = dry.skipped;
+        for (unsigned i = 0; i < 4; ++i) info.skippedAlg[i] = dry.skippedAlg[i];
         // Quiet before anything is loaded.
         if (!mbox(MboxPreventHibernate)) return Step::MboxFailed;
         if (!setMute(true) || !setVolume(opt.volumeQ2)) return Step::VolumeFailed;
         Summary sum;
         planResult = plan(tuning, tuningLen, [&](uint32_t id) { return algs.find(id); },
-                          [&](const Write &w) { return bus.writeBlock(w.reg, w.data, w.len); }, sum);
+                          [&](const Write &w) { return bus.writeBlock(w.reg, w.data, w.len); }, sum, nullptr, true);
         if (planResult != Plan::Ok) return Step::TuningFailed;
         info.tuningWrites = sum.writes;
         if (!mbox(MboxAudioReinit)) return Step::MboxFailed;         // the firmware reads the new tuning
