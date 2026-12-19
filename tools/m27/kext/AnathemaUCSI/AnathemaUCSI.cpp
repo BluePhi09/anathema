@@ -1,7 +1,7 @@
 // Type-C port status for the Zenbook S16 through UCSI over ACPI (\_SB.UBTC, USBC000 / PNP0CA0). Opt in: anucsi=1.
 // NOT RUN ON THE LAPTOP.
 //   Resets the PPM, enables notifications, reads the capability and each connector's capability, then polls each
-//   connector's status every 2 s (the EC's completion Notify comes from a _Qxx method that nothing runs yet).
+//   connector's status every 2 s. Commands are polled with _DSM function 2; the EC's _QD4 also notifies UBTC 0x80, which is not used.
 //   Logs a line when a port changes: connected or not, sink or source, power mode, PD contract (volts, amps from the
 //   partner's PDO picked by the RDO), partner type, USB and alternate-mode flags. Publishes the same as properties
 //   "Port1", "Port2" on this service. Never asks for a role swap, a power change or a mode entry.
@@ -76,7 +76,13 @@ bool AnathemaUCSI::start(IOService *provider) {
     ucsi::Capability cap;
     ucsi::Result r = client ? client->start(cap) : ucsi::Result::Error;
     if (r != ucsi::Result::Ok) {
-        IOLog("AnathemaUCSI: start failed %d (CCI %08x)\n", int(r), client ? client->lastCci : 0);
+        IOLog("AnathemaUCSI: start failed %d (CCI %08x, data length %u)\n", int(r), client ? client->lastCci : 0,
+              client ? client->lastLen : 0);
+        if (client) {
+            const uint8_t *m = client->lastMsg;
+            IOLog("AnathemaUCSI: MSG_IN %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n", m[0], m[1], m[2],
+                  m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+        }
         return false;
     }
     connectors = cap.connectors > 8 ? 8 : cap.connectors;

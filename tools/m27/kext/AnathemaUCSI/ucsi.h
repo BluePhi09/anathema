@@ -3,8 +3,9 @@
 // Zenbook S16 UM5606WA: \_SB.UBTC (_HID USBC000, _CID PNP0CA0), two connectors CR01/CR02 (the two USB4
 // Type-C ports), a 0x30-byte mailbox (VERSION, CCI, CONTROL, MESSAGE_IN, MESSAGE_OUT) in memory named by _CRS.
 // _DSM 6f8398c2-7ca4-11e4-ad36-631042b5008f: function 1 copies MESSAGE_OUT and CONTROL to the embedded
-// controller (runs the command), function 2 copies CCI and MESSAGE_IN back. The EC's completion Notify comes
-// from a _Qxx query method, which nothing runs yet, so completion is polled with function 2.
+// controller (runs the command), function 2 copies CCI and MESSAGE_IN back. The EC answers through its query
+// method _QD4, which refreshes the shadow and calls Notify(UBTC, 0x80); that runs now that the EC poller does. We still
+// poll function 2, which is safe next to the Notify; the mailbox in memory is only a shadow of the EC's.
 // Layout and bit fields from the UCSI 1.2 specification (and Linux drivers/usb/typec/ucsi/ucsi.h).
 #include <stdint.h>
 #include <stddef.h>
@@ -74,9 +75,17 @@ inline uint16_t le16(const uint8_t *p) { return uint16_t(p[0] | (p[1] << 8)); }
 struct Capability {
     uint32_t attributes; unsigned connectors, features, altModes; uint16_t bcVersion, pdVersion, typecVersion;
 };
+// bmAttributes (0-3) and bNumConnectors (4) are required; the optional features, alternate-mode count and the three
+// version fields (bytes 10, 12, 14) are read only when the answer is long enough, else left 0.
 inline bool parseCapability(const uint8_t *m, unsigned n, Capability &c) {
-    if (n < 16) return false;
-    c = {le32(m), m[4], m[5], m[8], le16(m + 10), le16(m + 12), le16(m + 14)};
+    c = Capability{};
+    if (n < 5) return false;
+    c.attributes = le32(m); c.connectors = m[4];
+    if (n >= 6) c.features = m[5];
+    if (n >= 9) c.altModes = m[8];
+    if (n >= 12) c.bcVersion = le16(m + 10);
+    if (n >= 14) c.pdVersion = le16(m + 12);
+    if (n >= 16) c.typecVersion = le16(m + 14);
     return c.connectors >= 1 && c.connectors <= 127;
 }
 
@@ -133,7 +142,9 @@ class Client {
 public:
     explicit Client(Ppm &p) : ppm(p) {}
     unsigned pollMs = 2, timeoutMs = 1000, settleMs = 5;   // settleMs: a stale ack bit can end the ack wait early
-    uint32_t lastCci = 0;
+    uint32_t lastCci = 0;          // CCI that ended the last command (not the one the ack produced)
+    uint8_t lastMsg[16] = {};      // MESSAGE_IN as read for the last command, and how many bytes were valid
+    unsigned lastLen = 0;
     unsigned pendingChange = 0;    // connector change seen on any CCI, for the caller to look at
 
     Result run(uint64_t ctl, uint8_t *in = nullptr, unsigned cap = 0, unsigned *got = nullptr) {
@@ -161,11 +172,14 @@ public:
         if (lastCci & kCciNotSupported) return ack(), Result::NotSupported;
         if (lastCci & kCciError) return ack(), Result::Error;
         unsigned len = cciLength(lastCci);
+        lastLen = len;
+        for (unsigned i = 0; i < 16; ++i) lastMsg[i] = 0;
         if (got) *got = 0;
         if (in && cap) {
             unsigned n = len < cap ? len : cap;
             if (n > 16) n = 16;
             ppm.readMailbox(kMsgIn, in, n);
+            for (unsigned i = 0; i < n; ++i) lastMsg[i] = in[i];
             if (got) *got = n;
         }
         if ((ctl & 0xff) == AckCcCi) return Result::Ok;

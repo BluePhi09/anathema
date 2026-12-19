@@ -109,6 +109,15 @@ int main() {
     { Ec e; e.mute = true; Client<Ec> k(e); k.timeoutMs = 20; Capability cp; assert(k.start(cp) == Result::Timeout); }
     { Ec e; e.failDsm = true; Client<Ec> k(e); Capability cp; assert(k.start(cp) == Result::DsmFailed); }
 
+    // short capability answers: connector count alone is enough, the versions are optional
+    { uint8_t m[16] = {0x44, 0, 0, 0, 2, 0x0f, 0, 0, 1, 0, 0x20, 0x01, 0x00, 0x03, 0x20, 0x01};
+      Capability k;
+      assert(parseCapability(m, 5, k) && k.connectors == 2 && k.pdVersion == 0 && k.attributes == 0x44);
+      assert(parseCapability(m, 14, k) && k.pdVersion == 0x0300 && k.typecVersion == 0);
+      assert(parseCapability(m, 16, k) && k.typecVersion == 0x0120);
+      assert(!parseCapability(m, 4, k)); }
+    // lastCci and the raw answer survive the ack for the log
+    assert(c.status(1, s) == Result::Ok && (c.lastCci & kCciComplete) && cciLength(c.lastCci) == 9 && c.lastLen == 9 && c.lastMsg[2] == 0x2b);
     // parsers refuse short or out-of-range data
     uint8_t z[16] = {};
     assert(!parseCapability(z, 15, cap) && !parseCapability(z, 16, cap));  // 0 connectors
