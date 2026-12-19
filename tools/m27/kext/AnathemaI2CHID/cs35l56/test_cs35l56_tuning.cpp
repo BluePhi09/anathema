@@ -30,15 +30,21 @@ int main(int argc, char **argv) {
     block(f, 0x2c, kHaloXmPacked, 0x9f206, std::vector<uint8_t>(12, 0xaa));
     block(f, 0x8, kHaloYmPacked, 0x9f222, {1, 2, 3, 4});
     block(f, 0x4, kAdsp2Xm, 0x9f206, {5, 6, 7, 8});
-    block(f, 0x2b80, kAbsolute, 0, {0, 0, 0, 1});
     block(f, 0, kInfo, 0, {'r', 'e', 'q', 'u', 'i', 'r', 'e', 's', '_', 'r', 'e', 'i', 'n', 'i', 't', '=', 't', 'r', 'u', 'e'});
     std::vector<Write> w; Summary s;
     assert(plan(f.data(), f.size(), algs, [&](const Write &x) { w.push_back(x); return true; }, s) == Plan::Ok);
-    assert(s.blocks == 6 && s.writes == 4 && s.bytes == 24 && s.requiresReinit && s.nameLen == 5 && !memcmp(s.name, "amp1", 4));
+    assert(s.blocks == 5 && s.writes == 3 && s.bytes == 20 && s.requiresReinit && s.nameLen == 5 && !memcmp(s.name, "amp1", 4));
     assert(w[0].reg == ((kXmPacked + 0x100 * 3) & ~3u) + 0x2c);
     assert(w[1].reg == ((kYmPacked + 0x80 * 3) & ~3u) + 8);
     assert(w[2].reg == kXmUnpacked24 + 0x100 * 4 + 4);
-    assert(w[3].reg == 0x2b80 && w[3].len == 4);
+    // an absolute register block, and a block that lands outside the DSP windows, are refused
+    {   auto g = header(); block(g, 0x2b80, kAbsolute, 0, {0, 0, 0, 1}); std::vector<Write> none;
+        assert(plan(g.data(), g.size(), algs, [&](const Write &x) { none.push_back(x); return true; }, s) == Plan::AbsoluteRefused && none.empty()); }
+    {   std::map<uint32_t, Alg> far = {{0x9f206, {0x9f206, 0x2000000, 0}}};
+        auto fa = [&](uint32_t id) -> const Alg * { auto it = far.find(id); return it == far.end() ? nullptr : &it->second; };
+        auto g = header(); block(g, 0, kAdsp2Xm, 0x9f206, {1, 2, 3, 4});
+        assert(plan(g.data(), g.size(), fa, [](const Write &) { return true; }, s) == Plan::OutOfRange); }
+    assert(dspMemory(kXmPacked, 4) && dspMemory(kPm + 8, 12) && !dspMemory(0x4800, 4) && !dspMemory(0x3FFFFFC, 8) && !dspMemory(kXmPacked, 0));
 
     // hostile and broken files
     auto bad = f; bad[0] = 'X'; assert(plan(bad.data(), bad.size(), algs, [](const Write &) { return true; }, s) == Plan::BadFile);

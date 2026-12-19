@@ -7,7 +7,7 @@ unless its boot-arg is set. IDs come from the 26C62 native boot logs (`26C62-ste
 |---|---|---|
 | Bluetooth | USB 13d3:3608 "Wireless_Device", root port 00100000, USB 2, enumerates and gets configuration 1 | `AnathemaBT`: firmware download and BT-on over USB control transfers. `anbt=1` reads ids only, `anbt=2` downloads and enables |
 | USB-C | `\_SB.UBTC` (_HID USBC000, _CID PNP0CA0), connectors CR01 and CR02, UCSI mailbox 0x30 bytes, EC-backed _DSM | `AnathemaUCSI`: port status, PD contract, partner type, alt-mode flag. `anucsi=1`. Read-only, no role swaps |
-| Speakers | four CS35L56 amps (ACPI CSC3556 under I2CB, addresses 0x30-0x33, reset GPIO 9, irq GPIO 11), subsystem 1043:1df3 | tuning parser + amp bring-up model in `AnathemaHDA/cs35l56/`. Not wired into a kext yet (see below) |
+| Speakers | four CS35L56 amps (ACPI CSC3556 under I2CB, addresses 0x30-0x33, reset GPIO 9, irq GPIO 11), subsystem 1043:1df3 | tuning parser + amp bring-up in `AnathemaI2CHID/cs35l56/`, wired into AnathemaI2CHID behind boot-arg `anamp` (never run on the amps) |
 | Microphone | digital mics on the AMD ACP (1022:15e2, 196:0:5), ACPI `acp-audio-*` properties on ACP_/HDA0 | not started: needs an ACP PDM driver, a larger job than the rest |
 | Webcam | USB 3277:0059 "ASUS FHD webcam" (Shinetech) at 81100000, plus ASUS IR camera, Camera HID and Camera DFU interfaces | nothing to build yet, see below |
 
@@ -37,9 +37,15 @@ unless its boot-arg is set. IDs come from the 26C62 native boot logs (`26C62-ste
   `cirrus/cs35l56-b0-dsp1-misc-10431df3-amp{1..4}.bin` (no .wmfw; they tune the ROM firmware). Fetched and checked: each is 8.2 KB, 37 blocks, 24 algorithms, all consistent with the walker.
 - `cs35l56_tuning.h` walks the "WMDR" file with every length checked, and plans the register writes; `cs35l56_amp.h` is the bring-up
   order (reset, id and revision B0 check, restricted-mode check, wait for boot, prevent hibernate, tuning, optional reinit, AUDIO_PLAY).
-- **Not done:** reading the ROM firmware's algorithm list from the chip (needed to place blocks; the tests use a made-up table), the I2C bus access to I2CB
-  from a kext (AnathemaI2CHID has a DesignWare master for I2CA; I2CB is the same controller type but a different instance), the reset GPIO through AnathemaAMDGPIO, and the HDA codec routing so the ALC285 sends to the amps over I2S.
-  Wrong tuning can damage speakers (Cirrus warns the protection algorithm must match the speaker). Do not run on hardware without review of the final write list.
+- **Wired (host code, compiled for macOS, never run on hardware):** AnathemaI2CHID, on the ACPI child `SPKR` (`_HID` CSC3556), takes every I2C address from its `_CRS` and
+  runs the amp bring-up over the same DesignWare master. Boot-arg `anamp=1` loads the tuning and leaves the amps muted and not playing; `anamp=2` also sets up the ASP, sends AUDIO_PLAY and unmutes at -40 dB.
+  Tuning files go in at build time: `M27_AMP_FW_DIR=<dir of the four cs35l56-b0-dsp1-misc-10431df3-ampN.bin>` (SHA-256 pinned in `amp_fw.py`); without it anamp does nothing.
+- **Guards:** DEVID 0x35A56 and REVID B0 and not-restricted before any write; no reset when the chip answers; the tuning file must name UM5606 and the amp's role; the ROM
+  algorithm list is read from the chip and a dry-run plan runs before the first write; absolute-register blocks and anything outside the DSP memory windows are refused; muted and -40 dB before loading;
+  volume capped at -30 dB; protection status read after play, any trip pauses the amp.
+- **Not done:** the reset GPIO (9) is not driven (a silent chip is reported, not reset), the ALC codec's I2S routing to the amps (so `anamp=2` may be silent), the ASP enable bit
+  positions are from memory and unconfirmed, the ROM algorithm bases are tested only against made-up tables, and the AMD ACP microphone (1022:15e2) is not started.
+  Remaining risk: nothing here has run on the amps and the tuning is Windows-derived; wrong tuning can damage speakers. Use `anamp=1` first and read the `AnathemaAmp:` log before `anamp=2`.
 - Existing `AnathemaHDA` work (`agent/zenbook-hda-routing`) assumes an ALC294 codec. Linux's quirk for this subsystem id says ALC285. Neither is confirmed from this machine's logs: a codec dump (`AnathemaHDA:` log lines) settles it.
 
 ## Webcam
@@ -52,8 +58,8 @@ cd tools/m27/kext
 g++ -std=gnu++17 -fsanitize=address,undefined AnathemaBT/test_btmtk.cpp -o /tmp/t1 && /tmp/t1
 g++ -std=gnu++17 -fsanitize=address,undefined AnathemaBT/test_btmtk_usb.cpp -o /tmp/t2 && /tmp/t2 [BT_RAM_CODE_MT7925_1_1_hdr.bin]
 g++ -std=gnu++17 -fsanitize=address,undefined AnathemaUCSI/test_ucsi.cpp -o /tmp/t3 && /tmp/t3
-g++ -std=gnu++17 -fsanitize=address,undefined AnathemaHDA/cs35l56/test_cs35l56_tuning.cpp -o /tmp/t4 && /tmp/t4 [amp1.bin ...]
-g++ -std=gnu++17 -fsanitize=address,undefined AnathemaHDA/cs35l56/test_cs35l56_amp.cpp -o /tmp/t5 && /tmp/t5 [amp1.bin]
+g++ -std=gnu++17 -fsanitize=address,undefined AnathemaI2CHID/cs35l56/test_cs35l56_tuning.cpp -o /tmp/t4 && /tmp/t4 [amp1.bin ...]
+g++ -std=gnu++17 -fsanitize=address,undefined AnathemaI2CHID/cs35l56/test_cs35l56_amp.cpp -o /tmp/t5 && /tmp/t5 [amp1.bin]
 ```
 The kext `.cpp` files (`AnathemaBT.cpp`, `AnathemaUCSI.cpp`) need the macOS SDK and were **not compiled** here (Linux container).
 

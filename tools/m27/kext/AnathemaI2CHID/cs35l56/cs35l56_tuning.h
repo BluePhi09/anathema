@@ -65,13 +65,14 @@ inline bool regionAddress(uint16_t type, const Alg &a, uint16_t offset, uint32_t
     return false;
 }
 
+inline bool dspMemory(uint32_t reg, uint32_t len);
 struct Write { uint32_t reg; const uint8_t *data; uint32_t len; };
 struct Summary {
     unsigned blocks = 0, writes = 0, bytes = 0;
     const uint8_t *name = nullptr; uint32_t nameLen = 0;
     bool requiresReinit = false;
 };
-enum class Plan { Ok, BadFile, UnknownType, UnknownAlg, BadLength };
+enum class Plan { Ok, BadFile, UnknownType, UnknownAlg, BadLength, AbsoluteRefused, OutOfRange };
 
 // Turns the file into register writes (whole 32-bit registers). sink(Write) gets each write in file order and may refuse (false).
 template <class Algs, class Sink>
@@ -89,7 +90,7 @@ Plan plan(const uint8_t *b, size_t n, const Algs &algs, Sink sink, Summary &sum,
         }
         if (k.type == kMetadata) return true;
         uint32_t reg;
-        if (k.type == kAbsolute) reg = k.offset;
+        if (k.type == kAbsolute) { res = Plan::AbsoluteRefused; return false; }
         else {
             const Alg *a = algs(k.alg);
             if (!a) { res = Plan::UnknownAlg; if (badAlg) *badAlg = k.alg; return false; }
@@ -97,6 +98,7 @@ Plan plan(const uint8_t *b, size_t n, const Algs &algs, Sink sink, Summary &sum,
             // cs_dsp writes the block as raw bytes; it must be whole 32-bit registers.
             if (!k.len || k.len % 4) { res = Plan::BadLength; return false; }
         }
+        if (!dspMemory(reg, k.len)) { res = Plan::OutOfRange; return false; }
         ++sum.writes; sum.bytes += k.len;
         if (!sink(Write{reg, k.data, k.len})) { res = Plan::BadLength; return false; }
         return true;
@@ -112,6 +114,55 @@ inline unsigned frameWrite(uint8_t *out, size_t cap, uint32_t reg, const uint8_t
     out[0] = uint8_t(reg >> 24); out[1] = uint8_t(reg >> 16); out[2] = uint8_t(reg >> 8); out[3] = uint8_t(reg);
     for (uint32_t i = 0; i < len; ++i) out[4 + i] = data[i];
     return 4 + len;
+}
+
+
+// ---- the ROM firmware's algorithm list --------------------------------------------------------------------
+// Linux cs_dsp_halo_setup_algs: at the start of XM (unpacked 24-bit window, 0x2800000) sit big-endian 32-bit words:
+//   wmfw_v3_id_hdr  core_id, block_rev, vendor_id, id, ver            (5 words)
+//   xm_base, xm_size, ym_base, ym_size, n_algs                          (5 words)
+//   n_algs x { id, ver, xm_base, xm_size, ym_base, ym_size }            (6 words each)
+//   terminator 0xbedead
+// n_algs must be 1..1024. The bases are in DSP words (see regionAddress). Reads go through a block reader.
+constexpr unsigned kHaloIdWords = 10, kHaloAlgWords = 6, kMaxAlgs = 1024;
+constexpr uint32_t kAlgListEnd = 0xbedead;
+inline uint32_t be32(const uint8_t *p) { return (uint32_t(p[0]) << 24) | (p[1] << 16) | (p[2] << 8) | p[3]; }
+
+struct AlgList {
+    static constexpr unsigned kCap = 64;      // the ROM firmware lists far fewer than this; more is refused
+    uint32_t coreId = 0, fwId = 0, fwVer = 0, n = 0;
+    Alg alg[kCap];
+    const Alg *find(uint32_t id) const { for (unsigned i = 0; i < n; ++i) if (alg[i].id == id) return &alg[i]; return nullptr; }
+};
+enum class ListResult { Ok, ReadFailed, BadCount, BadEnd, TooMany };
+// read(reg, buf, len): block read. Reads the 10-word header first, then the list and the terminator word.
+template <class Read>
+ListResult readAlgList(Read read, AlgList &out) {
+    out = AlgList{};
+    uint8_t h[kHaloIdWords * 4];
+    if (!read(kXmUnpacked24, h, sizeof h)) return ListResult::ReadFailed;
+    uint32_t n = be32(h + 36);
+    if (n == 0 || n > kMaxAlgs) return ListResult::BadCount;
+    if (n > AlgList::kCap) return ListResult::TooMany;
+    uint8_t body[AlgList::kCap * kHaloAlgWords * 4 + 4];
+    unsigned len = n * kHaloAlgWords * 4 + 4;
+    if (!read(kXmUnpacked24 + kHaloIdWords * 4, body, len)) return ListResult::ReadFailed;
+    if ((be32(body + n * kHaloAlgWords * 4) & 0xffffff) != kAlgListEnd) return ListResult::BadEnd;
+    out.coreId = be32(h); out.fwId = be32(h + 12); out.fwVer = be32(h + 16); out.n = n;
+    for (unsigned i = 0; i < n; ++i) {
+        const uint8_t *a = body + i * kHaloAlgWords * 4;
+        out.alg[i] = {be32(a), be32(a + 8), be32(a + 16)};
+    }
+    return ListResult::Ok;
+}
+
+// ---- what a tuning file may write -----------------------------------------------------------------------------
+// The files from linux-firmware only ever write algorithm data in DSP memory. Anything else (an absolute register,
+// which could reach the boost, the clocks or the power stage) is refused, as is any write outside the DSP memory windows
+// or past a window's end. Windows: XM/YM/PM packed and unpacked, 0x2000000 to 0x3FFFFFF, each at most 0x400000 apart.
+inline bool dspMemory(uint32_t reg, uint32_t len) {
+    if (!len || reg < kXmPacked || reg >= 0x4000000 || len > 0x100000) return false;
+    return reg + len <= 0x4000000;
 }
 
 // Amp N (1-based, as the file names count) is the N-th address in the ACPI "cirrus,dev-index" list.

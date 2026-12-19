@@ -1,0 +1,182 @@
+#pragma once
+// CS35L56 speaker amplifier set-up over I2C, host-testable. Follows Linux cs35l56_hda (ROM firmware plus the per-laptop
+// "misc" tuning .bin, no .wmfw). NOT RUN ON THE AMPS. Register values: Linux include/sound/cs35l56.h and cs35l56_hda.c.
+//
+// Safety, in the order the code applies it:
+//   1. Nothing is written until DEVID is CS35L56, REVID is B0, and the part is not in restricted mode.
+//   2. The chip is NOT reset when it answers (the firmware has left it running); the reset line is only used when it does not.
+//   3. The tuning file is checked whole before the first byte of it is written: right magic, every length inside the file,
+//      the name text names this laptop (UM5606) and this amp's place (Left/Right, Tweeter/Woofer), only algorithms the chip
+//      itself lists, only DSP memory, no absolute registers.
+//   4. The amp starts muted and with the user volume at -40 dB. AUDIO_PLAY, the serial-port set-up and unmuting happen
+//      only when play is asked for (boot-arg level 2), and the volume never goes above kMaxVolumeQ2 (-30 dB).
+//   5. After the first AUDIO_PLAY the protection status and the interrupt status are read; an error leaves the amp paused.
+#include "cs35l56_tuning.h"
+
+namespace cs35l56 {
+
+constexpr uint32_t kDevId = 0x0000000, kRevId = 0x0000004, kGlobalEnables = 0x0002014, kBlockEnables = 0x0002018,
+                   kMbox1Raw = 0x0011000, kVirtualMbox1 = 0x0011020, kHaloState = 0x28021E0, kFwVer = 0x2800010,
+                   kProtectionStatus = 0x34000D8, kRestrictSts1 = 0x00190F0, kPmCurState = 0x2804308,
+                   kMuteReg = 0x3400024, kVolumeReg = 0x340002C, kIrq1Status = 0x000E004, kIrq1Eint1 = 0x000E010,
+                   kOtp53 = 0x00300D4;
+constexpr uint32_t kAsp1Enables1 = 0x4800, kAsp1Control1 = 0x4804, kAsp1Control2 = 0x4808, kAsp1Control3 = 0x480C,
+                   kAsp1Frame1 = 0x4810, kAsp1Frame5 = 0x4820, kAsp1Data1 = 0x4830, kAsp1Data5 = 0x4840,
+                   kAsp1Tx1In = 0x4C20, kAsp1Tx2In = 0x4C24, kAsp1Tx3In = 0x4C28, kAsp1Tx4In = 0x4C2C;
+constexpr uint32_t kDevIdMask = 0x00FFFFFF, kRevB0 = 0xB0, kRevMask = 0xF0;
+constexpr uint32_t kHaloShutdown = 1, kHaloBootDone = 2, kFirmwareMissing = 1;
+enum : uint32_t { MboxHibernateNow = 0x02000001, MboxWakeup = 0x02000002, MboxPreventHibernate = 0x02000003,
+                  MboxAllowHibernate = 0x02000004, MboxShutdown = 0x02000005, MboxSystemReset = 0x02000007,
+                  MboxPing = 0x0A000000, MboxAudioPlay = 0x0B000001, MboxAudioPause = 0x0B000002,
+                  MboxAudioReinit = 0x0B000003 };
+constexpr unsigned kControlPortReadyUs = 2200, kMboxTimeoutUs = 5000, kHaloStateTimeoutUs = 250000;
+constexpr uint32_t kDevIdCs35l56 = 0x35A56;
+
+// Volume register: bits 15:6, signed 10 bit, 0.25 dB per step (Linux: min -400 = -100 dB, max +48 = +12 dB).
+constexpr int kVolShift = 6, kVolMin = -400, kVolMax = 48;
+constexpr int kStartVolumeQ2 = -160;      // -40 dB
+constexpr int kMaxVolumeQ2 = -120;        // -30 dB: this driver never asks for more
+inline uint32_t volumeBits(int q2) { return (uint32_t(q2) & 0x3ff) << kVolShift; }
+inline int volumeFrom(uint32_t reg) { int v = int((reg >> kVolShift) & 0x3ff); return v & 0x200 ? v - 0x400 : v; }
+
+// ASP1 set-up for the HDA bridge (Linux cs35l56_hda_dai_config): I2S, 3.072 MHz, 32 clocks a slot, 24 bit, TX routed
+// as the four amps' own slots, all RX/TX disabled.
+struct RegVal { uint32_t reg, val; };
+constexpr RegVal kAspConfig[] = {
+    {kAsp1Control1, 0x21}, {kAsp1Control2, 0x20200200}, {kAsp1Control3, 0x3}, {kAsp1Frame1, 0x03020100},
+    {kAsp1Frame5, 0x00020100}, {kAsp1Data5, 0x18}, {kAsp1Data1, 0x18}, {kAsp1Enables1, 0},
+    {kAsp1Tx1In, 0x18}, {kAsp1Tx2In, 0x19}, {kAsp1Tx3In, 0x20}, {kAsp1Tx4In, 0x28},
+};
+// ASP1_ENABLES1 bits for playback: RX1, RX2 and this amp's TX. Shifts as in Linux's header (RX1 0, RX2 1, TX1 16):
+// CHECK against include/sound/cs35l56.h before the first play.
+constexpr unsigned kRx1En = 0, kRx2En = 1, kTx1En = 16;
+
+// What an amp is and where it sits on this laptop: ACPI cirrus,dev-index 0x30..0x33 are amp1..amp4, and the Windows
+// tuning for UM5606 names them: amp1 Right Tweeter, amp2 Right Woofer, amp3 Left Woofer, amp4 Left Tweeter.
+struct Place { const char *role; };
+inline const Place &placeOf(unsigned amp) {
+    static const Place p[4] = {{"Right_Tweeter"}, {"Right_Woofer"}, {"Left_Woofer"}, {"Left_Tweeter"}};
+    return p[amp - 1];
+}
+inline bool contains(const uint8_t *h, size_t hn, const char *needle) {
+    size_t n = 0; while (needle[n]) ++n;
+    for (size_t i = 0; i + n <= hn; ++i) { size_t k = 0; while (k < n && h[i + k] == uint8_t(needle[k])) ++k; if (k == n) return true; }
+    return false;
+}
+
+// Bus: bool read(reg, uint32_t&); bool write(reg, uint32_t); bool readBlock(reg, uint8_t*, len);
+//      bool writeBlock(reg, const uint8_t*, len); void resetPin(bool asserted); bool haveResetPin(); void sleepUs(unsigned);
+enum class Step { Ok, NoDevice, WrongDevice, WrongRevision, Restricted, NotBooted, MboxFailed, AlgListFailed, WrongTuning,
+                  TuningFailed, VolumeFailed, AspFailed, PlayFailed, ProtectionTripped };
+struct Info { uint32_t devId, revId, fwVer, protection, halo, pm, irq; bool firmwareMissing, resetUsed; unsigned tuningWrites, algs; };
+struct Options { bool play = false; int volumeQ2 = kStartVolumeQ2; };
+
+template <class Bus>
+class Amp {
+public:
+    Amp(Bus &b, unsigned ampNumber) : bus(b), amp(ampNumber) {}
+    Info info{};
+    ListResult listResult = ListResult::Ok;
+    Plan planResult = Plan::Ok;
+
+    bool mbox(uint32_t cmd) {
+        uint32_t v = 0;
+        if (!bus.write(kVirtualMbox1, cmd)) return false;
+        for (unsigned t = 0; t <= kMboxTimeoutUs; t += 250) {
+            if (!bus.read(kVirtualMbox1, v)) return false;
+            if (v == 0) return true;               // the firmware clears the mailbox once it has taken the command
+            bus.sleepUs(250);
+        }
+        return false;
+    }
+    bool waitHalo(uint32_t want) {
+        for (unsigned t = 0; t <= kHaloStateTimeoutUs; t += 1000) {
+            uint32_t v;
+            if (bus.read(kHaloState, v) && v == want) { info.halo = v; return true; }
+            bus.sleepUs(1000);
+        }
+        return false;
+    }
+    static int clampVolume(int q2) { return q2 > kMaxVolumeQ2 ? kMaxVolumeQ2 : q2 < kVolMin ? kVolMin : q2; }
+    bool setVolume(int q2) {
+        uint32_t v;
+        if (!bus.read(kVolumeReg, v)) return false;
+        v = (v & ~uint32_t(0xFFC0)) | volumeBits(clampVolume(q2));
+        return bus.write(kVolumeReg, v);
+    }
+    bool setMute(bool mute) { uint32_t v; return bus.read(kMuteReg, v) && bus.write(kMuteReg, (v & ~1u) | (mute ? 1u : 0u)); }
+
+    // Identity first, with no write at all.
+    Step identify() {
+        uint32_t id = 0, rev = 0;
+        if (!bus.read(kDevId, id)) {
+            if (!bus.haveResetPin()) return Step::NoDevice;
+            // the chip is silent: pulse the reset line (low, then high) and look again
+            bus.resetPin(true); bus.sleepUs(2000); bus.resetPin(false); bus.sleepUs(kControlPortReadyUs);
+            info.resetUsed = true;
+            if (!bus.read(kDevId, id)) return Step::NoDevice;
+        }
+        info.devId = id & kDevIdMask;
+        if (info.devId != kDevIdCs35l56) return Step::WrongDevice;
+        if (!bus.read(kRevId, rev)) return Step::NoDevice;
+        info.revId = rev & 0xFF;
+        if ((rev & kRevMask) != kRevB0) return Step::WrongRevision;   // the tuning files are for rev B0
+        uint32_t r = 0;
+        if (!bus.read(kRestrictSts1, r) || (r & 7) != 0) return Step::Restricted;
+        return Step::Ok;
+    }
+
+    // The tuning file must be for this laptop and this amp, checked before anything is written.
+    bool tuningIsForThisAmp(const uint8_t *file, size_t n) const {
+        if (amp < 1 || amp > 4) return false;
+        Summary s;
+        Plan p = plan(file, n, [](uint32_t) -> const Alg * { return nullptr; }, [](const Write &) { return false; }, s);
+        (void)p;                                                    // only the name text is wanted here
+        if (!s.name || !s.nameLen) return false;
+        return contains(s.name, s.nameLen, "UM5606") && contains(s.name, s.nameLen, placeOf(amp).role);
+    }
+
+    Step bringUp(const uint8_t *tuning, size_t tuningLen, const Options &opt) {
+        Step st = identify();
+        if (st != Step::Ok) return st;
+        if (!waitHalo(kHaloBootDone)) return Step::NotBooted;
+        bus.read(kFwVer, info.fwVer); bus.read(kPmCurState, info.pm); bus.read(kProtectionStatus, info.protection);
+        info.firmwareMissing = info.protection & kFirmwareMissing;
+        if (!tuningIsForThisAmp(tuning, tuningLen)) return Step::WrongTuning;
+        AlgList algs;
+        listResult = readAlgList([&](uint32_t reg, uint8_t *b, uint32_t n) { return bus.readBlock(reg, b, n); }, algs);
+        if (listResult != ListResult::Ok) return Step::AlgListFailed;
+        info.algs = algs.n;
+        // Dry run first: every block resolves, nothing is written.
+        Summary dry;
+        planResult = plan(tuning, tuningLen, [&](uint32_t id) { return algs.find(id); }, [](const Write &) { return true; }, dry);
+        if (planResult != Plan::Ok) return Step::TuningFailed;
+        // Quiet before anything is loaded.
+        if (!mbox(MboxPreventHibernate)) return Step::MboxFailed;
+        if (!setMute(true) || !setVolume(opt.volumeQ2)) return Step::VolumeFailed;
+        Summary sum;
+        planResult = plan(tuning, tuningLen, [&](uint32_t id) { return algs.find(id); },
+                          [&](const Write &w) { return bus.writeBlock(w.reg, w.data, w.len); }, sum);
+        if (planResult != Plan::Ok) return Step::TuningFailed;
+        info.tuningWrites = sum.writes;
+        if (!mbox(MboxAudioReinit)) return Step::MboxFailed;         // the firmware reads the new tuning
+        if (!opt.play) return Step::Ok;                              // loaded, muted, not playing
+        for (const auto &rv : kAspConfig) if (!bus.write(rv.reg, rv.val)) return Step::AspFailed;
+        if (!mbox(MboxAudioPlay)) return Step::PlayFailed;
+        uint32_t en = 0;
+        if (!bus.read(kAsp1Enables1, en)) return Step::AspFailed;
+        en |= (1u << kRx1En) | (1u << kRx2En) | (1u << (kTx1En + (amp - 1)));
+        if (!bus.write(kAsp1Enables1, en)) return Step::AspFailed;
+        uint32_t prot = 0, irq = 0;
+        bus.read(kProtectionStatus, prot); bus.read(kIrq1Eint1, irq);
+        info.protection = prot; info.irq = irq;
+        if ((prot & ~kFirmwareMissing) != 0) { mbox(MboxAudioPause); return Step::ProtectionTripped; }
+        if (!setMute(false)) return Step::VolumeFailed;
+        return Step::Ok;
+    }
+    bool pause() { return mbox(MboxAudioPause) && setMute(true); }
+private:
+    Bus &bus;
+    unsigned amp;
+};
+} // namespace cs35l56

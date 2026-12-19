@@ -17,6 +17,7 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDDeviceKeys.h>
 #include "i2chid.h"
+#include "cs35l56/cs35l56_amp.h"
 
 enum { kPollMs = 8, kMaxDevices = 4, kMaxInput = 1024 };
 
@@ -118,6 +119,88 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(AnathemaI2CDevice, IOHIDDevice)
+
+
+// ---------------------------------------------------------------- the speaker amplifiers (CS35L56, ACPI CSC3556)
+
+/* Opt in: anamp=1 identifies each amp, checks its tuning file, loads the tuning and leaves the amp muted and not playing.
+ * anamp=2 also sets up the serial port, sends AUDIO_PLAY and unmutes at a low volume (cs35l56_amp.h: the checks, in order).
+ * The tuning is built in (amp_fw.py, M27_AMP_FW_DIR): without it nothing happens. NOT RUN ON THE AMPS.
+ * The reset line (GPIO 9) is not driven: the firmware leaves the amps running, and a silent amp is reported, not reset. */
+extern "C" const unsigned char anamp_fw1[], anamp_fw2[], anamp_fw3[], anamp_fw4[];
+extern "C" const unsigned int anamp_fw1_size, anamp_fw2_size, anamp_fw3_size, anamp_fw4_size;
+
+struct AmpBus {
+    Controller *c;
+    uint8_t address;
+    bool read(uint32_t reg, uint32_t &v) {
+        uint8_t w[4] = {uint8_t(reg >> 24), uint8_t(reg >> 16), uint8_t(reg >> 8), uint8_t(reg)}, r[4];
+        if (!transfer(c, address, w, 4, r, 4)) return false;
+        v = cs35l56::be32(r);
+        return true;
+    }
+    bool write(uint32_t reg, uint32_t v) {
+        uint8_t w[8] = {uint8_t(reg >> 24), uint8_t(reg >> 16), uint8_t(reg >> 8), uint8_t(reg),
+                        uint8_t(v >> 24), uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)};
+        return transfer(c, address, w, 8, nullptr, 0);
+    }
+    bool readBlock(uint32_t reg, uint8_t *b, uint32_t n) {
+        for (uint32_t done = 0; done < n;) {
+            uint32_t k = n - done < 64 ? n - done : 64, a = reg + done;
+            uint8_t w[4] = {uint8_t(a >> 24), uint8_t(a >> 16), uint8_t(a >> 8), uint8_t(a)};
+            if (!transfer(c, address, w, 4, b + done, k)) return false;
+            done += k;
+        }
+        return true;
+    }
+    bool writeBlock(uint32_t reg, const uint8_t *b, uint32_t n) {
+        for (uint32_t done = 0; done < n;) {
+            uint32_t k = n - done < 96 ? n - done : 96, a = reg + done;
+            uint8_t w[4 + 96] = {uint8_t(a >> 24), uint8_t(a >> 16), uint8_t(a >> 8), uint8_t(a)};
+            for (uint32_t i = 0; i < k; ++i) w[4 + i] = b[done + i];
+            if (!transfer(c, address, w, 4 + k, nullptr, 0)) return false;
+            done += k;
+        }
+        return true;
+    }
+    bool haveResetPin() { return false; }
+    void resetPin(bool) {}
+    void sleepUs(unsigned us) { IODelay(us); }
+};
+
+static const char *ampStep(cs35l56::Step s) {
+    using cs35l56::Step;
+    switch (s) {
+    case Step::Ok: return "ok"; case Step::NoDevice: return "no answer"; case Step::WrongDevice: return "not a CS35L56";
+    case Step::WrongRevision: return "not revision B0"; case Step::Restricted: return "restricted mode";
+    case Step::NotBooted: return "firmware not booted"; case Step::MboxFailed: return "mailbox command failed";
+    case Step::AlgListFailed: return "algorithm list unreadable"; case Step::WrongTuning: return "tuning file is not for this amp";
+    case Step::TuningFailed: return "tuning file does not fit the chip"; case Step::VolumeFailed: return "volume or mute write failed";
+    case Step::AspFailed: return "serial port set-up failed"; case Step::PlayFailed: return "AUDIO_PLAY failed";
+    case Step::ProtectionTripped: return "protection status set after play, paused";
+    }
+    return "?";
+}
+
+static void setupAmps(Controller *c, const uint8_t *addr, size_t n, unsigned level) {
+    static const unsigned char *const fw[4] = {anamp_fw1, anamp_fw2, anamp_fw3, anamp_fw4};
+    const unsigned fwSize[4] = {anamp_fw1_size, anamp_fw2_size, anamp_fw3_size, anamp_fw4_size};
+    cs35l56::Options opt;
+    opt.play = level >= 2;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned amp = addr[i] >= 0x30 && addr[i] <= 0x33 ? addr[i] - 0x2f : 0;
+        if (!amp) { IOLog("AnathemaAmp: address 0x%x is not one of the four amps, left alone\n", addr[i]); continue; }
+        if (!fwSize[amp - 1]) { IOLog("AnathemaAmp: amp%u at 0x%x: no tuning built in, nothing done\n", amp, addr[i]); continue; }
+        AmpBus bus{c, addr[i]};
+        cs35l56::Amp<AmpBus> a(bus, amp);
+        cs35l56::Step st = a.bringUp(fw[amp - 1], fwSize[amp - 1], opt);
+        IOLog("AnathemaAmp: amp%u at 0x%x (%s): %s; dev %05x rev %02x fw %08x algs %u tuning writes %u%s\n", amp, addr[i],
+              cs35l56::placeOf(amp).role, ampStep(st), a.info.devId, a.info.revId, a.info.fwVer, a.info.algs,
+              a.info.tuningWrites, st == cs35l56::Step::Ok ? (opt.play ? ", playing at low volume" : ", muted, not playing") : "");
+        if (st == cs35l56::Step::Ok) continue;
+        if (a.info.protection) IOLog("AnathemaAmp: amp%u protection status %08x, interrupt %08x\n", amp, a.info.protection, a.info.irq);
+    }
+}
 
 // ---------------------------------------------------------------- the controller
 
@@ -225,6 +308,21 @@ class AnathemaI2CHID : public IOService {
             address = crs_i2c_address((const uint8_t *)crs->getBytesNoCopy(), crs->getLength());
         OSSafeReleaseNULL(o);
         if (!address || count >= kMaxDevices) return;
+        unsigned ampLevel = 0;
+        if (child->getName() && !strcmp(child->getName(), "SPKR") && PE_parse_boot_argn("anamp", &ampLevel, sizeof(ampLevel)) &&
+            (ampLevel == 1 || ampLevel == 2)) {
+            OSObject *hid = evaluate(child, "_HID");
+            OSString *hs = OSDynamicCast(OSString, hid);
+            bool csc = hs && hs->isEqualTo("CSC3556");
+            OSSafeReleaseNULL(hid);
+            OSObject *crsObj = evaluate(child, "_CRS");
+            OSData *crsData = OSDynamicCast(OSData, crsObj);
+            uint8_t amps[8];
+            size_t na = csc && crsData ? crs_i2c_addresses((const uint8_t *)crsData->getBytesNoCopy(), crsData->getLength(), amps, sizeof amps) : 0;
+            OSSafeReleaseNULL(crsObj);
+            if (na) { IOLog("AnathemaAmp: %zu I2C addresses on %s, level %u\n", na, child->getName(), ampLevel); setupAmps(&c, amps, na, ampLevel); }
+            return;
+        }
         if (!descriptorRegister(child, &reg)) {
             IOLog("AnathemaI2CHID: %s at 0x%x: no HID descriptor register (_DSM)\n", child->getName(), address);
             return;
