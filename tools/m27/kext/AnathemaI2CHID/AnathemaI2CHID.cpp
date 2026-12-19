@@ -187,6 +187,9 @@ static const char *ampStep(cs35l56::Step s) {
     return "?";
 }
 
+// amps that are playing (anamp=3): the instance stays loaded and mutes them when AnathemaHDA says the speakers are not in use
+static struct { uint8_t addr[4]; unsigned n; } gAmpsLive;
+
 static void setupAmps(Controller *c, const uint8_t *addr, size_t n, unsigned level) {
     static const unsigned char *const fw[4] = {anamp_fw1, anamp_fw2, anamp_fw3, anamp_fw4};
     const unsigned fwSize[4] = {anamp_fw1_size, anamp_fw2_size, anamp_fw3_size, anamp_fw4_size};
@@ -217,6 +220,7 @@ static void setupAmps(Controller *c, const uint8_t *addr, size_t n, unsigned lev
                 j + 1 < a.algs.n ? a.algs.alg[j + 1].id : 0, j + 2 < a.algs.n ? a.algs.alg[j + 2].id : 0, j + 3 < a.algs.n ? a.algs.alg[j + 3].id : 0,
                 j + 4 < a.algs.n ? a.algs.alg[j + 4].id : 0, j + 5 < a.algs.n ? a.algs.alg[j + 5].id : 0);
         }
+        if (st == cs35l56::Step::Ok && opt.play && gAmpsLive.n < 4) gAmpsLive.addr[gAmpsLive.n++] = addr[i];
         if (st == cs35l56::Step::Ok) continue;
         if (a.info.protection) IOLog("AnathemaAmp: amp%u protection status %08x, interrupt %08x\n", amp, a.info.protection, a.info.irq);
     }
@@ -230,6 +234,9 @@ class AnathemaI2CHID : public IOService {
     IOMemoryMap *map;
     IOWorkLoop *loop;
     IOTimerEventSource *timer;
+    IOTimerEventSource *ampTimer;   // mute follows AnathemaHDA's "AnathemaSpeakerMute" (anamp=3)
+    bool ampsHere;                  // this controller is the one the amps are on
+    int ampMuted;                   // -1 unknown, 0 playing, 1 muted
     AnathemaI2CDevice *devices[kMaxDevices];
     int count;
     bool polled, asleep;
@@ -340,7 +347,7 @@ class AnathemaI2CHID : public IOService {
             uint8_t amps[8];
             size_t na = csc && crsData ? crs_i2c_addresses((const uint8_t *)crsData->getBytesNoCopy(), crsData->getLength(), amps, sizeof amps) : 0;
             OSSafeReleaseNULL(crsObj);
-            if (na) { IOLog("AnathemaAmp: %zu I2C addresses on %s, level %u\n", na, child->getName(), ampLevel); setupAmps(&c, amps, na, ampLevel); }
+            if (na) { IOLog("AnathemaAmp: %zu I2C addresses on %s, level %u\n", na, child->getName(), ampLevel); setupAmps(&c, amps, na, ampLevel); ampsHere = gAmpsLive.n != 0; }
             return;
         }
         if (!descriptorRegister(child, &reg)) {
@@ -537,6 +544,27 @@ class AnathemaI2CHID : public IOService {
     }
     static void fired(OSObject *owner, IOTimerEventSource *) { ((AnathemaI2CHID *)owner)->poll(); }
 
+    // Every 250 ms: AnathemaHDA publishes whether the speakers are in use (not muted, volume above 0, no headphones plugged in).
+    // The amps are muted when they are not, and only that: the volume stays where anamp left it (-40 dB, capped at -30 dB).
+    void ampTick() {
+        if (!asleep) {
+            IOService *rs = getResourceService();
+            OSBoolean *b = rs ? OSDynamicCast(OSBoolean, rs->getProperty("AnathemaSpeakerMute")) : nullptr;
+            if (b && ampMuted != (b->isTrue() ? 1 : 0)) {
+                const bool mute = b->isTrue();
+                for (unsigned i = 0; i < gAmpsLive.n; i++) {
+                    AmpBus bus{&c, gAmpsLive.addr[i]};
+                    cs35l56::Amp<AmpBus> a(bus, gAmpsLive.addr[i] - 0x2f);
+                    if (!a.setMute(mute)) IOLog("AnathemaAmp: amp at 0x%x: mute write failed\n", gAmpsLive.addr[i]);
+                }
+                ampMuted = mute ? 1 : 0;
+                IOLog("AnathemaAmp: speakers %s\n", mute ? "muted" : "unmuted");
+            }
+        }
+        if (ampTimer) ampTimer->setTimeoutMS(250);
+    }
+    static void ampFired(OSObject *owner, IOTimerEventSource *) { ((AnathemaI2CHID *)owner)->ampTick(); }
+
 public:
     bool start(IOService *provider) override {
         waitForNamespace();
@@ -557,8 +585,14 @@ public:
             addDevice(child);
         }
         OSSafeReleaseNULL(it);
-        if (!count) return false;
-        if (polled) {
+        if (!count && !ampsHere) return false;
+        if (ampsHere) {
+            ampMuted = -1;
+            ampTimer = IOTimerEventSource::timerEventSource(this, ampFired);
+            if (ampTimer && loop->addEventSource(ampTimer) == kIOReturnSuccess) ampTimer->setTimeoutMS(250);
+            else OSSafeReleaseNULL(ampTimer);
+        }
+        if (polled && count) {
             timer = IOTimerEventSource::timerEventSource(this, fired);
             if (!timer || loop->addEventSource(timer) != kIOReturnSuccess) return false;
             timer->setTimeoutMS(kPollMs);

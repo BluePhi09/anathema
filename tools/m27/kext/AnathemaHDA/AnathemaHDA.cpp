@@ -358,6 +358,10 @@ void AnathemaHDADevice::setUpRouting()
 				mainPins[nMain++] = pin;
 		}
 	}
+	// built-in speaker pins (default configuration device "Speaker", or the ones azalia picked as speaker) and no line-out jack
+	mainSpeakers = codec.speaker != -1;
+	for (int i = 0; i < nMain; i++)
+		mainSpeakers = mainSpeakers && codec.w[mainPins[i]].d.pin.device == CORB_CD_SPEAKER;
 	if (codec.speaker != -1 && nMain < 8)
 		mainPins[nMain++] = codec.speaker;
 	if (codec.speaker2 != -1 && nMain < 8)
@@ -443,11 +447,23 @@ void AnathemaHDADevice::setUpRouting()
 
 // --- what plays -----------------------------------------------------------------
 
+// AnathemaI2CHID (anamp=3) mutes the speaker amps while this says so: headphones in, output muted, or volume at 0.
+// Published on the resource service, which every kext can read.
+void AnathemaHDADevice::publishSpeakerState()
+{
+	if (!mainSpeakers)
+		return;
+	IOService *rs = getResourceService();
+	if (rs)
+		rs->setProperty("AnathemaSpeakerMute", (useHP || muted || volumes[0] == 0) ? kOSBooleanTrue : kOSBooleanFalse);
+}
+
 void AnathemaHDADevice::setVolume(SInt32 v)
 {
 	SInt32 steps = COP_AMPCAP_NUMSTEPS(volCaps);
 
 	volumes[useHP] = v;
+	publishSpeakerState();
 	if (!steps)
 		return;
 	// azalia counts in 255ths, of which a whole number make one of the amplifier's steps
@@ -497,6 +513,7 @@ void AnathemaHDADevice::applyOutput()
 	}
 	if (changed && !muted)
 		setVolume(volumes[useHP]);	// azalia does not move an amplifier that is muted
+	publishSpeakerState();
 }
 
 void AnathemaHDADevice::setMute(bool m)
@@ -766,12 +783,12 @@ const char *AnathemaHDAEngine::name() const
 UInt32 AnathemaHDAEngine::sourceCode() const
 {
 	return input() ? hda->inputs[jack].code : hda->useHP ? kIOAudioSelectorControlSelectionValueHeadphones :
-	       kIOAudioSelectorControlSelectionValueLine;
+	       hda->mainSpeakers ? kIOAudioSelectorControlSelectionValueInternalSpeaker : kIOAudioSelectorControlSelectionValueLine;
 }
 
 const char *AnathemaHDAEngine::sourceName() const
 {
-	return kind != kAnaHDAOutput ? name() : hda->useHP ? "Headphones" : "Line Out";
+	return kind != kAnaHDAOutput ? name() : hda->useHP ? "Headphones" : hda->mainSpeakers ? "Speakers" : "Line Out";
 }
 
 // every rate and size all converters of the group have: stereo, and 5.1 where there are the jacks for it
