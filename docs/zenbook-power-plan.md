@@ -90,3 +90,23 @@ announces a power off (`systemWillShutdown(kIOMessageSystemWillPowerOff)`, and a
 never sets it. Where the loader left the area off the magic is missing and nothing is written. `anahalt=0` turns it off.
 Untested on hardware: needs a stick write (typed go), a Shut Down, and the log lines `shutdown mark ready` at start and
 `shutdown marked (...)` before the reset; the next start should print `previous run was a shutdown ... powering off`.
+
+## Function keys (F1..F9, F7, camera)
+
+How each key reaches the OS on the UM5606WA (from the DSDT, and the EC and ATK codes in the native boot logs), and what is
+sent on. `hotkeys.h` has the tables, `test_hotkeys.cpp` tests them and the HID report bytes. Boot-arg `anahotkeys=0` turns
+the new behaviour off (F7 then types Win+P as before).
+
+| key | firmware | to macOS |
+|---|---|---|
+| F1 mute, F2 volume down, F3 volume up | EC queries 0x13/0x14/0x15; their AML makes the EC inject PS/2 E0 20 / E0 2E / E0 30 (Windows 8 and later; `MSOS` says that for any unknown OS) | AnathemaPS2 turns the scancodes into the consumer keys (already did). If the OS check ever says older, the same keys arrive as ATK 0x32/0x31/0x30 and are sent as the same consumer keys |
+| F5 / F6 brightness | EC queries 0x0E / 0x0F, `Notify (LCD, 0x87/0x86)` | AnathemaBacklight presses brightness down/up (consumer 0x70/0x6F) and moves `_BCM`; the panel itself needs the display driver (eDP AUX) |
+| F7 | EC query 0x11: types LeftWin+P | `_Q11` is not run (macOS would see Cmd+P); F17 is sent as the AirPlay key |
+| F9 microphone | EC query 0x78, ATK 0x7C | F18 |
+| camera | ATK 0x82 (Linux's code; no `_Qxx` on this machine queues it, so unconfirmed) | F19 |
+| media keys | ATK 0x40/0x41/0x43/0x45 | previous, next, stop, play/pause |
+
+macOS has no keys for microphone, camera or AirPlay: F17, F18 and F19 are what to bind in Shortcuts, or what a small helper
+turns into muting the microphone or switching the camera. Nothing here mutes or switches anything by itself. A hot-keys HID
+device ("Laptop Hot Keys", one for all producers) is created by whichever of the backlight, the EC or ASUS WMI needs it
+first. Untested on hardware: with `anec_trace=1 anasus_trace=1` the log names the event of every key pressed.
