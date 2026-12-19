@@ -6,8 +6,8 @@
 // controller (runs the command), function 2 copies CCI and MESSAGE_IN back. The EC's completion Notify comes
 // from a _Qxx query method, which nothing runs yet, so completion is polled with function 2.
 // Layout and bit fields from the UCSI 1.2 specification (and Linux drivers/usb/typec/ucsi/ucsi.h).
-#include <cstdint>
-#include <cstddef>
+#include <stdint.h>
+#include <stddef.h>
 
 namespace ucsi {
 

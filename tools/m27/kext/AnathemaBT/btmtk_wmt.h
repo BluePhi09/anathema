@@ -3,8 +3,8 @@
 // Follows Linux drivers/bluetooth/btmtk.c (ISC / GPL-2.0 interface description, written
 // from the documented wire format, no code copied): firmware container, WMT frames over
 // HCI vendor opcode 0xfc6f, and the order of the calls. No USB or IOKit types here.
-#include <cstdint>
-#include <cstddef>
+#include <stdint.h>
+#include <stddef.h>
 
 namespace btmtk {
 

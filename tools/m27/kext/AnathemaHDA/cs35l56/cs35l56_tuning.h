@@ -10,8 +10,8 @@
 // le32 sample rate, le32 length, data padded to 4 bytes. Informational types are 0xfe00 (name), 0xff00 (info),
 // 0xfc00 (metadata). 0xf000 is an absolute register address. Other types are a DSP memory region relative to an
 // algorithm's base in that region, which the ROM firmware's algorithm list gives (read from the chip).
-#include <cstdint>
-#include <cstddef>
+#include <stdint.h>
+#include <stddef.h>
 
 namespace cs35l56 {
 
