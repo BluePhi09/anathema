@@ -352,6 +352,7 @@ static void test_files(const char *patch, const char *ram)
 
 int main(int argc, char **argv)
 {
+	assert(mt7925_mcu_txd1() == 0x4000);      /* command format in bits 15:14, nothing else */
 	test_regs();
 	test_txd();
 	test_rx();

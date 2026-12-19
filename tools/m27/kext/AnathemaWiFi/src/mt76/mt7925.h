@@ -81,6 +81,9 @@ uint16_t mt7925_rate_hw(unsigned i);
 #define C3_TXD1_TID			MT_GENMASK(24, 21)
 #define C3_TXD1_HDR_INFO		MT_GENMASK(20, 16)
 #define C3_TXD1_HDR_FORMAT		MT_GENMASK(15, 14)
+/* txd[1] of a command: the MT7925's header-format field is at bits 15:14, not 17:16 as on the MT792x before it. The boot
+ * ROM answered with the old place; the running firmware's first command did not (mt7925_mcu_fill_message) */
+static inline uint32_t mt7925_mcu_txd1(void) { return MT_PREP(C3_TXD1_HDR_FORMAT, MT_HDR_FORMAT_CMD); }
 #define C3_TXD1_WLAN_IDX		MT_GENMASK(11, 0)
 #define C3_TXD3_BCM			MT_BIT(4)
 #define C3_TXD6_DAS			MT_BIT(2)

@@ -953,7 +953,7 @@ int Mt76Backend::mcu(uint32_t cmd, const void *data, uint32_t len, bool wait, vo
 	uint32_t *txd = (uint32_t *)b;
 	txd[0] = MT_PREP(MT_TXD0_TX_BYTES, hdr + len) | MT_PREP(MT_TXD0_PKT_FMT, MT_TX_TYPE_CMD) |
 	    MT_PREP(MT_TXD0_Q_IDX, MT_TX_MCU_PORT_RX_Q0);
-	txd[1] = (c3 ? 0 : MT_TXD1_LONG_FORMAT) | MT_PREP(MT_TXD1_HDR_FORMAT, MT_HDR_FORMAT_CMD);
+	txd[1] = c3 ? mt7925_mcu_txd1() : MT_TXD1_LONG_FORMAT | MT_PREP(MT_TXD1_HDR_FORMAT, MT_HDR_FORMAT_CMD);
 	if (uni) {
 		struct mt76_connac2_mcu_uni_txd *u = (struct mt76_connac2_mcu_uni_txd *)b;
 		u->len = (uint16_t)(hdr - MT_TXD_SIZE + len);
