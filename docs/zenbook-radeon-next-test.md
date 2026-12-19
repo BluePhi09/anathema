@@ -24,8 +24,11 @@ code on that stick was AnathemaRadeonProbe (`anradeonprobe=3`, read-only, 77 lin
 - VBIOS: ACPI table VFCT is present (0x5484 bytes at 0x6E253000), so amdgpu's VFCT path has something to read (P0 checks that it holds an image
   for this function and that ATOM validates).
 - ACPI platform: on this stick it is ours (`net.summyt.anathema.acpi`, "27.3 has no x86 AppleACPIPlatform"). PR 343's two Info.plists named
-  `com.apple.driver.AppleACPIPlatform`, which is not in the collection, so the collection linker would have dropped the dependency silently and the
-  load order was not guaranteed. **Changed on this branch**: both plists now depend on `net.summyt.anathema.acpi` 1.0.0. `AcpiGetTable` is exported by it.
+  `com.apple.driver.AppleACPIPlatform`, which is not in the collection (the collection linker drops a missing library silently). First fix tried
+  (depend on `net.summyt.anathema.acpi` 1.0.0) failed on the stick: that kext has no OSBundleCompatibleVersion, so IOKit refuses it as a library
+  ("not compatible with requested version 1.0.0", load error 0xdc00800e). **Now**: the plists declare no ACPI dependency at all. `AcpiGetTable` is
+  still resolved at collection link time (the linker searches every kext's exports after the declared libraries), and the kexts only start when
+  a PCI device matches, long after the platform is up.
 - Not GPU, same run: the stick ended with launchd's own reboot at 545 s and a reset with no hook (report.txt). Nothing in the Radeon lines is near it.
 
 ## Next GPU test, in order (each needs a stick write and the owner's typed go; one boot each)
