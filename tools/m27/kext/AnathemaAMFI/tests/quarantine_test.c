@@ -1,7 +1,8 @@
 /* quarantine.c's policy syscall against stand-ins for the kernel calls it makes (tests/run.sh builds and runs it on
- * the host). What it checks: only call 182 writes anything; the token is the one task_info gives for the process
- * named by pid and pidversion; a gone or reused pid is ESRCH and leaves the caller's buffer alone (the old stand-in
- * answered 0 and left it alone, which tccd read as a token: PID[<text>]). */
+ * the host). What it checks: only calls 180 and 182 write anything; the token is the one task_info gives for the
+ * process named by pid and pidversion; 180 gives the responsible process's pid, unique id and path; a gone or
+ * reused pid is ESRCH and leaves the caller's buffer alone (the old stand-in answered 0 and left it alone, which tccd
+ * read as a token: PID[<text>]). */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,7 +22,7 @@ static const unsigned char set_code[0x70] = {
     0x55, 0x48, 0x89, 0xe5, 0x89, 0xb7, 0x74, 0x05, 0, 0, 0x85, 0xf6, 0x48, 0x89, 0x93, 0x58, 0x06, 0, 0,
     0x48, 0x89, 0x8b, 0x50, 0x06, 0, 0 };
 #define ANX_SET_RPID_CODE set_code
-static int live = 4, refs, fail_copyin;
+static int live = 4, refs, vrefs, fail_copyin;
 static struct anx_policy_conf *registered;
 #define copyin t_copyin
 #define copyout t_copyout
@@ -34,6 +35,10 @@ static struct anx_policy_conf *registered;
 #define proc_original_ppid t_proc_original_ppid
 #define proc_getexecutableuuid t_proc_getexecutableuuid
 #define proc_set_responsible_pid t_proc_set_responsible_pid
+#define proc_uniqueid t_proc_uniqueid
+#define proc_getexecutablevnode t_proc_getexecutablevnode
+#define vn_getpath t_vn_getpath
+#define vnode_put t_vnode_put
 #include "../quarantine.c"
 int t_copyin(const user_addr_t u, void *k, size_t n) { if (fail_copyin) return EFAULT; memcpy(k, (void *)u, n); return 0; }
 int t_copyout(const void *k, user_addr_t u, size_t n) { memcpy((void *)u, k, n); return 0; }
@@ -50,6 +55,18 @@ void t_proc_set_responsible_pid(struct proc *p, int pid) {
     memcpy(p->raw + 0x574, &v, 4);
     for (int i = 0; i < live; i++) if (procs[i].pid == pid) memcpy(p->raw + 0x650, procs[i].uuid, 16);
 }
+uint64_t t_proc_uniqueid(struct proc *p) { return 0x10000 + p->pid; }
+/* pid 47 stands for the kernel: no executable vnode */
+struct vnode *t_proc_getexecutablevnode(struct proc *p) {
+    if (p->pid == 47) return 0;
+    vrefs++;
+    return (struct vnode *)p;
+}
+int t_vn_getpath(struct vnode *vp, char *buf, int *len) {
+    *len = snprintf(buf, *len, "/Applications/p%d", ((struct proc *)vp)->pid) + 1;
+    return 0;
+}
+int t_vnode_put(struct vnode *vp) { vrefs--; return 0; }
 task_t t_proc_task(struct proc *p) { return (task_t)p; }
 kern_return_t t_task_info(task_t t, int flavor, void *out, unsigned int *n) {
     assert(flavor == 15 && *n == 8);
@@ -57,6 +74,12 @@ kern_return_t t_task_info(task_t t, int flavor, void *out, unsigned int *n) {
     return KERN_SUCCESS;
 }
 int t_mac_policy_register(struct anx_policy_conf *c, unsigned int *h, void *xd) { registered = c; return 0; }
+
+/* call 180: pid in; responsible pid, unique id, path length (in: buffer size) and path out */
+static int call180(uint64_t pid, uint64_t *rpid, uint64_t *uid, uint64_t *len, char *path) {
+    struct qtn_pid_req r = { pid, (user_addr_t)rpid, (user_addr_t)uid, (user_addr_t)len, (user_addr_t)path };
+    return anx_qtn_syscall(0, 180, (user_addr_t)&r);
+}
 
 static int call(int nr, uint64_t pid, uint64_t pidversion, uint32_t *out) {
     struct qtn_token_req r = { pid, pidversion, (user_addr_t)out };
@@ -79,7 +102,7 @@ int main(void) {
     /* every other call: 0 and nothing written, as before; 4, 5 and 6 are errors */
     memset(out, 0xaa, sizeof out);
     for (int nr = 0; nr < 300; nr++)
-        if (nr != 182) assert(call(nr, 305, 774, out) == (nr >= 4 && nr <= 6 ? EINVAL : 0));
+        if (nr != 182 && nr != 180) assert(call(nr, 305, 774, out) == (nr >= 4 && nr <= 6 ? EINVAL : 0));
     for (int i = 0; i < 8; i++) assert(out[i] == 0xaaaaaaaa);
 
     /* the live process: its own token */
@@ -108,10 +131,31 @@ int main(void) {
     anx_qtn_exec_complete(&procs[2]);                        /* exec: not launchd's child, nothing changes */
     assert(call(182, 400, 800, out) == 0 && !memcmp(out, procs[0].token, 32)); /* the parent's token, not its own */
     assert(call(182, 500, 900, out) == 0 && !memcmp(out, procs[3].token, 32));
+
+    /* call 180 names the same responsible process: the parent's pid, unique id and path */
+    uint64_t rpid = 7, uid = 7, len = 64;
+    char path[64];
+    assert(call180(400, &rpid, &uid, &len, path) == 0);
+    assert(rpid == 305 && uid == 0x10000 + 305 && !strcmp(path, "/Applications/p305") && len == strlen(path) + 1);
+    /* none set and no executable (the kernel's case): its own pid, the path left alone */
+    rpid = uid = 7, len = 64, path[0] = 'x';
+    assert(call180(47, &rpid, &uid, &len, path) == 0 && rpid == 47 && uid == 0x10000 + 47);
+    assert(len == 64 && path[0] == 'x');
+    /* a buffer too small: ENAMETOOLONG, the buffer untouched */
+    len = 4;
+    assert(call180(400, &rpid, &uid, &len, path) == ENAMETOOLONG && len == 4 && path[0] == 'x');
+    /* only the pid asked for, a gone pid, pid 0 */
+    rpid = 7;
+    assert(call180(500, &rpid, 0, 0, 0) == 0 && rpid == 500);
+    rpid = 7;
+    assert(call180(999, &rpid, &uid, &len, path) == ESRCH && rpid == 7);
+    assert(call180(0, &rpid, &uid, &len, path) == EINVAL && rpid == 7);
+
     /* the responsible pid now runs something else, or is gone: ESRCH, nothing written */
     memset(out, 0xaa, sizeof out);
     procs[0].uuid[0] = 9;
     assert(call(182, 400, 800, out) == ESRCH && out[0] == 0xaaaaaaaa);
+    assert(call180(400, &rpid, &uid, &len, path) == ESRCH && rpid == 7);
     procs[0].uuid[0] = 1;
     procs[0].pid = 306;
     assert(call(182, 400, 800, out) == ESRCH && out[0] == 0xaaaaaaaa);
@@ -120,7 +164,7 @@ int main(void) {
     anx_rpid_off = 0;
     assert(call(182, 400, 800, out) == ESRCH);
 
-    assert(refs == 0); /* every proc_find has its proc_rele */
+    assert(refs == 0 && vrefs == 0); /* every proc_find has its proc_rele, every vnode its vnode_put */
     printf("ok\n");
     return 0;
 }

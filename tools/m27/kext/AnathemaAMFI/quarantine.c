@@ -13,7 +13,9 @@
  * This registers the policy first (kexts start long before launchd, when xcp3's registration runs and now gets
  * EEXIST) with an ops table whose only hook is the policy syscall. Call 182 gets the kernel's own audit token of
  * the process named by its pid and pidversion, the token a mach message from that process carries, and only while
- * that process lives (ESRCH for a gone or reused pid). Every other call keeps the answer it had: 0, nothing written.
+ * that process lives (ESRCH for a gone or reused pid). Call 180 (libquarantine's __qtn_syscall_responsibility_get2)
+ * gets the pid, unique id and executable path of the same responsible process: answered 0 with nothing written, the
+ * caller read pid 0 and an empty path. Every other call keeps the answer it had: 0, nothing written.
  *
  * Who is responsible for whom: 27.3's kernel keeps it (p_responsible_pid, copied from parent to child at fork, set
  * with proc_set_responsible_pid), but the caller of that setter is the real Quarantine.kext, so here nothing set it.
@@ -42,6 +44,11 @@ extern int proc_original_ppid(struct proc *p);
 extern void proc_getexecutableuuid(struct proc *p, unsigned char *uuid, unsigned long size);
 extern void proc_set_responsible_pid(struct proc *p, int pid);
 extern int memcmp(const void *, const void *, size_t);
+extern uint64_t proc_uniqueid(struct proc *p);
+struct vnode;
+extern struct vnode *proc_getexecutablevnode(struct proc *p);
+extern int vn_getpath(struct vnode *vp, char *path, int *len);
+extern int vnode_put(struct vnode *vp);
 
 /* the same struct mac_policy_conf as policy.c's */
 struct anx_policy_conf {
@@ -57,6 +64,7 @@ struct anx_policy_conf {
 extern int mac_policy_register(struct anx_policy_conf *conf, unsigned int *handle, void *xd);
 
 #define QTN_SYSCALL_AUDIT_TOKEN 182
+#define QTN_SYSCALL_RESPONSIBLE_PID 180
 #define TASK_AUDIT_TOKEN 15 /* mach/task_info.h: the flavor, 8 words */
 
 /* call 182's argument, as libquarantine (27.3) passes it: seen from the calls themselves, the pid and pidversion
@@ -64,6 +72,14 @@ extern int mac_policy_register(struct anx_policy_conf *conf, unsigned int *handl
 struct qtn_token_req {
     uint64_t pid, pidversion;
     user_addr_t token;
+};
+
+/* call 180's argument (libquarantine __qtn_syscall_responsibility_get2, layout as #118 found it): the pid in, then
+ * where the responsible pid and its unique id go (8 bytes each), the path buffer's size (in) and the path's length
+ * with its NUL (out), and the path buffer. Any of the four may be NULL */
+struct qtn_pid_req {
+    uint64_t pid;
+    user_addr_t rpid, uniqueid, pathlen, path;
 };
 
 /* where struct proc keeps p_responsible_pid and p_responsible_uuid: no KPI reads them, so they are taken from the
@@ -113,6 +129,37 @@ static int anx_qtn_token(struct proc *p, uint32_t t[8]) {
     return task && task_info(task, TASK_AUDIT_TOKEN, t, &n) == KERN_SUCCESS ? 0 : ESRCH;
 }
 
+/* call 180: the responsible process's pid, unique id and path; a process with no executable vnode (the kernel) leaves
+ * the path alone. A path longer than the buffer is ENAMETOOLONG, like copyoutstr */
+static int anx_qtn_responsible_pid(user_addr_t arg) {
+    struct qtn_pid_req r;
+    char path[1024];
+    int n = sizeof path, e;
+    if ((e = copyin(arg, &r, sizeof r))) return e;
+    if (!r.pid || r.pid > 0x7fffffff) return EINVAL;
+    if (!anx_rpid_off || !anx_ruuid_off) return ESRCH;
+    struct proc *q = proc_find((int)r.pid);
+    if (!q) return ESRCH;
+    struct proc *resp = anx_qtn_responsible(q);
+    proc_rele(q);
+    if (!resp) return ESRCH;
+    uint64_t rpid = (uint64_t)proc_pid(resp), uid = proc_uniqueid(resp), cap = 0;
+    struct vnode *vp = r.pathlen && r.path ? proc_getexecutablevnode(resp) : 0;
+    proc_rele(resp);
+    if (vp) {
+        if (vn_getpath(vp, path, &n)) n = 0;
+        vnode_put(vp);
+    }
+    if (r.rpid && (e = copyout(&rpid, r.rpid, 8))) return e;
+    if (r.uniqueid && (e = copyout(&uid, r.uniqueid, 8))) return e;
+    if (!vp || n <= 0) return 0;
+    if ((e = copyin(r.pathlen, &cap, 8))) return e;
+    if ((uint64_t)n > cap) return ENAMETOOLONG;
+    if ((e = copyout(path, r.path, (size_t)n))) return e;
+    cap = (uint64_t)n;
+    return copyout(&cap, r.pathlen, 8);
+}
+
 static int anx_qtn_syscall(struct proc *p, int call, user_addr_t arg) {
     struct qtn_token_req r;
     uint32_t t[8];
@@ -121,6 +168,7 @@ static int anx_qtn_syscall(struct proc *p, int call, user_addr_t arg) {
     /* 4, 5 and 6 are the sandbox stand-in's numbers, which answered this policy too: 4 with EINVAL, 5 and 6 by
      * writing its sandbox extension placeholders. libquarantine was not seen to make any of them; refuse all three */
     if (call >= 4 && call <= 6) return EINVAL;
+    if (call == QTN_SYSCALL_RESPONSIBLE_PID) return anx_qtn_responsible_pid(arg);
     if (call != QTN_SYSCALL_AUDIT_TOKEN) return 0;
     if ((e = copyin(arg, &r, sizeof r))) return e;
     if (!r.pid || r.pid > 0x7fffffff) return EINVAL;
@@ -158,6 +206,6 @@ void anx_qtn_register(void) {
     anx_qtn_offsets(ANX_SET_RPID_CODE);
     printf("AnathemaAMFI: responsible pid at proc+0x%x, uuid at +0x%x\n", anx_rpid_off, anx_ruuid_off);
     int e = mac_policy_register(&anx_qtn_conf, &anx_qtn_handle, 0);
-    printf("AnathemaAMFI: policy \"Quarantine\" %s (%d): answers its audit token lookup (call %d)\n",
-           e ? "not registered" : "registered", e, QTN_SYSCALL_AUDIT_TOKEN);
+    printf("AnathemaAMFI: policy \"Quarantine\" %s (%d): answers its audit token lookup (call %d) and responsible pid "
+           "(call %d)\n", e ? "not registered" : "registered", e, QTN_SYSCALL_AUDIT_TOKEN, QTN_SYSCALL_RESPONSIBLE_PID);
 }
