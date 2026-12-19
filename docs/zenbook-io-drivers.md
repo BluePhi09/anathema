@@ -56,3 +56,10 @@ g++ -std=gnu++17 -fsanitize=address,undefined AnathemaHDA/cs35l56/test_cs35l56_t
 g++ -std=gnu++17 -fsanitize=address,undefined AnathemaHDA/cs35l56/test_cs35l56_amp.cpp -o /tmp/t5 && /tmp/t5 [amp1.bin]
 ```
 The kext `.cpp` files (`AnathemaBT.cpp`, `AnathemaUCSI.cpp`) need the macOS SDK and were **not compiled** here (Linux container).
+
+## What the all-drivers stick log shows (26C62, 8 cores, first boot, no BT/UCSI/HDA kexts in that stick)
+- Bluetooth: USB 13d3:3608 enumerates at 22.38 s, USB 2, 480 Mbps, configuration 1 (Apple composite device). So the USB side of the MT7925 module is powered while the PCIe Wi-Fi function is not.
+- Wi-Fi: the registry shows 14c3:7925, subsystem 1a3b:6370, class 0280. `AnathemaWiFi` then reports vendor ffff 240 ms later, which reads as the function dropping off the bus (D3 or link down), not a different card. Inference, not proven; the BT function is on a separate USB link and did enumerate, but both sit on one module, so a firmware power cut to the module (ACPI WLAN `_PS3`) would take BT with it. Test `anbt=1` on a boot where the Wi-Fi probe reads ffff.
+- Webcam: ASUS FHD webcam (3277:0059), ASUS IR camera, Camera HID and Camera DFU all publish; the HID part binds `IOHIDEventDriver`. No UVC line either way, so the camera app test is still the check.
+- Sound: three HDA-class functions on bus 196: 1002:1640 (HDMI audio, 196:0:1), 1022:15e3 (HD audio, 196:0:6) and 1022:15e2 (ACP, class 0480, 196:0:5), all with command register 0 (not enabled) and no driver bound. `AnathemaHDA` was not in that stick. `AnathemaI2CHID` found `SPKR` on I2CB at 0x30 and logged "no HID descriptor register": it reads only the first I2C address of the node, and the other three (0x31-0x33) plus 0x3A are not looked at. That confirms I2CB enumerates and its ACPI resources evaluate.
+- Build: `AnathemaBT` and `AnathemaUCSI` build with `portable/build.sh` (clang 22, SDK 27.3 headers, `anathema-kextld`), 480600 and 35032 bytes. Both stay inert without `anbt=` / `anucsi=`. Stick recipe options for them live in the laptop stick recipe, which is not part of this change.
