@@ -1,8 +1,8 @@
 /* quarantine.c's policy syscall against stand-ins for the kernel calls it makes (tests/run.sh builds and runs it on
  * the host). What it checks: only calls 180 and 182 write anything; the token is the one task_info gives for the
- * process named by pid and pidversion; 180 gives the responsible process's pid, unique id and path; a gone or
- * reused pid is ESRCH and leaves the caller's buffer alone (the old stand-in answered 0 and left it alone, which tccd
- * read as a token: PID[<text>]). */
+ * process named by pid and pidversion; 180 gives the responsible process's pid, unique id and path, to root or the
+ * pid's own uid only; a gone or reused pid is ESRCH and leaves the caller's buffer alone (the old stand-in answered 0
+ * and left it alone, which tccd read as a token: PID[<text>]). */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -22,7 +22,7 @@ static const unsigned char set_code[0x70] = {
     0x55, 0x48, 0x89, 0xe5, 0x89, 0xb7, 0x74, 0x05, 0, 0, 0x85, 0xf6, 0x48, 0x89, 0x93, 0x58, 0x06, 0, 0,
     0x48, 0x89, 0x8b, 0x50, 0x06, 0, 0 };
 #define ANX_SET_RPID_CODE set_code
-static int live = 4, refs, vrefs, fail_copyin;
+static int live = 4, refs, vrefs, crefs, fail_copyin;
 static struct anx_policy_conf *registered;
 #define copyin t_copyin
 #define copyout t_copyout
@@ -39,7 +39,12 @@ static struct anx_policy_conf *registered;
 #define proc_getexecutablevnode t_proc_getexecutablevnode
 #define vn_getpath t_vn_getpath
 #define vnode_put t_vnode_put
+#define kauth_getuid t_kauth_getuid
+#define kauth_cred_proc_ref t_kauth_cred_proc_ref
+#define kauth_cred_getuid t_kauth_cred_getuid
+#define kauth_cred_unref t_kauth_cred_unref
 #include "../quarantine.c"
+static uid_t caller_uid; /* the caller's effective uid: root unless a case sets it */
 int t_copyin(const user_addr_t u, void *k, size_t n) { if (fail_copyin) return EFAULT; memcpy(k, (void *)u, n); return 0; }
 int t_copyout(const void *k, user_addr_t u, size_t n) { memcpy((void *)u, k, n); return 0; }
 struct proc *t_proc_find(int pid) {
@@ -67,6 +72,11 @@ int t_vn_getpath(struct vnode *vp, char *buf, int *len) {
     return 0;
 }
 int t_vnode_put(struct vnode *vp) { vrefs--; return 0; }
+uid_t t_kauth_getuid(void) { return caller_uid; }
+/* a process's credential is the process here; its effective uid is word 1 of its audit token */
+struct ucred *t_kauth_cred_proc_ref(struct proc *p) { crefs++; return (struct ucred *)p; }
+uid_t t_kauth_cred_getuid(struct ucred *c) { return ((struct proc *)c)->token[1]; }
+void t_kauth_cred_unref(struct ucred **c) { crefs--; *c = 0; }
 task_t t_proc_task(struct proc *p) { return (task_t)p; }
 kern_return_t t_task_info(task_t t, int flavor, void *out, unsigned int *n) {
     assert(flavor == 15 && *n == 8);
@@ -150,6 +160,14 @@ int main(void) {
     rpid = 7;
     assert(call180(999, &rpid, &uid, &len, path) == ESRCH && rpid == 7);
     assert(call180(0, &rpid, &uid, &len, path) == EINVAL && rpid == 7);
+    /* not root: only the caller's own uid's pids (400 is uid 501, 47 is root's), another's is EPERM, nothing written */
+    caller_uid = 501, len = 64;
+    assert(call180(400, &rpid, &uid, &len, path) == 0 && rpid == 305 && !strcmp(path, "/Applications/p305"));
+    rpid = 7, path[0] = 'x';
+    assert(call180(47, &rpid, &uid, &len, path) == EPERM && rpid == 7 && path[0] == 'x');
+    caller_uid = 502;
+    assert(call180(400, &rpid, &uid, &len, path) == EPERM && rpid == 7 && path[0] == 'x');
+    caller_uid = 0;
 
     /* the responsible pid now runs something else, or is gone: ESRCH, nothing written */
     memset(out, 0xaa, sizeof out);
@@ -164,7 +182,8 @@ int main(void) {
     anx_rpid_off = 0;
     assert(call(182, 400, 800, out) == ESRCH);
 
-    assert(refs == 0 && vrefs == 0); /* every proc_find has its proc_rele, every vnode its vnode_put */
+    /* every proc_find has its proc_rele, every vnode its vnode_put, every credential its unref */
+    assert(refs == 0 && vrefs == 0 && crefs == 0);
     printf("ok\n");
     return 0;
 }

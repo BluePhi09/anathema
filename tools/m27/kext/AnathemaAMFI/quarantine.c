@@ -15,7 +15,8 @@
  * the process named by its pid and pidversion, the token a mach message from that process carries, and only while
  * that process lives (ESRCH for a gone or reused pid). Call 180 (libquarantine's __qtn_syscall_responsibility_get2)
  * gets the pid, unique id and executable path of the same responsible process: answered 0 with nothing written, the
- * caller read pid 0 and an empty path. Every other call keeps the answer it had: 0, nothing written.
+ * caller read pid 0 and an empty path. Only root and the pid's own uid may ask (EPERM). Every other call keeps the
+ * answer it had: 0, nothing written.
  *
  * Who is responsible for whom: 27.3's kernel keeps it (p_responsible_pid, copied from parent to child at fork, set
  * with proc_set_responsible_pid), but the caller of that setter is the real Quarantine.kext, so here nothing set it.
@@ -49,6 +50,11 @@ struct vnode;
 extern struct vnode *proc_getexecutablevnode(struct proc *p);
 extern int vn_getpath(struct vnode *vp, char *path, int *len);
 extern int vnode_put(struct vnode *vp);
+struct ucred;
+extern uid_t kauth_getuid(void);
+extern struct ucred *kauth_cred_proc_ref(struct proc *p);
+extern uid_t kauth_cred_getuid(struct ucred *cred);
+extern void kauth_cred_unref(struct ucred **cred);
 
 /* the same struct mac_policy_conf as policy.c's */
 struct anx_policy_conf {
@@ -129,8 +135,19 @@ static int anx_qtn_token(struct proc *p, uint32_t t[8]) {
     return task && task_info(task, TASK_AUDIT_TOKEN, t, &n) == KERN_SUCCESS ? 0 : ESRCH;
 }
 
+/* proc_info's check for another process (CHECK_SAME_USER): the caller is root or has the process's effective uid */
+static int anx_qtn_may_inspect(struct proc *q) {
+    uid_t me = kauth_getuid();
+    if (!me) return 0;
+    struct ucred *c = kauth_cred_proc_ref(q);
+    uid_t uid = kauth_cred_getuid(c);
+    kauth_cred_unref(&c);
+    return uid == me ? 0 : EPERM;
+}
+
 /* call 180: the responsible process's pid, unique id and path; a process with no executable vnode (the kernel) leaves
- * the path alone. A path longer than the buffer is ENAMETOOLONG, like copyoutstr */
+ * the path alone. A path longer than the buffer is ENAMETOOLONG, like copyoutstr. Another user's pid is EPERM for all
+ * but root (anx_qtn_may_inspect), checked on the pid asked for: its responsible process may be root's (sshd) */
 static int anx_qtn_responsible_pid(user_addr_t arg) {
     struct qtn_pid_req r;
     char path[1024];
@@ -140,6 +157,10 @@ static int anx_qtn_responsible_pid(user_addr_t arg) {
     if (!anx_rpid_off || !anx_ruuid_off) return ESRCH;
     struct proc *q = proc_find((int)r.pid);
     if (!q) return ESRCH;
+    if ((e = anx_qtn_may_inspect(q))) {
+        proc_rele(q);
+        return e;
+    }
     struct proc *resp = anx_qtn_responsible(q);
     proc_rele(q);
     if (!resp) return ESRCH;
