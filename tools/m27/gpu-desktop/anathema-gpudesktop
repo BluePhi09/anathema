@@ -1,0 +1,11 @@
+#!/bin/sh
+# Sets CoreDisplay's IOPresentment preferences from the boot arguments, before WindowServer reads them: on only for a
+# boot with anaiop=1, so every other boot entry keeps the software desktop it had.
+P=/Library/Preferences/com.apple.CoreDisplay
+case " $(/usr/sbin/sysctl -n kern.bootargs) " in
+    *" anaiop=1 "*) on=YES ;;
+    *) on=NO ;;
+esac
+/usr/bin/defaults write $P useIOP -bool $on
+/usr/bin/defaults write $P useIOP_onIG -bool $on
+echo "gpu desktop preferences: useIOP=$on"
