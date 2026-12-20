@@ -1,9 +1,9 @@
 #!/bin/sh
-# Turns CoreDisplay's IOPresentment on for a boot with anaiop=1 and keeps it off for every other boot.
-# The preferences are left at NO whenever possible, so another boot entry finds the software desktop it had:
-#   - a preconfigured trial keeps the first WindowServer and resets the preferences after startup
-#     (a WindowServer that restarts after that, say after a crash, comes back drawing in software);
-#   - any boot that finds YES left over (power cut in those two minutes) sets NO and restarts WindowServer.
+# Turns CoreDisplay's IOPresentment on for a boot with anaiop=1 and off for every other boot.
+# An anaiop=1 boot leaves the preferences on, since WindowServer reads them only when it first starts:
+#   - an anaiop=1 boot that finds them on keeps the first WindowServer; one that finds them off turns them on
+#     and restarts WindowServer;
+#   - any other boot sets them to NO, and restarts WindowServer if it found them on, so it gets the software desktop.
 P=/Library/Preferences/com.apple.CoreDisplay
 set_iop() {
     /usr/bin/defaults write "$P" useIOP -bool "$1"
