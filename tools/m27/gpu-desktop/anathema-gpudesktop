@@ -17,7 +17,7 @@ left=$(read_pair)
 echo "$(/bin/date '+%F %T') initial=$left WindowServer=$(/usr/bin/pgrep -x WindowServer)"
 case " $(/usr/sbin/sysctl -n kern.bootargs) " in
     *" anaiop=1 "*)
-        trap 'set_iop NO; exit 0' TERM INT
+        # stable beta: an anaiop=1 boot leaves the preference on, so the next one starts WindowServer with it
         if [ "$left" = "1,1" ]; then
             echo "using preconfigured presentation, keeping first WindowServer"
         else
@@ -30,8 +30,6 @@ case " $(/usr/sbin/sysctl -n kern.bootargs) " in
         fi
         /bin/sleep "${GPUDESKTOP_LOG_AFTER:-45}" &
         wait $!
-        # Restore fallback before diagnostics, even if a logging command blocks.
-        set_iop NO
         echo "sampling WindowServer=$(/usr/bin/pgrep -x WindowServer)"
         /usr/bin/sample WindowServer 1 -file /Library/Logs/anathema-presentation24.txt 2>&1
         # what WindowServer and the Metal plugin logged (the system log is binary), why it picks the software or the
