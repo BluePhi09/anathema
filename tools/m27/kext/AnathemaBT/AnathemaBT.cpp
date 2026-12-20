@@ -112,5 +112,24 @@ bool AnathemaBT::start(IOService *provider) {
             root->release();
         }
     }
+    // anbtspoof=1 (with anbt=2): bluetoothd's own USB path (bm3_usb, Found_USB_Dongle) only takes a device whose idVendor/idProduct
+    // are in its table, 13d3:3608 is not, and it stays silent after "Booting chipset". This changes the two properties in the I/O
+    // Registry entry of the device (not the chip's descriptor, so the user-space USB client still talks to the real device) to an id
+    // that is on its list: 1 = 0e8d:7922 (MediaTek MT7922), or anbtspoof=0xVVVVPPPP for another one on the list.
+    unsigned spoof = 0;
+    if (mode == 2 && PE_parse_boot_argn("anbtspoof", &spoof, sizeof spoof) && spoof) {
+        unsigned vid = spoof == 1 ? 0x0e8d : (spoof >> 16) & 0xffff, pid = spoof == 1 ? 0x7922 : spoof & 0xffff;
+        IOUSBHostDevice *hd = intf->getDevice();
+        if (!hd) IOLog("AnathemaBT: no USB device node, id not changed\n");
+        else {
+            OSNumber *v = OSNumber::withNumber(vid, 16), *pr = OSNumber::withNumber(pid, 16);
+            if (v && pr) {
+                hd->setProperty("idVendor", v); hd->setProperty("idProduct", pr);
+                IOLog("AnathemaBT: registry id of the device changed to %04x:%04x for bluetoothd\n", vid, pid);
+            }
+            if (v) v->release();
+            if (pr) pr->release();
+        }
+    }
     return false; // let the system's Bluetooth transport match the interface
 }
