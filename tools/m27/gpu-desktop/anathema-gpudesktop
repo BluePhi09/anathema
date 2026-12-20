@@ -16,7 +16,11 @@ case " $(/usr/sbin/sysctl -n kern.bootargs) " in
         set_iop YES
         /usr/bin/killall WindowServer
         /bin/sleep "${GPUDESKTOP_HOLD:-120}"
-        set_iop NO ;;
+        set_iop NO
+        # what WindowServer and the Metal plugin logged, for the next look at this boot (the system log is binary)
+        /usr/bin/log show --last 5m --style compact \
+            --predicate 'subsystem == "net.summyt.anathema" OR (process == "WindowServer" AND (eventMessage CONTAINS[c] "metal" OR eventMessage CONTAINS[c] "IOP"))' \
+            2>&1 | /usr/bin/head -c 2000000 > /Library/Logs/anathema-metal.log ;;
     *)
         set_iop NO
         [ "$left" = 1 ] && /usr/bin/killall WindowServer ;;
