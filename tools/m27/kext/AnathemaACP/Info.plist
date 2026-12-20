@@ -21,7 +21,7 @@
 			<key>CFBundleIdentifier</key>
 			<string>net.summyt.anathema.acp</string>
 			<key>IOClass</key>
-			<string>AnathemaACP</string>
+			<string>AnathemaACPDevice</string>
 			<key>IOPCIMatch</key>
 			<string>0x15e21022</string>
 			<key>IOProbeScore</key>

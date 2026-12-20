@@ -41,8 +41,16 @@ case "$(sysctl -n kern.bootargs 2>/dev/null)" in
 		if [ -e $B ]; then
 			# AnathemaBT loads the firmware about 20 s into the boot; wait (at most 2 minutes) for the controller to be there
 			n=0; until ioreg -p IOUSB -l 2>/dev/null | grep -q '"idProduct" = 13832' || [ $n -ge 120 ]; do n=$((n+1)); sleep 1; done
-			launchctl bootstrap system $B >/dev/null 2>&1 || launchctl load -w $B >/dev/null 2>&1
-			say "bluetoothd loaded from $B (anbt on the command line)"
+			# launchd refuses a path that does not end in .plist (error 108, Invalid path), so the renamed .off file is
+			# loaded from a copy with the right name
+			P=/var/run/com.apple.bluetoothd.plist
+			cp $B $P && chmod 644 $P
+			if launchctl bootstrap system $P >/dev/null 2>&1 || launchctl load -w $P >/dev/null 2>&1; then
+				say "bluetoothd loaded from $B (anbt on the command line)"
+			else
+				say "bluetoothd did not load from $P"
+			fi
+			echo "bluetoothd: from $B via $P, launchctl print: $(launchctl print system/com.apple.bluetoothd 2>&1 | head -1)" >> /var/log/anathema-bootfix.log
 		else
 			say "anbt set but no bluetoothd plist found"
 		fi
