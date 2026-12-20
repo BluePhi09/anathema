@@ -1,24 +1,39 @@
 #!/bin/sh
 # Turns CoreDisplay's IOPresentment on for a boot with anaiop=1 and keeps it off for every other boot.
 # The preferences are left at NO whenever possible, so another boot entry finds the software desktop it had:
-#   - a trial boot sets YES, restarts WindowServer so it reads them, and sets NO again after two minutes
+#   - a preconfigured trial keeps the first WindowServer and resets the preferences after startup
 #     (a WindowServer that restarts after that, say after a crash, comes back drawing in software);
 #   - any boot that finds YES left over (power cut in those two minutes) sets NO and restarts WindowServer.
 P=/Library/Preferences/com.apple.CoreDisplay
 set_iop() {
-    /usr/bin/defaults write $P useIOP -bool "$1"
-    /usr/bin/defaults write $P useIOP_onIG -bool "$1"
-    echo "$(/bin/date '+%F %T') useIOP=$1"
+    /usr/bin/defaults write "$P" useIOP -bool "$1"
+    /usr/bin/defaults write "$P" useIOP_onIG -bool "$1"
+    echo "$(/bin/date '+%F %T') requested=$1 actual=$(read_pair)"
 }
-left=$(/usr/bin/defaults read $P useIOP 2>/dev/null)
+read_pair() {
+    echo "$(/usr/bin/defaults read "$P" useIOP 2>/dev/null),$(/usr/bin/defaults read "$P" useIOP_onIG 2>/dev/null)"
+}
+left=$(read_pair)
+echo "$(/bin/date '+%F %T') initial=$left WindowServer=$(/usr/bin/pgrep -x WindowServer)"
 case " $(/usr/sbin/sysctl -n kern.bootargs) " in
     *" anaiop=1 "*)
-        set_iop YES
-        /usr/bin/killall WindowServer
-        # a shutdown before the two minutes are up still leaves the preferences at NO
         trap 'set_iop NO; exit 0' TERM INT
+        if [ "$left" = "1,1" ]; then
+            echo "using preconfigured presentation, keeping first WindowServer"
+        else
+            set_iop YES
+            if [ "$(read_pair)" != "1,1" ]; then
+                set_iop NO
+                exit 1
+            fi
+            /usr/bin/killall WindowServer
+        fi
         /bin/sleep "${GPUDESKTOP_LOG_AFTER:-45}" &
         wait $!
+        # Restore fallback before diagnostics, even if a logging command blocks.
+        set_iop NO
+        echo "sampling WindowServer=$(/usr/bin/pgrep -x WindowServer)"
+        /usr/bin/sample WindowServer 1 -file /Library/Logs/anathema-presentation24.txt 2>&1
         # what WindowServer and the Metal plugin logged (the system log is binary), why it picks the software or the
         # Metal compositor, the registry and the display report. Early, so a short boot still leaves them.
         /usr/bin/log show --last 5m --style compact \
@@ -29,11 +44,9 @@ case " $(/usr/sbin/sysctl -n kern.bootargs) " in
             2>&1 | /usr/bin/head -c 8000000 > /Library/Logs/anathema-windowserver-full.log
         /usr/sbin/system_profiler SPDisplaysDataType > /Library/Logs/anathema-displays.txt 2>&1
         /bin/sync
-        /bin/sleep "${GPUDESKTOP_HOLD:-60}" &
-        wait $!
-        set_iop NO ;;
+        ;;
     *)
         set_iop NO
-        [ "$left" = 1 ] && /usr/bin/killall WindowServer ;;
+        case "$left" in 1,*|*,1) /usr/bin/killall WindowServer ;; esac ;;
 esac
 exit 0
