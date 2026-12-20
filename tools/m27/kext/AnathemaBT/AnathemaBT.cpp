@@ -14,6 +14,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include <IOKit/usb/IOUSBHostDevice.h>
 #include <IOKit/usb/IOUSBHostInterface.h>
 #include <pexpert/pexpert.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include "btmtk_wmt.h"
 
 extern "C" const unsigned char anbt_fw[];
@@ -93,5 +94,23 @@ bool AnathemaBT::start(IOService *provider) {
               id.dev, stepName(st), failed, w.polls, w.stale, ns / 1000000);
     }
     intf->close(this);
+    // anbtboard=1 (with anbt=2): give the device tree root a board-id. bluetoothd (FindTransportType) reads it to pick the transport:
+    // 14 Intel-Mac board ids make it use its own USB path (bm3_usb), 27 more the UART one, and with none, or any other, it takes the
+    // PCIe one (AppleSunriseBluetooth, which does not exist here). It reads it once, when it starts. Mac-F60DEB81FF30ACF6 is the first
+    // of the USB ids in its table. Only set when the tree has none.
+    unsigned board = 0;
+    if (mode == 2 && PE_parse_boot_argn("anbtboard", &board, sizeof board) && board == 1) {
+        IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);
+        if (!root) IOLog("AnathemaBT: no device tree root, board-id not set\n");
+        else {
+            if (root->getProperty("board-id")) IOLog("AnathemaBT: the tree already has a board-id\n");
+            else {
+                static const char id[] = "Mac-F60DEB81FF30ACF6";
+                OSData *d = OSData::withBytes(id, sizeof id);
+                if (d) { root->setProperty("board-id", d); d->release(); IOLog("AnathemaBT: board-id set to %s\n", id); }
+            }
+            root->release();
+        }
+    }
     return false; // let the system's Bluetooth transport match the interface
 }

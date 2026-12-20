@@ -50,6 +50,15 @@ case "$(sysctl -n kern.bootargs 2>/dev/null)" in
 			else
 				say "bluetoothd did not load from $P"
 			fi
+			# what bluetoothd found, a little later, for the next log pull
+			sleep 20
+			{
+				echo "== bluetooth state $(date)"
+				ioreg -r -d1 -c IOPlatformExpertDevice 2>&1 | grep -i "board-id\|\"model\""
+				ioreg -p IOUSB -l -w0 2>&1 | grep -i -B3 -A14 "13832" | head -50
+				ioreg -l -w0 2>&1 | grep -i "IOBluetoothHCIController\|BluetoothHost" | head -10
+				log show --last 3m --style compact --predicate 'process == "bluetoothd"' 2>&1 | tail -120
+			} >> /var/log/anathema-bootfix.log 2>&1
 			echo "bluetoothd: from $B via $P, launchctl print: $(launchctl print system/com.apple.bluetoothd 2>&1 | head -1)" >> /var/log/anathema-bootfix.log
 		else
 			say "anbt set but no bluetoothd plist found"
