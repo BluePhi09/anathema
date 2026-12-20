@@ -60,6 +60,13 @@ case "$(sysctl -n kern.bootargs 2>/dev/null)" in
 				log show --last 3m --style compact --predicate 'process == "bluetoothd"' 2>&1 | tail -120
 				echo "== bluetoothd, everything about the transport and controller since boot (filtered)"
 				log show --last 10m --style compact --info --debug --predicate 'process == "bluetoothd"' 2>&1 | grep -i "usb\|transport\|dongle\|hci\|controller\|firmware\|reset\|timeout\|chip\|fail\|reject\|unsupported\|not found\|board" | grep -v "XPC message\|SecItem\|securityd" | head -150
+				BP=$(pgrep -x bluetoothd | head -1)
+				echo "== bluetoothd pid $BP: where its threads wait (sample, 3 s)"
+				[ -n "$BP" ] && sample "$BP" 3 -file /var/log/anathema-bluetoothd-sample.txt >/dev/null 2>&1
+				[ -f /var/log/anathema-bluetoothd-sample.txt ] && grep -n "Thread_\|Thread \|mach_msg\|semaphore\|__psynch\|IOKit\|USB\|Wi[Ff]i\|WiFi\|Coex\|Chipset\|Boot\|HciIfc" /var/log/anathema-bluetoothd-sample.txt | cut -c1-200 | head -120
+				echo "== usb ids now in the registry (idProduct 31010 = 0x7922 means the spoof is in)"
+				ioreg -p IOUSB -l -w0 2>&1 | grep -i "Wireless_Device\|\"idVendor\"\|\"idProduct\"" | head -20
+				echo "== wifi interface present?"; ifconfig -l 2>&1; ioreg -l -w0 2>&1 | grep -ci "IO80211\|AppleBCMWLAN\|AnathemaWiFi"
 				echo "== usb interfaces under 13d3:3608"
 				ioreg -p IOUSB -l -w0 2>&1 | grep -i -A60 "Wireless_Device" | grep -i "+-o\|bInterface\|IOClass\|IOUserClient\|UserClient\|bConfigurationValue\|bNumEndpoints" | head -40
 				echo "== kernel messages naming bluetooth or the usb device"
