@@ -54,6 +54,12 @@ case "$(sysctl -n kern.bootargs 2>/dev/null)" in
 			sleep 20
 			{
 				echo "== bluetooth state $(date)"
+				TP=$(pgrep -x BlueTool | head -1)
+				echo "== BlueTool pid $TP (bluetoothd's chipset boot asks it; it exits after 30 s)"
+				[ -n "$TP" ] && sample "$TP" 3 -file /var/log/anathema-bluetool-sample.txt >/dev/null 2>&1
+				[ -f /var/log/anathema-bluetool-sample.txt ] && grep -v "^ *[0-9]* *0x\|Binary Images\|^ *0x" /var/log/anathema-bluetool-sample.txt | head -90
+				log show --last 10m --style compact --info --debug --predicate 'process == "BlueTool"' 2>&1 | tail -150
+				echo "== usb device name in the registry"; ioreg -p IOUSB -l -w0 2>&1 | grep -i "Bluetooth USB Host\|Wireless_Device" | head
 				ioreg -r -d1 -c IOPlatformExpertDevice 2>&1 | grep -i "board-id\|\"model\""
 				ioreg -p IOUSB -l -w0 2>&1 | grep -i -B3 -A14 "13832" | head -50
 				ioreg -l -w0 2>&1 | grep -i "IOBluetoothHCIController\|BluetoothHost" | head -10

@@ -125,6 +125,11 @@ bool AnathemaBT::start(IOService *provider) {
             OSNumber *v = OSNumber::withNumber(vid, 16), *pr = OSNumber::withNumber(pid, 16);
             if (v && pr) {
                 hd->setProperty("idVendor", v); hd->setProperty("idProduct", pr);
+                // BlueTool (what bluetoothd's chipset boot asks through the com.apple.BlueTool service) looks for the device by its
+                // registry name, "Bluetooth USB Host Controller" (its strings: "waiting Bluetooth USB Host Controller or Broadcom
+                // Bluetooth Download Device service"), and this one is called Wireless_Device
+                hd->setName("Bluetooth USB Host Controller");
+                hd->setProperty("USB Product Name", "Bluetooth USB Host Controller");
                 IOLog("AnathemaBT: registry id of the device changed to %04x:%04x for bluetoothd\n", vid, pid);
             }
             if (v) v->release();

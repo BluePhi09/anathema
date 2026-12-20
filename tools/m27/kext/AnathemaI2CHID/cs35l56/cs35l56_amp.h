@@ -36,7 +36,11 @@ constexpr uint32_t kDevIdCs35l56 = 0x35A56;
 // Volume register: bits 15:6, signed 10 bit, 0.25 dB per step (Linux: min -400 = -100 dB, max +48 = +12 dB).
 constexpr int kVolShift = 6, kVolMin = -400, kVolMax = 48;
 constexpr int kStartVolumeQ2 = -160;      // -40 dB
-constexpr int kMaxVolumeQ2 = -120;        // -30 dB: this driver never asks for more
+constexpr int kMaxVolumeQ2 = -120;        // -30 dB: the default cap
+constexpr int kCeilingQ2 = -72;           // -18 dB: nothing raises the cap above this
+// The cap is -30 dB unless the caller raises it (anampvol=); it can never go below -30 dB or above kCeilingQ2.
+inline int gMaxVolumeQ2 = kMaxVolumeQ2;
+inline void setMaxVolumeQ2(int q2) { gMaxVolumeQ2 = q2 > kCeilingQ2 ? kCeilingQ2 : q2 < kMaxVolumeQ2 ? kMaxVolumeQ2 : q2; }
 inline uint32_t volumeBits(int q2) { return (uint32_t(q2) & 0x3ff) << kVolShift; }
 inline int volumeFrom(uint32_t reg) { int v = int((reg >> kVolShift) & 0x3ff); return v & 0x200 ? v - 0x400 : v; }
 
@@ -101,7 +105,7 @@ public:
         }
         return false;
     }
-    static int clampVolume(int q2) { return q2 > kMaxVolumeQ2 ? kMaxVolumeQ2 : q2 < kVolMin ? kVolMin : q2; }
+    static int clampVolume(int q2) { return q2 > gMaxVolumeQ2 ? gMaxVolumeQ2 : q2 < kVolMin ? kVolMin : q2; }
     bool setVolume(int q2) {
         uint32_t v;
         if (!bus.read(kVolumeReg, v)) return false;

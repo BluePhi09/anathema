@@ -346,6 +346,7 @@ IOReturn AnathemaACPEngine::performAudioEngineStop()
 		}
 		LOG("words: min %d max %d mean %d, %u of %u zero, %u at the rails, bits that ever differ %08x",
 		    (int)mn, (int)mx, (int)(sum / (SInt64)words), (unsigned)zeros, (unsigned)words, (unsigned)rails, (unsigned)(orb & ~andb));
+		if (mn == mx) LOG("every word is the same (%08x): the PDM block delivers no signal, the microphones are probably not on the ACP; use the ALC294 microphone", (unsigned)mn);
 		LOG("first words: %08x %08x %08x %08x %08x %08x %08x %08x", (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
 		    (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7]);
 		UInt32 m = words / 2;

@@ -198,6 +198,16 @@ static void setupAmps(Controller *c, const uint8_t *addr, size_t n, unsigned lev
     // level 2: also load the firmware patch into a bare-ROM amp (shutdown, patch, tuning, reset), muted, not playing;
     // level 3: also play, at low volume.
     opt.play = level >= 3;
+    // anampvol=<n>: start (and cap) the amps' volume at -n dB, n from 40 (the default start) down to 18 (the ceiling). Anything
+    // below 18 is taken as 18. Without it the start is -40 dB and the cap -30 dB, as before.
+    unsigned vol = 0;
+    if (level >= 3 && PE_parse_boot_argn("anampvol", &vol, sizeof vol) && vol) {
+        if (vol < 18) vol = 18;
+        if (vol > 40) vol = 40;
+        opt.volumeQ2 = -4 * (int)vol;
+        cs35l56::setMaxVolumeQ2(opt.volumeQ2);
+        IOLog("AnathemaAmp: anampvol=%u: volume -%u dB, cap -%d dB\n", vol, vol, -cs35l56::gMaxVolumeQ2 / 4);
+    }
     if (level >= 2 && anamp_patch_size) { opt.patch = anamp_patch; opt.patchLen = anamp_patch_size; }
     for (size_t i = 0; i < n; ++i) {
         const unsigned amp = addr[i] >= 0x30 && addr[i] <= 0x33 ? addr[i] - 0x2f : 0;
