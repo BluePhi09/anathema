@@ -37,7 +37,7 @@ constexpr uint32_t kDevIdCs35l56 = 0x35A56;
 constexpr int kVolShift = 6, kVolMin = -400, kVolMax = 48;
 constexpr int kStartVolumeQ2 = -160;      // -40 dB
 constexpr int kMaxVolumeQ2 = -120;        // -30 dB: the default cap
-constexpr int kCeilingQ2 = -48;           // -12 dB: nothing raises the cap above this (was -18 dB until the amps were read back at -18 dB, codec at 0 dB)
+constexpr int kCeilingQ2 = -36;           // -12 dB: nothing raises the cap above this (was -18 dB until the amps were read back at -18 dB, codec at 0 dB)
 // The cap is -30 dB unless the caller raises it (anampvol=); it can never go below -30 dB or above kCeilingQ2.
 inline int gMaxVolumeQ2 = kMaxVolumeQ2;
 inline void setMaxVolumeQ2(int q2) { gMaxVolumeQ2 = q2 > kCeilingQ2 ? kCeilingQ2 : q2 < kMaxVolumeQ2 ? kMaxVolumeQ2 : q2; }

@@ -202,7 +202,7 @@ static void setupAmps(Controller *c, const uint8_t *addr, size_t n, unsigned lev
     // below 12 is taken as 12. Without it the start is -40 dB and the cap -30 dB, as before.
     unsigned vol = 0;
     if (level >= 3 && PE_parse_boot_argn("anampvol", &vol, sizeof vol) && vol) {
-        if (vol < 12) vol = 12;
+        if (vol < 9) vol = 9;
         if (vol > 40) vol = 40;
         opt.volumeQ2 = -4 * (int)vol;
         cs35l56::setMaxVolumeQ2(opt.volumeQ2);
