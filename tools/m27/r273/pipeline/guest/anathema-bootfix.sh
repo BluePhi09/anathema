@@ -58,6 +58,12 @@ case "$(sysctl -n kern.bootargs 2>/dev/null)" in
 				ioreg -p IOUSB -l -w0 2>&1 | grep -i -B3 -A14 "13832" | head -50
 				ioreg -l -w0 2>&1 | grep -i "IOBluetoothHCIController\|BluetoothHost" | head -10
 				log show --last 3m --style compact --predicate 'process == "bluetoothd"' 2>&1 | tail -120
+				echo "== bluetoothd, everything about the transport and controller since boot (filtered)"
+				log show --last 10m --style compact --info --debug --predicate 'process == "bluetoothd"' 2>&1 | grep -i "usb\|transport\|dongle\|hci\|controller\|firmware\|reset\|timeout\|chip\|fail\|reject\|unsupported\|not found\|board" | grep -v "XPC message\|SecItem\|securityd" | head -150
+				echo "== usb interfaces under 13d3:3608"
+				ioreg -p IOUSB -l -w0 2>&1 | grep -i -A60 "Wireless_Device" | grep -i "+-o\|bInterface\|IOClass\|IOUserClient\|UserClient\|bConfigurationValue\|bNumEndpoints" | head -40
+				echo "== kernel messages naming bluetooth or the usb device"
+				log show --last 10m --style compact --predicate 'process == "kernel" AND (eventMessage CONTAINS[c] "bluetooth" OR eventMessage CONTAINS[c] "Wireless_Device" OR eventMessage CONTAINS[c] "AnathemaBT")' 2>&1 | tail -40
 			} >> /var/log/anathema-bootfix.log 2>&1
 			echo "bluetoothd: from $B via $P, launchctl print: $(launchctl print system/com.apple.bluetoothd 2>&1 | head -1)" >> /var/log/anathema-bootfix.log
 		else
