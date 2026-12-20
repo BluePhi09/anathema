@@ -40,9 +40,14 @@ case "$(sysctl -n kern.bootargs 2>/dev/null)" in
 		[ -e $B ] || B=$B.off
 		if [ -e $B ]; then
 			# AnathemaBT loads the firmware about 20 s into the boot; wait (at most 2 minutes) for the controller to be there
-			n=0; until ioreg -p IOUSB -l 2>/dev/null | grep -q '"idProduct" = 13832' || [ $n -ge 120 ]; do n=$((n+1)); sleep 1; done
+			n=0; until ioreg -p IOUSB -l 2>/dev/null | grep -q '"idProduct" = 13832\|"idProduct" = 31010' || [ $n -ge 120 ]; do n=$((n+1)); sleep 1; done
 			# launchd refuses a path that does not end in .plist (error 108, Invalid path), so the renamed .off file is
 			# loaded from a copy with the right name
+			# BlueTool's boot script (what bluetoothd's "Booting chipset" asks for) starts with updateFirmwareInSerialFlash: a USB DFU
+			# detach meant for Apple's own chip, which this MediaTek one answers with 0xE000404F, and the script ends with result 3.
+			# BlueTool skips that step when /etc/bluetool/SkipBluetoothAutomaticFirmwareUpdate exists (its string "No Bluetooth
+			# automatic firmware update file"); AnathemaBT has already put the firmware in.
+			mkdir -p /etc/bluetool && : > /etc/bluetool/SkipBluetoothAutomaticFirmwareUpdate && say "BlueTool: firmware update skip file in place"
 			P=/var/run/com.apple.bluetoothd.plist
 			cp $B $P && chmod 644 $P
 			if launchctl bootstrap system $P >/dev/null 2>&1 || launchctl load -w $P >/dev/null 2>&1; then

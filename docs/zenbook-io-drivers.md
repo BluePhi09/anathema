@@ -115,3 +115,18 @@ The kext is in the KDK extensions and the image, but the stick's kernel collecti
 `M27_BT=1`) adds it as a root and sets `anbtboard=1`. The family has no USB transport kext: the USB path is bluetoothd's own user
 space code through IOUSBHost, which still has to accept USB 13d3:3608 (device class 0xEF, not in its vendor list). Only a boot
 tells whether it does; the bootfix snapshot in /var/log/anathema-bootfix.log shows it.
+
+## Bluetooth: what BlueTool does with the chip (boots 10 to 14)
+
+bluetoothd's "Booting chipset" is a synchronous call to the com.apple.BlueTool service. BlueTool finds the controller by its
+registry name "Bluetooth USB Host Controller" (AnathemaBT renames the node with anbtspoof=1, unless anbtnative=1 keeps the
+native name, and then BlueTool finds nothing). It then runs its boot script, which starts with updateFirmwareInSerialFlash,
+a USB DFU detach for Apple's own chip: on this chip it fails with 0xE000404F and the script ends with result 3. BlueTool skips
+that step when /etc/bluetool/SkipBluetoothAutomaticFirmwareUpdate exists, and the bootfix creates it (with anbt set).
+AnathemaBT has loaded the MediaTek firmware by then. What BlueTool does next is only known from a boot; anhcicheck=1 makes
+AnathemaBT read the HCI version over USB first, to show the chip answers.
+
+## Speakers: quiet at -18 dB
+
+anampvol=18 is the loudest the driver allows (-18 dB; Linux runs the same amps at 0 dB). The amp readback (volume, mute) and the
+HDA speaker amplifier gain lines in the log say where the loudness is lost before the ceiling is touched.
