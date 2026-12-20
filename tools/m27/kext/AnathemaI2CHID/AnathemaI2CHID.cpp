@@ -566,6 +566,11 @@ class AnathemaI2CHID : public IOService {
                     AmpBus bus{&c, gAmpsLive.addr[i]};
                     cs35l56::Amp<AmpBus> a(bus, gAmpsLive.addr[i] - 0x2f);
                     if (!a.setMute(mute)) IOLog("AnathemaAmp: amp at 0x%x: mute write failed\n", gAmpsLive.addr[i]);
+                    uint32_t vol=0, m=0;
+                    if (bus.read(cs35l56::kVolumeReg,vol) && bus.read(cs35l56::kMuteReg,m))
+                        IOLog("AnathemaAmp: readback %x volume quarter-dB %d mute %u\n",
+                              gAmpsLive.addr[i],cs35l56::volumeFrom(vol),m&1);
+                    else IOLog("AnathemaAmp: gain readback failed %x\n",gAmpsLive.addr[i]);
                 }
                 ampMuted = mute ? 1 : 0;
                 IOLog("AnathemaAmp: speakers %s\n", mute ? "muted" : "unmuted");

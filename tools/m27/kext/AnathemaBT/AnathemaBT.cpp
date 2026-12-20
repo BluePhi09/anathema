@@ -58,6 +58,69 @@ const char *stepName(btmtk::SetupStep s) {
 }
 } // namespace
 
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/usb/IOUSBHostPipe.h>
+namespace {
+struct HciWait { unsigned done; IOReturn status; uint32_t bytes; };
+static void versionReply(void *, void *context, IOReturn status, uint32_t bytes) {
+    auto *w=static_cast<HciWait *>(context);
+    w->status=status; w->bytes=bytes;
+    __atomic_store_n(&w->done,1u,__ATOMIC_RELEASE);
+}
+static void checkVersion(IOService *owner, IOUSBHostInterface *intf) {
+    unsigned enabled=0;
+    if(!PE_parse_boot_argn("anhcicheck",&enabled,sizeof enabled) || enabled!=1) return;
+    auto *desc=intf->getInterfaceDescriptor();
+    if(!desc || desc->bInterfaceNumber!=0 || desc->bInterfaceClass!=0xe0) return;
+    auto *cfg=intf->getConfigurationDescriptor();
+    if(!cfg) return;
+    uint8_t addr=0;
+    const StandardUSB::Descriptor *prev=nullptr;
+    while((prev=StandardUSB::getNextAssociatedDescriptorWithType(cfg,desc,prev,5))) {
+        if(prev->bLength<7) return;
+        auto *ep=reinterpret_cast<const StandardUSB::EndpointDescriptor *>(prev);
+        if((ep->bmAttributes&3)==3 && (ep->bEndpointAddress&128)){
+            if(addr) return;
+            addr=ep->bEndpointAddress;
+        }
+    }
+    static unsigned tried=0;
+    if(!addr || __atomic_exchange_n(&tried,1u,__ATOMIC_RELAXED)) return;
+    auto *pipe=intf->copyPipe(addr);
+    if(!pipe) { IOLog("AnathemaBT: no event pipe %x\n",addr); return; }
+    auto *buf=IOBufferMemoryDescriptor::withOptions(kIODirectionIn,256,0);
+    if(!buf){pipe->release();return;}
+    static HciWait w{};
+    static IOUSBHostCompletion completion{};
+    completion={owner,versionReply,&w};
+    owner->retain();
+    IOReturn r=pipe->io(buf,256,&completion,0);
+    if(r==kIOReturnSuccess){
+        uint8_t cmd[]={1,16,0}; // HCI Read Local Version Information
+        uint16_t sent=0;
+        Bus bus{intf};
+        bool ok=bus.ctrl(0x20,0,0,0,cmd,sizeof cmd,sent) && sent==sizeof cmd;
+        for(unsigned i=0;ok && i<100 && !__atomic_load_n(&w.done,__ATOMIC_ACQUIRE);i++) IOSleep(5);
+        if(!__atomic_load_n(&w.done,__ATOMIC_ACQUIRE)){
+            IOLog("AnathemaBT: HCI version no completion, sent=%u\n",sent);
+            pipe->abort(IOUSBHostIOSource::kAbortSynchronous,kIOReturnAborted,owner);
+        }
+        if(!__atomic_load_n(&w.done,__ATOMIC_ACQUIRE)){
+            IOLog("AnathemaBT: retaining uncertain event transfer\n");
+            return;
+        }
+        uint8_t packet[14]={};
+        if(ok && w.status==kIOReturnSuccess && w.bytes>=14 &&
+           buf->readBytes(0,packet,14)==14 && packet[0]==14 && packet[1]==12 &&
+           packet[3]==1 && packet[4]==16 && packet[5]==0)
+            IOLog("AnathemaBT: HCI version PASS endpoint=%x version=%u manufacturer=%u revision=%x\n",
+                  addr,packet[6],packet[10]+256*packet[11],packet[7]+256*packet[8]);
+        else IOLog("AnathemaBT: HCI version unconfirmed sent=%u status=%x bytes=%u event=%x\n",sent,w.status,w.bytes,packet[0]);
+    } else IOLog("AnathemaBT: event submission failed %x\n",r);
+    pipe->release(); buf->release(); owner->release();
+}
+}
+
 IOService *AnathemaBT::probe(IOService *provider, SInt32 *score) {
     unsigned mode = 0;
     if (!PE_parse_boot_argn("anbt", &mode, sizeof mode) || (mode != 1 && mode != 2)) return nullptr;
@@ -90,6 +153,7 @@ bool AnathemaBT::start(IOService *provider) {
         if (btmtk::fwName(name, sizeof name, id.dev, id.fwVersion) > 0)
             IOLog("AnathemaBT: chip wants %s\n", name);
         uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+        if(st==btmtk::SetupStep::Ok) checkVersion(this,intf);
         IOLog("AnathemaBT: dev %04x setup: %s (section %u, last exchange %u polls, stale %u) in %llu ms\n",
               id.dev, stepName(st), failed, w.polls, w.stale, ns / 1000000);
     }
@@ -128,8 +192,13 @@ bool AnathemaBT::start(IOService *provider) {
                 // BlueTool (what bluetoothd's chipset boot asks through the com.apple.BlueTool service) looks for the device by its
                 // registry name, "Bluetooth USB Host Controller" (its strings: "waiting Bluetooth USB Host Controller or Broadcom
                 // Bluetooth Download Device service"), and this one is called Wireless_Device
-                hd->setName("Bluetooth USB Host Controller");
-                hd->setProperty("USB Product Name", "Bluetooth USB Host Controller");
+                unsigned nativeName = 0;
+                if (PE_parse_boot_argn("anbtnative", &nativeName, sizeof nativeName) && nativeName == 1) {
+                    IOLog("AnathemaBT: preserving native USB name for transport test\n");
+                } else {
+                    hd->setName("Bluetooth USB Host Controller");
+                    hd->setProperty("USB Product Name", "Bluetooth USB Host Controller");
+                }
                 IOLog("AnathemaBT: registry id of the device changed to %04x:%04x for bluetoothd\n", vid, pid);
             }
             if (v) v->release();

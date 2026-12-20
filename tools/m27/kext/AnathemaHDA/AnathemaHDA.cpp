@@ -477,6 +477,20 @@ void AnathemaHDADevice::setVolume(SInt32 v)
 	for (int i = 1; i < g->nconv; i++)
 		if (COP_AMPCAP_NUMSTEPS(codec.w[g->conv[i]].outamp_cap) == (uint32_t)steps)
 			azalia_mixer_set(&codec, g->conv[i], MI_TARGET_OUTAMP, &mc);
+    if (!useHP) for(int k=0;k<codec.playvols.nslaves;k++){
+        if(!(codec.playvols.cur & (1u<<k))) continue;
+        nid_t n=codec.playvols.slaves[k];
+        uint32_t caps=codec.w[n].outamp_cap;
+        if(!COP_AMPCAP_NUMSTEPS(caps)) continue;
+        for(int ch=0;ch<WIDGET_CHANNELS(&codec.w[n]);ch++){
+            uint32_t value=0;
+            if(azalia_comresp(&codec,n,CORB_GET_AMPLIFIER_GAIN_MUTE,
+                CORB_GAGM_OUTPUT | (ch?CORB_GAGM_RIGHT:CORB_GAGM_LEFT),&value)) continue;
+            int q=((int)CORB_GAGM_GAIN(value)-(int)COP_AMPCAP_OFFSET(caps))*((int)COP_AMPCAP_STEPSIZE(caps)+1);
+            IOLog("AnathemaHDA: speaker gain nid=%x ch=%d requested=%d steps=%d actual quarter-dB=%d mute=%d\n",
+                  n,ch,(int)v,(int)steps,q,!!(value & CORB_AGM_MUTE));
+        }
+    }
 }
 
 void AnathemaHDADevice::setOutputPin(nid_t pin, bool on)
