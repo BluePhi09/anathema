@@ -64,6 +64,9 @@ case "$(sysctl -n kern.bootargs 2>/dev/null)" in
 				echo "== bluetoothd pid $BP: where its threads wait (sample, 3 s)"
 				[ -n "$BP" ] && sample "$BP" 3 -file /var/log/anathema-bluetoothd-sample.txt >/dev/null 2>&1
 				[ -f /var/log/anathema-bluetoothd-sample.txt ] && grep -n "Thread_\|Thread \|mach_msg\|semaphore\|__psynch\|IOKit\|USB\|Wi[Ff]i\|WiFi\|Coex\|Chipset\|Boot\|HciIfc" /var/log/anathema-bluetoothd-sample.txt | cut -c1-200 | head -120
+				echo "== spindump bluetoothd (what each thread is blocked on, with the xpc service names)"
+				[ -n "$BP" ] && spindump "$BP" 2 -file /var/log/anathema-bluetoothd-spindump.txt >/dev/null 2>&1
+				echo "== launchd view of the bluetooth services"; launchctl print system 2>&1 | grep -i "bluetooth\|coex\|wifi\|80211" | head -30
 				echo "== usb ids now in the registry (idProduct 31010 = 0x7922 means the spoof is in)"
 				ioreg -p IOUSB -l -w0 2>&1 | grep -i "Wireless_Device\|\"idVendor\"\|\"idProduct\"" | head -20
 				echo "== wifi interface present?"; ifconfig -l 2>&1; ioreg -l -w0 2>&1 | grep -ci "IO80211\|AppleBCMWLAN\|AnathemaWiFi"

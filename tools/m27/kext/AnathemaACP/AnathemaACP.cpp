@@ -331,6 +331,27 @@ IOReturn AnathemaACPEngine::performAudioEngineStop()
 
 	for (UInt32 i = 0; i < kRingBytes / 4; i++)
 		peak = MAX(peak, (UInt32)(p[i] < 0 ? -(SInt64)p[i] : p[i]));
+	// what the words look like, so a wrong bit position, a stuck line or clipping can be told apart from a quiet room: the lowest and
+	// highest, the mean, how many are zero or at the rails, which bits ever differ, and the first words of each channel
+	{
+		SInt32 mn = p[0], mx = p[0]; SInt64 sum = 0; UInt32 zeros = 0, rails = 0, orb = 0, andb = 0xffffffffu;
+		UInt32 words = kRingBytes / 4;
+		for (UInt32 i = 0; i < words; i++) {
+			SInt32 v = p[i];
+			if (v < mn) mn = v;
+			if (v > mx) mx = v;
+			sum += v; orb |= (UInt32)v; andb &= (UInt32)v;
+			if (!v) zeros++;
+			if (v == 0x7fffffff || v == (SInt32)0x80000000) rails++;
+		}
+		LOG("words: min %d max %d mean %d, %u of %u zero, %u at the rails, bits that ever differ %08x",
+		    (int)mn, (int)mx, (int)(sum / (SInt64)words), (unsigned)zeros, (unsigned)words, (unsigned)rails, (unsigned)(orb & ~andb));
+		LOG("first words: %08x %08x %08x %08x %08x %08x %08x %08x", (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
+		    (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7]);
+		UInt32 m = words / 2;
+		LOG("middle words: %08x %08x %08x %08x %08x %08x %08x %08x", (unsigned)p[m], (unsigned)p[m + 1], (unsigned)p[m + 2], (unsigned)p[m + 3],
+		    (unsigned)p[m + 4], (unsigned)p[m + 5], (unsigned)p[m + 6], (unsigned)p[m + 7]);
+	}
 	LOG("capture stops after %u turns of the buffer (%s); the last buffer peaks at %u.%02u%% of full scale", (unsigned)turns,
 	    acp::name(s), (unsigned)((UInt64)peak * 100 >> 31), (unsigned)(((UInt64)peak * 10000 >> 31) % 100));
 	return kIOReturnSuccess;
