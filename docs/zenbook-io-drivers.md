@@ -106,3 +106,12 @@ The kext `.cpp` files (`AnathemaBT.cpp`, `AnathemaUCSI.cpp`) need the macOS SDK 
 - With the USB transport it scans `IOUSBHostDevice` for one with Bluetooth interfaces (class e0/01/01), ignoring an Apple USB-C headphone adapter (05ac:110a) and a TI device (0451:3410), and uses it as the internal or an external controller. The separate "external dongle" check (`Found_USB_Dongle`) only accepts vendor 0a12, 0a5c, 0b05:190e, or one of 0489:e0d8/e0e0/e0f1/e0f2/e0f6, 0e8d:7922, 13d3:3568; our 13d3:3608 is **not** on it ("Not in supported list"), so a PCIe-transport bluetoothd would not take it as a dongle either.
 - `anbtboard=1` (with `anbt=2`) makes AnathemaBT set `board-id` = Mac-F60DEB81FF30ACF6 on the tree root after the firmware is loaded, so a bluetoothd started afterwards takes the USB path. Only when the tree has no board-id; it is a lie to every other reader of board-id too, hence opt-in. The bootfix now also writes a bluetooth snapshot (board-id, the USB node, bluetoothd's own log) to `/var/log/anathema-bootfix.log` 20 s after it loads bluetoothd.
 - bluetoothd reads its options from NVRAM (`IODeviceTree:/options`: `bluetoothHostControllerSwitchBehavior` = always / never, `bluetoothExternalDongleFailed`, `bluetoothInternalControllerInfo`), not from a plist; its message "BT_HCI_TRANSPORT not set - attempting to read from plist" is the environment variable BT_HCI_TRANSPORT being absent.
+
+## Bluetooth: IOBluetoothFamily in the boot collection (M27_BT_FAMILY=1)
+
+Boot 3 showed bluetoothd (after `anbtboard=1`) waiting on "Couldn't find IOBluetoothHCIController service". That class is
+`com.apple.iokit.IOBluetoothFamily` (personality `IOBluetoothHCIController`, IOProviderClass IOResources, IOResourceMatch IOKit).
+The kext is in the KDK extensions and the image, but the stick's kernel collection did not carry it. `M27_BT_FAMILY=1` (with
+`M27_BT=1`) adds it as a root and sets `anbtboard=1`. The family has no USB transport kext: the USB path is bluetoothd's own user
+space code through IOUSBHost, which still has to accept USB 13d3:3608 (device class 0xEF, not in its vendor list). Only a boot
+tells whether it does; the bootfix snapshot in /var/log/anathema-bootfix.log shows it.
