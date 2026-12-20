@@ -353,6 +353,18 @@ public:
 	int startMacC3();
 	int c3TxRate() const;
 	void handleMgmt(const uint8_t *f, uint32_t len, int8_t rssi, uint8_t channel);
+	/* The first join on an MT7925: the firmware reported lost beacons 30 s after every link up (6 times), while the
+	 * driver's own check (kBeaconLossMs) saw them arrive. Believe it only when we hear none either. */
+	bool firmwareBeaconLossIsReal()
+	{
+		const uint64_t heard = nowMs() - lastBeaconMs;
+		const bool real = !lastBeaconMs || heard > kBeaconLossMs / 2;
+		if (real || beaconLossIgnored++ < 8)
+			LOG("the firmware lost the access point's beacons (ours heard %llu ms ago, %u counted): %s", heard,
+			    (unsigned)stats.beacons, real ? "leaving" : "ignored");
+		return real;
+	}
+	unsigned beaconLossIgnored = 0;
 	void handleData(const uint8_t *f, uint32_t len, bool decrypted, int keyId, uint64_t pn, bool havePn);
 	void deliver(const uint8_t *eth, uint32_t len, bool multicast, uint8_t tid, bool qos, bool decrypted, int keyId,
 	    uint64_t pn, bool havePn);
@@ -1909,8 +1921,7 @@ void Mt76Backend::handleEvent(const uint8_t *p, uint32_t len)
 				post(EV_SCAN_DONE);
 			break;
 		case MCU_UNI_EVENT_BSS_BEACON_LOSS:
-			if (linkState == kLinkUp) {
-				LOG("the firmware lost the access point's beacons");
+			if (linkState == kLinkUp && firmwareBeaconLossIsReal()) {
 				deauthReason = 4;
 				post(EV_DEAUTH);
 			}
@@ -1944,8 +1955,7 @@ void Mt76Backend::handleEvent(const uint8_t *p, uint32_t len)
 			post(EV_SCAN_DONE);
 		return;
 	case MCU_EVENT_BSS_BEACON_LOSS:
-		if (linkState == kLinkUp) {
-			LOG("the firmware lost the access point's beacons");
+		if (linkState == kLinkUp && firmwareBeaconLossIsReal()) {
 			deauthReason = 4;                       /* inactivity */
 			post(EV_DEAUTH);
 		}
