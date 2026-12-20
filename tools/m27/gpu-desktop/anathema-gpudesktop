@@ -1,11 +1,24 @@
 #!/bin/sh
-# Sets CoreDisplay's IOPresentment preferences from the boot arguments, before WindowServer reads them: on only for a
-# boot with anaiop=1, so every other boot entry keeps the software desktop it had.
+# Turns CoreDisplay's IOPresentment on for a boot with anaiop=1 and keeps it off for every other boot.
+# The preferences are left at NO whenever possible, so another boot entry finds the software desktop it had:
+#   - a trial boot sets YES, restarts WindowServer so it reads them, and sets NO again after two minutes
+#     (a WindowServer that restarts after that, say after a crash, comes back drawing in software);
+#   - any boot that finds YES left over (power cut in those two minutes) sets NO and restarts WindowServer.
 P=/Library/Preferences/com.apple.CoreDisplay
+set_iop() {
+    /usr/bin/defaults write $P useIOP -bool "$1"
+    /usr/bin/defaults write $P useIOP_onIG -bool "$1"
+    echo "$(/bin/date '+%F %T') useIOP=$1"
+}
+left=$(/usr/bin/defaults read $P useIOP 2>/dev/null)
 case " $(/usr/sbin/sysctl -n kern.bootargs) " in
-    *" anaiop=1 "*) on=YES ;;
-    *) on=NO ;;
+    *" anaiop=1 "*)
+        set_iop YES
+        /usr/bin/killall WindowServer
+        /bin/sleep "${GPUDESKTOP_HOLD:-120}"
+        set_iop NO ;;
+    *)
+        set_iop NO
+        [ "$left" = 1 ] && /usr/bin/killall WindowServer ;;
 esac
-/usr/bin/defaults write $P useIOP -bool $on
-/usr/bin/defaults write $P useIOP_onIG -bool $on
-echo "gpu desktop preferences: useIOP=$on"
+exit 0
