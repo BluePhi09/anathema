@@ -358,8 +358,9 @@ void AnathemaHDADevice::setUpRouting()
 				mainPins[nMain++] = pin;
 		}
 	}
-	// built-in speaker pins (default configuration device "Speaker", or the ones azalia picked as speaker) and no line-out jack
-	mainSpeakers = codec.speaker != -1;
+	// The laptop this was made for (ASUS Zenbook S16 UM5606WA: ALC294, subsystem 1043:1df3): its built-in speaker pins and no
+	// line-out jack. Any other codec keeps the name "Line Out" and publishes no AnathemaSpeakerMute.
+	mainSpeakers = codec.vid == 0x10ec0294 && codec.subid == 0x1df31043 && codec.speaker != -1;
 	for (int i = 0; i < nMain; i++)
 		mainSpeakers = mainSpeakers && codec.w[mainPins[i]].d.pin.device == CORB_CD_SPEAKER;
 	if (codec.speaker != -1 && nMain < 8)

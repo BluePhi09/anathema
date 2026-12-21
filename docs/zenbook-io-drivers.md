@@ -84,7 +84,7 @@ The kext `.cpp` files (`AnathemaBT.cpp`, `AnathemaUCSI.cpp`) need the macOS SDK 
 - bluetoothd itself has a user-space USB path ("bm3_usb": Found_USB_Dongle, FoundBluetoothInterfaces, "Third Party USB Bluetooth dongle failed initialization", "Not in supported list", it waits 15 s for a USB controller, and the USB device needs the com.apple.bluetooth.control entitlement, which bluetoothd has). It picks the transport in `FindTransportType` from the IORegistry `board-id` (USB / PCIe / UART; with no board-id it defaults to PCIe). Open: which board-ids select USB, whether 13d3:3608 is on its supported list, and whether the stick's board-id selects USB. Needs the board-id from a boot (ioreg) and a disassembly of bluetoothd.
 
 ## Speakers: what was added after the first amp boots (host code, builds, never run on the amps)
-- `AnathemaHDA`: the built-in output is named "Speakers" (selector "internal speaker") when the codec's non-headphone outputs are the speaker pins. Pin 0x15 (bass speaker) takes only DACs 0x02/0x03 on 1043:1df3 (Linux alc294_fixup_bass_speaker_15), in `azalia_widget.c`.
+- `AnathemaHDA`: on subsystem 1043:1df3 (ALC294) only, the built-in output is named "Speakers" (selector "internal speaker") when the codec's non-headphone outputs are the speaker pins; any other codec keeps "Line Out" and publishes no `AnathemaSpeakerMute`. Pin 0x15 (bass speaker) takes only DACs 0x02/0x03 on 1043:1df3 (Linux alc294_fixup_bass_speaker_15), in `azalia_widget.c`.
 - Mute follows the output: `AnathemaHDA` publishes `AnathemaSpeakerMute` on the resource service (headphones in, muted, or volume 0); with `anamp=3` the I2CHID instance that owns the amps stays loaded and mutes/unmutes them within 250 ms (log `AnathemaAmp: speakers muted/unmuted`). Amp volume itself stays at the -40 dB start value, capped at -30 dB; the DAC volume is the slider. After a system sleep the amps are not set up again.
 
 ## AMD ACP microphone (AnathemaACP) and what the BIOS says about it (2026-12-19)
@@ -126,7 +126,9 @@ that step when /etc/bluetool/SkipBluetoothAutomaticFirmwareUpdate exists, and th
 AnathemaBT has loaded the MediaTek firmware by then. What BlueTool does next is only known from a boot; anhcicheck=1 makes
 AnathemaBT read the HCI version over USB first, to show the chip answers.
 
-## Speakers: quiet at -18 dB
+## Speakers: quiet, on purpose
 
-anampvol=18 is the loudest the driver allows (-18 dB; Linux runs the same amps at 0 dB). The amp readback (volume, mute) and the
+-30 dB is the loudest the driver allows (`kCeilingQ2`; `anampvol=30` starts there, the default start is -40 dB; Linux runs the same
+amps at 0 dB). It stays there until the amps are measured: they run without their calibration, so with no excursion or thermal data,
+and their reset pin is not driven. The amp readback (volume, mute) and the
 HDA speaker amplifier gain lines in the log say where the loudness is lost before the ceiling is touched.

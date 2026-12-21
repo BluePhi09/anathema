@@ -36,9 +36,10 @@ constexpr uint32_t kDevIdCs35l56 = 0x35A56;
 // Volume register: bits 15:6, signed 10 bit, 0.25 dB per step (Linux: min -400 = -100 dB, max +48 = +12 dB).
 constexpr int kVolShift = 6, kVolMin = -400, kVolMax = 48;
 constexpr int kStartVolumeQ2 = -160;      // -40 dB
-constexpr int kMaxVolumeQ2 = -120;        // -30 dB: the default cap
-constexpr int kCeilingQ2 = -36;           // -12 dB: nothing raises the cap above this (was -18 dB until the amps were read back at -18 dB, codec at 0 dB)
-// The cap is -30 dB unless the caller raises it (anampvol=); it can never go below -30 dB or above kCeilingQ2.
+constexpr int kMaxVolumeQ2 = -120;        // -30 dB (quarter dB steps): the cap
+constexpr int kCeilingQ2 = -120;          // -30 dB: nothing raises the cap above this. The amps run without calibration (no excursion or thermal data)
+                                          // and their reset pin is not driven, so it stays here until they are measured
+// While the ceiling is the default cap, the cap is -30 dB whatever the caller asks for (anampvol= picks the start volume below it).
 inline int gMaxVolumeQ2 = kMaxVolumeQ2;
 inline void setMaxVolumeQ2(int q2) { gMaxVolumeQ2 = q2 > kCeilingQ2 ? kCeilingQ2 : q2 < kMaxVolumeQ2 ? kMaxVolumeQ2 : q2; }
 inline uint32_t volumeBits(int q2) { return (uint32_t(q2) & 0x3ff) << kVolShift; }
