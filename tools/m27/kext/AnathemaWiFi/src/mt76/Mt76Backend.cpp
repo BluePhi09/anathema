@@ -111,6 +111,7 @@ struct Bss {
 	uint64_t seenAt;
 	uint8_t dtim;               /* 0: not known (no beacon seen, only a probe response) */
 	bool moving;                /* it announced a channel switch: not to be joined here */
+	struct mt76_air_ht ht;      /* parsed 802.11n HT + 802.11ac VHT capabilities and width */
 };
 
 enum : uint32_t {
@@ -125,6 +126,7 @@ enum : uint32_t {
 	EV_FW_ERROR = 1u << 8,
 	EV_COUNTRY = 1u << 9,      /* setCountry(): program the new limits */
 	EV_SLOT = 1u << 10,        /* the access point changed the slot time */
+	EV_ADDBA = 1u << 11,       /* incoming ADDBA Request -> STA_REC_BA + ADDBA Response */
 	EV_QUIT = 1u << 31,
 };
 
@@ -275,6 +277,12 @@ public:
 	struct anx_wpa wpa;
 	uint8_t mgmtFrame[512];
 	uint32_t mgmtLen = 0;
+	struct AddbaReq { uint8_t token, tid, amsdu, tx, status; uint16_t timeout, ssn, winsize; };
+	AddbaReq addbaQ[8] = {};
+	uint32_t dropAmsdu = 0, dropFrag = 0, dropDupSeq = 0, dropNoPn = 0, dropReplay = 0, dropUnenc = 0;
+	uint32_t rxAmsduOk = 0, rxAmsduDump = 0;
+	uint64_t lastAmsduPn = 0;
+	uint32_t addbaHead = 0, addbaTail = 0;
 	uint8_t eapolFrame[512];
 	uint32_t eapolLen = 0;
 	bool assocDone = false;
@@ -324,6 +332,7 @@ public:
 	void park();
 	void stopDevice();
 	void apMoves(const struct mt76_air_bss_info &i);
+	void handleAddba();
 
 	void post(uint32_t ev);
 	uint32_t waitEvents(uint32_t mask, uint32_t ms);
@@ -367,7 +376,7 @@ public:
 	unsigned beaconLossIgnored = 0;
 	void handleData(const uint8_t *f, uint32_t len, bool decrypted, int keyId, uint64_t pn, bool havePn);
 	void deliver(const uint8_t *eth, uint32_t len, bool multicast, uint8_t tid, bool qos, bool decrypted, int keyId,
-	    uint64_t pn, bool havePn);
+	    uint64_t pn, bool havePn, bool amsduSib = false);
 
 	enum TxKind { TX_MGMT, TX_EAPOL, TX_DATA };
 	int sendFrame(const uint8_t *frame, uint32_t len, uint32_t hdrLen, TxKind kind, bool protect, uint16_t wcid);
@@ -1390,8 +1399,15 @@ int Mt76Backend::checkTxPower()
 		/* mt7925_get_txpwr_info: TX_POWER_SHOW_INFO, all rates, band 0. It names no channel: ours is asked about */
 		uint8_t rq[12] = { 0, 0, 0, 0, 7, 0, 8, 0, 0, 2, kBandIdx, 0 }, d[1024];
 		uint32_t dn = sizeof d;
-		int r = mcu(MCU_UNI_CMD(MCU_UNI_CMD_TXPOWER), rq, sizeof rq, true, d, &dn);
-		int worst = r ? -128 : mt7925_txpwr_max(d, dn, g5);
+		int r = 0, worst = -128;
+		for (int attempt = 0; attempt < 3; attempt++) {
+			dn = sizeof d;
+			r = mcu(MCU_UNI_CMD(MCU_UNI_CMD_TXPOWER), rq, sizeof rq, true, d, &dn);
+			worst = r ? -128 : mt7925_txpwr_max(d, dn, g5);
+			if (worst != -128)
+				break;
+			IOSleep(20);
+		}
 		int8_t cap = mt76_air_limit(g5 ? MT76_AIR_5G : MT76_AIR_2G, cur.r.channel, phyCap.nss ? phyCap.nss : 2);
 		if (worst == -128) {
 			LOG("transmit power: no answer from the firmware (%d, %u bytes)", r, dn);
@@ -1985,16 +2001,123 @@ void Mt76Backend::handleFrame(const uint8_t *p, uint32_t len)
 			stats.rxErrors++;
 			return;
 		}
-		if (r.amsdu) {
-			stats.rxDropped++;                  /* A-MSDU parts: none asked for (no HT), see handleData */
-			return;
-		}
+		/* r.amsdu subframes are decoded below (MT7925 splits them with DAMSDU_EN and RX_HDR_TRANS_EN=0) */
 		static const uint16_t cck[4] = { 10, 20, 55, 110 };
 		static const uint16_t ofdm[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 480, 240, 120, 60, 540, 360, 180, 90 };
+		static const uint32_t ht20_kbps[16] = {
+			6500, 13000, 19500, 26000, 39000, 52000, 58500, 65000,
+			13000, 26000, 39000, 52000, 78000, 104000, 117000, 130000
+		};
+		static const uint32_t vht80_1ss_kbps[10] = {
+			29300, 58500, 87800, 117000, 175500, 234000, 263300, 292500, 351000, 390000
+		};
 		if (r.have_rssi && r.mode == MT_PHY_TYPE_CCK)
 			lastRxKbps = cck[r.rate & 3] * 100;
 		else if (r.have_rssi && r.mode == MT_PHY_TYPE_OFDM)
 			lastRxKbps = ofdm[r.rate & 15] * 100;
+		else if (r.have_rssi && (r.mode == 2 || r.mode == 3) && (r.rate & 0x7f) < 16)
+			lastRxKbps = ht20_kbps[r.rate & 0x7f] * (cur.ht.bw >= CMD_CBW_40MHZ ? 2 : 1);
+		else if (r.have_rssi && r.mode == 4) {
+			uint32_t mcs = r.rate & 0x0f;
+			uint32_t nsts = ((r.rate >> 4) & 3) + 1;
+			if (mcs < 10) {
+				uint32_t div = cur.ht.bw == CMD_CBW_80MHZ ? 1 : (cur.ht.bw == CMD_CBW_40MHZ ? 2 : 4);
+				lastRxKbps = (vht80_1ss_kbps[mcs] * nsts) / div;
+			}
+		}
+		if (r.amsdu) {
+			const uint8_t *ef = p + r.off;
+			uint32_t en = len - r.off;
+			if (rxAmsduDump < 3) {
+				rxAmsduDump++;
+				const uint8_t *b = ef;
+				uint32_t bl = en < 40 ? en : 40;
+				LOG("amsdu sample #%u: ht=%u dec=%u wcid=%u ch=%u pn=%u fc=%04x off=%u len=%u d4=%08x",
+				    rxAmsduDump, (unsigned)r.hdr_trans, (unsigned)r.decrypted, (unsigned)r.wcid,
+				    (unsigned)r.channel, r.pn ? 1u : 0u, (unsigned)r.fc, r.off, en, le32(p + 16));
+				if (bl >= 16)
+					LOG("amsdu head[0..15]: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
+					    b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);
+				if (bl >= 40)
+					LOG("amsdu head[16..39]: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
+					    b[16],b[17],b[18],b[19],b[20],b[21],b[22],b[23],b[24],b[25],b[26],b[27],
+					    b[28],b[29],b[30],b[31],b[32],b[33],b[34],b[35],b[36],b[37],b[38],b[39]);
+			}
+			if (r.channel > 180 || en < 14 || r.wcid != kApWcid || linkState == kLinkDown)
+				return;
+			if (r.have_rssi && r.rssi)
+				cur.r.rssi = stats.rssi = r.rssi;
+			uint64_t pnv = r.pn ? anx_ccmp_pn_le(r.pn) : 0;
+			bool qos = (r.fc & 0x00f0) == 0x0080 && (r.fc & 0x000c) == 0x0008;
+			uint8_t tid = 0;
+			const uint8_t *ethOut = nullptr;
+			uint32_t ethLen = 0;
+			bool valid = false;
+
+			if (r.hdr_trans) {
+				ethOut = ef;
+				ethLen = en;
+				valid = true;
+			} else {
+				/* Try Case B: raw split A-MSDU subframe [DA(6)][SA(6)][len(2)][AA AA 03 00 00 00][etype(2)][payload] */
+				/* Try Case A: 802.11 hdr + split A-MSDU subframe */
+				uint32_t subOff = 0;
+				bool foundSub = false;
+				if (en >= 22 && ef[14] == 0xaa && ef[15] == 0xaa && ef[16] == 0x03) {
+					subOff = 0;
+					foundSub = true;
+				} else if (en >= 24 && (ef[0] & 0x0c) == 0x08) {
+					uint16_t fc = le16(ef);
+					bool q = (ef[0] & 0x80) != 0;
+					uint32_t hl = q ? ((fc & 0x8000) ? 30 : 26) : 24;
+					if (q && en > 24) { qos = true; tid = ef[24] & 0x0f; }
+					if ((fc & 0x0300) == 0x0200 && !memcmp(ef + 10, cur.r.bssid, 6)) {
+						/* MT7925 (connac3) inserts 2-byte alignment pad after 26-byte QoS header (hl=26 -> subOff=28). */
+						for (uint32_t pad = 0; pad <= 2; pad += 2) {
+							uint32_t off = hl + pad;
+							if (en >= off + 22 && ef[off + 14] == 0xaa && ef[off + 15] == 0xaa && ef[off + 16] == 0x03) {
+								subOff = off;
+								foundSub = true;
+								break;
+							}
+						}
+					}
+				}
+				if (foundSub) {
+					const uint8_t *sf = ef + subOff;
+					uint32_t rem = en - subOff;
+					uint32_t msduLen = ((uint32_t)sf[12] << 8) | sf[13];
+					if (msduLen >= 8 && msduLen <= rem - 14) {
+						uint32_t payload = msduLen - 8;
+						if (14 + payload <= sizeof rxEth) {
+							memcpy(rxEth, sf, 12);
+							memcpy(rxEth + 12, sf + 20, 2);
+							memcpy(rxEth + 14, sf + 22, payload);
+							ethOut = rxEth;
+							ethLen = 14 + payload;
+							valid = true;
+						}
+					}
+				}
+			}
+			if (!valid) {
+				stats.rxDropped++; dropAmsdu++;
+				if ((dropAmsdu & 0xff) == 1)
+					LOG("rxdrop: amsdu=%u(ok=%u) frag=%u dupseq=%u nopn=%u replay=%u unenc=%u",
+					    dropAmsdu, rxAmsduOk, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
+				return;
+			}
+			bool sib = (r.pn && pnv == lastAmsduPn) || (!r.pn && r.decrypted && lastAmsduPn != 0);
+			uint32_t beforeDrop = dropReplay + dropNoPn + dropUnenc;
+			deliver(ethOut, ethLen, ethOut[0] & 1, tid, qos, r.decrypted, r.key_id, pnv, r.pn != nullptr, sib);
+			if (dropReplay + dropNoPn + dropUnenc == beforeDrop) {
+				if (!sib && r.pn) lastAmsduPn = pnv;
+				rxAmsduOk++;
+				if ((rxAmsduOk & 0x3ff) == 1)
+					LOG("amsdu ok=%u drop=%u (replay=%u nopn=%u dupseq=%u)", rxAmsduOk, dropAmsdu, dropReplay, dropNoPn, dropDupSeq);
+			}
+			return;
+		}
 		rxFrame(p + r.off, len - r.off, r.channel, r.have_rssi ? r.rssi : 0, r.pn, r.fc, r.decrypted, r.key_id,
 		    r.hdr_trans, r.wcid);
 		return;
@@ -2201,8 +2324,41 @@ void Mt76Backend::handleMgmt(const uint8_t *f, uint32_t len, int8_t rssi, uint8_
 		return;
 	if (sub == 0xd0) {
 		struct mt76_air_bss_info i;
-		if (len > 24 && mt76_air_csa_action(f + 24, len - 24, &i))
+		if (len >= 26)
+			LOG("action frame: cat %u act %u len %u", f[24], f[25], len);
+		if (len >= 33 && f[24] == 3 && f[25] == 0 && c3 && staAdded) {  /* ADDBA Request (RX BA) */
+			uint16_t capab = le16(f + 27);
+			uint16_t buf = (capab >> 6) & 0x3ff;
+			AddbaReq rq = { f[26], (uint8_t)((capab >> 2) & 0x0f), (uint8_t)(capab & 1), 0, 0,
+			                le16(f + 29), (uint16_t)((le16(f + 31) >> 4) & 0x0fff),
+			                (uint16_t)(buf && buf < 64 ? buf : 64) };
+			IOLockLock(evLock);
+			uint32_t nxt = (addbaHead + 1) & 7;
+			if (nxt != addbaTail) {
+				addbaQ[addbaHead] = rq;
+				addbaHead = nxt;
+				events |= EV_ADDBA;
+				IOLockWakeup(evLock, &events, false);
+			}
+			IOLockUnlock(evLock);
+		} else if (len >= 33 && f[24] == 3 && f[25] == 1 && c3 && staAdded) {  /* ADDBA Response (TX BA) */
+			uint16_t status = le16(f + 27);
+			uint16_t capab = le16(f + 29);
+			uint16_t buf = (capab >> 6) & 0x3ff;
+			AddbaReq rq = { f[26], (uint8_t)((capab >> 2) & 0x0f), (uint8_t)(capab & 1), 1, (uint8_t)status,
+			                le16(f + 31), 0, (uint16_t)(buf && buf < 64 ? buf : 64) };
+			IOLockLock(evLock);
+			uint32_t nxt = (addbaHead + 1) & 7;
+			if (nxt != addbaTail) {
+				addbaQ[addbaHead] = rq;
+				addbaHead = nxt;
+				events |= EV_ADDBA;
+				IOLockWakeup(evLock, &events, false);
+			}
+			IOLockUnlock(evLock);
+		} else if (len > 24 && mt76_air_csa_action(f + 24, len - 24, &i)) {
 			apMoves(i);
+		}
 		return;
 	}
 	if (sub == 0xb0 || sub == 0x10 || sub == 0x30) {            /* authentication, (re)association response */
@@ -2224,6 +2380,46 @@ void Mt76Backend::handleMgmt(const uint8_t *f, uint32_t len, int8_t rssi, uint8_
 
 /* our access point goes to another channel. Following it would be one more thing to get right with this firmware; as
  * OpenBSD does, we leave it and join it anew where it went. Nothing more goes out here if it said so (a radar) */
+void Mt76Backend::handleAddba()
+{
+	while (c3 && staAdded) {
+		IOLockLock(evLock);
+		if (addbaTail == addbaHead) {
+			IOLockUnlock(evLock);
+			break;
+		}
+		AddbaReq rq = addbaQ[addbaTail];
+		addbaTail = (addbaTail + 1) & 7;
+		IOLockUnlock(evLock);
+
+		if (rq.tx) {
+			if (rq.status == 0) {
+				uint8_t cmd[64];
+				size_t n = mt7925_ba_cmd(cmd, sizeof cmd, kApWcid, kBssIdx, kOmacIdx,
+				                         rq.tid, 1, 1, 0, rq.winsize);
+				int r = n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), cmd, (uint32_t)n, true) : kWiFiErrInval;
+				LOG("TX Block Ack %s: tid %u, window %u (rc %d)",
+				    r == 0 ? "enabled" : "failed", rq.tid, rq.winsize, r);
+			} else {
+				LOG("TX Block Ack rejected by AP: tid %u, status %u", rq.tid, rq.status);
+			}
+			continue;
+		}
+		uint8_t cmd[64];
+		size_t n = mt7925_ba_cmd(cmd, sizeof cmd, kApWcid, kBssIdx, kOmacIdx,
+		                         rq.tid, 0, 1, rq.ssn, rq.winsize);
+		int r = n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), cmd, (uint32_t)n, true) : kWiFiErrInval;
+		uint16_t status = r == 0 ? 0 : 37;                  /* 0=SUCCESS, 37=DECLINED */
+		uint16_t capab = (uint16_t)((rq.amsdu & 1) | (1u << 1) | ((rq.tid & 0x0f) << 2) | ((rq.winsize & 0x3ff) << 6));
+		uint8_t resp[9] = { 3, 1, rq.token, (uint8_t)status, (uint8_t)(status >> 8),
+		                    (uint8_t)capab, (uint8_t)(capab >> 8),
+		                    (uint8_t)rq.timeout, (uint8_t)(rq.timeout >> 8) };
+		sendMgmt(0xd0, resp, sizeof resp);
+		LOG("RX Block Ack %s: tid %u, ssn %u, window %u (rc %d)",
+		    r == 0 ? "enabled" : "declined", rq.tid, rq.ssn, rq.winsize, r);
+	}
+}
+
 void Mt76Backend::apMoves(const struct mt76_air_bss_info &i)
 {
 	if (leaving)
@@ -2252,7 +2448,8 @@ void Mt76Backend::handleData(const uint8_t *f, uint32_t len, bool decrypted, int
 	/* fragments and A-MSDUs are not reassembled here (no HT is negotiated, so a conforming AP sends neither):
 	 * dropped, not read as single frames (the 2021 fragmentation and aggregation attacks) */
 	if ((fc & 0x0400) || (le16(f + 22) & 0x000f) || (qos && (f[24] & 0x80))) {
-		stats.rxDropped++;
+		stats.rxDropped++; dropFrag++;
+		if ((dropFrag & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
 		return;
 	}
 	if ((fc & 0x0300) != 0x0200 || linkState == kLinkDown || (linkState < kLinkKeying && !assocDone) ||
@@ -2267,7 +2464,8 @@ void Mt76Backend::handleData(const uint8_t *f, uint32_t len, bool decrypted, int
 		uint32_t tid = qos ? f[24] & 0x0f : kNoTid;
 		uint16_t seq = le16(f + 22) >> 4;
 		if ((fc & 0x0800) && lastSeq[tid] == seq) {
-			stats.rxDropped++;
+			stats.rxDropped++; dropDupSeq++;
+			if ((dropDupSeq & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
 			return;
 		}
 		lastSeq[tid] = seq;
@@ -2286,7 +2484,7 @@ void Mt76Backend::handleData(const uint8_t *f, uint32_t len, bool decrypted, int
 
 /* an Ethernet frame from the access point: replay check, then EAPOL to the key agreement and the rest to the host */
 void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint8_t tid, bool qos, bool decrypted,
-    int keyId, uint64_t pn, bool havePn)
+    int keyId, uint64_t pn, bool havePn, bool amsduSib)
 {
 	bool eapol = eth[12] == 0x88 && eth[13] == 0x8e;
 	bool early = linkState < kLinkKeying;
@@ -2294,20 +2492,25 @@ void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint
 	if (linkState == kLinkDown || (early && !assocDone))
 		return;
 	if (decrypted) {
-		if (!havePn) {
-			stats.rxDropped++;                      /* without its number a replay could not be told */
-			return;
-		}
-		struct anx_ccmp_replay *rc = multicast ? &rxGtk[keyId & 3] : &rxPtk;
-		IOSimpleLockLock(pnLock);
-		int fresh = anx_ccmp_replay_check(rc, qos ? tid : ANX_CCMP_CTR_NONQOS, pn);
-		IOSimpleLockUnlock(pnLock);
-		if (!fresh) {
-			stats.rxDropped++;
-			return;
+		if (!amsduSib) {
+			if (!havePn) {
+				stats.rxDropped++; dropNoPn++;
+				if ((dropNoPn & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
+				return;
+			}
+			struct anx_ccmp_replay *rc = multicast ? &rxGtk[keyId & 3] : &rxPtk;
+			IOSimpleLockLock(pnLock);
+			int fresh = anx_ccmp_replay_check(rc, qos ? tid : ANX_CCMP_CTR_NONQOS, pn);
+			IOSimpleLockUnlock(pnLock);
+			if (!fresh) {
+				stats.rxDropped++; dropReplay++;
+				if ((dropReplay & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
+				return;
+			}
 		}
 	} else if (keysSet && !eapol) {
-		stats.rxDropped++;                          /* the port is protected */
+		stats.rxDropped++; dropUnenc++;
+		if ((dropUnenc & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
 		return;
 	}
 	/* our own broadcast, which the access point sends to everyone: macOS would take our address for someone else's */
@@ -2414,17 +2617,22 @@ txp:
 	return kWiFiOK;
 }
 
-static uint32_t dataHeader(uint8_t *h, const uint8_t *bssid, const uint8_t *sa, const uint8_t *da)
+static uint32_t dataHeader(uint8_t *h, const uint8_t *bssid, const uint8_t *sa, const uint8_t *da, bool qos)
 {
 	static const uint8_t snap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
-	wle16(h, 0x0108);                           /* data, to the distribution system */
+	wle16(h, qos ? 0x0188 : 0x0108);            /* (QoS) data, to the distribution system */
 	wle16(h + 2, 0);
 	memcpy(h + 4, bssid, 6);
 	memcpy(h + 10, sa, 6);
 	memcpy(h + 16, da, 6);
 	wle16(h + 22, 0);
-	memcpy(h + 24, snap, 6);
-	return 30;
+	uint32_t o = 24;
+	if (qos) {
+		wle16(h + 24, 0);                       /* TID 0 (BE), normal ACK */
+		o = 26;
+	}
+	memcpy(h + o, snap, 6);
+	return o + 6;
 }
 
 int Mt76Backend::tx(const void *frame, size_t len)
@@ -2436,14 +2644,16 @@ int Mt76Backend::tx(const void *frame, size_t len)
 	if (txOff || (linkState != kLinkUp && !(eapol && linkState == kLinkKeying)))
 		return kWiFiErrNotUp;
 	uint8_t buf[2048];
-	if (30 + len - 12 > sizeof buf)
+	bool qos = cur.ht.present && !eapol;
+	uint32_t hl = qos ? 26 : 24;
+	if (hl + 6 + len - 12 > sizeof buf)
 		return kWiFiErrInval;
-	uint32_t o = dataHeader(buf, cur.r.bssid, mac, eth);
+	uint32_t o = dataHeader(buf, cur.r.bssid, mac, eth, qos);
 	memcpy(buf + o, eth + 12, len - 12);
 	o += (uint32_t)(len - 12);
 	if (keysSet)
 		buf[1] |= 0x40;                         /* protected: the chip adds the CCMP header and encrypts */
-	int r = sendFrame(buf, o, 24, eapol ? TX_EAPOL : TX_DATA, keysSet, kApWcid);
+	int r = sendFrame(buf, o, hl, eapol ? TX_EAPOL : TX_DATA, keysSet, kApWcid);
 	if (r == kWiFiErrBusy) {
 		IOSimpleLockLock(txLock);
 		bool full = !tokenFreeN;
@@ -2466,7 +2676,7 @@ int Mt76Backend::sendEapol(const uint8_t *eapol, size_t len)
 	uint8_t buf[30 + 2 + 512];
 	if (len > 512)
 		return kWiFiErrInval;
-	uint32_t o = dataHeader(buf, cur.r.bssid, mac, cur.r.bssid);
+	uint32_t o = dataHeader(buf, cur.r.bssid, mac, cur.r.bssid, false);
 	buf[o++] = 0x88;
 	buf[o++] = 0x8e;
 	memcpy(buf + o, eapol, len);
@@ -2582,6 +2792,26 @@ int Mt76Backend::staRec(bool on, uint8_t state)
 		s.supp = apRates(false);
 		s.basic = apRates(true);
 		s.rssi = cur.r.rssi;
+		if (on && cur.ht.present) {
+			uint8_t nss = phyCap.nss >= 2 ? 2 : 1;
+			uint8_t ours[28];
+			mt76_air_build_ht_cap(ours, nss, cur.ht.bw >= CMD_CBW_40MHZ);
+			s.ht_en = 1;
+			s.ht_cap = (uint16_t)(cur.ht.cap_info & (uint16_t)(ours[2] | ours[3] << 8));
+			s.ht_ampdu = cur.ht.ampdu_params & 3;
+			for (unsigned k = 0; k < nss; k++)
+				s.ht_mcs[k] = cur.ht.rx_mcs[k];
+			if (cur.ht.vht_present && s.g5) {
+				uint8_t vours[14];
+				mt76_air_build_vht_cap(vours, nss);
+				uint32_t vcap_ours = vours[2] | vours[3] << 8 | vours[4] << 16 | (uint32_t)vours[5] << 24;
+				uint16_t vmcs_ours = (uint16_t)(vours[6] | vours[7] << 8);
+				s.vht_en = 1;
+				s.vht_cap = cur.ht.vht_cap & vcap_ours;
+				s.vht_rx_mcs_map = mt76_air_vht_mcs_intersect(cur.ht.vht_rx_mcs_map, vmcs_ours, nss);
+				s.vht_tx_mcs_map = mt76_air_vht_mcs_intersect(cur.ht.vht_tx_mcs_map, vmcs_ours, nss);
+			}
+		}
 		if (on && state == MT76_STA_INFO_STATE_NONE)
 			rmw(MT7925_WTBL_UPDATE, MT7925_WTBL_UPDATE_WLAN_IDX, MT_PREP(MT7925_WTBL_UPDATE_WLAN_IDX, kApWcid) |
 			    MT7925_WTBL_UPDATE_ADM_COUNT_CLEAR);                /* mt7925_mac_link_sta_add */
@@ -2667,6 +2897,13 @@ int Mt76Backend::bssInfo(bool on)
 		s.slot = (g5 || shortSlot) ? 9 : 20;
 		s.rate_idx = (uint8_t)c3TxRate();
 		s.own = mac;
+		if (on && cur.ht.present) {
+			s.ht_en = 1;
+			s.vht_en = cur.ht.vht_present && g5;
+			s.bw = cur.ht.bw;
+			s.center_ch = cur.ht.center_ch;
+			s.sco = cur.ht.bw == CMD_CBW_40MHZ ? cur.ht.sec_offset : 0;
+		}
 		size_t n = mt7925_bss_cmd(buf, sizeof buf, &s);
 		int r = n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_BSS_INFO_UPDATE), buf, (uint32_t)n, true) : kWiFiErrInval;
 		bssSet = on && !r;
@@ -3024,8 +3261,36 @@ const Bss *Mt76Backend::findBss(const WiFiJoinParams &p)
 			continue;
 		if (memcmp(p.bssid, zero, 6) && memcmp(p.bssid, b.r.bssid, 6))
 			continue;
-		if (!best || b.r.rssi > best->r.rssi)
+		int score = (int)b.r.rssi + (b.r.channel > 14 && b.r.rssi >= -78 ? 20 : 0);
+		int bscore = best ? (int)best->r.rssi + (best->r.channel > 14 && best->r.rssi >= -78 ? 20 : 0) : -999;
+		if (!best || score > bscore)
 			best = &b;
+	}
+	if (best && memcmp(p.bssid, zero, 6) && (best->r.channel <= 14 || best->r.rssi < -70)) {
+		const Bss *best5 = nullptr, *bestAny = nullptr;
+		for (const auto &b : bss) {
+			if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen))
+				continue;
+			if (nowMs() - b.seenAt > kBssMaxAgeMs || b.moving || b.r.security != best->r.security)
+				continue;
+			if (b.r.channel > 14 && b.r.rssi >= -65 && (!best5 || b.r.rssi > best5->r.rssi))
+				best5 = &b;
+			if (!bestAny || b.r.rssi > bestAny->r.rssi)
+				bestAny = &b;
+		}
+		const Bss *alt = nullptr;
+		if (best5 && (best->r.channel <= 14 || best5->r.rssi >= best->r.rssi + 10))
+			alt = best5;
+		else if (best->r.rssi < -72 && bestAny && bestAny->r.rssi >= best->r.rssi + 15)
+			alt = bestAny;
+		if (alt && alt != best) {
+			LOG("band/RSSI steer: %02x:%02x:%02x:%02x:%02x:%02x ch %u (%d dBm) -> %02x:%02x:%02x:%02x:%02x:%02x ch %u (%d dBm)",
+			    best->r.bssid[0], best->r.bssid[1], best->r.bssid[2], best->r.bssid[3], best->r.bssid[4], best->r.bssid[5],
+			    best->r.channel, best->r.rssi,
+			    alt->r.bssid[0], alt->r.bssid[1], alt->r.bssid[2], alt->r.bssid[3], alt->r.bssid[4], alt->r.bssid[5],
+			    alt->r.channel, alt->r.rssi);
+			best = alt;
+		}
 	}
 	return best;
 }
@@ -3039,11 +3304,18 @@ void Mt76Backend::forgetBss(const uint8_t *bssid)
 
 int Mt76Backend::doJoin(const WiFiJoinParams &p)
 {
-	if (linkState != kLinkDown)
-		doDisconnect(3 /* leaving */, true);
 	if (p.security != kWiFiSecOpen && p.security != kWiFiSecWPA2PSK)
 		return kWiFiErrUnsupported;
 	const Bss *b = findBss(p);
+	if (b && linkState == kLinkUp && !memcmp(cur.r.bssid, b->r.bssid, 6) &&
+	    cur.r.ssidLen == b->r.ssidLen && !memcmp(cur.r.ssid, b->r.ssid, b->r.ssidLen) &&
+	    cur.r.security == p.security) {
+		LOG("already linked to %02x:%02x:%02x:%02x:%02x:%02x ch %u, keeping link up",
+		    b->r.bssid[0], b->r.bssid[1], b->r.bssid[2], b->r.bssid[3], b->r.bssid[4], b->r.bssid[5], b->r.channel);
+		return 0;
+	}
+	if (linkState != kLinkDown)
+		doDisconnect(3 /* leaving */, true);
 	if (!b) {
 		WiFiScanRequest q;
 		bzero(&q, sizeof q);
@@ -3147,6 +3419,22 @@ int Mt76Backend::doJoin(const WiFiJoinParams &p)
 	o += cur.r.ssidLen;
 	if (cur.r.channel <= 14) { memcpy(body + o, kRates24, sizeof kRates24); o += sizeof kRates24; }
 	else { memcpy(body + o, kRates5, sizeof kRates5); o += sizeof kRates5; }
+	if (c3) {
+		mt76_air_ht_parse(cur.ies, cur.r.iesLen, cur.r.channel, &cur.ht);
+		if (cur.ht.present) {
+			static const uint8_t wmm_info[9] = { 221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0 };
+			uint8_t nss = phyCap.nss >= 2 ? 2 : 1;
+			o += (uint32_t)mt76_air_build_ht_cap(body + o, nss, cur.ht.bw >= CMD_CBW_40MHZ);
+			if (cur.ht.vht_present && cur.r.channel > 14)
+				o += (uint32_t)mt76_air_build_vht_cap(body + o, nss);
+			memcpy(body + o, wmm_info, sizeof wmm_info);
+			o += sizeof wmm_info;
+			unsigned mhz = cur.ht.bw == CMD_CBW_80MHZ ? 80 : (cur.ht.bw == CMD_CBW_40MHZ ? 40 : 20);
+			LOG("%s enabled (%ux%u, %u MHz, center ch %u, ht mcs %02x %02x, vht map %04x)",
+			    cur.ht.vht_present ? "VHT" : "HT", nss, nss, mhz, cur.ht.center_ch,
+			    cur.ht.rx_mcs[0], nss >= 2 ? cur.ht.rx_mcs[1] : 0, cur.ht.vht_rx_mcs_map);
+		}
+	}
 	if (p.security == kWiFiSecWPA2PSK && !externalSupplicant) {
 		memcpy(body + o, wpa.ie, wpa.ie_len);
 		o += wpa.ie_len;
@@ -3261,6 +3549,12 @@ int Mt76Backend::doJoin(const WiFiJoinParams &p)
 	keysSet = true;
 	setLink(kLinkUp, 0);
 	LOG("link up (WPA2-PSK, CCMP keys in the chip)");
+	if (c3 && cur.ht.present) {
+		uint16_t capab = (uint16_t)((1u << 1) | (0u << 2) | (64u << 6));  /* immediate BA, TID 0, buf 64 */
+		uint8_t req[9] = { 3, 0, 1, (uint8_t)capab, (uint8_t)(capab >> 8), 0, 0, 0, 0 };
+		int rc = sendMgmt(0xd0, req, sizeof req);
+		LOG("sent TX ADDBA Request (tid 0, window 64, rc %d)", rc);
+	}
 	return kWiFiOK;
 }
 
@@ -3373,7 +3667,7 @@ void Mt76Backend::ctlMain(void *arg, wait_result_t)
 void Mt76Backend::ctlLoop()
 {
 	while (!quitting) {
-		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_COUNTRY | EV_SLOT, 1000);
+		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_COUNTRY | EV_SLOT | EV_ADDBA, 1000);
 		if (quitting || (got & EV_QUIT))
 			break;
 		if (got & EV_FW_ERROR) {
@@ -3409,6 +3703,8 @@ void Mt76Backend::ctlLoop()
 			ctlBusy = false;
 			continue;
 		}
+		if (got & EV_ADDBA)
+			handleAddba();
 		checkTx();
 		if (nowMs() - radioPollAt > kRadioSwitchMs)
 			pollRadioSwitch();
