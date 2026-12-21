@@ -565,18 +565,18 @@ fn contains(h: &[u8], n: &[u8]) -> bool {
     h.windows(n.len()).any(|w| w == n)
 }
 
-/// fix65: WindowServer launchd plist gets exactly the five QuartzCore switches as EnvironmentVariables (PlistBuddy).
+/// fix65: WindowServer's launchd plist gets one QuartzCore switch as its EnvironmentVariables. Without it the software
+/// renderer crashes in prepare_layers_roi; the four others it came with only forced full redraws (#314).
 pub fn windowserver_env(t: &mut Tree) -> Result<()> {
     let rel = format!("{LD}/com.apple.WindowServer.plist");
     let (mut v, bin) = t.read_plist(&rel)?;
     dict_remove(&mut v, "EnvironmentVariables");
-    let env = ["CA_DISABLE_DIRTY_REGIONS", "CA_DISABLE_BACKDROP_CACHE", "CA_DISABLE_WINDOW_FLATTENING", "CA_DISABLE_OCCLUSION_CULLING", "CA_ALWAYS_RENDER"];
-    dict_set(&mut v, "EnvironmentVariables", Value::Dict(env.iter().map(|k| (k.to_string(), Value::Str("1".into()))).collect()))?;
+    dict_set(&mut v, "EnvironmentVariables", Value::Dict(vec![("CA_DISABLE_OCCLUSION_CULLING".to_string(), Value::Str("1".into()))]))?;
     t.write_plist(&rel, &v, bin, 0o644)
 }
 
 const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
-const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StartInterval</key>\n\t<integer>30</integer>\n</dict>\n</plist>\n";
+const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>WatchPaths</key>\n\t<array>\n\t\t<string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>\n\t</array>\n</dict>\n</plist>\n";
 const MENUBAR_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>MenuBarQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n\t<key>LiveActivitiesQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
 pub const KSA: &str = "System/Library/CoreServices/KeyboardSetupAssistant.app";
 
@@ -658,7 +658,24 @@ pub fn headless(t: &mut Tree, adbd: Option<(&Path, &[String])>) -> Result<()> {
 /// whenever loginwindow's preferences change. Every part checks first and does nothing when it is already done.
 pub const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
 
+/// Mounts the Data stand-in volume, from [`FEATUREFLAGS`] before any daemon starts and from [`BOOTFIX_SH`] if that failed.
+pub const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-datavol.sh");
+
 pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
+
+/// Holds bluetoothd's service name while bluetoothd is off, so that its clients ask once instead of thousands of times a
+/// second; it answers "nothing here". Source and build: tools/m27/r273/btstub.
+pub const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
+
+pub const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
+
+/// bluetoothd off, [`BTSTUB`] in its place. In /System, so that the name is there before WindowServer first asks.
+pub fn bluetooth_off(t: &mut Tree) -> Result<()> {
+    t.say("== inst.sh: no Bluetooth controller in QEMU");
+    t.off(&format!("{LD}/com.apple.bluetoothd.plist"))?;
+    t.put("usr/local/sbin/anathema-btstub", BTSTUB, 0o755)?;
+    t.put(&format!("{LD}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+}
 
 /// coreaudiod only stayed up with this HAL plug-in out of the way (it is for Apple's own audio hardware).
 pub const VM_MACAUDIO: &str = "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver";
@@ -680,6 +697,7 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.say("== boot-time fixes (anathema-bootfix)");
     // a Windows checkout of this repository may hold both files with CRLF line ends, and /bin/sh would not run that
     t.put("usr/local/sbin/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("usr/local/sbin/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
     t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
@@ -705,30 +723,39 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     }
     // siriactionsd checks that its sandbox took effect and exits 1 when it didn't (always: the sandbox stand-in keeps
     // no state). launchd respawns it and ControlCenter's main thread blocks in a synchronous VoiceShortcutClient call
-    // while building its main menu, so the clock and Control Center item never appear. Disabled, the lookup fails.
+    // while building its main menu, so the clock and Control Center item never appear. Without the job the lookup fails.
+    // Off for every account: an entry in disabled.501.plist only helped the first one.
     // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, modelmanagerd, ...) are not here:
     // this image has m27aot builds of the 27.3 binaries in their place.
-    t.say("== fix273sa: siriactionsd off for the user");
-    t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.501.plist", "com.apple.siriactionsd", Value::Bool(true), 0o644)?;
-    t.set("private/var/db/com.apple.xpc.launchd/disabled.501.plist", Some(0), Some(0), Some(0o644));
+    t.say("== fix273sa: siriactionsd off for every account");
+    t.off(&format!("{LA}/com.apple.siriactionsd.plist"))?;
+    // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
+    t.say("== CMFSyncAgent off: Control Center waits for it");
+    t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
+    // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
+    // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
+    t.say("== fix273du: no 'disk not readable' alert");
+    t.defaults_write(DA_PREFS, "DADisableUnreadableNotification", Value::Bool(true), 0o644)?;
+    t.set(DA_PREFS, Some(0), Some(0), Some(0o644));
     Ok(())
 }
+
+const DA_PREFS: &str = "Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist";
 
 /// launchd daemons of Apple silicon hardware a PC does not have (see apply), mirrored in guest/apply.sh.
 pub const AS_HW_DAEMONS: [&str; 6] = ["centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
 
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /usr/local/sbin/anathema-datavol early\nexit 0\n";
 
 /// fix273c: put init_featureflags behind an exit-0 wrapper. A second run must not move the wrapper itself to
 /// `.real`: it would then call itself forever at boot.
 pub fn featureflags_wrapper(t: &mut Tree) -> Result<()> {
     const F: &str = "usr/libexec/init_featureflags";
-    if fs::read(t.p(F)).map(|b| b == FEATUREFLAGS.as_bytes()).unwrap_or(false) {
-        t.say("== fix273c: init_featureflags wrapper already in place");
-        return Ok(());
-    }
     t.say("== fix273c: init_featureflags wrapper (run the 27.3 build, exit 0)");
-    t.rename(F, &format!("{F}.real"))?;
+    // an older wrapper has other text: replace it, but never move it to .real, where it would call itself
+    if !fs::read(t.p(F)).map(|b| b.starts_with(b"#!/bin/sh\n/usr/libexec/init_featureflags.real ")).unwrap_or(false) {
+        t.rename(F, &format!("{F}.real"))?;
+    }
     t.put(F, FEATUREFLAGS.as_bytes(), 0o755)
 }
 
@@ -742,8 +769,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
 
     t.say("== dyld caches");
     install_caches(t, &cfg.payload)?;
-    t.say("== inst.sh: no Bluetooth controller in QEMU");
-    t.off(&ld("com.apple.bluetoothd.plist"))?;
+    bluetooth_off(t)?;
     if let Some(d) = &cfg.donor_dslocal {
         t.say("== fix273b: system users and groups from the donor dslocal");
         let n = copy_missing_dslocal(t, d)?;
@@ -1237,7 +1263,7 @@ mod tests {
         let (v, bin) = t.read_plist(&format!("{LD}/com.apple.WindowServer.plist")).unwrap();
         assert!(!bin);
         let Some(Value::Dict(e)) = v.get("EnvironmentVariables") else { panic!() };
-        assert_eq!(e.len(), 5);
+        assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["CA_DISABLE_OCCLUSION_CULLING"]);
         assert!(v.get("Label").is_some());
     }
 
@@ -1246,7 +1272,12 @@ mod tests {
         let tmp = Tmp::new("menubar");
         let mut t = Tree::new(&tmp.0);
         t.put(&format!("{KSA}/Contents/MacOS/KeyboardSetupAssistant"), b"x", 0o755).unwrap();
+        let cmf = format!("{LA}/com.apple.cmfsyncagent.plist");
+        t.put(&cmf, b"x", 0o644).unwrap();
+        let siri = format!("{LA}/com.apple.siriactionsd.plist");
+        t.put(&siri, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
+        assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
         let (ff, bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap();
         assert!(!bin);
         for k in ["MenuBarQFA", "LiveActivitiesQFA"] {
@@ -1256,12 +1287,15 @@ mod tests {
         assert_eq!(t.mode_of("Library/Preferences/FeatureFlags").unwrap(), 0o755);
         assert!(!t.exists(KSA) && t.exists(&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")));
         assert_eq!(t.meta[&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")]["mode"], 0o755);
-        let du = "private/var/db/com.apple.xpc.launchd/disabled.501.plist";
-        let (d, _) = t.read_plist(du).unwrap();
-        assert!(matches!(d.get("com.apple.siriactionsd"), Some(Value::Bool(true))));
-        assert_eq!((t.meta[du]["uid"].as_u64(), t.meta[du]["gid"].as_u64(), t.meta[du]["mode"].as_u64()), (Some(0), Some(0), Some(0o644)));
-        // a second pass (KSA already moved) changes nothing and doesn't fail
+        // off for every account, with nothing kept per user
+        assert!(!t.exists(&siri) && t.exists(&format!("{siri}.off")));
+        assert!(!t.exists("private/var/db/com.apple.xpc.launchd/disabled.501.plist"));
+        let (da, _) = t.read_plist(DA_PREFS).unwrap();
+        assert!(matches!(da.get("DADisableUnreadableNotification"), Some(Value::Bool(true))));
+        assert_eq!(t.meta[DA_PREFS]["mode"].as_u64(), Some(0o644));
+        // a second pass (KSA, siriactionsd and cmfsyncagent already moved) changes nothing and doesn't fail
         menu_bar(&mut t).unwrap();
+        assert!(!t.exists(&siri) && t.exists(&format!("{siri}.off")));
     }
 
     #[test]
@@ -1278,6 +1312,8 @@ mod tests {
         let mut t = Tree::new(&tmp.0);
         t.put("usr/libexec/init_featureflags", b"real", 0o755).unwrap();
         featureflags_wrapper(&mut t).unwrap();
+        let old = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\nexit 0\n";
+        t.put("usr/libexec/init_featureflags", old.as_bytes(), 0o755).unwrap();
         featureflags_wrapper(&mut t).unwrap();
         assert_eq!(fs::read(t.p("usr/libexec/init_featureflags.real")).unwrap(), b"real");
         assert_eq!(fs::read(t.p("usr/libexec/init_featureflags")).unwrap(), FEATUREFLAGS.as_bytes());
@@ -1382,6 +1418,21 @@ mod tests {
     }
 
     #[test]
+    fn bluetooth_off_leaves_the_stub_behind_the_name() {
+        let tmp = Tmp::new("btstub");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        let bt = format!("{LD}/com.apple.bluetoothd.plist");
+        t.put(&bt, b"x", 0o644).unwrap();
+        for _ in 0..2 {
+            bluetooth_off(&mut t).unwrap();
+            assert!(!t.exists(&bt) && t.exists(&format!("{bt}.off")));
+            assert_eq!(fs::read(t.p("usr/local/sbin/anathema-btstub")).unwrap(), BTSTUB);
+            assert_eq!(t.mode_of("usr/local/sbin/anathema-btstub").unwrap(), 0o755);
+            assert_eq!(t.mode_of(&format!("{LD}/com.anathema.btstub.plist")).unwrap(), 0o644);
+        }
+    }
+
+    #[test]
     fn system_fixes_twice() {
         let tmp = Tmp::new("sysfix");
         let r = tmp.0.join("root");
@@ -1399,7 +1450,10 @@ mod tests {
         let Some(Value::Array(wp)) = w.get("WatchPaths") else { panic!("no WatchPaths") };
         assert!(matches!(&wp[0], Value::Str(s) if s == "/Library/Preferences/com.apple.loginwindow.plist"));
         let sh = fs::read_to_string(r.join("usr/local/sbin/anathema-bootfix")).unwrap();
-        assert!(sh.starts_with("#!/bin/sh\n") && sh.contains("autoLoginUserScreenLocked") && sh.contains("/System/Volumes/Data"));
+        assert!(sh.starts_with("#!/bin/sh\n") && sh.contains("autoLoginUserScreenLocked"));
+        // the volume is mounted by a boot task, before mds can ask for it; bootfix only repeats it
+        assert!(sh.contains("\n/usr/local/sbin/anathema-datavol\n") && FEATUREFLAGS.contains("/usr/local/sbin/anathema-datavol early\n"));
+        assert_eq!(t.mode_of("usr/local/sbin/anathema-datavol").unwrap(), 0o755);
         assert!(!sh.contains('\r'));
         assert_eq!(t.mode_of("usr/local/sbin/anathema-bootfix").unwrap(), 0o755);
     }
