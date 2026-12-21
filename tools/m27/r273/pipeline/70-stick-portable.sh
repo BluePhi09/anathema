@@ -383,6 +383,14 @@ if [ "${M27_LAPTOP:-0}" = 1 ]; then
   # boot-arg is added by hand: anamp=1 (tuning only, on an amp the BIOS patched; a bare-ROM amp is only reported), anamp=2 (also load the
   # firmware patch CS35L56_Rev3.11.16.wmfw, which must be in M27_AMP_FW_DIR too, then tuning; muted, not playing), anamp=3 (also play,
   # volume capped at -30 dB).
+  # M27_ZENBOOK_FW=1 downloads those files, and the Bluetooth file for M27_BT=1, instead of taking your own (pinned linux-firmware
+  # commits, SHA-256 checked, zenbook-s16/fetch_firmware.py). A directory or file you name yourself still wins.
+  if [ "${M27_ZENBOOK_FW:-0}" = 1 ]; then
+    python3 -I "$M27T/zenbook-s16/fetch_firmware.py" "$WORK/fw/zenbook-s16" cirrus bluetooth >&2 || die "Zenbook firmware download failed"
+    M27_AMP_FW_DIR=${M27_AMP_FW_DIR:-$WORK/fw/zenbook-s16/cirrus}; export M27_AMP_FW_DIR
+    M27_MT7925_BT_FW=${M27_MT7925_BT_FW:-$WORK/fw/zenbook-s16/mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin}
+    cp "$WORK/fw/zenbook-s16/licenses/LICENSE.cirrus" "$WORK/fw/zenbook-s16/licenses/LICENCE.mediatek" "$S/"
+  fi
   [ -z "${M27_AMP_FW_DIR:-}" ] || [ -d "$M27_AMP_FW_DIR" ] || die "M27_AMP_FW_DIR=$M27_AMP_FW_DIR is not a directory"
   for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
   LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.platform net.summyt.anathema.i2chid net.summyt.anathema.amdgpio"; LAPTOP_ARGS=" anacpi_events=1"
