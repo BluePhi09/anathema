@@ -40,7 +40,7 @@ Sources: the firmware's own AML (`26C62-step40-evidence/seagate-esp-files/firmwa
 * `AnathemaPlatform/ec_query.h` + `test_ec_query.cpp`: the EC protocol (read, write, query) moved out of the kext into a
   header with a model of the controller behind it. Tests: slow controller, stuck controller (0.1 s then give up), muted
   controller, several queued events, a query answered 0, event arriving during a read.
-* `AnathemaEC` now looks at SCI_EVT every 100 ms (`anec_query=<ms>`, 0 turns it off; `anec_trace=1` logs every event) and
+* `AnathemaEC` now looks at SCI_EVT every 100 ms on ASUS firmware (DSDT OEM ID `_ASUS_`; on any other laptop only with `anec_query=<ms>`, 0 turns it off; `anec_trace=1` logs every event) and
   runs the `_Qxx` the controller names, up to 16 in a row. It logs the first 32 events and keeps
   `AnathemaECQueries` and `AnathemaECLastQuery` in the registry. A GPE/GPIO-driven SCI would be quicker; the polling
   works whatever the ECDT says, which the logs do not show.
