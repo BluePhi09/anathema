@@ -341,6 +341,7 @@ size_t mt7925_sta_cmd(uint8_t *out, size_t size, const struct mt7925_sta *s)
 		if ((v = tlv(&b, STA_REC_BASIC, sizeof(struct mt76_sta_rec_basic)))) {
 			wr32(v, CONNECTION_INFRA_AP);
 			v[4] = CONN_STATE_PORT_SECURE;
+			v[5] = (s->ht_en || s->vht_en) ? 1 : 0;          /* qos */
 			wr16(v + 6, s->aid);
 			memcpy(v + 8, s->peer, 6);
 			wr16(v + 14, (uint16_t)(EXTRA_INFO_VER | (s->state != MT76_STA_INFO_STATE_ASSOC ? EXTRA_INFO_NEW : 0)));
@@ -348,13 +349,29 @@ size_t mt7925_sta_cmd(uint8_t *out, size_t size, const struct mt7925_sta *s)
 		}
 		if ((v = tlv(&b, STA_REC_PHY, sizeof(struct mt76_sta_rec_phy)))) {
 			wr16(v, s->basic);
-			v[2] = s->g5 ? PHY_TYPE_BIT_OFDM : PHY_TYPE_BIT_HR_DSSS | PHY_TYPE_BIT_ERP;
+			v[2] = (uint8_t)((s->g5 ? PHY_TYPE_BIT_OFDM : PHY_TYPE_BIT_HR_DSSS | PHY_TYPE_BIT_ERP) |
+			    (s->ht_en ? PHY_TYPE_BIT_HT : 0) |
+			    (s->vht_en ? PHY_TYPE_BIT_VHT : 0));
+			v[3] = (s->ht_en || s->vht_en) ? s->ht_ampdu : 0;
 			v[5] = (uint8_t)(2 * s->rssi + 220);            /* rcpi */
+			v[6] = (s->ht_en || s->vht_en) ? s->ht_ampdu : 0;
+			n++;
+		}
+		if (s->ht_en && (v = tlv(&b, STA_REC_HT, 8))) {
+			wr16(v, s->ht_cap);
+			n++;
+		}
+		if (s->vht_en && (v = tlv(&b, STA_REC_VHT, 12))) {
+			wr32(v, s->vht_cap);
+			wr16(v + 4, s->vht_rx_mcs_map);
+			wr16(v + 6, s->vht_tx_mcs_map);
 			n++;
 		}
 		if ((v = tlv(&b, STA_REC_RA, sizeof(struct mt76_sta_rec_ra_info)))) {
 			wr16(v, (uint16_t)(s->g5 ? MT_PREP(RA_LEGACY_OFDM, s->supp) :
 			    MT_PREP(RA_LEGACY_OFDM, s->supp >> 4) | MT_PREP(RA_LEGACY_CCK, s->supp & 0xf)));
+			if (s->ht_en)
+				memcpy(v + 2, s->ht_mcs, sizeof s->ht_mcs);
 			n++;
 		}
 		if ((v = tlv(&b, STA_REC_STATE, 16))) {              /* sta_rec_state_v2: state first */
@@ -374,6 +391,23 @@ size_t mt7925_sta_cmd(uint8_t *out, size_t size, const struct mt7925_sta *s)
 		n++;
 	}
 	return sta_end(&b, h, n);
+}
+
+size_t mt7925_ba_cmd(uint8_t *out, size_t size, uint16_t wcid, uint8_t bss_idx, uint8_t muar,
+    uint8_t tid, int tx, int en, uint16_t ssn, uint16_t winsize)
+{
+	struct buf b = { out, 0, size, 0 };
+	uint8_t *h = sta_hdr(&b, wcid, bss_idx, muar), *v;
+
+	if (!(v = tlv(&b, STA_REC_BA, 16)))
+		return 0;
+	v[0] = tid & 0x0f;
+	v[1] = tx ? MT_BA_TYPE_ORIGINATOR : MT_BA_TYPE_RECIPIENT;
+	v[2] = 0;                                           /* no A-MSDU inside A-MPDU */
+	v[3] = en ? 1 : 0;
+	wr16(v + 4, ssn & 0x0fff);
+	wr16(v + 6, winsize);
+	return sta_end(&b, h, 1);
 }
 
 size_t mt7925_key_cmd(uint8_t *out, size_t size, uint16_t wcid, uint8_t bss_idx, uint8_t muar, const uint8_t *peer,
@@ -429,7 +463,9 @@ size_t mt7925_bss_cmd(uint8_t *out, size_t size, const struct mt7925_bss *s)
 		wr16(v + 16, s->bmc_wcid);
 		wr16(v + 18, s->beacon_int);
 		v[20] = s->dtim ? s->dtim : 1;
-		v[21] = g5 ? PHY_MODE_A : PHY_MODE_B | PHY_MODE_G;
+		v[21] = (uint8_t)((g5 ? PHY_MODE_A : PHY_MODE_B | PHY_MODE_G) |
+		    (s->ht_en ? (g5 ? PHY_MODE_AN : PHY_MODE_GN) : 0) |
+		    (s->vht_en && g5 ? PHY_MODE_AC : 0));
 		wr16(v + 22, s->sta_wcid);
 		wr16(v + 24, g5 ? PHY_TYPE_OFDM_INDEX : PHY_TYPE_ERP_INDEX);
 		v[27] = s->bss_idx;                                 /* link_idx */
@@ -459,10 +495,12 @@ size_t mt7925_bss_cmd(uint8_t *out, size_t size, const struct mt7925_bss *s)
 		wr16(v + 4, s->slot);
 	}
 	if (s->on && (v = tlv(&b, UNI_BSS_INFO_RLM, 16))) {
-		v[0] = v[1] = s->channel;                           /* control, centre */
-		v[3] = CMD_CBW_20MHZ;
+		v[0] = s->channel;                                  /* control */
+		v[1] = s->center_ch ? s->center_ch : s->channel;    /* centre */
+		v[3] = s->bw;
 		v[4] = v[5] = s->nss ? s->nss : 1;
 		v[6] = 4;                                           /* ht_op_info: as Linux */
+		v[7] = s->sco;
 		v[8] = g5 ? 2 : 1;
 	}
 	return done(&b);

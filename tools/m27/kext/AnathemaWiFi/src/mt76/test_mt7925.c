@@ -174,7 +174,7 @@ static void test_commands(void)
 	uint16_t t[32];
 	size_t n;
 
-	struct mt7925_sta s = { 1, 0, 0, ap, ap, 1, MT76_STA_INFO_STATE_ASSOC, 5, 0, 0xfff, 0xf, -50 };
+	struct mt7925_sta s = { 1, 0, 0, ap, ap, 1, MT76_STA_INFO_STATE_ASSOC, 5, 0, 0xfff, 0xf, -50, 0, 0, 0, { 0 }, 0, 0, 0, 0 };
 	n = mt7925_sta_cmd(o, sizeof o, &s);
 	assert(n && o[1] == 1 && o[4] == 1 && o[5] == 0 && rd16(o + 2) == 6);
 	assert(tags(o, 8, n, t, 32) == 6 && t[0] == STA_REC_BASIC && t[1] == STA_REC_PHY && t[2] == STA_REC_RA &&
@@ -187,7 +187,7 @@ static void test_commands(void)
 	s.on = 0;
 	n = mt7925_sta_cmd(o, sizeof o, &s);
 	assert(tags(o, 8, n, t, 32) == 2 && t[0] == STA_REC_REMOVE && t[1] == STA_REC_MLD_OFF && rd16(o + 2) == 2);
-	struct mt7925_sta g = { 19, 0, 0, NULL, ap, 1, 0, 0, 0, 0, 0, 0 };
+	struct mt7925_sta g = { 19, 0, 0, NULL, ap, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0 };
 	n = mt7925_sta_cmd(o, sizeof o, &g);
 	assert(tags(o, 8, n, t, 32) == 1 && t[0] == STA_REC_HDR_TRANS && o[5] == 0xe && o[1] == 19 && o[8 + 4 + 2] == 1);
 	s.on = 1;
@@ -199,7 +199,7 @@ static void test_commands(void)
 	n = mt7925_key_cmd(o, sizeof o, 19, 0, 0xe, ap, 0, 2, NULL);
 	assert(n == 76 && o[12] == 0 && o[13] == 0 && o[23] == 0 && o[5] == 0xe);
 
-	struct mt7925_bss b = { 0, 0, 0, 0, 1, ap, 19, 1, 100, 3, 36, 2, 1, 9, 15, me };
+	struct mt7925_bss b = { 0, 0, 0, 0, 1, ap, 19, 1, 100, 3, 36, 2, 1, 9, 15, me, 0, 0, 0, 0, 0 };
 	n = mt7925_bss_cmd(o, sizeof o, &b);
 	int k = tags(o, 4, n, t, 32);
 	assert(k == 7 && t[0] == UNI_BSS_INFO_BASIC && t[1] == UNI_BSS_INFO_SEC && t[2] == UNI_BSS_INFO_RATE &&
@@ -237,6 +237,41 @@ static void test_commands(void)
 
 	n = mt7925_edca_cmd(o, sizeof o, 0);
 	assert(n == 4 + 4 * 12 && o[4 + 4] == 0 && o[4 + 10] == 2 && o[4 + 36 + 4] == 3 && o[4 + 36 + 10] == 7);
+
+	/* HT (802.11n) + VHT (802.11ac) 2x2 80 MHz parsing, capability builders, STA_REC_HT/VHT, and RLM */
+	uint8_t ies[73] = { 0 };
+	mt76_air_build_ht_cap(ies, 2, 1);
+	ies[28] = 61; ies[29] = 22; ies[30] = 153; ies[31] = 1;       /* HT Op: primary 153, SCA */
+	mt76_air_build_vht_cap(ies + 52, 2);                          /* VHT Cap: 14 bytes (52..65) */
+	ies[66] = 192; ies[67] = 5; ies[68] = 1; ies[69] = 155;       /* VHT Op: 80 MHz, center 155 (149-161) */
+	struct mt76_air_ht ht;
+	mt76_air_ht_parse(ies, sizeof ies, 153, &ht);
+	assert(ht.present && ht.has_op && ht.vht_present && ht.vht_has_op);
+	assert(ht.bw == CMD_CBW_80MHZ && ht.center_ch == 155 && ht.rx_mcs[0] == 0xff && ht.rx_mcs[1] == 0xff);
+	assert(mt76_air_vht_mcs_intersect(0xfffa, 0xfff9, 2) == 0xfff9);
+	s.on = 1; s.state = MT76_STA_INFO_STATE_ASSOC; s.g5 = 1;
+	s.ht_en = 1; s.ht_ampdu = 3; s.ht_cap = 0x01ef; s.ht_mcs[0] = 0xff; s.ht_mcs[1] = 0xff;
+	s.vht_en = 1; s.vht_cap = 0x018001b1u; s.vht_rx_mcs_map = 0xfffa; s.vht_tx_mcs_map = 0xfffa;
+	n = mt7925_sta_cmd(o, sizeof o, &s);
+	assert(tags(o, 8, n, t, 32) == 8 && t[0] == STA_REC_BASIC && t[1] == STA_REC_PHY && t[2] == STA_REC_HT &&
+	    t[3] == STA_REC_VHT && t[4] == STA_REC_RA && t[5] == STA_REC_STATE && t[6] == 0x20 && t[7] == STA_REC_HDR_TRANS);
+	assert(o[8 + 4 + 5] == 1);                                    /* qos */
+	const uint8_t *phy_tlv = mt7925_tlv(o + 8, (uint32_t)(n - 8), STA_REC_PHY);
+	assert(phy_tlv && (phy_tlv[6] & PHY_TYPE_BIT_HT) && (phy_tlv[6] & PHY_TYPE_BIT_VHT));
+	const uint8_t *vht_tlv = mt7925_tlv(o + 8, (uint32_t)(n - 8), STA_REC_VHT);
+	assert(vht_tlv && rd16(vht_tlv + 2) == 12 && rd32(vht_tlv + 4) == 0x018001b1u && rd16(vht_tlv + 8) == 0xfffa);
+	b.on = 1; b.channel = 153; b.ht_en = 1; b.vht_en = 1; b.bw = CMD_CBW_80MHZ; b.center_ch = 155; b.sco = 0;
+	n = mt7925_bss_cmd(o, sizeof o, &b);
+	assert(tags(o, 4, n, t, 32) == 7 && (o[4 + 4 + 21] & PHY_MODE_AN) && (o[4 + 4 + 21] & PHY_MODE_AC));
+	const uint8_t *rlm = mt7925_tlv(o + 4, (uint32_t)(n - 4), UNI_BSS_INFO_RLM);
+	assert(rlm && rlm[4] == 153 && rlm[5] == 155 && rlm[7] == CMD_CBW_80MHZ && rlm[11] == 0);
+
+	n = mt7925_ba_cmd(o, sizeof o, 1, 0, 0, 0, 0, 1, 0x123, 64);
+	assert(n == 8 + 16 && tags(o, 8, n, t, 32) == 1 && t[0] == STA_REC_BA);
+	const uint8_t *ba_tlv = mt7925_tlv(o + 8, (uint32_t)(n - 8), STA_REC_BA);
+	assert(ba_tlv && rd16(ba_tlv + 2) == 16 && ba_tlv[4] == 0 && ba_tlv[5] == MT_BA_TYPE_RECIPIENT &&
+	    ba_tlv[6] == 0 && ba_tlv[7] == 1 && rd16(ba_tlv + 8) == 0x123 && rd16(ba_tlv + 10) == 64);
+	assert(mt7925_ba_cmd(o, 23, 1, 0, 0, 0, 0, 1, 0, 64) == 0);
 
 	n = mt7925_chan_domain_cmd(o, sizeof o, "AT", 1);
 	assert(n == 16 + 8 * mt76_air_chan_count && !memcmp(o, "AT", 2) && rd16(o + 8) == 2 &&

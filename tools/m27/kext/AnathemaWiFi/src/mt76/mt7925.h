@@ -207,7 +207,10 @@ enum {
 #define STA_REC_MLD_OFF			0x23
 #define STA_REC_REMOVE			0x25
 #define STA_REC_KEY_V3			0x27
+#define STA_REC_BA			0x06
 #define STA_REC_HDR_TRANS		0x2b
+#define MT_BA_TYPE_ORIGINATOR		1
+#define MT_BA_TYPE_RECIPIENT		2
 #define CONNAC3_CIPHER_AES_CCMP		4
 #define MT7925_EE_HW_TYPE		0xa71
 #define MT7925_EE_HW_TYPE_ENCAP		MT_GENMASK(1, 0)
@@ -245,11 +248,22 @@ struct mt7925_sta {
 	int g5;
 	uint16_t supp, basic;      /* mac80211-style rate bits (mt76_air_rates) */
 	int8_t rssi;
+	uint8_t ht_en;             /* 1 when HT (802.11n) is negotiated */
+	uint8_t ht_ampdu;          /* max A-MPDU length exponent (0..3) */
+	uint16_t ht_cap;           /* negotiated HT Capabilities Info */
+	uint8_t ht_mcs[10];        /* negotiated HT Rx MCS bitmask */
+	uint8_t vht_en;            /* 1 when VHT (802.11ac) is negotiated */
+	uint32_t vht_cap;          /* negotiated VHT Capabilities Info */
+	uint16_t vht_rx_mcs_map;   /* negotiated VHT Rx MCS map */
+	uint16_t vht_tx_mcs_map;   /* negotiated VHT Tx MCS map */
 };
 size_t mt7925_sta_cmd(uint8_t *out, size_t size, const struct mt7925_sta *s);
 /* a CCMP key in a station record, or its removal with KEY NULL (mt7925_mcu_sta_key_tlv) */
 size_t mt7925_key_cmd(uint8_t *out, size_t size, uint16_t wcid, uint8_t bss_idx, uint8_t muar, const uint8_t *peer,
     int pairwise, uint8_t key_id, const uint8_t *key);
+/* Block Ack (A-MPDU) session for one TID (mt7925_mcu_sta_ba) */
+size_t mt7925_ba_cmd(uint8_t *out, size_t size, uint16_t wcid, uint8_t bss_idx, uint8_t muar,
+    uint8_t tid, int tx, int en, uint16_t ssn, uint16_t winsize);
 
 /* our BSS joined to the access point's, or left (mt7925_mcu_add_bss_info, with RLM while joined) */
 struct mt7925_bss {
@@ -266,6 +280,11 @@ struct mt7925_bss {
 	uint8_t slot;              /* microseconds */
 	uint8_t rate_idx;          /* the fixed rate table entry for broadcast and multicast */
 	const uint8_t *own;        /* our address */
+	uint8_t ht_en;             /* 1 when HT (802.11n) is active */
+	uint8_t vht_en;            /* 1 when VHT (802.11ac) is active */
+	uint8_t bw;                /* CMD_CBW_20MHZ / 40MHZ / 80MHZ */
+	uint8_t center_ch;         /* 0 means same as channel */
+	uint8_t sco;               /* secondary channel offset: 0 none, 1 SCA, 3 SCB */
 };
 size_t mt7925_bss_cmd(uint8_t *out, size_t size, const struct mt7925_bss *b);
 /* the slot time alone (mt7925_mcu_set_timing) */
