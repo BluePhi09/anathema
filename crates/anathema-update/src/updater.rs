@@ -778,11 +778,28 @@ impl<'a> Updater<'a> {
                 },
                 Some("cancel-build") => self.cancel_build(),
                 Some("rollback") => self.rollback(),
+                Some("retry-graphics") => self.retry_graphics(),
                 _ => self.reject(),
             };
             out.push(o);
         }
         out
+    }
+
+    /// Removes the driver's note, nothing else: the driver looks at it at the next start.
+    fn retry_graphics(&self) -> Outcome {
+        self.log("retry-graphics requested");
+        match fs::remove_file(self.paths.graphics_record()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                self.log(&format!("retry-graphics failed: {e}"));
+                self.set("failed", "retry-graphics", "", "swap", 0.0, "The note about your graphics card could not be removed.");
+                Outcome::Failed
+            }
+            _ => {
+                self.set("done", "retry-graphics", "", "check", 1.0, "Anathema tries the graphics card again at the next start.");
+                Outcome::Done
+            }
+        }
     }
 
     fn reject(&self) -> Outcome {

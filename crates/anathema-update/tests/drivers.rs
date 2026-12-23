@@ -273,6 +273,31 @@ fn requests_from_the_queue() {
     }
 }
 
+/// "Try again" for a graphics card that is switched off: the driver's note goes, nothing beside it, and a missing one is fine.
+#[test]
+fn retry_graphics_removes_only_the_drivers_note() {
+    let r = Rig::new();
+    let requests = r.env.root().join("Library/Anathema/Updates/requests");
+    let db = r.env.root().join("private/var/db");
+    fs::create_dir_all(&requests).unwrap();
+    fs::create_dir_all(&db).unwrap();
+    fs::write(db.join("nvclean.accel"), "nvclean-accel 1\nstate off\n").unwrap();
+    fs::write(db.join("nvclean.state"), "kept").unwrap();
+    for _ in 0..2 {
+        fs::write(requests.join("1.json"), br#"{"action":"retry-graphics","staged":"/etc/passwd"}"#).unwrap();
+        assert_eq!(r.updater().process_queue(), [Outcome::Done]);
+        assert_eq!(r.env.status()["action"], "retry-graphics");
+        assert_eq!(r.env.status()["state"], "done");
+        assert!(!db.join("nvclean.accel").exists());
+    }
+    assert_eq!(fs::read(db.join("nvclean.state")).unwrap(), b"kept");
+    // something else in its place is not taken away
+    fs::create_dir(db.join("nvclean.accel")).unwrap();
+    fs::write(requests.join("1.json"), br#"{"action":"retry-graphics"}"#).unwrap();
+    assert_eq!(r.updater().process_queue(), [Outcome::Failed]);
+    assert_eq!(r.env.status()["state"], "failed");
+}
+
 // ------------------------------------------------------------- switched off
 
 /// Both gated requests, with what each said.

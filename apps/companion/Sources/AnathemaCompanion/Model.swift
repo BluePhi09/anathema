@@ -131,6 +131,9 @@ struct Preferences {
     }
 }
 
+/// The button that lets a graphics card that is switched off be tried again.
+enum GraphicsRetry: Equatable, Sendable { case none, offered, working, ready, needsApproval, failed }
+
 /// Asks for the attach-logs sheet. A new value each time, so `.sheet(item:)` shows it fresh.
 struct AttachLogsRequest: Identifiable {
     let id = UUID()
@@ -162,6 +165,8 @@ final class CompanionModel {
     var notice: String?
     /// The desktop is drawn without the graphics card, shown on the first screen.
     var graphicsNotice: String?
+    /// "Try again" under it: only when the card stays off.
+    var graphicsRetry: GraphicsRetry = .none
     @ObservationIgnored var graphicsRecord = GraphicsRecord.file
     @ObservationIgnored private var readLastResult = false
     let prefs: Preferences
@@ -263,9 +268,30 @@ final class CompanionModel {
 
     /// Said once per change, not at every start while basic graphics stay on.
     private func showGraphics() {
-        guard let r = GraphicsRecord(contentsOf: graphicsRecord), prefs.toldGraphics != r.changed else { return }
+        guard let r = GraphicsRecord(contentsOf: graphicsRecord) else { return }
+        // a card that stays off is a state with a way out, so it is shown as long as it lasts
+        guard r.state == .off || prefs.toldGraphics != r.changed else { return }
         prefs.toldGraphics = r.changed
         graphicsNotice = r.message
+        if r.state == .off && services != nil { graphicsRetry = .offered }
+    }
+
+    /// Asks the helper to forget that the card failed. The driver looks at the next start.
+    func retryGraphics() async {
+        guard let services, !busy, graphicsRetry != .none, graphicsRetry != .working, graphicsRetry != .ready else { return }
+        graphicsRetry = .working
+        switch services.helper.prepare() {
+        case .ready: break
+        case .needsApproval: graphicsRetry = .needsApproval; return
+        case .unavailable: graphicsRetry = .failed; return
+        }
+        do {
+            let (_, at) = try services.channel.write(HelperRequest(action: .retryGraphics))
+            let end = try await services.channel.wait(for: .retryGraphics, since: at) { _ in }
+            graphicsRetry = end.state == .done ? .ready : .failed
+        } catch {
+            graphicsRetry = .failed
+        }
     }
 
     private func tell(_ text: String, at: Date) {

@@ -63,8 +63,11 @@ enum Snapshots {
         window("08-this-mac-details-open", m, .thisMac)
 
         m = model(); await m.loadHardware()
-        m.graphicsNotice = GraphicsRecord(state: .off, changed: .distantPast).message
+        m.graphicsNotice = GraphicsRecord(state: .off, changed: .distantPast, leftAlone: true).message
+        m.graphicsRetry = .offered
         window("21-this-mac-basic-graphics", m, .thisMac)
+        m.graphicsRetry = .ready
+        window("22-this-mac-graphics-try-again", m, .thisMac)
 
         // The install and undo states. Each one is the Updates screen with the model put into that state.
         func updates(_ name: String, _ variant: MockUpdateVariant = .available, check: Bool = true, details: String? = nil,

@@ -5,9 +5,9 @@ import AnathemaKit
 @MainActor
 final class GraphicsRecordTests: XCTestCase {
     /// As persist.cpp writes it: a few lines, filled up with newlines to 512 bytes.
-    func record(_ state: String, first: String = "nvclean-accel 1") throws -> URL {
+    func record(_ state: String, first: String = "nvclean-accel 1", hung: Int = 0) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("accel-\(UUID().uuidString)")
-        let text = "\(first)\nbuild 0123456789ab\nstate \(state)\nbad 1\nwhy no picture came from the card\n"
+        let text = "\(first)\nbuild 0123456789ab\nstate \(state)\nbad 1\nhung \(hung)\nlate 0\nwhy no picture came from the card\n"
         try Data(text.padding(toLength: 512, withPad: "\n", startingAt: 0).utf8).write(to: url)
         return url
     }
@@ -40,6 +40,14 @@ final class GraphicsRecordTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: url.path)
         let third = await launch(url, suite)
         XCTAssertNotNil(third.graphicsNotice)
+    }
+
+    func testACardThatStaysOffIsShownAsLongAsItLasts() async throws {
+        let url = try record("off"), suite = "t-\(UUID().uuidString)"
+        for _ in 0..<2 { let m = await launch(url, suite); XCTAssertNotNil(m.graphicsNotice) }
+        XCTAssertFalse(try XCTUnwrap(GraphicsRecord(contentsOf: url)).leftAlone)
+        XCTAssertTrue(try XCTUnwrap(GraphicsRecord(contentsOf: try record("off", hung: 2))).leftAlone)
+        XCTAssertFalse(try XCTUnwrap(GraphicsRecord(contentsOf: try record("failed", hung: 1))).leftAlone)
     }
 
     func testTheWordsAreForPeople() {
