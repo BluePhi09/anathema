@@ -199,3 +199,22 @@ fn extended_capability_walk_stops_on_loops_and_ends() {
     c.ext(0x200, 0x15, 0);
     assert_eq!(find_ext_cap(&mut c, 0x15), Some(0x200));
 }
+
+#[test]
+fn nvidia_cards_get_larger_kernel_stacks_by_themselves() {
+    use anathema_xboot::rebar::with_card_stacks as with;
+    assert_eq!(with("-v anfb=5", true), "-v anfb=5 kernel_stack_pages=8");
+    assert_eq!(with("", true), "kernel_stack_pages=8");
+    assert_eq!(with("-v anfb=5", false), "-v anfb=5", "no NVIDIA display card");
+    // what the user set stays, whatever it says, and a driver that is turned off needs none
+    for args in ["kernel_stack_pages=4 -v", "-v kernel_stack_pages=8", "-v nvc=0"] {
+        assert_eq!(with(args, true), args);
+    }
+    assert_eq!(with("nvc=01", true), "nvc=01 kernel_stack_pages=8");
+    // nvc_accel=0 draws the desktop without the card, which is started all the same
+    assert_eq!(with("nvc_accel=0", true), "nvc_accel=0 kernel_stack_pages=8");
+    // the kernel's command line ends at 1023 bytes: a longer one would lose its end
+    let long = "x".repeat(1003);
+    assert!(with(&long[..1002], true).ends_with(" kernel_stack_pages=8") && with(&long[..1002], true).len() == 1023);
+    assert_eq!(with(&long, true), long);
+}

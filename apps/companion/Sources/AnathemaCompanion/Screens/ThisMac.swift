@@ -8,6 +8,11 @@ struct ThisMacView: View {
     var body: some View {
         Scrolling {
             VStack(alignment: .leading, spacing: 12) {
+                if let notice = model.graphicsNotice {
+                    HazardBox {
+                        Text(notice).sysText(14, bold: true).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 Text("Anathema \(model.info.install?.system ?? model.appVersion), \(model.info.header)").voice(23)
                     .accessibilityAddTraits(.isHeader)
                 VStack(alignment: .leading, spacing: 4) {

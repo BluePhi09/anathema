@@ -123,6 +123,12 @@ struct Preferences {
         get { defaults.object(forKey: "toldUpdateResult") as? Date }
         nonmutating set { defaults.set(newValue, forKey: "toldUpdateResult") }
     }
+
+    /// When the graphics record the user was told about was written.
+    var toldGraphics: Date? {
+        get { defaults.object(forKey: "toldGraphics") as? Date }
+        nonmutating set { defaults.set(newValue, forKey: "toldGraphics") }
+    }
 }
 
 /// Asks for the attach-logs sheet. A new value each time, so `.sheet(item:)` shows it fresh.
@@ -154,6 +160,9 @@ final class CompanionModel {
     var busy: Bool { install.busy || appInstall.busy || driversPhase.busy || buildPhase.busy }
     /// Something that went wrong while the app was closed, shown on the Updates screen.
     var notice: String?
+    /// The desktop is drawn without the graphics card, shown on the first screen.
+    var graphicsNotice: String?
+    @ObservationIgnored var graphicsRecord = GraphicsRecord.file
     @ObservationIgnored private var readLastResult = false
     let prefs: Preferences
     /// AppKit: SwiftUI has no "show this file in Finder" action (openURL only opens). Replaceable in tests.
@@ -224,6 +233,7 @@ final class CompanionModel {
         // only now is the app known to work, which is what the helper is waiting to hear
         confirmLaunch()
         showLastResult()
+        showGraphics()
         resetBuild()
         if autoCheck { await checkForUpdates(manual: false) }
     }
@@ -249,6 +259,13 @@ final class CompanionModel {
         default:
             break
         }
+    }
+
+    /// Said once per change, not at every start while basic graphics stay on.
+    private func showGraphics() {
+        guard let r = GraphicsRecord(contentsOf: graphicsRecord), prefs.toldGraphics != r.changed else { return }
+        prefs.toldGraphics = r.changed
+        graphicsNotice = r.message
     }
 
     private func tell(_ text: String, at: Date) {
