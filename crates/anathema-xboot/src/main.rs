@@ -2108,6 +2108,14 @@ mod uefi_app {
         let (args, fwcfg_note) = fwcfg::with_scanout_arg(&args, &fwcfg_probe);
         println!("{}", fwcfg_note);
         let args = anathema_xboot::update::with_started_arg(&args, started_from());
+        let nvidia = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0).is_some_and(|(ecam, first, last)| !unsafe { rebar::nvidia_displays(ecam, first, last) }.is_empty());
+        let args = {
+            let with = rebar::with_card_stacks(&args, nvidia);
+            if with != args {
+                println!("nvidia display card: kernel_stack_pages=8 added to the command line");
+            }
+            with
+        };
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
