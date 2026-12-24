@@ -168,13 +168,24 @@ pub fn amfi_pairing(kc: &[u8], have_kc: bool) -> Result<&'static str, &'static s
 /// AnathemaSandbox's log line when it registers its policy (tools/m27/kext/AnathemaSandbox/sandbox.c).
 pub const SANDBOX_POLICY_TEXT: &[u8] = b"AnathemaSandbox: policy \"Sandbox\"";
 
+/// The name of the policy in Apple's Quarantine.kext, whole. (AnathemaAMFI's stand-in had another one.)
+pub const QUARANTINE_POLICY_TEXT: &[u8] = b"\0Quarantine policy\0";
+
 /// Whether the kext collection and `xcp3.bin` (`cp3`) together give macOS one "Sandbox" policy: `Ok` = the log line,
 /// `Err` = why the kernel is not started. Until AnathemaSandbox the policy was a stand-in in `xcp3.bin`, which is told by
 /// its placeholder ([`crate::patches::LOADKEXTS_PLACEHOLDER`]); now it is a kext. A new `xcp3.bin` beside an older
 /// collection has neither: nothing answers the Sandbox calls, preferences do not start, and nothing says why.
+/// AnathemaSandbox has to come with Apple's Quarantine.kext: a collection with that one missing has nobody who says which
+/// program is responsible for a request, and macOS refuses every permission question without asking.
 pub fn sandbox_pairing(kc: &[u8], have_kc: bool, cp3: &[u8]) -> Result<&'static str, &'static str> {
     let kext = kc.windows(SANDBOX_POLICY_TEXT.len()).any(|w| w == SANDBOX_POLICY_TEXT);
     let stand_in = cp3.windows(8).any(|w| w == crate::patches::LOADKEXTS_PLACEHOLDER.to_le_bytes());
+    if kext && !kc.windows(QUARANTINE_POLICY_TEXT.len()).any(|w| w == QUARANTINE_POLICY_TEXT) {
+        return Err("this kext collection has AnathemaSandbox but not Apple's Quarantine.kext: macOS would refuse every permission \
+             question and could not check downloads. Install a whole kext collection (\\anathema\\xkc.bin).\n\
+             To start macOS again: put the previous xkc.bin back (\\anathema\\xkc.bin on this disk's EFI partition), or \
+             start from the install stick.");
+    }
     match (kext, stand_in) {
         (true, false) => Ok("AnathemaSandbox in the kext collection"),
         // the kernel refuses a second policy of that name; the kext's is there first

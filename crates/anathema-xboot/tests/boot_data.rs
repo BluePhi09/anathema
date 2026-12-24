@@ -1,7 +1,7 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
     prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
-    write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, sandbox_pairing, AMFI_TAKE_OVER_TEXT, SANDBOX_POLICY_TEXT,
+    write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, sandbox_pairing, AMFI_TAKE_OVER_TEXT, SANDBOX_POLICY_TEXT, QUARANTINE_POLICY_TEXT,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
 
@@ -382,11 +382,17 @@ fn the_collection_and_xcp3_go_together() {
     let mut old3 = new3.to_vec();
     old3.extend_from_slice(&anathema_xboot::patches::LOADKEXTS_PLACEHOLDER.to_le_bytes());
     let old = vec![0u8; 4096];
-    let new = [&old[..], SANDBOX_POLICY_TEXT, b" %s (%d)"].concat();
+    let half = [&old[..], SANDBOX_POLICY_TEXT, b" %s (%d)", b"\0Anathema Quarantine policy\0"].concat();
+    let new = [&half[..], QUARANTINE_POLICY_TEXT].concat();
     assert!(sandbox_pairing(&new, true, new3).unwrap().starts_with("AnathemaSandbox"));
     assert!(sandbox_pairing(&old, true, &old3).unwrap().contains("stand-in"));
     assert!(sandbox_pairing(&new, true, &old3).unwrap().contains("xcp3.bin is older"));
     assert!(sandbox_pairing(&[], false, new3).is_ok());
+    // without Apple's Quarantine nobody answers whose request it is: no start, whichever xcp3.bin is there
+    for cp3 in [&new3[..], &old3[..]] {
+        let why = sandbox_pairing(&half, true, cp3).unwrap_err();
+        assert!(why.contains("Quarantine.kext") && why.lines().last().unwrap().contains("previous xkc.bin back"), "{why}");
+    }
     let why = sandbox_pairing(&old, true, new3).unwrap_err();
     assert!(why.contains("xkc.bin") && why.lines().count() == 2 && why.lines().last().unwrap().contains("previous xcp3.bin back"), "{why}");
 }

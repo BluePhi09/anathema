@@ -57,6 +57,29 @@ fn keystore_answered(report: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// What a collection must have, or macOS starts with something missing and nobody told: without Sandbox and Quarantine every
+/// permission question is refused and downloads aren't checked (nothing stands in for them any more), without the two disk
+/// image drivers no .dmg opens or can be made. (bundle id, what for)
+const MUST_BE_LINKED: [(&str, &str); 6] = [
+    ("net.summyt.anathema.amfi", "the rules for programs"),
+    ("com.apple.security.sandbox", "AnathemaSandbox, which Quarantine stands on"),
+    ("com.apple.kext.AppleMatch", "Quarantine links against it"),
+    ("com.apple.security.quarantine", "permission questions and downloads"),
+    ("com.apple.driver.AppleDiskImages2", "opening a .dmg"),
+    ("com.apple.driver.DiskImages", "opening and making a .dmg with hdiutil"),
+];
+
+/// Fails when one of [`MUST_BE_LINKED`] is not in the linked collection (`map`: "id address size path" a line), or when the
+/// sandbox in it is not ours from `ours`. For every collection: the installer's, an update's, one made again for a driver.
+fn nothing_missing(map: &str, ours: &Path) -> Result<()> {
+    let line = |id: &str| map.lines().map(|l| l.splitn(4, ' ').collect::<Vec<_>>()).find(|f| f.len() == 4 && f[0] == id && f[2] != "0x0");
+    let missing: Vec<String> = MUST_BE_LINKED.iter().filter(|(id, _)| line(id).is_none()).map(|(id, what)| format!("{id} ({what})")).collect();
+    ensure!(missing.is_empty(), "the kext collection lacks {}", missing.join(", "));
+    let sandbox = line("com.apple.security.sandbox").map(|f| f[3].to_string()).unwrap_or_default();
+    ensure!(Path::new(&sandbox).starts_with(ours), "the sandbox in the kext collection is not AnathemaSandbox: {sandbox}");
+    Ok(())
+}
+
 /// Where AnathemaAMFI's screen.cpp puts its own function into a copy of the shared framebuffer connection's table: IOUserClient::clientMemoryForType, counted from the first function.
 /// The same number as ANX_SHARED_MAP_SLOT in its screen.h.
 const SHARED_MAP_SLOT: u64 = 292;
@@ -553,7 +576,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     let kernel_path = out.join("xkernel");
     let cfg = Config {
         kernel: kernel_path,
-        ext: vec![accel, ext27],
+        ext: vec![accel.clone(), ext27],
         overrides: ov,
         base: 0xffff_ff80_0200_0000,
         roots,
@@ -584,6 +607,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         eprintln!("{l}");
     }
     keystore_answered(&linked.report.lines)?;
+    nothing_missing(&linked.map, &accel)?;
     screen_guarded(&fs::read(&cfg.kernel)?, &linked, cfg.base)?;
     // IONDRV waits on a timestamp that never comes
     let n = replace_all(&mut linked.xkc, &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0xaa, 0xaa, 0xaa, 0xaa], &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0, 0, 0, 0]);
@@ -712,6 +736,24 @@ mod tests {
         let mut bad = ok.to_vec();
         bad.push(format!("   {AKS_ENTITLEMENT_QUERY} ['com.apple.driver.AppleKeyStore']"));
         assert!(keystore_answered(&bad).is_err());
+    }
+
+    /// Each of the kexts nothing stands in for any more: with one missing no collection is written
+    #[test]
+    fn a_collection_with_a_kext_missing_is_not_made() {
+        let line = |id: &str| format!("{id} 0xffffff8002000000 0x4000 /w/accel/{id}.kext/Contents/MacOS/x\n");
+        let map: String = ["com.apple.driver.DiskImagesX", "com.apple.kpi.bsd"].into_iter().chain(MUST_BE_LINKED.map(|(id, _)| id)).map(line).collect();
+        let ours = Path::new("/w/accel");
+        nothing_missing(&map, ours).unwrap();
+        for (id, _) in MUST_BE_LINKED {
+            let why = nothing_missing(&map.replace(&line(id), ""), ours).unwrap_err().to_string();
+            assert!(why.contains(&format!("lacks {id} (")), "{why}");
+        }
+        for id in ["com.apple.security.quarantine", "com.apple.driver.DiskImages"] {
+            assert!(KC_ROOTS.lines().any(|l| l.trim() == id) || EXTRA_ROOTS.contains(&id), "{id} is a root");
+        }
+        // Apple's own Sandbox.kext, should a KDK have one for x86 again
+        assert!(nothing_missing(&map, Path::new("/w/ext27")).unwrap_err().to_string().contains("not AnathemaSandbox"));
     }
 
     /// the kernel's table at 0x1000, the shared connection's at 0x9000, n functions each, clientMemoryForType in the slots given

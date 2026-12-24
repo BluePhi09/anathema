@@ -45,6 +45,7 @@ fn pages_and_their_details_fit_80_by_25() {
     let mut details = vec![
         amfi_pairing(&[], true).unwrap_err().to_string(),
         sandbox_pairing(&[], true, &[]).unwrap_err().to_string(),
+        sandbox_pairing(anathema_xboot::boot_data::SANDBOX_POLICY_TEXT, true, &[]).unwrap_err().to_string(),
         format!("the test kext collection is not started: its list of system programs {}. The next start uses the installed one.", Fault::Damaged("its size does not fit the room for it")),
         format!("this system needs processor features this PC does not have. It was built for a processor with: {0}. This one lacks: {0}", "sse3 ssse3 sse41 sse42 popcnt aes avx f16c rdrand"),
     ];

@@ -270,6 +270,11 @@ grep -aqF "AnathemaAMFI: takes over the AMFI interface" "$S/xkc.bin" ||
 # the same for the sandbox: xcp3.bin has no stand-in for it any more (boot_data.rs sandbox_pairing, the same text)
 grep -aqF 'AnathemaSandbox: policy "Sandbox"' "$S/xkc.bin" ||
   die "the kext collection has no AnathemaSandbox: the loader would refuse this stick"
+grep -aqF 'Quarantine policy' "$S/xkc.bin" ||
+  die "the kext collection has no Quarantine.kext: the loader would refuse this stick"
+for k in com.apple.kext.AppleMatch com.apple.driver.AppleDiskImages2 com.apple.driver.DiskImages; do
+  grep -aqF "$k<" "$S/xkc.bin" || die "the kext collection has no $k"
+done
 
 # ---- 5. UEFI loader
 log "anathema-xboot loader"
