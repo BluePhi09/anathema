@@ -86,6 +86,19 @@ Id Translator::call(CallInst *ci)
 			             : b.op(spv::OpShiftRightLogical, ty, {arg(1), n});
 			return b.op(spv::OpBitwiseOr, ty, {hi, lo});
 		}
+		case Intrinsic::uadd_sat: // the compiler makes these of "a > b ? a - b : 0" and the like
+			return b.op(spv::OpIAdd, mapType(t), {ext(UMin, {arg(0), b.op(spv::OpNot, mapType(t), {arg(1)})}), arg(1)});
+		case Intrinsic::usub_sat: return b.op(spv::OpISub, mapType(t), {ext(UMax, {arg(0), arg(1)}), arg(1)});
+		case Intrinsic::sadd_sat: case Intrinsic::ssub_sat: { // the first operand is brought where the sum still fits
+			const bool add = ci->getIntrinsicID() == Intrinsic::sadd_sat;
+			const unsigned w = t->getScalarSizeInBits();
+			Id ty = mapType(t), x = arg(0), y = arg(1), zero = b.cNull(ty);
+			Id top = splatConst(b, b.cInt(b.tInt(w), (1ull << (w - 1)) - 1), ty, t), low = splatConst(b, b.cInt(b.tInt(w), 1ull << (w - 1)), ty, t);
+			const spv::Op there = add ? spv::OpIAdd : spv::OpISub, back = add ? spv::OpISub : spv::OpIAdd;
+			Id neg = b.op(spv::OpSLessThan, mapType(CmpInst::makeCmpResultType(t)), {y, zero});
+			Id upper = ext(SMin, {x, b.op(back, ty, {top, y})}), lower = ext(SMax, {x, b.op(back, ty, {low, y})});
+			return b.op(there, ty, {b.op(spv::OpSelect, ty, {neg, add ? lower : upper, add ? upper : lower}), y});
+		}
 		case Intrinsic::copysign: {
 			// |x| with y's sign bit
 			unsigned w = t->getScalarSizeInBits();

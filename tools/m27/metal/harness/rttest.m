@@ -56,6 +56,8 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
 	"  out[o + 7] = simd_broadcast(i, 7) * 1000 + simd_broadcast_first(i); out[o + 8] = simd_is_first(); out[o + 9] = quad_sum(i) * 2 + quad_all(i % 8 < 4); out[o + 10] = simd_shuffle_and_fill_up(i, i + 1000, 3);\n"
 	"  out[o + 11] = uint(simd_sum(float(i))) + simd_xor(i * 7); out[o + 12] = simd_shuffle_down(i, 2) * (l < 30) + 1; int v = simd_min(int(l) - int(n)); out[o + 13] = uint(v);\n"
 	"  if (l & 1) out[o + 14] = simd_sum(l) * 100 + simd_broadcast_first(l); out[o + 15] = 1; }\n"
+	"kernel void sat(device uint4 *o [[buffer(0)]], uint i [[thread_position_in_grid]]) { uint a = i * 0x01234567u, b = i * 0x89abcdefu; ushort2 h = ushort2(a, b >> 7), k = ushort2(b, a >> 9);\n"
+	"  o[i] = uint4(a > b ? a - b : 0, a > ~b ? ~0u : a + b, as_type<uint>(select(ushort2(0), h - k, h > k)), uint(clamp(int(short(h.x)) + int(short(k.x)), -32768, 32767))); }\n"
 	"kernel void inc(device uint *p [[buffer(0)]], uint gid [[thread_position_in_grid]]) { p[gid] += 1; }\n"
 	"kernel void tg_initial(device uint *out [[buffer(0)]], device const uint *never [[buffer(1)]], uint l [[thread_index_in_threadgroup]]) {\n"
 	"  threadgroup uint t[256]; if (l == never[0]) t[l] = 5; threadgroup_barrier(mem_flags::mem_threadgroup); out[l] = t[l]; }\n"
@@ -1239,6 +1241,19 @@ int main(int argc, char **argv)
 				for (int i = 0; i < 64; i++) bad += ((float *)o.contents)[i] != i * i + 8;
 			}
 			result(64, p && !bad, @"%d of 64 wrong%@", bad, p ? @"" : [@", no pipeline: " stringByAppendingString:e.localizedDescription]);
+		}
+		if (want(only, 65)) { // saturating arithmetic the compiler recognizes in ordinary code
+			id<MTLBuffer> o = buf(1024 * 16);
+			id<MTLCommandBuffer> cb = run1(@"sat", @[o], MTLSizeMake(1024, 1, 1), MTLSizeMake(64, 1, 1), YES);
+			int bad = 0;
+			for (uint32_t i = 0; i < 1024; i++) {
+				uint32_t *v = (uint32_t *)o.contents + 4 * i, a = i * 0x01234567u, b = i * 0x89abcdefu;
+				uint16_t h0 = a, h1 = b >> 7, k0 = b, k1 = a >> 9;
+				int s = (int16_t)h0 + (int16_t)k0;
+				bad += v[0] != (a > b ? a - b : 0) || v[1] != (a > ~b ? ~0u : a + b) || v[2] != ((h0 > k0 ? h0 - k0 : 0) | (uint32_t)(h1 > k1 ? h1 - k1 : 0) << 16) ||
+				       v[3] != (uint32_t)MAX(-32768, MIN(32767, s));
+			}
+			result(65, !bad && cb.status == MTLCommandBufferStatusCompleted, @"%d of 1024 wrong", bad);
 		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;
