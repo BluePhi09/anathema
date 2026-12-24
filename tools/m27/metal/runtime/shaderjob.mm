@@ -5,8 +5,9 @@
 // It takes nothing from anybody. The list (pipelines.txt, beside this program, root's like everything there) names libraries of macOS
 // by path and hash, functions, constants and states; the shaders come from those libraries. No environment, no messages, nothing out
 // of a user's folder. launchd starts it at every boot; most times there is nothing to do.
-// Stages: the list is in the order of what a pipeline saves. The first time, kFirst seconds of it are compiled at once (login takes
-// longer than that on a PC that is new to macOS); the rest only while nobody uses the PC and it isn't on battery, at the lowest
+// Stages: the list is in the order of what a pipeline saves. The first time, kFirst seconds of processor time are spent on it at once,
+// at ordinary priority: at a first login half a dozen programs would compile the same pipelines each for itself. Counted by the clock
+// a slow or busy PC got two of them done and everybody compiled again (2026-12-24). The rest only while nobody uses the PC and it isn't on battery, at the lowest
 // priority, stopped within a second when somebody comes back. The file is handed out after each part, programs look at it again.
 // Two processes: this one keeps the time, the file and the count and never loads a driver; a helper (the same program, "--compile")
 // compiles, one pipeline at a time, and tells what came out through a pipe. A helper that crashes, hangs or needs more memory than
@@ -24,8 +25,10 @@
 #include <atomic>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <map>
 #include <os/log.h>
+#include <libproc.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -42,9 +45,9 @@
 static const size_t kMaxList = 16u << 20, kMaxLine = 16384, kMaxLibrary = 256u << 20;
 static const uint64_t kMaxPipeline = 300; // seconds for one, in the background on a busy PC; none takes twenty when it is quiet
 #ifdef ANA_SHARED_TEST
-static const uint64_t kFirst = 5, kIdle = 3; // seconds: the first stage; without a key or the mouse before the rest goes on
+static const uint64_t kFirst = 5, kFirstAtMost = 60, kIdle = 3; // seconds: the first stage, processor time and by the clock; without a key or the mouse before the rest goes on
 #else
-static const uint64_t kFirst = 30, kIdle = 60;
+static const uint64_t kFirst = 30, kFirstAtMost = 240, kIdle = 60;
 #endif
 #define SELF "/Library/Anathema/Metal-" ANA_METAL_MARK "/metalshaders"
 static uint64_t now() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
@@ -416,8 +419,7 @@ static uint64_t mostMemory()
 static int helper(bool background)
 {
 	signal(SIGPIPE, SIG_IGN);
-	setpriority(PRIO_PROCESS, 0, 20);
-	if (background) setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
+	if (background) setpriority(PRIO_PROCESS, 0, 20), setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
 	setprogname(ANA_SHADERJOB);
 	static List list;
 	if (!readList(list)) return 6;
@@ -551,6 +553,16 @@ struct Helper {
 	}
 };
 
+// what a process has used of the processor so far, in ns
+static uint64_t usedBy(pid_t pid)
+{
+	static mach_timebase_info_data_t t;
+	if (!t.denom) mach_timebase_info(&t);
+	struct rusage_info_v0 r;
+	if (!pid || proc_pid_rusage(pid, RUSAGE_INFO_V0, (rusage_info_t *)&r)) return 0;
+	return (r.ri_user_time + r.ri_system_time) * t.numer / t.denom;
+}
+
 static volatile sig_atomic_t ending;
 
 // Nobody at the keyboard or the mouse for a while, no film running, no battery in use, memory left. null: go on
@@ -637,6 +649,7 @@ int main(int argc, char **argv)
 		if (!first) helper.stop(true); // the rest is for one that runs in the background
 		uint64_t began = now(), written = began, worked = 0;
 		uint32_t skipped = 0;
+		uint64_t spent = 0; // processor time of the first stage's helpers that are gone
 		int unborn = 0;
 		const uint64_t t0 = began;
 		auto save = [&] {
@@ -709,12 +722,14 @@ int main(int argc, char **argv)
 					if (now() - written > (first ? 5 : 60) * 1000000000ull) save();
 				}
 				if (ending) stopped = "macOS ends";
-				else if (first && now() - began > kFirst * 1000000000ull) stopped = "the first stage's time is over";
+				else if (first && (spent + usedBy(helper.pid) > kFirst * 1000000000ull || now() - began > kFirstAtMost * 1000000000ull)) stopped = "the first stage's time is over";
 				else if (!first && (stopped = busy())) {}
 				else if (since && now() - since > kMaxPipeline * 1000000000ull) stopped = "one pipeline took too long", skip = true;
 				if (stopped) break;
 			}
 			const int code = helper.stop(stopped != nullptr);
+			struct rusage gone;
+			if (!getrusage(RUSAGE_CHILDREN, &gone)) spent = (gone.ru_utime.tv_sec + gone.ru_stime.tv_sec) * 1000000000ull + (gone.ru_utime.tv_usec + gone.ru_stime.tv_usec) * 1000ull;
 			worked += now() - from;
 			if (!stopped && code) { // died by itself: this recipe is left to the programs
 				say(code == 4 ? "recipe %u needs more memory than this PC can spare: left out" : "recipe %u: the helper died (%d): left out", next, code);
