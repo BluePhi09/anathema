@@ -441,7 +441,7 @@ int main(int argc, char **argv)
 			}
 		}, sinceP);
 		std::map<std::string, Entry> *into = &entries;
-		std::string now, *what = &now; // which line of the list is in work, for -v
+		std::string now, *line = &now; // which line of the list is in work, for -v
 		std::atomic<uint64_t> bytes{0}, *bytesP = &bytes;
 		[ours anaCollect:^(const uint8_t *key, const void *data, size_t size, uint64_t ns) {
 			static std::mutex m;
@@ -455,7 +455,7 @@ int main(int argc, char **argv)
 			e.data.assign((const char *)data, (const char *)data + size);
 			sha(data, size, e.e.sha);
 			*bytesP += size;
-			if (verbose) printf("made %s %.1f ms %zu bytes\n", what->c_str(), ns / 1e6, size);
+			if (verbose) printf("made %s %.1f ms %zu bytes\n", line->c_str(), ns / 1e6, size);
 			(*into)[k] = std::move(e);
 		}];
 		Maker maker{dev, list};
