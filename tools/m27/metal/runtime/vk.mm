@@ -1012,7 +1012,14 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	if (sub) {
 		{
 			ANA_STEP("alloc: vkBindBufferMemory (sub)");
-			vkBindBufferMemory(dev, out.buf, out.mem, out.blockOff);
+			sub = vkBindBufferMemory(dev, out.buf, out.mem, out.blockOff) == VK_SUCCESS;
+		}
+		if (!sub) {
+			vkDestroyBuffer(dev, out.buf, nullptr);
+			subFree(out);
+			out = AnaAlloc();
+			if (why) *why = "vkBindBufferMemory";
+			return false;
 		}
 		VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
 		da.buffer = out.buf;
@@ -1041,15 +1048,15 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 		if (why) *why = "out of memory";
 		return false;
 	}
-	vkBindBufferMemory(dev, out.buf, out.mem, 0);
-	bool mapped = true;
-	if (host) {
+	const bool bound = vkBindBufferMemory(dev, out.buf, out.mem, 0) == VK_SUCCESS;
+	bool mapped = bound;
+	if (host && bound) {
 		ANA_STEP("alloc: vkMapMemory (own)");
 		mapped = vkMapMemory(dev, out.mem, 0, VK_WHOLE_SIZE, 0, &out.map) == VK_SUCCESS;
 	}
 	if (!mapped) {
 		free(out);
-		if (why) *why = "vkMapMemory";
+		if (why) *why = bound ? "vkMapMemory" : "vkBindBufferMemory";
 		return false;
 	}
 	VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};

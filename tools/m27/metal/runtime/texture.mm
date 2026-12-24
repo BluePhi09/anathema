@@ -558,7 +558,18 @@ void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t
 			anaLog("newTexture: out of memory (%llu bytes)", (unsigned long long)req.size);
 			return nil;
 		}
-		vk->vkBindImageMemory(vk->dev, img->image, img->mem, 0);
+		// refused too when the card's memory is full: an image has page tables of its own on NVIDIA, and they count. Drawn into
+		// anyway, the card read an address nobody had mapped and its channel was ended (Xid 31, seen on the RTX 3050 Ti)
+		VkResult bound;
+		{
+			ANA_STEP("texture: vkBindImageMemory");
+			bound = vk->vkBindImageMemory(vk->dev, img->image, img->mem, 0);
+		}
+		if (bound != VK_SUCCESS) {
+			anaLog("newTexture: the image got no address for its memory (%d, %llu bytes)", bound, (unsigned long long)req.size);
+			img->recycle = false; // never kept for another texture
+			return nil;
+		}
 		img->bytes = req.size;
 	}
 	if (surf) {
