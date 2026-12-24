@@ -136,6 +136,13 @@ public:
 	uint64_t zeroAddr();
 	std::once_flag zeroOnce;
 	AnaAlloc zeroPage;
+	// VK_EXT_external_memory_host: memory of this process as a buffer, no copies (IOSurfaces, newBufferWithBytesNoCopy). The
+	// buffer covers whole pages around the bytes, *off is where they start; out.map stays nil. false: the caller copies. Plist
+	// HostImport = false: never
+	bool hostImport = false;
+	uint64_t hostAlign = 0;
+	std::atomic<uint32_t> hostFailed{0}, hostMade{0};
+	bool importHost(const void *p, uint64_t size, AnaAlloc &out, uint64_t *off);
 	std::atomic<uint64_t> allocated{0};
 	std::atomic<uint64_t> heapUsed[VK_MAX_MEMORY_HEAPS] = {};
 

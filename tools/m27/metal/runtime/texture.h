@@ -23,6 +23,10 @@ struct AnaImage {
 	IOSurfaceRef surface = nullptr;
 	uint32_t plane = 0, lastSeed = 0;
 	AnaAlloc readback;
+	// the surface's own pages as a buffer (AnaVk::importHost), the plane at pagesOff: contents go up and back on the GPU
+	AnaAlloc pages;
+	uint64_t pagesOff = 0;
+	bool pagesTried = false;
 	std::mutex surfaceLock;
 	// the picture's linear copy in video memory, which the display shows instead of the surface's pages (twin.h). While
 	// twinSet the pages are stale. noTwin: somebody else reads the pages

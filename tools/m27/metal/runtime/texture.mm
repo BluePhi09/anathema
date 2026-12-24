@@ -3,7 +3,8 @@
 // creation on, so encoders never track layouts (barriers at encoder boundaries order the accesses). Views share
 // the image. IOSurface textures (CAMetalLayer drawables, T2-G1) are a device image plus the surface: the CPU
 // contents go up before the first use after they changed (seed), and the image comes back into the surface when a
-// command buffer that wrote it completes, before its completed handlers (R4.11.3; no host-pointer import on Venus).
+// command buffer that wrote it completes, before its completed handlers (R4.11.3). Where the driver takes the
+// surface's own pages (AnaVk::importHost) both copies are the GPU's; elsewhere (Venus) they go through the processor.
 #import "texture.h"
 #import "encoders.h"
 #include "twin.h"
@@ -54,6 +55,7 @@ AnaImage::~AnaImage()
 	if (mem) vk->vkFreeMemory(vk->dev, mem, nullptr);
 	if (readback.buf) vk->free(readback);
 	if (twin.buf) vk->free(twin);
+	if (pages.buf) vk->free(pages);
 	if (surface) CFRelease(surface);
 }
 
@@ -148,6 +150,26 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 		std::lock_guard<std::mutex> g(old->surfaceLock);
 		untwin(old.get(), "others are shown");
 	}
+}
+
+// the surface's pages as a buffer the GPU copies from and to, with the copy that covers the plane; false: through the processor
+static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
+{
+	const size_t pitch = IOSurfaceGetBytesPerRowOfPlane(im->surface, im->plane);
+	if (!im->pagesTried) {
+		im->pagesTried = true;
+		const void *base = IOSurfaceGetBaseAddressOfPlane(im->surface, im->plane);
+		if (base && pitch >= (size_t)im->extent.width * im->fmt->bytes && !(pitch % im->fmt->bytes) &&
+		    AnaVk::get()->importHost(base, pitch * im->extent.height, im->pages, &im->pagesOff) && im->pagesOff % std::max<uint32_t>(4, im->fmt->bytes))
+			AnaVk::get()->free(im->pages);
+	}
+	if (!im->pages.buf) return false;
+	*c = {};
+	c->bufferOffset = im->pagesOff;
+	c->bufferRowLength = (uint32_t)(pitch / im->fmt->bytes);
+	c->imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+	c->imageExtent = {im->extent.width, im->extent.height, 1};
+	return true;
 }
 
 @implementation AnaTexture {
@@ -762,6 +784,12 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 		im->noTwin = true;
 		anaLog("surface %u: written by the processor while shown from video memory", IOSurfaceGetID(im->surface));
 	}
+	VkBufferImageCopy pc;
+	if (surfacePages(im, &pc)) {
+		self.anaDevice.vk->vkCmdCopyBufferToImage(cb, im->pages.buf, im->image, VK_IMAGE_LAYOUT_GENERAL, 1, &pc);
+		im->lastSeed = seed;
+		return;
+	}
 	IOSurfaceLock(im->surface, kIOSurfaceLockReadOnly, nullptr);
 	const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddressOfPlane(im->surface, im->plane);
 	size_t pitch = IOSurfaceGetBytesPerRowOfPlane(im->surface, im->plane);
@@ -828,6 +856,21 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 				return nil;
 			tellTwin = true;
 		}
+	}
+	VkBufferImageCopy pc;
+	bool inPlace;
+	{
+		std::lock_guard<std::mutex> g(im->surfaceLock);
+		inPlace = surfacePages(im, &pc);
+	}
+	if (inPlace && !tellTwin && !im->twinLost) {
+		vk->vkCmdCopyImageToBuffer(cb, im->image, VK_IMAGE_LAYOUT_GENERAL, im->pages.buf, 1, &pc);
+		return ^{ // nothing left to copy, but the others must see a new seed
+			std::lock_guard<std::mutex> g(keep->surfaceLock);
+			IOSurfaceLock(keep->surface, 0, nullptr);
+			IOSurfaceUnlock(keep->surface, 0, nullptr);
+			keep->lastSeed = IOSurfaceGetSeed(keep->surface);
+		};
 	}
 	{
 		std::lock_guard<std::mutex> g(im->surfaceLock);
