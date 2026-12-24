@@ -62,8 +62,7 @@ const SHARED_TABLE_ROOM: u64 = 512;
 
 type Look<'a> = (&'a dyn Fn(&str) -> Option<u64>, &'a dyn Fn(u64) -> Option<u64>);
 
-/// Fails unless the function AnathemaAMFI replaces to keep programs off the screen is the one it means. In another slot the picture memory would be open to every program again, and
-/// nothing else would show it. For the kernel and for IOGraphicsFamily: a symbol's address, and the eight bytes at an address.
+/// Fails unless the function AnathemaAMFI replaces in its copy of the table is the one it means; nothing else would show it. For the kernel and for IOGraphicsFamily: a symbol's address, and the eight bytes at an address.
 fn screen_guard_fits(kernel: Look, graphics: Look) -> Result<()> {
     let must = |what: &str, a: Option<u64>| a.with_context(|| format!("the screen's guard can't be checked: no {what}"));
     let tables = [
@@ -79,7 +78,7 @@ fn screen_guard_fits(kernel: Look, graphics: Look) -> Result<()> {
         }
         ensure!(n < SHARED_TABLE_ROOM, "{table} has {SHARED_TABLE_ROOM} functions or more: AnathemaAMFI has no room for its copy");
         let at: Vec<u64> = (0..n).filter(|i| word(first + 8 * i) == Some(f)).collect();
-        ensure!(at == [SHARED_MAP_SLOT], "{table}: clientMemoryForType is at {at:?} of {n}, AnathemaAMFI replaces {SHARED_MAP_SLOT}: programs could read and paint the screen");
+        ensure!(at == [SHARED_MAP_SLOT], "{table}: clientMemoryForType is at {at:?} of {n}, AnathemaAMFI replaces {SHARED_MAP_SLOT}");
     }
     Ok(())
 }
