@@ -2,7 +2,7 @@
 """A whole installation in QEMU, as a person does it, and the first start of what it installed.
 
     e2e.py STICK.img TARGET.raw --license-sha256 HEX --out DIR [--size-gib 200] [--mem 8192] [--smp 8]
-           [--visible] [--skip-boot] [--boot-only]
+           [--visible] [--skip-boot] [--boot-only] [--card venus]
 
 Stage 1 boots the installer's USB stick image, switches its debug port on (a line in the stick copy's
 anathema/cmdline.txt, with a token made for this run) and clicks through it by the labels on the screen: check,
@@ -14,6 +14,10 @@ because a system that starts once and not twice is not installed.
 A second drive is attached during the installation: as big as the target, a table, a file system and random data
 on it, offered by the installer as a choice like the target and not chosen. Its sha256 before and after must be the
 same: the installer writes to the drive that was picked and confirmed, and to no other.
+
+--card venus starts the installed system a third time, in a PC with a graphics card our drivers know (QEMU's virtio-gpu
+with Venus, drawn by a real card of this host), and fails when the desktop was drawn by the processor there. Nothing is
+prepared for it in the installation: that is what it tests. Who drew is read from what the card was told (`card_drew`).
 
 --stop-test does a short run instead: it starts an installation, stops it during the download through the
 two-step question, checks what the screen says and that the bystander is untouched, and ends.
@@ -35,6 +39,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -217,12 +222,37 @@ def guest_facts(port, user, password_file):
     return f
 
 
-def qemu(args, name, out, disk_args, visible, mem, smp, cpu):
+def render_node(drm=Path("/sys/class/drm")):
+    """The host's first card that can stand behind QEMU's (a processor's Vulkan can't: our drivers refuse it, rightly)."""
+    for r in sorted(drm.glob("renderD*")):
+        if (r / "device/driver").resolve().name in ("amdgpu", "i915", "xe"):
+            return "/dev/dri/" + r.name
+    return None
+
+
+def card_args(node, mem):
+    """QEMU's arguments for the card: virtio-gpu whose 3D side is this host's card, and a trace of what it is told."""
+    return ["-vga", "none", "-display", f"egl-headless,rendernode={node}", "-object", f"memory-backend-memfd,id=mem,size={mem}M,share=on",
+            "-device", "virtio-vga-gl,id=vgpu,max_outputs=1,xres=1280,yres=800,blob=true,venus=on,hostmem=4G",
+            "-trace", "virtio_gpu_cmd_set_scanout_blob", "-trace", "virtio_gpu_cmd_ctx_submit"]
+
+
+def card_drew(trace):
+    """Who drew, from QEMU's trace of virtio-gpu. Without the card the screen shows one buffer, the framebuffer the processor
+    draws into, for as long as the mode stays. WindowServer on the card turns over buffers of its own: the screen is set to one
+    after another, and work goes to the card between them. A program that only computes on the card does not change the screen."""
+    shown = [int(i, 16) for i in re.findall(r"virtio_gpu_cmd_set_scanout_blob \D*\d+, res 0x([0-9a-f]+)", trace)]
+    f = {"buffers_shown": len(set(shown)), "changes": sum(a != b for a, b in zip(shown, shown[1:])), "work": trace.count("virtio_gpu_cmd_ctx_submit ")}
+    f["card"] = f["buffers_shown"] >= 2 and f["changes"] >= 10 and f["work"] >= 10
+    return f
+
+
+def qemu(args, name, out, disk_args, visible, mem, smp, cpu, card=None):
     code, vars_ = args.ovmf_code, args.ovmf_vars
     nvram = out / f"{name}-vars.fd"
     shutil.copyfile(vars_, nvram)
-    cmd = [os.getenv("QEMU", "qemu-system-x86_64"), "-name", f"anathema-gui-e2e-{name}", "-machine", "q35,accel=kvm" + (",sata=off" if name != "install" else ""), "-cpu", cpu,
-           "-m", str(mem), "-smp", str(smp), "-vga", "std", "-display", "gtk,grab-on-hover=off" if visible else "none",
+    cmd = [os.getenv("QEMU", "qemu-system-x86_64"), "-name", f"anathema-gui-e2e-{name}", "-machine", "q35,accel=kvm" + (",sata=off" if name != "install" else "") + (",memory-backend=mem" if card else ""), "-cpu", cpu,
+           "-m", str(mem), "-smp", str(smp), *(card_args(card, mem) if card else ["-vga", "std", "-display", "gtk,grab-on-hover=off" if visible else "none"]),
            "-drive", f"if=pflash,format=raw,readonly=on,file={code}", "-drive", f"if=pflash,format=raw,file={nvram}",
            "-qmp", f"unix:{out / (name + '-qmp.sock')},server,nowait", "-serial", f"file:{out / name / 'serial.log'}",
            "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-tablet,bus=xhci.0", "-no-reboot"] + disk_args
@@ -230,7 +260,8 @@ def qemu(args, name, out, disk_args, visible, mem, smp, cpu):
     sock = out / (name + "-qmp.sock")
     if sock.exists():
         sock.unlink()
-    return subprocess.Popen(cmd)
+    with open(out / name / "qemu.err", "wb") as err:
+        return subprocess.Popen(cmd, stderr=err)
 
 
 def make_bystander(path, gib):
@@ -492,7 +523,7 @@ def finish_install(a, out, result, proc, bystander, before):
     return result
 
 
-def boot(a, out, name="boot"):
+def boot(a, out, name="boot", card=None):
     password = (out / "password").read_text().strip()
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
@@ -502,7 +533,7 @@ def boot(a, out, name="boot"):
     bdir = out / name
     bdir.mkdir(exist_ok=True)
     # the machine the project's QEMU runs use for macOS
-    proc = qemu(a, name, out, disks, a.visible, a.boot_mem, a.boot_smp, os.getenv("CPU", "Haswell-noTSX,stepping=3"))
+    proc = qemu(a, name, out, disks, a.visible, a.boot_mem, a.boot_smp, os.getenv("CPU", "Haswell-noTSX,stepping=3"), card)
     result = {"login_window_s": None, "desktop_s": None, "menu_bar_s": None, "desktop_told_by": None}
     t0 = time.monotonic()
     try:
@@ -540,6 +571,14 @@ def boot(a, out, name="boot"):
                 if result["menu_bar_s"] is not None or t - result["desktop_s"] >= 120:
                     time.sleep(20)
                     q.shot(bdir / "desktop.png")
+                    if card:
+                        before = (bdir / "qemu.err").stat().st_size
+                        for _ in range(10):  # the Apple menu opens and closes: something to draw
+                            q.click(20, 11, *m["size"])
+                            time.sleep(1.5)
+                            q.key("esc")
+                            time.sleep(0.5)
+                        result["drawn"] = card_drew((bdir / "qemu.err").read_bytes()[before:].decode(errors="replace"))
                     break
         log = (bdir / "serial.log").read_bytes() if (bdir / "serial.log").exists() else b""
         result["serial"] = {"cluster_pageout": log.count(b"cluster_pageout"), "crashed": log.count(b"crashed:"), "panic": log.count(b"panic(cpu")}
@@ -554,6 +593,8 @@ def boot(a, out, name="boot"):
     print(json.dumps(result, indent=1), flush=True)
     if result["desktop_s"] is None:
         raise SystemExit("the desktop was not recognised: look at the screenshots in " + str(bdir))
+    if card and not result["drawn"]["card"]:
+        raise SystemExit(f"THE CARD DID NOT DRAW THE DESKTOP: {result['drawn']}; what our drivers said is in {bdir / 'serial.log'} (anathema-ga)")
     return result
 
 
@@ -573,6 +614,9 @@ def main():
     ap.add_argument("--user", default="ada", help="the installed account's short name, for asking the started system over ssh")
     ap.add_argument("--visible", action="store_true", help="show the guest in a window (it takes no keyboard or mouse unless clicked)")
     ap.add_argument("--skip-boot", action="store_true")
+    ap.add_argument("--card", choices=["venus"], help="a third start with a graphics card; it fails when the processor drew the desktop there")
+    ap.add_argument("--card-only", action="store_true", help="with --boot-only: only the start with the card")
+    ap.add_argument("--render-node", help="the host's card for --card, such as /dev/dri/renderD128 (default: the first AMD or Intel one)")
     ap.add_argument("--stop-test", action="store_true", help="stop the installation during the download instead of finishing it")
     ap.add_argument("--boot-only", action="store_true", help="the target is already installed (DIR/password has its password)")
     ap.add_argument("--no-slot-check", action="store_true", help="start although another QEMU is running")
@@ -584,6 +628,10 @@ def main():
         if not found:
             raise SystemExit("OVMF not found: pass --ovmf-code and --ovmf-vars")
         a.ovmf_code, a.ovmf_vars = found
+    if a.card and not a.render_node:
+        a.render_node = render_node()
+        if not a.render_node:
+            raise SystemExit("--card needs a real graphics card in this host: /sys/class/drm has no AMD or Intel one (--render-node)")
     if not a.no_slot_check and subprocess.run(["pgrep", "-f", "^qemu-system"], stdout=subprocess.DEVNULL).returncode != 1:
         raise SystemExit("another QEMU is running (one VM at a time on a shared machine; --no-slot-check if you hold a slot)")
     a.out.mkdir(parents=True, exist_ok=True)
@@ -592,9 +640,12 @@ def main():
             raise SystemExit("--license-sha256 is needed: see the top of this file")
         install(a, a.out)
     if not a.skip_boot and not a.stop_test:
-        boot(a, a.out, "boot")
-        # and once more: the first start leaves its marks (caches, settings), the second has to live with them
-        boot(a, a.out, "boot2")
+        if not a.card_only:
+            boot(a, a.out, "boot")
+            # and once more: the first start leaves its marks (caches, settings), the second has to live with them
+            boot(a, a.out, "boot2")
+        if a.card:
+            boot(a, a.out, "boot-card", a.render_node)
 
 
 if __name__ == "__main__":

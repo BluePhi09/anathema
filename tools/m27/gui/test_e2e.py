@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""looks_like of e2e.py on drawn screens (real ones show Apple's artwork, so none is kept here): python3 test_e2e.py"""
+"""looks_like of e2e.py on drawn screens (real ones show Apple's artwork, so none is kept here), and who drew them: python3 test_e2e.py"""
 import os
 import random
 import sys
@@ -89,6 +89,34 @@ class LooksLike(unittest.TestCase):
     def test_login_window_in_grey_white_and_black(self):
         for back, ink in (((170, 170, 170), (40, 40, 40)), ((228, 228, 228), (40, 40, 40)), ((0, 0, 0), (70, 70, 70))):
             self.assertEqual(Screen(colour=back).login(ink).look(), "login window")
+
+
+class CardDrew(unittest.TestCase):
+    SHOW = "2026-12-24T22:00:00.000000Z virtio_gpu_cmd_set_scanout_blob id 0, res 0x{:x}, w 1280, h 800, x 0, y 0\n"
+    WORK = "2026-12-24T22:00:00.000000Z virtio_gpu_cmd_ctx_submit ctx 0x1, size 64\n"
+
+    def test_windowserver_on_the_card(self):
+        f = e2e.card_drew("".join(self.WORK + self.SHOW.format(0x20 + i % 3) for i in range(30)))
+        self.assertEqual((f["card"], f["buffers_shown"], f["changes"], f["work"]), (True, 3, 29, 30))
+
+    def test_the_processor_draws(self):
+        self.assertFalse(e2e.card_drew("")["card"])
+        self.assertFalse(e2e.card_drew(self.SHOW.format(4) * 3)["card"])  # the framebuffer, set again after a change of mode
+
+    def test_a_program_computes_on_the_card(self):
+        self.assertFalse(e2e.card_drew(self.SHOW.format(4) + self.WORK * 5000)["card"])
+
+    def test_buffers_without_work(self):
+        self.assertFalse(e2e.card_drew("".join(self.SHOW.format(4 + i % 2) for i in range(30)))["card"])
+
+    def test_the_card_of_this_host(self):
+        with tempfile.TemporaryDirectory() as d:
+            for node, driver in (("renderD128", "nouveau"), ("renderD129", "amdgpu")):
+                (Path(d) / "drivers" / driver).mkdir(parents=True)
+                (Path(d) / node / "device").mkdir(parents=True)
+                (Path(d) / node / "device/driver").symlink_to(Path(d) / "drivers" / driver)
+            self.assertEqual(e2e.render_node(Path(d)), "/dev/dri/renderD129")
+            self.assertIsNone(e2e.render_node(Path(d) / "drivers"))
 
 
 if __name__ == "__main__":
