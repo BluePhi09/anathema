@@ -221,6 +221,14 @@ pub const AMD_PATCHES: &[Patch] = &[
         replace: &[0x89, 0xc0, 0xb8, 0x06, 0x01, 0x07, 0x00, 0xba, 0x06, 0x01, 0x07, 0x00, 0x0f, 0x30, 0x90, 0x90],
         why: "mtrr_update_action: fix PAT #2 (amd_vanilla)",
     },
+    // serial_init takes any address that keeps a value for a uart. 0xfe034000 is the debug uart of intel's chipsets; on
+    // a Lenovo 83JN (Krackan) something unknown there keeps it, and got every kprintf character. `mmio_uart=` still works
+    Patch {
+        va: 0xffff_ff80_00ab_feaa,
+        expect: &[0xbb, 0x00, 0x40, 0x03, 0xfe],
+        replace: &[0xe9, 0xe9, 0x00, 0x00, 0x00],
+        why: "serial_init: go straight to com1, the fixed addresses of intel's lpss uart are something else on amd",
+    },
 ];
 
 /// What the AMD kernel is told about the processor. Intel's MSR_CORE_THREAD_COUNT and CPUID leaf 4 don't exist on
@@ -440,6 +448,17 @@ pub const WORK_INTERVAL_PATCHES: &[Patch] = &[Patch {
     expect: &[0xe8, 0x19, 0x6b, 0xfb, 0xff],
     replace: &[0x31, 0xc0, 0x90, 0x90, 0x90],
     why: "work_interval_ctl: allow creating work intervals without the PRIV_WORK_INTERVAL grant (no amfi to grant it)",
+}];
+
+// always applied: without a serial port PE_init_kprintf sends kprintf to the screen, which takes a lock. "TSC sync for
+// cpu" is printed while the other processors are held in a rendezvous: if one of them has that lock, the lock times out
+// and the kernel panics, this early often as a silent reset. Without the jump PE_kputc stays pal_serial_putc, which
+// returns at once when there is no port.
+pub const KPRINTF_PATCHES: &[Patch] = &[Patch {
+    va: 0xffff_ff80_00b1_566f,
+    expect: &[0x85, 0xc0, 0x74, 0xde],
+    replace: &[0x85, 0xc0, 0x90, 0x90],
+    why: "PE_init_kprintf: no kprintf on the screen without a serial port, its lock can stop the start of the other cpus",
 }];
 
 // always applied: necp drops socket traffic on interfaces it treats as management interfaces unless the
