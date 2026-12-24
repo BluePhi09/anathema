@@ -51,6 +51,52 @@ fn keystore_answered(report: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+/// Where AnathemaAMFI's screen.cpp puts its own function into a copy of the shared framebuffer connection's table: IOUserClient::clientMemoryForType, counted from the first function.
+const SHARED_MAP_SLOT: u64 = 292;
+/// The words in front of the kexts in xkc.bin.
+const XKC_HEADER: u64 = 64;
+/// The copy's room (anx_table_copy in screen.h).
+const SHARED_TABLE_ROOM: u64 = 512;
+
+type Look<'a> = (&'a dyn Fn(&str) -> Option<u64>, &'a dyn Fn(u64) -> Option<u64>);
+
+/// Fails unless the function AnathemaAMFI replaces to keep programs off the screen is the one it means. In another slot the picture memory would be open to every program again, and
+/// nothing else would show it. For the kernel and for IOGraphicsFamily: a symbol's address, and the eight bytes at an address.
+fn screen_guard_fits(kernel: Look, graphics: Look) -> Result<()> {
+    let must = |what: &str, a: Option<u64>| a.with_context(|| format!("the screen's guard can't be checked: no {what}"));
+    let tables = [
+        (kernel, "__ZTV12IOUserClient", "__ZN12IOUserClient19clientMemoryForTypeEjPjPP18IOMemoryDescriptor"),
+        (graphics, "__ZTV29IOFramebufferSharedUserClient", "__ZN29IOFramebufferSharedUserClient19clientMemoryForTypeEjPjPP18IOMemoryDescriptor"),
+    ];
+    for ((syms, word), table, function) in tables {
+        // two words stand before the first function
+        let (first, f) = (must(table, syms(table))? + 16, must(function, syms(function))?);
+        let mut n = 0;
+        while n < SHARED_TABLE_ROOM && must("table entry", word(first + 8 * n))? != 0 {
+            n += 1;
+        }
+        ensure!(n < SHARED_TABLE_ROOM, "{table} has {SHARED_TABLE_ROOM} functions or more: AnathemaAMFI has no room for its copy");
+        let at: Vec<u64> = (0..n).filter(|i| word(first + 8 * i) == Some(f)).collect();
+        ensure!(at == [SHARED_MAP_SLOT], "{table}: clientMemoryForType is at {at:?} of {n}, AnathemaAMFI replaces {SHARED_MAP_SLOT}: programs could read and paint the screen");
+    }
+    Ok(())
+}
+
+/// [`screen_guard_fits`] on a linked collection.
+fn screen_guarded(kernel: &[u8], linked: &anathema_kc::link::Output, base: u64) -> Result<()> {
+    let k = Macho::parse(kernel.to_vec())?;
+    let line = linked.map.lines().find(|l| l.starts_with("com.apple.iokit.IOGraphicsFamily ")).context("no IOGraphicsFamily in the collection")?;
+    let f: Vec<&str> = line.splitn(4, ' ').collect();
+    ensure!(f.len() == 4, "the linker's line for IOGraphicsFamily: {line}");
+    let load = u64::from_str_radix(f[1].trim_start_matches("0x"), 16)?;
+    let g = Macho::parse(x86_64_slice(&fs::read(f[3])?).context("IOGraphicsFamily has no x86_64 slice")?)?;
+    let word = |data: &[u8], at: usize| Some(u64::from_le_bytes(data.get(at..at.checked_add(8)?)?.try_into().ok()?));
+    screen_guard_fits(
+        (&|n| k.find_sym(n).ok()?, &|va| word(kernel, va_to_off(&k, va).ok()?)),
+        (&|n| Some(g.find_sym(n).ok()?? + load), &|va| word(&linked.xkc, (va.checked_sub(base)? + XKC_HEADER) as usize)),
+    )
+}
 const UNDEFER: [&str; 4] = [
     "com.apple.driver.usb.IOUSBHostHIDDevice",
     "com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot",
@@ -532,6 +578,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         eprintln!("{l}");
     }
     keystore_answered(&linked.report.lines)?;
+    screen_guarded(&fs::read(&cfg.kernel)?, &linked, cfg.base)?;
     // IONDRV waits on a timestamp that never comes
     let n = replace_all(&mut linked.xkc, &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0xaa, 0xaa, 0xaa, 0xaa], &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0, 0, 0, 0]);
     ensure!(n == 2, "expected 2 IONDRV timing sites, found {n}");
@@ -659,6 +706,58 @@ mod tests {
         let mut bad = ok.to_vec();
         bad.push(format!("   {AKS_ENTITLEMENT_QUERY} ['com.apple.driver.AppleKeyStore']"));
         assert!(keystore_answered(&bad).is_err());
+    }
+
+    /// the kernel's table at 0x1000, the shared connection's at 0x9000, n functions each, clientMemoryForType in the slots given
+    fn guard_with(n: u64, kernel_slot: u64, shared_slot: u64) -> Result<()> {
+        let sym = |table: u64, function: u64| move |s: &str| Some(if s.starts_with("__ZTV") { table } else { function });
+        let word = |va: u64| {
+            let (table, function, slot) = if va < 0x9000 { (0x1000, 0xaaaa, kernel_slot) } else { (0x9000, 0xbbbb, shared_slot) };
+            let i = (va - table) / 8 - 2;
+            Some(if i >= n { 0 } else if i == slot { function } else { 0x10_0000 + i })
+        };
+        screen_guard_fits((&sym(0x1000, 0xaaaa), &word), (&sym(0x9000, 0xbbbb), &word))
+    }
+
+    #[test]
+    fn a_table_that_the_screens_guard_does_not_fit_stops_the_build() {
+        guard_with(334, 292, 292).unwrap();
+        for (n, k, g) in [(334, 292, 291), (334, 292, 293), (334, 291, 292), (292, 292, 292), (512, 292, 292), (334, 292, 400)] {
+            assert!(guard_with(n, k, g).is_err(), "{n} functions, kernel {k}, shared {g}");
+        }
+        let missing = screen_guard_fits((&|_| None, &|_| None), (&|_| None, &|_| None)).unwrap_err().to_string();
+        assert!(missing.contains("__ZTV12IOUserClient"), "{missing}");
+    }
+
+    /// ANATHEMA_KDK=.../kdk/26C60: Apple's kernel and IOGraphicsFamily, linked; then the same collection with one entry of the table moved.
+    #[test]
+    #[ignore = "needs the KDK"]
+    fn the_screens_guard_fits_the_real_table() {
+        let kdk = PathBuf::from(std::env::var("ANATHEMA_KDK").expect("ANATHEMA_KDK"));
+        let kernel = x86_64_slice(&fs::read(kdk.join(KERNEL_PATH)).unwrap()).unwrap();
+        let path = std::env::temp_dir().join(format!("anathema-guard-{}", std::process::id()));
+        fs::write(&path, &kernel).unwrap();
+        let cfg = Config {
+            kernel: path.clone(),
+            ext: vec![kdk.join("System/Library/Extensions")],
+            base: 0xffff_ff80_0200_0000,
+            roots: vec!["com.apple.iokit.IOGraphicsFamily".into()],
+            ..Default::default()
+        };
+        let linked = link(&cfg);
+        fs::remove_file(&path).unwrap();
+        let mut linked = linked.unwrap();
+        screen_guarded(&kernel, &linked, cfg.base).unwrap();
+        let line = linked.map.lines().find(|l| l.starts_with("com.apple.iokit.IOGraphicsFamily ")).unwrap().to_string();
+        let f: Vec<&str> = line.splitn(4, ' ').collect();
+        let load = u64::from_str_radix(&f[1][2..], 16).unwrap();
+        let g = Macho::parse(x86_64_slice(&fs::read(f[3]).unwrap()).unwrap()).unwrap();
+        let at = (g.find_sym("__ZTV29IOFramebufferSharedUserClient").unwrap().unwrap() + load - cfg.base + XKC_HEADER) as usize + 8 * (2 + SHARED_MAP_SLOT as usize);
+        let (a, b) = linked.xkc[at - 8..at + 8].split_at_mut(8);
+        a.swap_with_slice(b);
+        let e = screen_guarded(&kernel, &linked, cfg.base).unwrap_err().to_string();
+        assert!(e.contains("clientMemoryForType is at [291]"), "{e}");
+        println!("real table: fits; moved by one: {e}");
     }
 
     /// a kernel collection is not made with an AnathemaAMFI that would mark nothing: no list, a damaged one, or one
