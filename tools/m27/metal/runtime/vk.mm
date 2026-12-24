@@ -41,6 +41,8 @@ void anaLog(const char *fmt, ...)
 		fprintf(stderr, "anametal: %s\n", buf);
 }
 
+bool AnaVk::processorOnly = false;
+
 AnaVk *AnaVk::get(std::string *why)
 {
 	static AnaVk *the;
@@ -90,6 +92,8 @@ bool AnaVk::init(std::string &why)
 	PFN_vkGetInstanceProcAddr gipa = nullptr;
 #define ANA_LOAD_I(f) f = (PFN_##f)gipa(instance, #f);
 	for (int k = 0; k < drivers; k++) {
+		if (processorOnly && !strstr(paths[k], "libvulkan_lvp"))
+			continue;
 		if (bestScore >= 2 && k == drivers - 1 && strstr(paths[k], "libvulkan_lvp") && !(want && bestScore < 10))
 			break; // there is a GPU: the processor's driver (LLVM, 67 MB) stays on the disk
 		PFN_vkGetInstanceProcAddr g = anaOpenDriver(paths[k]);
