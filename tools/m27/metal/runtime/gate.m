@@ -78,19 +78,24 @@ static int bootMode(void)
 // Not seen here: a shared cache with fix40's patch, which turns IOPresentment off in code; such images carry fix39 too.
 static BOOL displayPathNow(const char **why)
 {
-	BOOL pipes = NO;
-	io_service_t ga = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGA"));
-	if (ga) {
+	// every card: with two unequal ones, one may have pipes and the other none, and WindowServer draws through those there are
+	BOOL pipes = NO, any = NO;
+	io_iterator_t it = 0;
+	if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AnathemaGA"), &it) != KERN_SUCCESS)
+		it = 0;
+	for (io_service_t ga; it && (ga = IOIteratorNext(it)); IOObjectRelease(ga)) {
+		any = YES;
 		CFTypeRef c = IORegistryEntryCreateCFProperty(ga, CFSTR("IOAccelDisplayPipeCapabilities"), NULL, 0);
 		if (c) {
 			id sup = CFGetTypeID(c) == CFDictionaryGetTypeID() ? ((__bridge NSDictionary *)c)[@"DisplayPipeSupported"] : nil;
-			pipes = [sup respondsToSelector:@selector(boolValue)] && [sup boolValue];
+			pipes |= [sup respondsToSelector:@selector(boolValue)] && [sup boolValue];
 			CFRelease(c);
 		}
-		IOObjectRelease(ga);
 	}
+	if (it)
+		IOObjectRelease(it);
 	if (!pipes) {
-		*why = ga ? "GPU display path off: AnathemaGA has no display pipes" : "GPU display path off: no AnathemaGA";
+		*why = any ? "GPU display path off: AnathemaGA has no display pipes" : "GPU display path off: no AnathemaGA";
 		return NO;
 	}
 	NSDictionary *cd = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/com.apple.CoreDisplay.plist"];

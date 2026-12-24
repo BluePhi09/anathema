@@ -99,6 +99,13 @@ static inline bool anaOnlyRootWrites(const char *path)
 	return anaOnlyRootWritesOne(p);
 }
 
+// Not on a volume mounted over the folder: what root owns on a disk image is whatever its maker wrote there.
+static inline bool anaOnRootsVolume(const char *path)
+{
+	struct stat st, lib;
+	return (!stat(path, &st) && !stat("/Library", &lib) && st.st_dev == lib.st_dev) || anaRefuse(path, "is on another volume");
+}
+
 // Is this a program that its own user must not steer from outside? The question dyld asks before it listens to DYLD_
 // variables: a part of macOS, the hardened runtime, library validation. Everything else could be given foreign code anyway
 // and keeps the variables for testing.
@@ -124,7 +131,7 @@ static inline void anaCloseEnvironment(void)
 		return;
 	// (Khronos' VK_ variables stay: no driver reads them, and a program that brings a Vulkan of its own may have set them itself)
 	static const char *const prefixes[] = {"MESA_", "GALLIVM_", "GALLIUM_", "LP_", "LVP_", "VN_", "VTEST_", "NVK_", "NAK_", "NV50_", "NOUVEAU_", "ANV_",
-	                                       "INTEL_", "ISL_", "JAY_", "HASVK_", "NIR_", "TGSI_", "DRAW_", "LIBGL_", "ZINK_", "JIT_SYMBOL_MAP_DIR", "PERF_BUILDID_DIR",
+	                                       "INTEL_", "ISL_", "JAY_", "HASVK_", "NIR_", "TGSI_", "DRAW_", "LIBGL_", "ZINK_", "JIT_SYMBOL_MAP_DIR", "PERF_BUILDID_DIR", "LLVM_",
 	                                       "ANATHEMA_METAL_"};
 	char **e = *_NSGetEnviron();
 	while (e && *e) {
@@ -152,14 +159,14 @@ static inline int anaByName(const void *a, const void *b) { return strcmp((const
 static inline int anaDrivers(char out[ANA_MAX_DRIVERS][PATH_MAX], bool processor)
 {
 	int n = 0;
-	DIR *d = anaOnlyRootWrites(ANA_DRIVER_DIR) ? opendir(ANA_DRIVER_DIR) : NULL;
+	DIR *d = anaOnlyRootWrites(ANA_DRIVER_DIR) && anaOnRootsVolume(ANA_DRIVER_DIR) ? opendir(ANA_DRIVER_DIR) : NULL;
 	for (struct dirent *e; d && (e = readdir(d)) && n < ANA_MAX_DRIVERS - 1;) {
 		size_t l = strlen(e->d_name);
 		// libvulkan_NAME.dylib is a driver; libvulkan.1.dylib is Khronos' loader
 		if (l < 17 || strncmp(e->d_name, "libvulkan_", 10) || strcmp(e->d_name + l - 6, ".dylib") || !strcmp(e->d_name, "libvulkan_lvp.dylib"))
 			continue;
 		snprintf(out[n], PATH_MAX, "%s/%s", ANA_DRIVER_DIR, e->d_name);
-		n += anaOnlyRootWrites(out[n]);
+		n += anaOnlyRootWrites(out[n]) && anaOnRootsVolume(out[n]);
 	}
 	if (d)
 		closedir(d);
@@ -167,7 +174,7 @@ static inline int anaDrivers(char out[ANA_MAX_DRIVERS][PATH_MAX], bool processor
 	if (processor) {
 		snprintf(out[n], PATH_MAX, "%s/libvulkan_lvp.dylib", ANA_DRIVER_DIR);
 		if (!n || !access(out[n], F_OK)) // beside a card's driver it need not be installed: nothing to report
-			n += anaOnlyRootWrites(out[n]);
+			n += anaOnlyRootWrites(out[n]) && anaOnRootsVolume(out[n]);
 	}
 	return n;
 }
