@@ -37,6 +37,7 @@ QC = '/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore'
 SL = '/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight'
 TCC = '/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC'
 XPC = '/usr/lib/system/libxpc.dylib'
+CG = '/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics'
 DISPATCH = '/usr/lib/system/libdispatch.dylib'
 OBJC = '/usr/lib/libobjc.A.dylib'
 SPD = '/System/Library/PrivateFrameworks/SpotlightDaemon.framework/Versions/A/SpotlightDaemon'
@@ -69,6 +70,9 @@ PATCHES = [
      '31c04889442428894424204889df4489f64489ea4489f980f9077502b104',
      'fix273hf SkyLight software screen capture has no half float: ask for BGRA8'),
     (SL, SW_CAPTURE, 0xd0, '4489f2', '8b5350', 'fix273hf SkyLight software capture IOSurface takes the format the surface holds'),
+    # x86_64 only: a program often ended after CoreGraphics had refused a PDF (see payload.rs). One call -> one long nop
+    (CG, '_CGPDFDocumentCreateWithProvider', 0xf4e, '4c89f7e8b61d9700', '0f1f840000000000',
+     'fix273pdf CoreGraphics: a refused PDF no longer ends the program'),
     # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
     (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
      '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),

@@ -1519,10 +1519,10 @@ mod tests {
             return eprintln!("skip: M27_WORK/payload/cache not found");
         }
         let h = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
-        let p: [(&str, u64, &str); 8] = [
+        let p: [(&str, u64, &str); 9] = [
             ("", 127225696, "31c0c3"), ("", 127452759, "9090"), ("", 96375315, "0f1f440000"), ("", 96377432, "7f"), ("", 96378832, "7f"),
             ("", 287489933, "660f1f440000"),
-            ("", 239422004, "c3"), ("", 133768190, "eb10"),
+            ("", 239422004, "c3"), ("", 133768190, "eb10"), ("", 84627536, "0f1f840000000000"),
         ];
         for (suffix, off, new) in p {
             let f = PathBuf::from(format!("{}{suffix}", main.display()));
