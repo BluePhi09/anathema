@@ -60,7 +60,7 @@ pub fn fault(v: &Value) -> String {
 pub fn unused(d: &Value) -> String {
     match d["device_has"]["name"].as_str() {
         _ if d["running"] != true || d["in_use"] != false => String::new(),
-        Some(ours) => format!(" (but it didn't take its device: Anathema's own {ours} runs it)"),
+        Some(ours) => format!(" (but it didn't take its device: {ours} runs it)"),
         None => " (but no device of this PC uses it)".into(),
     }
 }
@@ -99,7 +99,7 @@ pub fn window(state: &Value) -> Option<(String, String)> {
         let n = d["name"].as_str().unwrap_or("");
         let so_far = match d["device_has"]["name"].as_str() {
             _ if d["in_use"] != false => String::new(),
-            Some(ours) => format!("It didn't take its device so far: Anathema's own {ours} runs it.\n\n"),
+            Some(ours) => format!("It didn't take its device so far: {ours} runs it.\n\n"),
             None => "No device of this PC uses it so far.\n\n".into(),
         };
         return Some((format!("You are trying the driver {n}"), format!("{so_far}Does it work? Then open Terminal and type:\n\nanathema-driver keep {}\n\nIf you do nothing, the next restart is without it.", quoted(n))));

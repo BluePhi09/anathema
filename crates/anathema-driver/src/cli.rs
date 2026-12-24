@@ -163,7 +163,7 @@ fn show_check(v: &Value) {
         Some("yes") => {
             println!("This PC:  has a device for it ({})", v["device"].as_str().unwrap_or("?"));
             for r in v["instead_of"].as_array().into_iter().flatten() {
-                println!("          Anathema's own {} runs it now. The new driver goes first; if it doesn't take the device, {0} does.", r["name"].as_str().unwrap_or("?"));
+                println!("          {} is for it too. The new driver goes first; if it doesn't take the device, {0} does.", r["name"].as_str().unwrap_or("?"));
             }
         }
         Some("no") => println!("This PC:  no device for this driver was found"),

@@ -7,7 +7,7 @@ You read what the driver is and whether it fits. Type `y`, then your password (n
 
 **2. Restart.** This one start uses the driver. If Anathema has a driver of its own for the same device, the new one goes first. After you log in, a small window reminds you that you are trying it.
 
-**3. Look whether it is at work:** `anathema-driver list`. "Being tried now" is good. If it says that Anathema's own driver runs the device, or that no device uses it, then yours was loaded but did nothing: please tell us that too.
+**3. Look whether it is at work:** `anathema-driver list`. "Being tried now" is good. If it says that another driver runs the device, or that no device uses it, then yours was loaded but did nothing: please tell us that too.
 
 **4. Keep it or not.** It works: `anathema-driver keep NAME` (the exact line is in the text from step 1). It doesn't: do nothing, the next restart is without it.
 Later: `anathema-driver remove NAME`, then restart.

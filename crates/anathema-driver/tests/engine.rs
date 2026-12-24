@@ -389,6 +389,18 @@ fn who_has_the_device() {
     *s.e.world.used.lock().unwrap() = vec!["org.example.mine".into()];
     assert_eq!((d()["in_use"].clone(), d()["device_has"]["name"].clone()), (json!(true), json!("My Driver")));
     assert_eq!(anathema_driver::words::unused(&d()), "");
+    // a kept one comes second like ours
+    assert!(s.e.keep(&ADMIN, "My Driver", &pw(), &mut |_| {}).is_ok());
+    s.restart(false);
+    s.e.world.shared.lock().unwrap().push("org.example.mine".into());
+    let two = kext(&s.d.join("t2"), "Second", "org.example.second", "1.0", "", vec![2; 0x200], "_kernel_fn");
+    let c = s.check(&two);
+    assert_eq!(c["instead_of"].as_array().unwrap().iter().map(|k| k["name"].as_str().unwrap()).collect::<Vec<_>>(), ["AnathemaRE", "My Driver"]);
+    s.try_it(&two);
+    s.restart(false);
+    let st = s.state();
+    let d = st["drivers"].as_array().unwrap().iter().find(|d| d["name"] == "Second").unwrap();
+    assert_eq!((d["in_use"].clone(), d["device_has"]["name"].clone()), (json!(false), json!("My Driver")));
 }
 
 #[test]

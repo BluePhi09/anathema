@@ -185,7 +185,10 @@ impl<W: World> Engine<W> {
         let in_use = |d: &Driver| used.as_ref().map(|u| d.running && u.contains(&d.id));
         // who has the device: the added driver, or one of ours it was to stand in for
         let names = self.builtin_names();
-        let name = |id: &String| names.iter().find(|b| b["id"] == id.as_str()).and_then(|b| b["name"].as_str()).unwrap_or(id).to_string();
+        let name = |id: &String| match s.drivers.iter().find(|d| d.id == *id) {
+            Some(d) => d.name.clone(),
+            None => names.iter().find(|b| b["id"] == id.as_str()).and_then(|b| b["name"].as_str()).unwrap_or(id).to_string(),
+        };
         let ours = |d: &Driver| d.instead_of.iter().find(|o| d.running && used.as_ref().is_some_and(|u| u.contains(o))).map(|o| json!({"id": o, "name": name(o)}));
         let has = |d: &Driver| if in_use(d) == Some(true) { Some(json!({"id": d.id, "name": d.name})) } else { ours(d) };
         let drivers: Vec<Value> = s.drivers.iter().map(|d| json!({
@@ -324,7 +327,7 @@ impl<W: World> Engine<W> {
                 out["warnings"] = json!(warn);
                 out["replaces"] = f.replaces.iter().map(|r| json!({"id": r.kext.id, "name": r.kext.name, "version": r.kext.version, "builtin": true})).collect();
                 out["trial_uses_mb"] = (f.linked.xkc.len().div_ceil(1 << 20)).into();
-                let (on, shared) = self.device(&p.dir, &kext, &kexts);
+                let (on, shared) = self.device(&p.dir, &s, &kext, &kexts);
                 out["fits_this_pc"] = on.fits.into();
                 out["device"] = on.name.into();
                 out["instead_of"] = shared.iter().map(|k| json!({"id": k.id, "name": k.name, "version": k.version})).collect();
@@ -333,9 +336,16 @@ impl<W: World> Engine<W> {
         Ok(out)
     }
 
-    /// What the driver finds in this PC, and the drivers of ours that stay, but come second for that device.
-    fn device(&self, unpacked: &Path, kext: &Path, kexts: &[(String, Bundle)]) -> (Device, Vec<add::Kext>) {
-        let ours: Vec<(add::Kext, PathBuf)> = Self::ours(unpacked).into_iter().filter(|(k, _)| !kexts.iter().any(|(id, _)| *id == k.id)).collect();
+    /// What the driver finds in this PC, and the drivers, ours and the kept ones, that stay, but come second for that device.
+    fn device(&self, unpacked: &Path, s: &Store, kext: &Path, kexts: &[(String, Bundle)]) -> (Device, Vec<add::Kext>) {
+        let mut ours = Self::ours(unpacked);
+        for d in s.drivers.iter().filter(|d| d.state == store::KEPT) {
+            if let Ok(p) = Self::kext_in(&self.dir.join("added").join(&d.sha256)) {
+                ours.retain(|(k, _)| k.id != d.id);
+                ours.push((add::Kext { id: d.id.clone(), name: d.name.clone(), version: d.version.clone() }, p));
+            }
+        }
+        ours.retain(|(k, _)| !kexts.iter().any(|(id, _)| *id == k.id));
         let on = self.world.device(kext, &ours.iter().map(|(k, p)| (k.id.clone(), p.clone())).collect::<Vec<_>>());
         let shared = ours.into_iter().map(|(k, _)| k).filter(|k| on.shared.contains(&k.id)).collect();
         (on, shared)
@@ -396,7 +406,7 @@ impl<W: World> Engine<W> {
         };
         let base = sha256(&p.installed);
         let replaces: Vec<String> = fits.replaces.iter().map(|r| r.kext.id.clone()).collect();
-        let instead_of = self.device(&p.dir, &kext, &kexts).1.into_iter().map(|k| k.id).collect();
+        let instead_of = self.device(&p.dir, &s, &kext, &kexts).1.into_iter().map(|k| k.id).collect();
         let xkc = Self::collection(fits.linked, &p.installed)?;
         drop(p);
         self.boot().room_for(xkc.len() as u64).map_err(boot_fault)?;
