@@ -34,7 +34,9 @@ for f in Contents/Info.plist Contents/MacOS/AnathemaMetalGate Contents/Framework
 	[ -s "$bundle/$f" ] || { echo "assets.sh: $bundle has no $f" >&2; exit 1; }
 done
 # the builder's folders and name are nobody else's business
-! grep -rqaF "$HOME" "$bundle" || { echo "assets.sh: $bundle holds paths of this computer:" >&2; grep -rlaF "$HOME" "$bundle" >&2; exit 1; }
+for d in "$bundle" "$VK_OUT/pkg"; do
+	! grep -rqaF "$HOME" "$d" || { echo "assets.sh: paths of this computer in:" >&2; grep -rlaF "$HOME" "$d" >&2; exit 1; }
+done
 rm -rf "$dir/AnathemaMetal.bundle"
 cp -R "$bundle" "$pkg" "$dir/"
 du -sh "$dir/AnathemaMetal.bundle" "$dir/anathema-vulkan-macos-x86_64.tar.gz"
