@@ -299,6 +299,11 @@ static void turnOffOnCPU(const char *found)
 	if (card) s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("NVCleanGPU"));
 	if (!s)
 		return;
+	// on such a card a program can be without a device while the desktop is well: its jobs had to be ended, or the limits are used up
+	if (card && strcmp(getprogname(), "WindowServer")) {
+		IOObjectRelease(s);
+		return;
+	}
 	io_connect_t c = 0;
 	uint64_t now = 0;
 	const uint64_t why = noAnswer ? AGPU_METAL_NO_ANSWER : AGPU_METAL_NO_DEVICE;
