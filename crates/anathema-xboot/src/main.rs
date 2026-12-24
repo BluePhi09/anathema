@@ -2997,6 +2997,10 @@ mod uefi_app {
                 hw.push('\n');
             };
             xhcis = unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(core::time::Duration::from_micros(us as u64)), &mut note) };
+            if args.split_whitespace().any(|a| a == "anxusbreset=0") {
+                note("reset after boot services: off (anxusbreset=0)");
+                xhcis = xhci::Xhcis::default();
+            }
             let t1 = unsafe { core::arch::x86_64::_rdtsc() };
             let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
             note(&line);
