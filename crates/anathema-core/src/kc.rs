@@ -415,7 +415,6 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
         aot_backend: String::new(),
         aot_glue: String::new(),
         test_vm: false,
-        gpu: false,
         // the loader starts it once and goes back by itself: no second collection without the new drivers
         pci: Some(Vec::new()),
     };

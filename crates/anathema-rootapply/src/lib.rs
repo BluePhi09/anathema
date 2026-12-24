@@ -683,18 +683,6 @@ impl Applier {
         self.t.chmod(&p, 0o600);
         say(&format!("fix37: {u} password set, uuid {uuid}"));
 
-        // a --gpu payload (gpu/iop): IOPresentment stays on, for the display pipe
-        if self.pay.join("gpu/iop").is_file() {
-            say("== fix39 left out (--gpu: IOPresentment stays on)");
-        } else {
-            say("== fix39: CoreDisplay IOPresentment off");
-            let cd = "/Library/Preferences/com.apple.CoreDisplay";
-            self.defaults(cd, "useIOP", Value::Boolean(false))?;
-            self.defaults(cd, "useIOP_onIG", Value::Boolean(false))?;
-            self.t.chmod(&format!("{cd}.plist"), 0o644);
-            self.t.chown(&format!("{cd}.plist"), 0, 0);
-        }
-
         // At the login window nobody's session is open, so there is nothing to lock, and its saver is Apple's video, which
         // keeps two cores busy without a GPU. In a session the saver stays on, it is the only idle lock.
         say("== no screen saver at the login window");

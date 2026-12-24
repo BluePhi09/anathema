@@ -405,10 +405,11 @@ fn no_autologin_without_kcpassword() {
 }
 
 /// Every build with the Metal layer in its assets: the Vulkan package's /Library/Anathema/Vulkan part (nothing of
-/// it in /usr/local) and the Metal bundle, root-owned, with IOPresentment still off (fix39)
-/// unless the payload is a --gpu one (gpu/iop). Folders the system already has keep their owner and mode.
+/// it in /usr/local) and the Metal bundle, root-owned; NVK only where the payload has it. CoreDisplay gets no setting: a NO
+/// there keeps the desktop off every graphics card, and the card can come after the installation. Folders the system already has keep their
+/// owner and mode.
 #[test]
-fn metal_layer_in_every_build_fix39_only_without_gpu() {
+fn metal_layer_in_every_build_and_no_coredisplay_setting() {
     let work = tmpdir("metal");
     let (pkg, pay) = (work.join("pkg"), work.join("pay"));
     put(&pkg, "Library/Anathema/Vulkan/lib/libvulkan.1.dylib", b"loader");
@@ -429,7 +430,7 @@ fn metal_layer_in_every_build_fix39_only_without_gpu() {
     // build-vulkan.sh's own tar line (GNU tar), uncompressed as payload::metal_layer leaves it
     let st = std::process::Command::new("tar").args(["-C", pkg.to_str().unwrap(), "--format=ustar", "--owner=0", "--group=0", "--numeric-owner", "-cf"]).arg(pay.join("gpu/vulkan.tar")).arg(".").status().unwrap();
     assert!(st.success());
-    // NVK's package, which only a payload for NVIDIA cards has: here the --gpu one
+    // NVK's package, which only a payload for NVIDIA cards has: here the second one
     let nvk = work.join("nvk");
     put(&nvk, "Library/Anathema/Vulkan/lib/libvulkan_nouveau.dylib", b"nvk");
     put(&nvk, "usr/local/share/vulkan/icd.d/anathema_nvk_icd.x86_64.json", b"{\"nvk\"}");
@@ -454,17 +455,16 @@ fn metal_layer_in_every_build_fix39_only_without_gpu() {
     put(&pay, "firmware/1/dir", b"/private/var/db/nvclean");
     put(&pay, "firmware/1/files/gsp_ga10x.bin", b"gsp");
     let cd = "Library/Preferences/com.apple.CoreDisplay.plist";
-    for gpu in [false, true] {
-        if gpu {
-            put(&pay, "gpu/iop", b"");
+    for nvidia in [false, true] {
+        if nvidia {
             let st = std::process::Command::new("tar").args(["-C", nvk.to_str().unwrap(), "--format=ustar", "--owner=0", "--group=0", "--numeric-owner", "-cf"]).arg(pay.join("gpu/nvk.tar")).arg(".").status().unwrap();
             assert!(st.success());
         }
-        let tree = work.join(format!("tree-{gpu}"));
+        let tree = work.join(format!("tree-{nvidia}"));
         fs::create_dir_all(tree.join("Library")).unwrap();
         let base = work.join("base.jsonl");
         fs::write(&base, "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0,\"extra\":1}\n").unwrap();
-        let mf = work.join(format!("out-{gpu}.jsonl"));
+        let mf = work.join(format!("out-{nvidia}.jsonl"));
         let args: Vec<String> = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf.to_str().unwrap(), "--base-manifest", base.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
         anathema_rootapply::run(&args).unwrap();
 
@@ -498,19 +498,14 @@ fn metal_layer_in_every_build_fix39_only_without_gpu() {
             assert_eq!((e(&p)["uid"].as_u64(), e(&p)["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(mode)), "only root writes there: {p}");
         }
         for (p, mode) in [("/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan_nouveau.dylib", 0o755)] {
-            assert_eq!(tree.join(&p[1..]).is_file(), gpu, "{p}");
-            assert_eq!(m.get(p).map(|v| (v["uid"].as_u64(), v["gid"].as_u64(), v["mode"].as_u64().map(|m| m & 0o7777))), gpu.then_some((Some(0), Some(0), Some(mode))), "{p}");
+            assert_eq!(tree.join(&p[1..]).is_file(), nvidia, "{p}");
+            assert_eq!(m.get(p).map(|v| (v["uid"].as_u64(), v["gid"].as_u64(), v["mode"].as_u64().map(|m| m & 0o7777))), nvidia.then_some((Some(0), Some(0), Some(mode))), "{p}");
         }
         // the package's own /Library entry (0700 here) does not change the system's folder
         if let Some(l) = m.get("/Library") {
             assert_eq!((l["gid"].as_u64(), l["mode"].as_u64().map(|m| m & 0o7777)), (Some(80), Some(0o755)), "/Library changed: {l}");
         }
-        if gpu {
-            assert!(!tree.join(cd).exists(), "--gpu: fix39 written");
-        } else {
-            let (v, _) = load(&tree.join(cd));
-            assert_eq!(v.as_dictionary().unwrap().get("useIOP").and_then(|v| v.as_boolean()), Some(false), "fix39 left out without --gpu");
-        }
+        assert!(!tree.join(cd).exists() && !m.contains_key(&format!("/{cd}")), "a CoreDisplay setting written");
     }
     let _ = fs::remove_dir_all(&work);
 }
