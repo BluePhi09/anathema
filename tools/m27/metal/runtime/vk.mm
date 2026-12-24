@@ -63,6 +63,12 @@ AnaVk *AnaVk::get(std::string *why)
 bool AnaVk::init(std::string &why)
 {
 	anaCloseEnvironment();
+	if (processorOnly) { // half of the processors at most, and its threads come after WindowServer's (virtio3d/mesa/0007)
+		int cpus = 2;
+		size_t len = sizeof cpus;
+		sysctlbyname("hw.logicalcpu", &cpus, &len, nullptr, 0);
+		setenv("LP_NUM_THREADS", std::to_string(std::clamp(cpus / 2, 1, 8)).c_str(), 1);
+	}
 	// one cache on disk, ours (loadPipelineCache), not Mesa's own as well
 	setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
 	{

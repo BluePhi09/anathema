@@ -10,7 +10,11 @@
 // run on a queue of their own so they can call back into Metal (R4.6.23).
 #import "runtime.h"
 #import "fntable.h"
+#include <dlfcn.h>
+#include <mutex>
+#include <objc/message.h>
 #include <thread>
+#import <QuartzCore/CAMetalLayer.h>
 #include <mach/mach_time.h>
 #include <condition_variable>
 #include <map>
@@ -648,6 +652,35 @@ static FrameTimes *frameTimes(AnaVk *vk)
 	return ft;
 }
 
+// On the processor a picture that moves by itself (Weather's sky) would take all it can get, and as much again in WindowServer,
+// which puts every frame on the screen in software: dragging another window came down to one picture a second. So a layer shows at
+// most 30 pictures a second while its program is in front and used, and 10 otherwise. The program isn't held up by us: it finds
+// no free drawable before the last one is shown.
+static double anaPresentDelay(id<MTLDrawable> d)
+{
+	id layer = [(id)d respondsToSelector:@selector(layer)] ? [(id<CAMetalDrawable>)d layer] : nil;
+	if (!layer) return 0;
+	typedef double (*since_fn)(int32_t, uint32_t);
+	static const since_fn since = (since_fn)dlsym(RTLD_DEFAULT, "CGEventSourceSecondsSinceLastEventType");
+	static id *app = (id *)dlsym(RTLD_DEFAULT, "NSApp");
+	static std::mutex m;
+	static NSMapTable *shown = [NSMapTable weakToStrongObjectsMapTable];
+	static double t0;
+	static unsigned count, told;
+	const bool used = app && *app && ((BOOL(*)(id, SEL))objc_msgSend)(*app, @selector(isActive)) && since && since(0, ~0u) < 1.5;
+	const double now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+	std::lock_guard<std::mutex> l(m);
+	NSNumber *last = [shown objectForKey:layer];
+	const double at = last ? std::max(now, last.doubleValue + (used ? 1 / 30. : 1 / 10.)) : now;
+	[shown setObject:@(at) forKey:layer];
+	count++;
+	if (told < 6 && now - t0 >= 10) { // the first minute, for whoever looks why a program is slow
+		if (t0) anaLog("%u pictures in %.0f s on the processor%s", count, now - t0, used ? ", in use" : "");
+		told += t0 > 0, t0 = now, count = 0;
+	}
+	return at - now;
+}
+
 @implementation AnaCommandBuffer {
 	NSMutableDictionary *_userDictionary;
 	AnaCommandQueue *_queue;
@@ -1078,7 +1111,12 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 - (void)presentDrawable:(id<MTLDrawable>)drawable
 {
 	if (!drawable) return;
-	[self addCompletedHandler:^(id<MTLCommandBuffer> cb) { [drawable present]; }];
+	const bool slow = self.anaDevice.vk->onProcessor();
+	[self addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+		const double wait = slow ? anaPresentDelay(drawable) : 0;
+		if (wait <= 0) return [drawable present];
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * 1e9)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ [drawable present]; });
+	}];
 }
 - (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)t
 {
