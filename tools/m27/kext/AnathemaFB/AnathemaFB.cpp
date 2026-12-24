@@ -75,7 +75,10 @@ class AnathemaFB : public IOFramebuffer {
 	// they sit with it the way the framebuffers of one GPU do
 	AnathemaFB *heads[16];
 	uint32_t headCount;
-	bool poweredOff;               // power state 0: system sleep (display sleep is state 1 and leaves the output on)
+	bool poweredOff;               // power state 0: system sleep (display sleep is state 1: displaySleep)
+	volatile bool dark;            // the firmware's screen (anfbgop=1) in display sleep: black, and frames are dropped
+	void *picture;                 // what it showed before
+	void displaySleep(bool on);
 	bool managed;                  // the family manages our power: from the first open (WindowServer) on
 	IONotifier *sleepWake;
 	static IOReturn systemPower(void *target, void *, UInt32 message, IOService *, void *, vm_size_t);
@@ -296,6 +299,7 @@ void AnathemaFB::free()
 	OSSafeReleaseNULL(refreshLoop);
 	if (cursorTmp) IODelete(cursorTmp, uint32_t, kIOFBMaxCursorWidth * kIOFBMaxCursorWidth);
 	if (cursorPlane) IODelete(cursorPlane, uint32_t, FB_CURSOR_DIM * FB_CURSOR_DIM);
+	if (picture) IOFreeData(picture, hw.apertureLen);
 	OSSafeReleaseNULL(hw.apertureMap);
 	OSSafeReleaseNULL(hw.mmioMap);
 	if (hw.kind == kFBVirtio) virtioFree(&hw);
@@ -503,6 +507,36 @@ void AnathemaFB::hardwareWake()
 	FB_LOG("wake: output %u, %ux%u %s", hw.head, hw.modes[hw.curMode].srcW, hw.modes[hw.curMode].srcH, ok ? "set again" : "NOT restored");
 }
 
+// The firmware's screen has no off switch here (no display register is touched), so the family's display sleep left the
+// picture standing, on an OLED too. Black pixels are what there is; the picture comes back from memory, since
+// WindowServer has no reason to draw again.
+void AnathemaFB::displaySleep(bool on)
+{
+	if (hw.kind != kFBGop || on == dark) return;
+	IODeviceMemory *mem = vramRange(hw.apertureLen);
+	IOMemoryMap *map = mem ? mem->map(kIOMapWriteCombineCache) : nullptr;
+	OSSafeReleaseNULL(mem);
+	if (!map) return;
+	void *screen = (void *)map->getVirtualAddress();
+	uint32_t lit = 0;       // of 1024 pixels at the end of the sleep: a frame that got through
+	if (on) {
+		dark = true;
+		if ((picture = IOMallocData(hw.apertureLen))) memcpy(picture, screen, hw.apertureLen);
+		bzero(screen, hw.apertureLen);
+	} else {
+		for (uint64_t i = 0; i < 1024; i++) lit += (((volatile uint32_t *)screen)[hw.apertureLen / 4 * i / 1024] & 0xffffff) != 0;
+		if (picture) {
+			memcpy(screen, picture, hw.apertureLen);
+			IOFreeData(picture, hw.apertureLen);
+			picture = nullptr;
+		}
+		dark = false;
+	}
+	__asm__ volatile("sfence" ::: "memory");
+	map->release();
+	FB_LOG("display sleep: the screen is %s (%u of 1024 pixels were lit)", on ? "black" : "back", lit);
+}
+
 // Before anything has opened the framebuffer (no WindowServer: a headless machine) the family does not manage its
 // power, and the kernel's console would stay dark after a sleep.
 IOReturn AnathemaFB::systemPower(void *target, void *, UInt32 message, IOService *, void *, vm_size_t)
@@ -547,6 +581,7 @@ IOReturn AnathemaFB::setAttribute(IOSelect attribute, uintptr_t value)
 		return kIOReturnSuccess;
 	}
 	bool off = value == 0;
+	if (attribute == kIOPowerAttribute) displaySleep(value < 2);
 	if (attribute != kIOPowerAttribute || off == poweredOff) return IOFramebuffer::setAttribute(attribute, value);
 	if (off) {
 		handleEvent(kIOFBNotifyWillSleep);
@@ -747,6 +782,7 @@ IOReturn AnathemaFB::opFlush(IOService *s)
 IOReturn AnathemaFB::opShow(IOService *s, AnaScanoutFrame *f)
 {
 	AnathemaFB *fb = OSDynamicCast(AnathemaFB, s);
+	if (fb && fb->dark) return kIOReturnSuccess;    // taken and not shown: the next one after the sleep is
 	if (!fb || fb->hw.kind != kFBVirtio || !f) return kIOReturnUnsupported;
 	return virtioPipeShow(&fb->hw, f);
 }
