@@ -290,6 +290,7 @@ static NSArray *bindingsOf(const air2spv::KernelInfo &info)
 		b.index = sa.index;
 		b.used = YES;
 		b.argument = YES;
+		b.arrayLength = sa.count;
 		[list addObject:b];
 	}
 	for (auto &ba : info.buffers) {

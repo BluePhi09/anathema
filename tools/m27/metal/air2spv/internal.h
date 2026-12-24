@@ -211,6 +211,7 @@ public:
 	void constData(); // constAddr and its slot
 	int curSlot = -1; // provenance of the access being emitted (-1: unchecked)
 	Id checked(Id addr, uint64_t size, bool isStore, Id *inside = nullptr); // *inside: the check itself, 0 if there is none
+	Id guarded(Id addr, uint64_t size, bool isStore);
 	Id inRange(Id addr, uint64_t size);
 };
 

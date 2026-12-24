@@ -108,13 +108,28 @@ Id Translator::resourceArg(const ArgRole &r, Type *t, Argument *arg)
 		return (uint32_t)ci->getZExtValue();
 	};
 	auto str = [&](const char *k) { return r.has(k) ? mdString(r.keys.at(k)[0]) : std::string(); };
+	// one handle, or array<T, N> [[texture(n)]] or [[sampler(n)]]: N consecutive slots, passed as an array of handles or byval (T-AIR-54)
+	auto handles = [&](ArrayType *at, bool byval, uint32_t index, uint32_t count, auto handle) -> Id {
+		if (byval) { // the handles into thread memory; the argument is their address
+			uint32_t off = byvalOff.at(arg);
+			Type *pt = PointerType::get(M.getContext(), 1);
+			for (uint32_t k = 0; k < count; k++)
+				store(pt, 0, b.cU32(off + 8 * k), handle(index + k), 8);
+			return b.cU32(off);
+		}
+		if (!at)
+			return handle(index);
+		std::vector<uint32_t> hs;
+		for (uint32_t k = 0; k < count; k++)
+			hs.push_back(handle(index + k));
+		return b.op(spv::OpCompositeConstruct, mapType(t), hs);
+	};
 	if (r.role == "air.texture") {
 		TextureArg ta;
 		ta.index = num("air.location_index", 0);
 		ta.count = num("air.location_index", 1);
 		auto *at = dyn_cast<ArrayType>(t);
 		bool byval = arg && byvalOff.count(arg);
-		// array<texture*, N> [[texture(n)]]: N consecutive slots, passed as an array of handles or byval (T-AIR-54)
 		if (!(t->isPointerTy() && ta.count == 1 && !byval) && !(at && at->getElementType()->isPointerTy() && at->getNumElements() == ta.count) && !byval)
 			throw Unsupported("texture argument of type " + typeName(t) + " (" + str("air.arg_type_name") + ")");
 		if (ta.index + ta.count > ANA_MAX_TEXTURES)
@@ -129,28 +144,19 @@ Id Translator::resourceArg(const ArgRole &r, Type *t, Argument *arg)
 			Id st = b.op(spv::OpUConvert, tU64, {argsU32(ANA_ARGS_OFF_TEXSTORAGE + 4 * slot)});
 			return b.op(spv::OpBitwiseOr, tU64, {s, b.op(spv::OpShiftLeftLogical, tU64, {st, b.cU64(32)})});
 		};
-		if (byval) { // the handles into thread memory; the argument is their address
-			uint32_t off = byvalOff.at(arg);
-			Type *pt = PointerType::get(M.getContext(), 1);
-			for (uint32_t k = 0; k < ta.count; k++)
-				store(pt, 0, b.cU32(off + 8 * k), handle(ta.index + k), 8);
-			return b.cU32(off);
-		}
-		if (!at)
-			return handle(ta.index);
-		std::vector<uint32_t> hs;
-		for (uint32_t k = 0; k < ta.count; k++)
-			hs.push_back(handle(ta.index + k));
-		return b.op(spv::OpCompositeConstruct, mapType(t), hs);
+		return handles(at, byval, ta.index, ta.count, handle);
 	}
 	if (r.role == "air.sampler") {
 		SamplerArg sa;
 		sa.index = num("air.location_index", 0);
-		if (num("air.location_index", 1) != 1 || sa.index >= ANA_MAX_SAMPLERS)
-			throw Unsupported("sampler argument [[sampler(" + std::to_string(sa.index) + ")]]");
+		sa.count = num("air.location_index", 1);
+		auto *at = dyn_cast<ArrayType>(t);
+		const bool byval = arg && byvalOff.count(arg);
+		if (!sa.count || sa.index + (uint64_t)sa.count > ANA_MAX_SAMPLERS || (!byval && (at ? at->getNumElements() != sa.count : sa.count != 1)))
+			throw Unsupported("sampler argument [[sampler(" + std::to_string(sa.index) + ")]] x" + std::to_string(sa.count) + " of type " + typeName(t));
 		sa.argName = str("air.arg_name");
 		info.samplers.push_back(sa);
-		return b.op(spv::OpUConvert, tU64, {argsU32(ANA_ARGS_OFF_SAMPLER + 4 * sa.index)});
+		return handles(at, byval, sa.index, sa.count, [&](uint32_t slot) { return b.op(spv::OpUConvert, tU64, {argsU32(ANA_ARGS_OFF_SAMPLER + 4 * slot)}); });
 	}
 	return 0;
 }

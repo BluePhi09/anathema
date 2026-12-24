@@ -147,7 +147,10 @@ static NSString *const kArgArrays = @"#include <metal_stdlib>\nusing namespace m
 	"struct A { array<constant D *, 3> a [[id(0)]]; array<device const D *, 2> b [[id(3)]]; array<float, 2> c [[id(5)]]; float d [[id(7)]]; array<In, 2> e [[id(8)]]; };\n"
 	"kernel void args(constant A &x [[buffer(0)]], device float *o [[buffer(1)]]) {\n"
 	" for (int i = 0; i < 3; i++) o[i] = x.a[i]->v; o[3] = x.b[0]->v; o[4] = x.b[1]->v; o[5] = x.c[0]; o[6] = x.c[1]; o[7] = x.d;\n"
-	" for (int i = 0; i < 2; i++) { o[8 + 2 * i] = x.e[i].p->v; o[9 + 2 * i] = x.e[i].k; } }\n";
+	" for (int i = 0; i < 2; i++) { o[8 + 2 * i] = x.e[i].p->v; o[9 + 2 * i] = x.e[i].k; } }\n"
+	"struct B { array<texture2d<float>, 2> t [[id(0)]]; array<sampler, 2> s [[id(2)]]; array<array<constant D *, 2>, 2> n [[id(4)]]; };\n"
+	"kernel void args2(constant B &x [[buffer(0)]], device float *o [[buffer(1)]], array<texture2d<float>, 2> t [[texture(1)]], array<sampler, 2> s [[sampler(1)]]) {\n"
+	" for (int i = 0; i < 4; i++) { o[i] = t[i / 2].sample(s[i % 2], float2(1.25, 0.5), level(0)).x; o[4 + i] = x.t[i / 2].sample(x.s[i % 2], float2(1.25, 0.5), level(0)).x; o[8 + i] = x.n[i / 2][i % 2]->v; } }\n";
 static NSString *const kUniSource = @"#include <metal_stdlib>\nusing namespace metal;\n"
 	"kernel void uni(device uint *out [[buffer(0)]], constant uint2 &o [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
 	"  uniform<uint> u = make_uniform(o.x); uint2 v = make_uniform(o); out[i] = u * 1000 + v.y * 10 + i; }\n";
@@ -2925,6 +2928,76 @@ int main(int argc, char **argv)
 				}
 			}
 			result("argument-arrays", good, @"%@", why);
+			fn = [l newFunctionWithName:@"args2"]; // textures and samplers, as arguments and in the buffer, and arrays of arrays
+			k = fn ? [dev newComputePipelineStateWithFunction:fn error:&le] : nil;
+			en = k ? [fn newArgumentEncoderWithBufferIndex:0] : nil;
+			why = le.description ?: @"no encoder", good = NO;
+			if (en) {
+				id<MTLBuffer> ab = [dev newBufferWithLength:en.encodedLength options:MTLResourceStorageModeShared];
+				[en setArgumentBuffer:ab offset:0];
+				id<MTLTexture> t[2];
+				id<MTLSamplerState> s[2];
+				for (int i = 0; i < 2; i++) {
+					MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:2 height:1 mipmapped:NO];
+					float px[2] = {2 * i + 1, 2 * i + 2};
+					t[i] = [dev newTextureWithDescriptor:td];
+					[t[i] replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:px bytesPerRow:8];
+					MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+					sd.supportArgumentBuffers = YES;
+					sd.sAddressMode = i ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
+					s[i] = [dev newSamplerStateWithDescriptor:sd];
+					[en setTexture:t[i] atIndex:i];
+					[en setSamplerState:s[i] atIndex:2 + i];
+				}
+				for (int i = 0; i < 4; i++) [en setBuffer:vals offset:i * 4 atIndex:4 + i];
+				why = @"";
+				BOOL all = YES;
+				for (int i = 0; i < 4; i++) if (!((uint64_t *)ab.contents)[4 + i]) all = NO, why = [why stringByAppendingFormat:@" no pointer %d", 4 + i];
+				if (all) {
+					id<MTLCommandBuffer> cb = [queue commandBuffer];
+					id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+					[e setComputePipelineState:k];
+					[e setBuffer:ab offset:0 atIndex:0];
+					[e setBuffer:out offset:0 atIndex:1];
+					[e setTextures:t withRange:NSMakeRange(1, 2)];
+					[e setSamplerStates:s withRange:NSMakeRange(1, 2)];
+					[e useResource:vals usage:MTLResourceUsageRead];
+					for (int i = 0; i < 2; i++) [e useResource:t[i] usage:MTLResourceUsageRead];
+					[e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+					[e endEncoding];
+					[cb commit];
+					[cb waitUntilCompleted];
+					good = cb.status == MTLCommandBufferStatusCompleted;
+					static const float want[12] = {2, 1, 4, 3, 2, 1, 4, 3, 1, 2, 3, 4};
+					for (int i = 0; i < 12; i++) {
+						why = [why stringByAppendingFormat:@" %g", ((float *)out.contents)[i]];
+						good &= ((float *)out.contents)[i] == want[i];
+					}
+				}
+			}
+			result("argument-arrays-textures", good, @"%@", why);
+			fn = [l newFunctionWithName:@"args"]; // entries nobody set: zeros, and the program goes on drawing (NVIDIA cards end its channel for a read of address 0)
+			k = [dev newComputePipelineStateWithFunction:fn error:&le];
+			if (k) {
+				id<MTLBuffer> ab = [dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
+				MTLCommandBufferStatus st[2];
+				memset(out.contents, 0xff, 64);
+				for (int i = 0; i < 2; i++) {
+					id<MTLCommandBuffer> cb = [queue commandBuffer];
+					id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+					[e setComputePipelineState:k];
+					[e setBuffer:ab offset:0 atIndex:0];
+					[e setBuffer:out offset:0 atIndex:1];
+					[e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+					[e endEncoding];
+					[cb commit];
+					[cb waitUntilCompleted];
+					st[i] = cb.status;
+				}
+				good = st[0] == MTLCommandBufferStatusCompleted && st[1] == MTLCommandBufferStatusCompleted;
+				for (int i = 0; i < 12; i++) good &= ((float *)out.contents)[i] == 0;
+				if ([dev.name containsString:@"NVK"] || [dev.name containsString:@"NVIDIA"]) result("argument-arrays-unset", good, @"status %lu, then %lu, first %g", (unsigned long)st[0], (unsigned long)st[1], ((float *)out.contents)[0]);
+			}
 		}
 		if (want(only, @"uniform-promise")) {
 			NSError *le = nil;

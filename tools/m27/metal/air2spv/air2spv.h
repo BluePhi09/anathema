@@ -49,7 +49,7 @@ struct TextureArg {
 };
 
 struct SamplerArg {
-	uint32_t index = 0;
+	uint32_t index = 0, count = 1;
 	std::string argName;
 };
 
@@ -126,6 +126,9 @@ struct Options {
 	// stencilBits): the low bits of its argument block's address say which bit this draw is for (bit + 1; 0: the draw as it is),
 	// and fragments whose value lacks the bit are dropped
 	bool stencilBits = false;
+	// a read or write through a pointer from memory that is null goes to zeros or nowhere. For NVIDIA cards: there it ends the
+	// program's channel, and with it all its drawing until it is started again
+	bool nullGuard = false;
 	bool barycentric = false, fragmentSubgroups = false; // VK_KHR_fragment_shader_barycentric; subgroups in fragment shaders
 	uint32_t samples = 1;
 	uint32_t alphaTargets = 0;         // fragment: [[color(n)]] (bit n) whose attachment keeps only alpha in its red channel        // shaderSignedZeroInfNanPreserveFloat32/16 (VK_KHR_shader_float_controls)

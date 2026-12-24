@@ -365,6 +365,15 @@ Id Translator::inRange(Id addr, uint64_t size)
 	return b.op(spv::OpLogicalAnd, tBool, {fits, inside});
 }
 
+// Options::nullGuard: an address out of the program's memory (an argument buffer's entry nobody set) that is no buffer: near 0
+Id Translator::guarded(Id addr, uint64_t size, bool isStore)
+{
+	if (!opt.nullGuard || curSlot != -1 || size > 64)
+		return addr;
+	Id ok = b.op(spv::OpUGreaterThanEqual, tBool, {addr, b.cU64(1 << 16)});
+	return b.op(spv::OpSelect, tU64, {ok, addr, isStore ? b.op(spv::OpIAdd, tU64, {argsAddr, b.cU64(ANA_ARGS_OFF_SINK)}) : zerosAddr});
+}
+
 // atomics, and loads of vertex and fragment functions: an address that is safe to access `size` bytes at: itself when
 // inside its buffer, else the argument block's zero (loads) or sink (stores) area
 Id Translator::checked(Id addr, uint64_t size, bool isStore, Id *inside)
@@ -373,7 +382,7 @@ Id Translator::checked(Id addr, uint64_t size, bool isStore, Id *inside)
 	if (inside)
 		*inside = ok;
 	if (!ok)
-		return addr;
+		return guarded(addr, size, isStore);
 	return b.op(spv::OpSelect, tU64, {ok, addr, isStore ? b.op(spv::OpIAdd, tU64, {argsAddr, b.cU64(ANA_ARGS_OFF_SINK)}) : zerosAddr});
 }
 
@@ -428,6 +437,8 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 	if (select)
 		addr = checked(addr, DL.getTypeStoreSize(t), false);
 	Id ok = select ? 0 : inRange(addr, DL.getTypeStoreSize(t));
+	if (!select && !ok)
+		addr = guarded(addr, DL.getTypeStoreSize(t), false);
 	const unsigned piece = pieceOf(es, align);
 	auto doLoad = [&] {
 		if (piece) { // Vulkan wants every access aligned to its component (VUID 06314): two uchar4 behind a half, say
@@ -514,6 +525,8 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 	if (es == 16) b.capability(spv::CapabilityStorageBuffer16BitAccess);
 	Id ty = mapType(t);
 	Id ok = inRange(addr, DL.getTypeStoreSize(t));
+	if (!ok)
+		addr = guarded(addr, DL.getTypeStoreSize(t), true);
 	Id doIt = 0, after = 0;
 	if (ok) { // out of range: dropped
 		doIt = b.newId();

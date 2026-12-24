@@ -81,6 +81,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--no-float64")) opt.float64 = false;
 		else if (!strcmp(argv[i], "--no-float16")) opt.float16 = false;
 		else if (!strcmp(argv[i], "--branch-checks")) opt.branchChecks = true;
+		else if (!strcmp(argv[i], "--null-guard")) opt.nullGuard = true;
 		else if (!strcmp(argv[i], "--copy-calls")) opt.copyCalls = true;
 		else if (!strcmp(argv[i], "--keep-flow")) opt.keepFlow = true;
 		else if (!strcmp(argv[i], "--any-vs")) anyVs = true; // fragment, for measuring: as if a vertex function had every output it asks for
