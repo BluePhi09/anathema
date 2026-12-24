@@ -20,6 +20,7 @@ static const char *const kOnProcessor[] = {
 	"Journal", // crashes at the first entry
 	"Games",   // crashes when it opens
 	"Preview", // pictures stay empty
+	"FindMy",  // no map
 	0};
 
 // hardware: a card draws Metal here, for everybody. never: the desktop's own. byUser: named in the preferences.
