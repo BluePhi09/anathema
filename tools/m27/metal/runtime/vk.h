@@ -162,7 +162,6 @@ public:
 
 private:
 	bool init(std::string &why);
-	void *loader = nullptr;
 	VkSemaphore timeline = VK_NULL_HANDLE;
 	uint64_t timelineNext = 0;
 	std::mutex poolLock;

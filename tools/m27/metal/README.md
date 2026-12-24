@@ -27,23 +27,36 @@ without the plugin:
 - no `anametal` (the default): every process, except those named in
   `/Library/Preferences/net.summyt.anathema.metal.plist`, array `Never`, or started with `ANATHEMA_METAL=0`, but only
   when the Vulkan device the layer would draw on is hardware (Venus on a host GPU, NVK, ANV). On a CPU device (the
-  host's lavapipe through Venus), or none it can use, every process is turned away and WindowServer tells the kernel
-  (AnathemaVirtGPU selector `ANVGPU_METAL_CPU`) to take the plugin and the pipes off for the boot. CoreDisplay opens
-  the display pipes before it asks for a Metal device, so that first WindowServer exits once and launchd starts one
-  that finds neither: the desktop is composited in software, as with `anametal=0`. Where this bundle is not installed
-  at all (the installer's systems, pipeline builds without it), no gate runs: AnathemaGA looks for it when the first
-  display-pipe client opens and, without it, takes the plugin and the pipes off itself before WindowServer holds a
-  pipe (no restart).
+  host's lavapipe through Venus), or none it can use, every process is turned away.
 - `anametal=1`: only processes that opt in (`ANATHEMA_METAL=1` in their environment, or their name in that plist's
   array `Processes`), on any Vulkan device, lavapipe included. The desktop's own processes never get it.
 - `anametal=2`: every process, on any Vulkan device, except those named under `Never` or started with `ANATHEMA_METAL=0`.
 - WindowServer, in every mode: only when the GPU display path is on (AnathemaGA has display pipes and CoreDisplay's
   `useIOP`/`useIOP_onIG` are not set to NO). Otherwise it gets no Metal device of ours and composites in software.
 
+When WindowServer has display pipes but the layer can't draw (no driver may be used or none works, only a CPU device in the
+default mode, or the layer itself is broken), its gate has AnathemaGA take the plugin and the pipes off for the boot (`kext/AnathemaAccel/metal_switch.h`; one switch,
+whatever the display's driver is) and ends. AnathemaGA also does it by itself when WindowServers with pipes end one after the other (a driver that
+crashes them, a layer from an older build). CoreDisplay opens the pipes before it asks for a Metal device, so only the next
+WindowServer finds neither and composites in software, as with `anametal=0`. The kernel's log has the reason and, for wrong
+file rights, the commands that repair them (`dmesg | grep "drawn in software"`, also `AnathemaMetalOffWhy` on AnathemaGA in ioreg).
+This bundle and `AnathemaAccel.kext` belong to one build. A new bundle on an older kext can't use the switch: it then sets
+CoreDisplay's preference `useIOP` to NO, marked `AnathemaOldKext`, and takes that back once the kext fits.
+Where this bundle is not installed at all (the installer's systems, pipeline builds without it), no gate runs: AnathemaGA
+looks for it when the first display-pipe client opens and, without it, takes both off itself (no restart).
+
 Processes that get the device load the implementation (`Contents/Frameworks/libanametal.dylib`: translator, LLVM's
-bitcode reader, the Vulkan runtime); the rest stay as light as before. Vulkan is found at run time
-(`/Library/Anathema/Vulkan`, the package `tools/m27/virtio3d/build-vulkan.sh` makes); `ANATHEMA_METAL_VK=llvmpipe`
-picks lavapipe where both are there.
+bitcode reader, the Vulkan runtime); the rest stay as light as before. The layer opens its Vulkan drivers itself:
+every `libvulkan_NAME.dylib` in `/Library/Anathema/Vulkan/lib` (the package `tools/m27/virtio3d/build-vulkan.sh` makes),
+lavapipe (`libvulkan_lvp.dylib`) last. It asks neither Khronos' loader nor manifests: those are for programs that use Vulkan
+themselves. The files and every folder above them must belong to root and be writable by nobody else, without symbolic links:
+
+    sudo chown -R root:wheel /Library/Anathema/Vulkan; sudo chmod -RN /Library/Anathema/Vulkan
+    sudo chmod -R go-w /Library/Anathema/Vulkan
+
+A driver that isn't is left out, and the log says which and why (`log show --predicate 'subsystem == "net.summyt.anathema"'`);
+with none left the desktop is drawn in software. `ANATHEMA_METAL_VK=llvmpipe` picks lavapipe where both are there. Variables
+of the layer and its drivers (`ANATHEMA_METAL_*`, `MESA_*`, ...) count only in programs without the hardened runtime.
 
 ## Build
 

@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: MIT
+// drivers.h: which Vulkan drivers the Metal layer uses, for gate.m and vk.mm.
+// The layer runs inside other people's programs, Apple's included, some of which may do more than the user's other programs
+// (read every file, use the camera, keychain items of their own) or belong to root or WindowServer. So the code it brings along must
+// be ours and nobody else's: the drivers come from one folder that only root can write, by their paths. Khronos' loader is not
+// used here: it also takes drivers and layers from environment variables, the home folder and /usr/local. (It stays installed
+// for programs that use Vulkan themselves.)
+#pragma once
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/acl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <vulkan/vulkan.h>
+#include <vulkan/vk_icd.h>
+#include <crt_externs.h>
+
+#ifndef ANA_DRIVER_DIR
+#define ANA_DRIVER_DIR "/Library/Anathema/Vulkan/lib"
+#endif
+#define ANA_MAX_DRIVERS 8
+
+#ifdef __cplusplus
+extern "C" int csops(pid_t pid, unsigned int ops, void *data, size_t size);
+#else
+int csops(pid_t pid, unsigned int ops, void *data, size_t size);
+#endif
+
+// why the first driver (or the folder) was left out, for the log: a developer's install made without sudo must not look like
+// "no graphics card"
+static char anaRefused[PATH_MAX + 300];
+
+static inline bool anaRefuse(const char *path, const char *what)
+{
+	if (!anaRefused[0])
+		snprintf(anaRefused, sizeof anaRefused, "%s %s%s", path, what, !strcmp(what, "is missing") ? "" :
+		         "; drivers are only taken from where nobody but root may write (sudo chown -R root:wheel /Library/Anathema/Vulkan; "
+		         "sudo chmod -RN /Library/Anathema/Vulkan; sudo chmod -R go-w /Library/Anathema/Vulkan)");
+	return false;
+}
+
+static inline bool anaOnlyRootWritesOne(const char *path)
+{
+	struct stat st;
+	if (lstat(path, &st))
+		return anaRefuse(path, errno == ENOENT ? "is missing" : strerror(errno));
+	if (!(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)))
+		return anaRefuse(path, "is a link or something else that is no file or folder");
+	if (st.st_uid != 0)
+		return anaRefuse(path, "does not belong to root");
+	if (st.st_mode & (S_IWGRP | S_IWOTH))
+		return anaRefuse(path, "may be written by others than root");
+	acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
+	bool ok = true;
+	acl_entry_t e; // macOS puts "everyone may not delete it" on some folders; only a permission counts here
+	for (int i = ACL_FIRST_ENTRY; acl && ok && !acl_get_entry(acl, i, &e); i = ACL_NEXT_ENTRY) {
+		acl_tag_t tag;
+		ok = !acl_get_tag_type(e, &tag) && tag == ACL_EXTENDED_DENY;
+	}
+	if (acl)
+		acl_free(acl);
+	return ok || anaRefuse(path, "has an access list that lets others in");
+}
+
+// the file and every folder above it: whoever may write one of them could put another file there. No symbolic links.
+static inline bool anaOnlyRootWrites(const char *path)
+{
+	char p[PATH_MAX];
+	if (path[0] != '/' || strlen(path) >= sizeof p || !anaOnlyRootWritesOne("/"))
+		return false;
+	strcpy(p, path);
+	for (char *s = strchr(p + 1, '/'); s; s = strchr(s + 1, '/')) {
+		*s = 0;
+		bool ok = anaOnlyRootWritesOne(p);
+		*s = '/';
+		if (!ok)
+			return false;
+	}
+	return anaOnlyRootWritesOne(p);
+}
+
+// Is this a program that its own user must not steer from outside? The question dyld asks before it listens to DYLD_
+// variables: a part of macOS, the hardened runtime, library validation. Everything else could be given foreign code anyway
+// and keeps the variables for testing.
+static inline bool anaProtected(void)
+{
+	uint32_t f = 0;
+	const uint32_t strict = 0x10 /* forced library validation */ | 0x800 /* restrict */ | 0x2000 /* library validation */ |
+	                        0x10000 /* hardened runtime */ | 0x4000000 /* platform binary */;
+	if (issetugid() || csops(getpid(), 0 /* CS_OPS_STATUS */, &f, sizeof f) || (f & strict))
+		return true;
+	char p[PATH_MAX], r[PATH_MAX];
+	uint32_t n = sizeof p;
+	return _NSGetExecutablePath(p, &n) || !realpath(p, r) || !strncmp(r, "/System/", 8) || (!strncmp(r, "/usr/", 5) && strncmp(r, "/usr/local/", 11));
+}
+
+// The drivers and the layer read variables that change what they compile, load and write to files. In a protected
+// program they count for nothing. Mesa's disk cache of compiled shaders lies in the home folder and is trusted unchecked, so
+// root's programs do without it too: sudo keeps the user's HOME (and drops the user's variables).
+static inline void anaCloseEnvironment(void)
+{
+	if (geteuid() == 0)
+		setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
+	if (!anaProtected())
+		return;
+	// (Khronos' VK_ variables stay: no driver reads them, and a program that brings a Vulkan of its own may have set them itself)
+	static const char *const prefixes[] = {"MESA_", "GALLIVM_", "GALLIUM_", "LP_", "LVP_", "VN_", "VTEST_", "NVK_", "NAK_", "NV50_", "NOUVEAU_", "ANV_",
+	                                       "INTEL_", "ISL_", "JAY_", "HASVK_", "NIR_", "TGSI_", "DRAW_", "LIBGL_", "ZINK_", "JIT_SYMBOL_MAP_DIR", "PERF_BUILDID_DIR",
+	                                       "ANATHEMA_METAL_"};
+	char **e = *_NSGetEnviron();
+	while (e && *e) {
+		const char *eq = strchr(*e, '=');
+		bool ours = false;
+		for (size_t i = 0; eq && i < sizeof prefixes / sizeof *prefixes; i++)
+			ours |= !strncmp(*e, prefixes[i], strlen(prefixes[i]));
+		char name[256];
+		if (ours && (size_t)(eq - *e) < sizeof name) {
+			memcpy(name, *e, (size_t)(eq - *e));
+			name[eq - *e] = 0;
+			if (!unsetenv(name)) {
+				e = *_NSGetEnviron(); // the list has moved up
+				continue;
+			}
+		}
+		e++;
+	}
+	setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
+}
+
+static inline int anaByName(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+
+// the drivers installed, by name; lavapipe (the processor) last, and only when asked for
+static inline int anaDrivers(char out[ANA_MAX_DRIVERS][PATH_MAX], bool processor)
+{
+	int n = 0;
+	DIR *d = anaOnlyRootWrites(ANA_DRIVER_DIR) ? opendir(ANA_DRIVER_DIR) : NULL;
+	for (struct dirent *e; d && (e = readdir(d)) && n < ANA_MAX_DRIVERS - 1;) {
+		size_t l = strlen(e->d_name);
+		// libvulkan_NAME.dylib is a driver; libvulkan.1.dylib is Khronos' loader
+		if (l < 17 || strncmp(e->d_name, "libvulkan_", 10) || strcmp(e->d_name + l - 6, ".dylib") || !strcmp(e->d_name, "libvulkan_lvp.dylib"))
+			continue;
+		snprintf(out[n], PATH_MAX, "%s/%s", ANA_DRIVER_DIR, e->d_name);
+		n += anaOnlyRootWrites(out[n]);
+	}
+	if (d)
+		closedir(d);
+	qsort(out, (size_t)n, PATH_MAX, anaByName);
+	if (processor) {
+		snprintf(out[n], PATH_MAX, "%s/libvulkan_lvp.dylib", ANA_DRIVER_DIR);
+		if (!n || !access(out[n], F_OK)) // beside a card's driver it need not be installed: nothing to report
+			n += anaOnlyRootWrites(out[n]);
+	}
+	return n;
+}
+
+// a driver's own way in, without a loader between
+static inline PFN_vkGetInstanceProcAddr anaOpenDriver(const char *path)
+{
+	void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+	if (!h)
+		return NULL;
+	PFN_vkNegotiateLoaderICDInterfaceVersion hello = (PFN_vkNegotiateLoaderICDInterfaceVersion)dlsym(h, "vk_icdNegotiateLoaderICDInterfaceVersion");
+	uint32_t v = CURRENT_LOADER_ICD_INTERFACE_VERSION;
+	if (hello && hello(&v) != VK_SUCCESS)
+		return NULL;
+	return (PFN_vkGetInstanceProcAddr)dlsym(h, "vk_icdGetInstanceProcAddr");
+}
