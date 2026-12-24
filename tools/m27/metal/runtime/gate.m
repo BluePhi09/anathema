@@ -32,6 +32,7 @@
 #include "fits.h"
 #include "onprocessor.h"
 #include "../../kext/AnathemaAccel/metal_switch.h"
+#include "agpu.h"
 
 @interface _MTLDevice : NSObject <MTLDevice>
 @end
@@ -143,6 +144,89 @@ static BOOL gpuDisplayPath(const char **why)
 	return on;
 }
 
+// anametalfault=1, a test: the card's small job below counts as not done
+static BOOL faultAsked(void)
+{
+	char args[1024] = {0};
+	size_t n = sizeof args - 1;
+	return sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0 && strstr(args, "anametalfault=1") != NULL;
+}
+
+// Does the device do a small job at all: fill a buffer, within three seconds, with the right result? Asked by WindowServer
+// only, before it draws its first picture with it: a card that is listed and does nothing would leave the screen black.
+static BOOL gpuAnswers(PFN_vkGetInstanceProcAddr gipa, VkInstance inst, VkPhysicalDevice pd)
+{
+	if (faultAsked()) return NO;
+#define F(n) PFN_##n n = (PFN_##n)gipa(inst, #n); if (!n) return NO
+	F(vkGetPhysicalDeviceQueueFamilyProperties); F(vkGetPhysicalDeviceMemoryProperties); F(vkCreateDevice); F(vkGetDeviceQueue);
+	F(vkCreateBuffer); F(vkGetBufferMemoryRequirements); F(vkAllocateMemory); F(vkBindBufferMemory); F(vkMapMemory);
+	F(vkCreateCommandPool); F(vkAllocateCommandBuffers); F(vkBeginCommandBuffer); F(vkCmdFillBuffer); F(vkCmdPipelineBarrier);
+	F(vkEndCommandBuffer); F(vkCreateFence); F(vkQueueSubmit); F(vkWaitForFences); F(vkDestroyFence); F(vkDestroyCommandPool);
+	F(vkDestroyBuffer); F(vkFreeMemory); F(vkDestroyDevice);
+#undef F
+	uint32_t nf = 16, fam = UINT32_MAX, type = UINT32_MAX;
+	VkQueueFamilyProperties fp[16];
+	vkGetPhysicalDeviceQueueFamilyProperties(pd, &nf, fp);
+	for (uint32_t i = 0; i < nf && fam == UINT32_MAX; i++)
+		if (fp[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) fam = i;
+	if (fam == UINT32_MAX) return NO;
+	const float prio = 1;
+	VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = fam, .queueCount = 1, .pQueuePriorities = &prio};
+	VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi};
+	VkDevice d;
+	if (vkCreateDevice(pd, &di, NULL, &d) != VK_SUCCESS) return NO;
+	VkQueue q;
+	vkGetDeviceQueue(d, fam, 0, &q);
+	const VkDeviceSize size = 65536;
+	VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+	VkBuffer b = VK_NULL_HANDLE;
+	VkDeviceMemory m = VK_NULL_HANDLE;
+	VkCommandPool pool = VK_NULL_HANDLE;
+	VkFence fence = VK_NULL_HANDLE;
+	VkCommandBuffer cb;
+	uint32_t *map = NULL;
+	BOOL ok = NO, stuck = NO;
+	do {
+		if (vkCreateBuffer(d, &bi, NULL, &b) != VK_SUCCESS) break;
+		VkMemoryRequirements req;
+		vkGetBufferMemoryRequirements(d, b, &req);
+		VkPhysicalDeviceMemoryProperties mp;
+		vkGetPhysicalDeviceMemoryProperties(pd, &mp);
+		const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+		for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; i++)
+			if ((req.memoryTypeBits >> i & 1) && (mp.memoryTypes[i].propertyFlags & want) == want) type = i;
+		if (type == UINT32_MAX) break;
+		VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = type};
+		if (vkAllocateMemory(d, &ai, NULL, &m) != VK_SUCCESS || vkBindBufferMemory(d, b, m, 0) != VK_SUCCESS ||
+		    vkMapMemory(d, m, 0, VK_WHOLE_SIZE, 0, (void **)&map) != VK_SUCCESS) break;
+		memset(map, 0, size);
+		VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = fam};
+		if (vkCreateCommandPool(d, &pi, NULL, &pool) != VK_SUCCESS) break;
+		VkCommandBufferAllocateInfo ci = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1};
+		VkCommandBufferBeginInfo gi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+		if (vkAllocateCommandBuffers(d, &ci, &cb) != VK_SUCCESS || vkBeginCommandBuffer(cb, &gi) != VK_SUCCESS) break;
+		vkCmdFillBuffer(cb, b, 0, size, 0x5aa5c33c);
+		VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+		vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+		VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+		if (vkEndCommandBuffer(cb) != VK_SUCCESS || vkCreateFence(d, &fi, NULL, &fence) != VK_SUCCESS) break;
+		VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+		if (vkQueueSubmit(q, 1, &si, fence) != VK_SUCCESS) break;
+		const VkResult w = vkWaitForFences(d, 1, &fence, VK_TRUE, 3000000000ull);
+		stuck = w == VK_TIMEOUT;
+		ok = w == VK_SUCCESS;
+		for (uint32_t i = 0; ok && i < size / 4; i++) ok = map[i] == 0x5aa5c33c;
+	} while (0);
+	if (stuck) return NO; // what still runs must not lose its memory; this WindowServer ends anyway
+	if (fence) vkDestroyFence(d, fence, NULL);
+	if (pool) vkDestroyCommandPool(d, pool, NULL);
+	if (b) vkDestroyBuffer(d, b, NULL);
+	if (m) vkFreeMemory(d, m, NULL);
+	vkDestroyDevice(d, NULL);
+	return ok;
+}
+static BOOL noAnswer; // the device is there and failed gpuAnswers
+
 // The Vulkan device the layer would draw on, picked as runtime/vk.mm picks it (ANATHEMA_METAL_VK or the plist's
 // VulkanDevice by name, else a Vulkan 1.3 GPU before a CPU device; guest-side lavapipe is not asked, so only what
 // Venus forwards counts). Once per process, and only where the default mode would hand out the device.
@@ -163,6 +247,10 @@ static BOOL vulkanHardware(const char **why)
 		}
 		int bestScore = -1;
 		VkPhysicalDeviceProperties best = {0};
+		VkPhysicalDevice bestPd = VK_NULL_HANDLE; // with the instance it belongs to, which stays until it is known whether it is asked
+		VkInstance bestInst = VK_NULL_HANDLE;
+		PFN_vkGetInstanceProcAddr bestGipa = NULL;
+		PFN_vkDestroyInstance bestDestroy = NULL;
 		uint32_t newest = 0, np = 0;
 		static char paths[ANA_MAX_DRIVERS][PATH_MAX];
 		int drivers = anaDrivers(paths, false);
@@ -189,6 +277,7 @@ static BOOL vulkanHardware(const char **why)
 			if (!enumerate || !props || enumerate(inst, &n, pds) < 0)
 				n = 0;
 			np += n;
+			bool mine = false;
 			for (uint32_t i = 0; i < n; i++) {
 				VkPhysicalDeviceProperties p;
 				props(pds[i], &p);
@@ -201,9 +290,16 @@ static BOOL vulkanHardware(const char **why)
 				if (score > bestScore) {
 					bestScore = score;
 					best = p;
+					bestPd = pds[i];
+					mine = true;
 				}
 			}
-			if (destroy) destroy(inst, NULL);
+			if (mine) {
+				if (bestDestroy) bestDestroy(bestInst, NULL);
+				bestInst = inst;
+				bestGipa = gipa;
+				bestDestroy = destroy;
+			} else if (destroy) destroy(inst, NULL);
 		}
 		if (bestScore < 0 && !drivers && anaRefused[0]) {
 			snprintf(reason, sizeof reason, "no Vulkan driver: %s", anaRefused);
@@ -215,6 +311,12 @@ static BOOL vulkanHardware(const char **why)
 			         VK_API_VERSION_MINOR(newest));
 			return;
 		}
+		if (best.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU && !strcmp(getprogname(), "WindowServer") && !gpuAnswers(bestGipa, bestInst, bestPd)) {
+			noAnswer = YES;
+			snprintf(reason, sizeof reason, "Vulkan device %s did not do a small job", best.deviceName);
+			return;
+		}
+		if (bestDestroy) bestDestroy(bestInst, NULL);
 		hw = best.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
 		snprintf(reason, sizeof reason, "%s Vulkan device %s", hw ? "hardware" : "CPU", best.deviceName);
 	});
@@ -242,6 +344,28 @@ static bool switchOff(const char *why)
 	return off;
 }
 
+// The desktop on an NVIDIA card: NVClean puts the screen back and writes down for the next start that this one did not work out.
+static void tellCard(void)
+{
+	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("NVCleanGPU"));
+	if (!s) return;
+	io_connect_t c = 0;
+	const uint64_t why = noAnswer ? AGPU_METAL_NO_ANSWER : AGPU_METAL_NO_DEVICE, ask = AGPU_PARAM_ABI_VERSION;
+	uint64_t abi = 0, now = 0;
+	uint32_t n = 1;
+	kern_return_t kr = IOServiceOpen(s, mach_task_self(), AGPU_CLIENT_TYPE, &c);
+	IOObjectRelease(s);
+	if (kr == KERN_SUCCESS) {
+		kr = IOConnectCallScalarMethod(c, AGPU_GETPARAM, &ask, 1, &abi, &n);
+		if (kr == KERN_SUCCESS && (abi >> 16 != AGPU_ABI_MAJOR || (abi & 0xffff) < 5)) // 1.5: AGPU_METAL_OFF
+			kr = kIOReturnUnsupported;
+		n = 1;
+		if (kr == KERN_SUCCESS) kr = IOConnectCallScalarMethod(c, AGPU_METAL_OFF, &why, 1, &now, &n);
+		IOServiceClose(c);
+	}
+	os_log(gateLog(), "the desktop leaves the card (interface %llu.%llu: 0x%x, now %llu)", abi >> 16, abi & 0xffff, kr, now);
+}
+
 // Where the layer can't draw (no driver may be used, none works, only the processor's) the kernel's default (Metal and display
 // pipes on wherever the GPU has a 3D side) is wrong, and only this side can tell: a WindowServer without a Metal device never
 // draws while the pipes are there. WindowServer, and no other program, has AnathemaGA turn both off for the rest of the boot
@@ -254,6 +378,7 @@ static void drawInSoftware(const char *found)
 	if (strcmp(getprogname(), "WindowServer") || (geteuid() != 0 && geteuid() != 88))
 		return;
 	const char *path;
+	tellCard();
 	bool off = switchOff(found);
 	off = off && !displayPathNow(&path); // only what really is off lets the next one draw
 	os_log_error(gateLog(), "%{public}s: %{public}s", found, off ? "the screen is drawn in software until the next start"
