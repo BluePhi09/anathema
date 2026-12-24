@@ -11,8 +11,8 @@
 #   DRIVERS="venus lavapipe"  which drivers (default both; lavapipe needs LLVM, built once into $OUT/llvm, ~7 min)
 #   SDK=path   the macOS SDK (default ${WORK:-~/m27}/sdk/MacOSX.sdk; tools/m27/kext/fetch_kernel_headers.py)
 #   FORCE_LLVM=1  build LLVM again even if $OUT/llvm is complete
-#   needs: clang/lld/llvm-ar 17+ (lavapipe: llvm-tblgen and the host libLLVM 23.1.5, the LLVM version below: the
-#     host tblgen generates the target's tables and the host libLLVM runs the target's llvm-config), meson >= 1.4,
+#   needs: clang/lld/llvm-ar 17+ (lavapipe: the host's llvm-config and libLLVM of the same 23.1, which run the target's
+#     llvm-config; llvm-tblgen is taken from the host only if it is exactly the LLVM below, else it is built, ~2 min), meson >= 1.4,
 #     ninja, cmake, python3 with mako and yaml, glslc, curl
 #   output: $OUT/pkg (a tree to unpack at / in the guest) and $OUT/anathema-vulkan-macos-x86_64.tar.gz:
 #     /Library/Anathema/Vulkan/lib/libvulkan_virtio.dylib (Venus), libvulkan_lvp.dylib (lavapipe), libvulkan.1.dylib
@@ -45,15 +45,10 @@ done
 [ -f "$SDK/usr/lib/libSystem.tbd" ] || die "no macOS SDK with libSystem.tbd at $SDK"
 python3 -c 'import mako, yaml' 2>/dev/null || die "python3 needs mako and yaml (Mesa's generators)"
 if want lavapipe; then
-	for t in llvm-tblgen llvm-config; do command -v $t >/dev/null || die "missing tool: $t (lavapipe)"; done
-	# the host's llvm-tblgen generates the target LLVM's tables, so building that LLVM needs the same version; once it
-	# is built, the host's libLLVM only runs its llvm-config (linked by soname, libLLVM.so.MAJOR.MINOR)
+	command -v llvm-config >/dev/null || die "missing tool: llvm-config (lavapipe)"
+	# the host's libLLVM only runs the built LLVM's llvm-config (linked by soname, libLLVM.so.MAJOR.MINOR)
 	host=$(llvm-config --version)
-	if [ -n "${FORCE_LLVM:-}" ] || [ ! -f "$OUT/llvm/.done" ]; then
-		[ "$host" = "$LLVM" ] || die "lavapipe: host LLVM is $host, need $LLVM to build LLVM $LLVM"
-	else
-		[ "${host%.*}" = "${LLVM%.*}" ] || die "lavapipe: host LLVM is $host, need ${LLVM%.*}.x for the built LLVM's llvm-config"
-	fi
+	[ "${host%.*}" = "${LLVM%.*}" ] || die "lavapipe: host LLVM is $host, need ${LLVM%.*}.x for the built LLVM's llvm-config"
 fi
 want venus || want lavapipe || die "DRIVERS names neither venus nor lavapipe"
 mkdir -p "$OUT/dl" "$OUT/src" "$OUT/build"
@@ -150,15 +145,32 @@ if want lavapipe && { [ -n "${FORCE_LLVM:-}" ] || [ ! -f "$L/.done" ]; }; then
 	# etc. are most of the tarball
 	tar -C "$S" -xf "$OUT/dl/llvm-project-$LLVM.src.tar.xz" llvm-project-$LLVM.src/llvm llvm-project-$LLVM.src/cmake \
 		llvm-project-$LLVM.src/third-party llvm-project-$LLVM.src/libc
+	# llvm-tblgen generates the target's tables and has to be of the same version. Distributions move on (23.1.7 while we
+	# stay at 23.1.5), so another one than ours is not used: ours is built for the host from the same sources
+	tblgen=$(command -v llvm-tblgen || true)
+	if [ -z "$tblgen" ] || [ -n "${OWN_TBLGEN:-}" ] || ! "$tblgen" --version | grep -qw "$LLVM"; then
+		log "llvm-tblgen $LLVM for the host (there: ${tblgen:-none}, LLVM $host)"
+		rm -rf "$B/llvm-host"
+		cmake -S "$S/llvm-project-$LLVM.src/llvm" -B "$B/llvm-host" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+			-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_ENABLE_ASSERTIONS=OFF \
+			-DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
+			-DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF \
+			>"$B/llvm-host.log" 2>&1 || { tail -30 "$B/llvm-host.log"; die "llvm-tblgen configure failed"; }
+		nice -n 10 ninja -C "$B/llvm-host" -j"$JOBS" llvm-tblgen >>"$B/llvm-host.log" 2>&1 \
+			|| { grep -E "error|FAILED" "$B/llvm-host.log" | head -20; die "llvm-tblgen build failed"; }
+		tblgen=$B/llvm-host/bin/llvm-tblgen
+	fi
+	mkdir -p "$B/native-tools"
+	ln -sfn "$tblgen" "$B/native-tools/llvm-tblgen"   # a folder with nothing else, so cmake finds no other version's tools
 	log "LLVM configure"
-	# the host's llvm-tblgen stands in for every tablegen (llvm-min-tblgen too), so no native tools are built;
+	# this llvm-tblgen stands in for every tablegen (llvm-min-tblgen too), so no other native tools are built;
 	# LLVM_CONFIG_PATH keeps cmake from planning a native llvm-config build. No zlib/zstd/xml/ffi: nothing here
 	# reads compressed sections, and each would be one more macOS library to link.
 	cmake -S "$S/llvm-project-$LLVM.src/llvm" -B "$B/llvm" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$B/darwin-x86_64.cmake" \
 		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$L" -DLLVM_ENABLE_ASSERTIONS=OFF \
 		-DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_HOST_TRIPLE=x86_64-apple-darwin22.0.0 \
 		-DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-apple-darwin22.0.0 \
-		-DLLVM_TABLEGEN=/usr/bin/llvm-tblgen -DLLVM_NATIVE_TOOL_DIR=/usr/bin -DLLVM_CONFIG_PATH=/usr/bin/llvm-config \
+		-DLLVM_TABLEGEN="$B/native-tools/llvm-tblgen" -DLLVM_NATIVE_TOOL_DIR="$B/native-tools" -DLLVM_CONFIG_PATH="$(command -v llvm-config)" \
 		-DLLVM_ENABLE_RTTI=ON -DLLVM_ENABLE_EH=OFF -DLLVM_ENABLE_PROJECTS= -DLLVM_ENABLE_RUNTIMES= \
 		-DLLVM_BUILD_TOOLS=OFF -DLLVM_BUILD_UTILS=OFF -DLLVM_INCLUDE_UTILS=OFF -DLLVM_INCLUDE_TESTS=OFF \
 		-DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF -DLLVM_BUILD_DOCS=OFF \
