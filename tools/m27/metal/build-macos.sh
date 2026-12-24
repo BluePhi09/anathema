@@ -77,7 +77,7 @@ cp "$SPIRV_LICENSE" "$B/Resources/LICENSES/SPIRV-Headers-LICENSE"
 $LD -bundle -o "$B/MacOS/AnathemaMetalGate" "$OUT/obj/gate.o" -framework Foundation -framework Metal -framework IOKit -lobjc -lSystem
 # root's job that has macOS's own pipelines compiled ahead, its list and launchd's file; the installer puts them into /Library/Anathema/Metal-MARK
 mkdir -p "$B/Resources/Metal"
-$LD -o "$B/Resources/Metal/metalshaders" "$OUT/obj/shaderjob.o" -framework Foundation -framework Metal -lobjc -lc++ -lSystem
+$LD -o "$B/Resources/Metal/metalshaders" "$OUT/obj/shaderjob.o" -framework Foundation -framework IOKit -framework Metal -lobjc -lc++ -lSystem
 cp "$here/runtime/pipelines.txt" "$B/Resources/Metal/"
 sed "s/@MARK@/$MARK/" "$here/runtime/net.summyt.anathema.metalshaders.plist" >"$B/Resources/Metal/net.summyt.anathema.metalshaders.plist"
 LLVMLIBS=$("$LLVM_MACOS/bin/llvm-config" --link-static --libs bitreader core linker passes transformutils scalaropts ipo analysis support)
