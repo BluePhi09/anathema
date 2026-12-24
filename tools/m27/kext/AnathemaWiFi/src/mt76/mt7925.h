@@ -200,6 +200,7 @@ enum {
 #define UNI_SCAN_CHANNEL		12
 #define UNI_SCAN_IE			13
 #define UNI_SCAN_MISC			14
+#define MT7925_PASSIVE_DWELL_MS		120	/* as mt76_connac_mcu_hw_scan: twice MT76_CONNAC_SCAN_CHANNEL_TIME */
 #define UNI_BSS_INFO_RATE		11
 #define UNI_BSS_INFO_SEC		16
 #define UNI_BSS_INFO_IFS_TIME		23

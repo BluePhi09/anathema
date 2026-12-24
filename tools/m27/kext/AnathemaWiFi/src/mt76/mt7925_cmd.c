@@ -534,6 +534,12 @@ size_t mt7925_scan_cmd(uint8_t *out, size_t size, uint8_t seq, uint8_t bss_idx, 
 		v[0] = !passive;
 		v[1] = passive ? 0 : 2;                             /* probes per SSID */
 		v[2] = SCAN_FUNC_SPLIT_SCAN;
+		if (passive) {
+			/* left alone the firmware listens about 50 ms, half the usual time between two beacons */
+			wr16(v + 4, MT7925_PASSIVE_DWELL_MS);           /* least time on a channel */
+			wr16(v + 6, MT7925_PASSIVE_DWELL_MS);
+			wr16(v + 8, (uint16_t)(n * MT7925_PASSIVE_DWELL_MS));
+		}
 	}
 	if ((v = tlv(&b, UNI_SCAN_SSID, 8 + 10 * sizeof(struct mt76_connac_mcu_scan_ssid)))) {
 		int one = !passive && ssid_len && ssid_len <= 32;

@@ -220,12 +220,14 @@ static void test_commands(void)
 	assert(o[0] == 5 && k == 7 && t[0] == UNI_SCAN_REQ && t[1] == UNI_SCAN_SSID && t[2] == UNI_SCAN_BSSID &&
 	    t[3] == UNI_SCAN_CHANNEL && t[4] == UNI_SCAN_MISC && t[5] == UNI_SCAN_IE && t[6] == UNI_SCAN_IE);
 	assert(o[8] == 1 && o[9] == 2 && o[10] == SCAN_FUNC_SPLIT_SCAN);       /* active, 2 probes */
+	assert(!rd16(o + 12) && !rd16(o + 14) && !rd16(o + 16));               /* the firmware's own times */
 	assert(o[28] == MT_BIT(2) && o[29] == 1 && rd32(o + 32) == 3 && !memcmp(o + 36, "net", 3));
 	size_t c = 24 + 368 + 16;
 	assert(o[c + 4] == 4 && o[c + 5] == 3 && o[c + 8] == 1 && o[c + 9] == 1 && o[c + 12] == 2 && o[c + 13] == 36);
 	n = mt7925_scan_cmd(o, sizeof o, 1, 0, 1, NULL, 0, ch, 3, (const uint8_t *)"x", 1, NULL, 0);
 	k = tags(o, 4, n, t, 32);
 	assert(k == 5 && o[8] == 0 && o[9] == 0 && o[28] == MT_BIT(0) && o[29] == 0);  /* passive: no probes, no IEs */
+	assert(rd16(o + 12) == 120 && rd16(o + 14) == 120 && rd16(o + 16) == 3 * 120);  /* longer than a beacon interval */
 	n = mt7925_scan_cancel_cmd(o, sizeof o, 1, 0);
 	assert(n == 12 && rd16(o + 4) == UNI_SCAN_CANCEL);
 
