@@ -139,6 +139,13 @@ pub fn metal_mark(info: &Path) -> Result<String> {
     Ok(m.to_string())
 }
 
+/// Every folder of one build's Metal layer: made new, owned by root, and taken away together once no kext on the boot
+/// partition has the mark any more. A cache of compiled shaders that only root may fill would be one more
+/// (/Library/Anathema/Shaders-MARK, inside it one folder per card and driver).
+pub fn metal_folders(mark: &str) -> Vec<String> {
+    vec![format!("/Library/Anathema/Vulkan-{mark}"), format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle")]
+}
+
 fn files_under(dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .with_context(|| format!("reading {}", dir.display()))?
@@ -986,7 +993,7 @@ impl Applier {
             let b = gpu.join("AnathemaMetal.bundle");
             let mark = metal_mark(&b.join("Contents/Info.plist"))?;
             // never into a folder that is already there: its files would become root's, and so trusted, whoever made them
-            for d in [format!("/Library/Anathema/Vulkan-{mark}"), format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle")] {
+            for d in metal_folders(&mark) {
                 ensure!(!self.t.lexists(&d), "{d} is already there");
             }
             self.t.mkdir_p("/Library/Anathema")?;
@@ -1043,11 +1050,14 @@ impl Applier {
         for f in &files {
             ensure!(self.t.is_file(f), "the Metal layer is not whole: {f} is missing");
             let mut p = f.as_str();
-            while !p.is_empty() {
+            loop {
                 ensure!(self.t.resolve(p, true) == p, "{p} is a link: the Metal layer would not use {f}");
                 let m = self.t.meta(p);
                 ensure!(m.uid == 0 && m.mode & 0o022 == 0, "{p} (owner {}, mode {:o}) can be written by others than root: the Metal layer would not use {f}", m.uid, m.mode & 0o7777);
-                p = &p[..p.rfind('/').unwrap_or(0)];
+                if p == "/" {
+                    break;
+                }
+                p = &p[..p.rfind('/').unwrap_or(0).max(1)]; // the root itself too, the layer looks at it
             }
         }
         Ok(())

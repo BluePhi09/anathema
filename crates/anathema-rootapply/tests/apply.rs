@@ -491,6 +491,8 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
     assert!(run("no-lvp", &["virtio"], GOOD, M).unwrap_err().contains("libvulkan_lvp.dylib is missing"));
     assert!(run("writable", &["virtio", "lvp"], &GOOD.replace("493", "509"), M).unwrap_err().contains("/Library (owner 0, mode 775) can be written"));
     assert!(run("owner", &["virtio", "lvp"], &GOOD.replace("\"uid\":0", "\"uid\":501"), M).unwrap_err().contains("owner 501"));
+    let root = "{\"path\":\"/\",\"uid\":0,\"gid\":0,\"mode\":511,\"flags\":0,\"extra\":1}\n";
+    assert!(run("root", &["virtio", "lvp"], &format!("{root}{GOOD}"), M).unwrap_err().contains("/ (owner 0, mode 777) can be written"));
     assert!(run("planted", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("is already there"));
     assert!(run("mark", &["virtio", "lvp"], GOOD, "../../../tmp/evil").unwrap_err().contains("has no mark"));
 }
