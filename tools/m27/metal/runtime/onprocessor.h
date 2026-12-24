@@ -42,6 +42,21 @@ static inline bool anaProcessorDevice(bool hardware, bool never, const char *me,
 // Programs that move by themselves all the time, whether anybody looks or not.
 static const char *const kMovesAlone[] = {"Weather", "Games", 0};
 
+// Services that leave when they have drawn nothing for a while, and are started again by launchd with the next question. What the
+// processor's driver has compiled can't be given back otherwise: the two agents of icons (root's and the user's) kept 435 MB for
+// good after a first login on a PC with 4 GB; a fresh one that finds its pictures in the store takes 23. Only services macOS itself
+// ends when memory is short (EnablePressuredExit in their launchd job) may be named here.
+static const char *const kLeavesWhenIdle[] = {"iconservicesagent", 0};
+enum { kLeaveAfter = 60 };
+
+// Seconds to wait before looking again; 0: leave now. idle: seconds since the last work was handed to the driver.
+static inline double anaLeaveIn(const char *me, double idle, bool busy)
+{
+	if (!anaListed(kLeavesWhenIdle, me)) return -1;
+	if (busy) return kLeaveAfter;
+	return idle >= kLeaveAfter ? 0 : kLeaveAfter - idle;
+}
+
 // Seconds between two pictures of one layer drawn by the processor. untouched: seconds since anybody used the program; cost: how
 // long the last picture took. In use 30 a second, then by cost: a slide show in Preview has to go on. What moves by itself nearly
 // stands still after half a minute: Weather's sky costs about a quarter of a second of processor time a picture, but WindowServer
