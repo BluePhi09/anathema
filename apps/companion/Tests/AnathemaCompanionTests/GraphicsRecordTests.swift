@@ -50,8 +50,20 @@ final class GraphicsRecordTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(GraphicsRecord(contentsOf: try record("failed", hung: 1))).leftAlone)
     }
 
+    func testACardThatWasLostIsSaidInTheStartAfterTheRestart() throws {
+        XCTAssertNil(GraphicsRecord(contentsOf: try record("lost")))        // the driver is restarting the PC
+        XCTAssertEqual(GraphicsRecord(contentsOf: try record("gone"))?.state, .gone)
+        // off for that reason: only the user turns it on again, so nothing may promise that an update does
+        let url = try record("off")
+        XCTAssertFalse(try XCTUnwrap(GraphicsRecord(contentsOf: url)).stopped)
+        try (String(contentsOf: url, encoding: .utf8) + "lostoff 1\n").write(to: url, atomically: true, encoding: .utf8)
+        let r = try XCTUnwrap(GraphicsRecord(contentsOf: url))
+        XCTAssertTrue(r.stopped && r.message.contains("Try again"))
+        XCTAssertFalse(r.hint.contains("update"))
+    }
+
     func testTheWordsAreForPeople() {
-        for s in [GraphicsRecord.State.failed, .rest, .off] {
+        for s in [GraphicsRecord.State.failed, .rest, .gone, .off] {
             let m = GraphicsRecord(state: s, changed: .distantPast).message
             for word in ["NVClean", "Metal", "Vulkan", "WindowServer", "GPU", "acceleration", "kext"] { XCTAssertFalse(m.contains(word), "\(s): \(word)") }
         }

@@ -167,6 +167,7 @@ final class CompanionModel {
     var graphicsNotice: String?
     /// "Try again" under it: only when the card stays off.
     var graphicsRetry: GraphicsRetry = .none
+    var graphicsHint = GraphicsRecord.retryHint
     @ObservationIgnored var graphicsRecord = GraphicsRecord.file
     @ObservationIgnored private var readLastResult = false
     let prefs: Preferences
@@ -273,6 +274,7 @@ final class CompanionModel {
         guard r.state == .off || prefs.toldGraphics != r.changed else { return }
         prefs.toldGraphics = r.changed
         graphicsNotice = r.message
+        graphicsHint = r.hint
         if r.state == .off && services != nil { graphicsRetry = .offered }
     }
 

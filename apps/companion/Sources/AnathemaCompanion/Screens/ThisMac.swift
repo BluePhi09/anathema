@@ -44,7 +44,7 @@ struct ThisMacView: View {
                 SysButton(title: "Try again") { Task { await model.retryGraphics() } }
             }
         default:
-            Text(model.graphicsRetry == .failed ? GraphicsRecord.retryFailed : GraphicsRecord.retryHint).sysText(13).fixedSize(horizontal: false, vertical: true)
+            Text(model.graphicsRetry == .failed ? GraphicsRecord.retryFailed : model.graphicsHint).sysText(13).fixedSize(horizontal: false, vertical: true)
             SysButton(title: "Try again") { Task { await model.retryGraphics() } }.disabled(model.graphicsRetry == .working)
         }
     }
