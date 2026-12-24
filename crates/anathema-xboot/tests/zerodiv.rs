@@ -26,7 +26,7 @@ fn installs_a_call_to_the_cave_only_over_the_expected_bytes() {
 }
 
 #[test]
-fn tcp_prr_cave_divides_unless_the_divisor_is_zero() {
+fn the_cave_divides_unless_the_divisor_is_zero() {
     let c = GUARDED_DIVS[0].code;
     // cmp and div look at the same field, and the div is the kernel's own
     assert_eq!((&c[..2], c[6]), (&[0x83, 0xbb][..], 0));

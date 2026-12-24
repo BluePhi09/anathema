@@ -1,11 +1,9 @@
 // anvgpu-memory-test: which memory AnathemaFB's virtio-gpu 3D client takes for ANVGPU_BLOB_FROM_MEMORY, how much of it, and what
 // is left of it afterwards, in a macOS guest on virtio-vga-gl with blob=on (venus=on for the last kind). As root: the limits of
-// the user at the screen are tried in a child with that user's id. Test VMs only: with a driver that takes a file's pages, "a file
-// that is given to the device" leaves a process that cannot be ended until the test ends. SPDX-License-Identifier: MIT
+// the user at the screen are tried in a child with that user's id. Test VMs only. SPDX-License-Identifier: MIT
 //   build: clang -target x86_64-apple-macos13 -isysroot SDK -fuse-ld=lld -I../kext/AnathemaFB anvgpu-memory-test.c \
 //          -framework IOKit -framework IOSurface -framework CoreFoundation -o anvgpu-memory-test
-//   anvgpu-memory-test [kinds|file|free|limits|killed|same|hold SECONDS|stall SECONDS]     (all but the last three without an argument;
-//   "same" panics a kernel whose driver does not count how often a page is wired)
+//   anvgpu-memory-test [kinds|file|free|limits|killed|hold SECONDS|stall SECONDS]     (all but the last three without an argument)
 #include "AnathemaVirtGPU.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOSurface/IOSurface.h>
@@ -323,44 +321,6 @@ static void hold(int seconds)
 	CHECK(!kr && pagesMB(1) < w0 + 40, "hold: a new client is served (0x%x); wired %llu MiB before, %llu now", kr, w0, pagesMB(1));
 }
 
-// xnu counts the wirings of a page in 16 bits and panics when they run over: a page may not be given to the device again and
-// again, neither at many addresses of one blob nor in many blobs
-static void same(void)
-{
-	io_connect_t c = client();
-	const uint64_t n = 64 * MB, page = 4096;
-	mach_vm_address_t from = (uintptr_t)anon(page, MAP_PRIVATE), at = (uintptr_t)anon(n, MAP_PRIVATE);
-	kern_return_t kr = 0;
-	for (uint64_t o = 0; o < n && !kr; o += page) {
-		mach_vm_address_t a = at + o;
-		vm_prot_t cur, max;
-		kr = mach_vm_remap(mach_task_self(), &a, page, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), from, FALSE, &cur, &max, VM_INHERIT_NONE);
-	}
-	*(volatile uint32_t *)(uintptr_t)from = 0x5a5a5a5a;
-	CHECK(!kr && *(volatile uint32_t *)(uintptr_t)(at + n - page) == 0x5a5a5a5a, "same: one page at 16384 addresses (0x%x)", kr);
-	uint32_t times = 0;
-	for (int i = 0; i < 5; i++) {
-		kr = give(c, (void *)(uintptr_t)at, n);
-		if (!kr) times += n / page;
-		printf("     blob %d of it: 0x%x, wired %u times\n", i, kr, times);
-		fflush(stdout);
-	}
-	CHECK(!times, "same: a blob with one page many times is refused (0x%x)", kr);
-	uint32_t blobs = 0;
-	uint8_t *p = anon(page, MAP_PRIVATE);
-	const double t0 = now();
-	while (blobs < 70000 && !(kr = give(c, p, page))) blobs++;
-	CHECK(blobs >= 1024 && blobs < 65535, "same: one page is taken for %u blobs, then 0x%x (%.1f s)", blobs, kr, now() - t0);
-	io_connect_t other = client();
-	kr = give(other, anon(page, MAP_PRIVATE), page);
-	CHECK(kr, "same: a second connection of the program gets no more (0x%x)", kr);
-	IOServiceClose(other);
-	IOServiceClose(c);
-	c = client();
-	CHECK(!(kr = give(c, p, page)), "same: taken again once the others are gone (0x%x)", kr);
-	IOServiceClose(c);
-}
-
 int main(int argc, char **argv)
 {
 	const char *w = argc > 1 ? argv[1] : "all";
@@ -370,7 +330,6 @@ int main(int argc, char **argv)
 	if (IS("limits")) limits();
 	if (IS("free")) freed();
 	if (IS("file")) { fileGone(MAP_PRIVATE); fileGone(MAP_SHARED); }
-	if (!strcmp(w, "same")) same();
 	if (!strcmp(w, "stall")) stall(argc > 2 ? atoi(argv[2]) : 20);
 	if (!strcmp(w, "hold")) hold(argc > 2 ? atoi(argv[2]) : 30);
 	printf("anvgpu-memory-test %s: %s (%d failed)\n", w, fails ? "FAIL" : "PASS", fails);

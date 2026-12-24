@@ -1,8 +1,7 @@
-//! Divisions of the kernel whose divisor can be 0 while it runs.
+//! Divisions of the kernel that look at their divisor first.
 //!
-//! Apple ships this kernel for arm64 machines first, where a division by zero answers 0 and goes on. On x86 the same
-//! line of C is a divide error, and a divide error in the kernel is a panic. Each entry replaces the `div` by a call to
-//! a few bytes in the padding behind __TEXT that look at the divisor first.
+//! A division by 0 answers 0 on arm64 and is an error on x86. Each entry replaces the `div` by a call to a few bytes in
+//! the padding behind __TEXT that check the divisor before they divide.
 
 use crate::macho::KBASE;
 
@@ -16,15 +15,8 @@ pub struct GuardedDiv {
     pub why: &'static str,
 }
 
-/// `_tcp_prr_update` + 0xb2: proportional rate reduction (RFC 6937, section 3) sends
-/// `CEIL(prr_delivered * ssthresh / RecoverFS) - prr_out` in answer to an acknowledgement as long as more than ssthresh
-/// is in flight. RecoverFS is `snd_nxt - snd_una` when the recovery starts. After a retransmission timeout snd_nxt is
-/// back at the segment sent again, and an acknowledgement of just that much makes it 0 with data still in flight.
-///
-/// With RecoverFS 0 the first term becomes prr_out: nothing more is sent on this acknowledgement. The arm64 kernel gets
-/// the same window from its 0 (1 byte, rounded down to whole segments) while prr_out is 0, but a negative count, and with it
-/// a window of up to 4 GB, once it isn't. The connection can't stand still: what is in flight only shrinks, and at
-/// ssthresh or below the function takes its other branch, which doesn't divide by RecoverFS.
+/// `_tcp_prr_update` + 0xb2. With a divisor of 0 the quotient becomes `prr_out`, so the count this function works out is 0
+/// (RFC 6937, section 3); its next call works it out anew.
 pub const GUARDED_DIVS: &[GuardedDiv] = &[GuardedDiv {
     site: 0x6c_7702,
     expect: &[0xf7, 0xb3, 0x70, 0x05, 0x00, 0x00], // div dword [rbx + 0x570]; edx is 0 here
@@ -34,10 +26,10 @@ pub const GUARDED_DIVS: &[GuardedDiv] = &[GuardedDiv {
         0x74, 0x07, // je to the mov
         0xf7, 0xb3, 0x70, 0x05, 0x00, 0x00, // div dword [rbx + 0x570]
         0xc3, // ret
-        0x8b, 0x83, 0x6c, 0x05, 0x00, 0x00, // mov eax, [rbx + 0x56c]: prr_out, remainder 0
+        0x8b, 0x83, 0x6c, 0x05, 0x00, 0x00, // mov eax, [rbx + 0x56c]; the remainder stays 0
         0xc3, // ret
     ],
-    why: "tcp loss recovery: a division by the bytes in flight, which can be 0, no longer stops the kernel",
+    why: "a division of the kernel looks at its divisor first",
 }];
 
 impl GuardedDiv {
