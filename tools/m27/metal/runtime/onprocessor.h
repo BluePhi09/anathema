@@ -21,6 +21,7 @@ static const char *const kOnProcessor[] = {
 	"Games",   // crashes when it opens
 	"Preview", // pictures stay empty
 	"FindMy",  // no map
+	"iconservicesagent", // draws every icon: folders and documents without their body, empty squares in System Settings
 	0};
 
 // hardware: a card draws Metal here, for everybody. never: the desktop's own. byUser: named in the preferences.

@@ -656,17 +656,22 @@ static FrameTimes *frameTimes(AnaVk *vk)
 // which puts every frame on the screen in software. So a surface that is drawn again and again (one of a layer's two or three) is
 // held back until it is due (anaPictureEvery). The program waits for its earlier frames, so it draws less too. A surface drawn once
 // never waits (Preview's tiles).
+static __unsafe_unretained id *anaApp(void) // NSApp, in programs with windows
+{
+	static __unsafe_unretained id *app = (__unsafe_unretained id *)dlsym(RTLD_DEFAULT, "NSApp");
+	return app && *app ? app : nullptr;
+}
 static double anaUntouched(double now, double first) // seconds
 {
 	typedef double (*since_fn)(int32_t, uint32_t);
 	static const since_fn since = (since_fn)dlsym(RTLD_DEFAULT, "CGEventSourceSecondsSinceLastEventType");
-	static __unsafe_unretained id *app = (__unsafe_unretained id *)dlsym(RTLD_DEFAULT, "NSApp");
-	const bool front = !app || !*app || ((BOOL(*)(id, SEL))objc_msgSend)(*app, @selector(isActive));
+	const bool front = ((BOOL(*)(id, SEL))objc_msgSend)(*anaApp(), @selector(isActive));
 	// what it draws while it opens is waited for, also without a touch
 	return std::min(front && since ? since(0, ~0u) : 1e9, now - first < 10 ? 0. : now - first < 30 ? 10. : 1e9);
 }
 static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 {
+	if (!anaApp()) return; // iconservicesagent and the like draw into files, nothing that moves
 	static std::mutex m;
 	static std::map<uint32_t, double> shown;
 	static double first, t0;
