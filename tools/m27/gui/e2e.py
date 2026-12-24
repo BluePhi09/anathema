@@ -224,6 +224,13 @@ def guest_facts(port, user, password_file):
     return f
 
 
+def free_port():
+    """A port nobody listens on here. With a fixed one a second run on the same machine talks to the first one's installer."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        return free.getsockname()[1]
+
+
 def render_node(drm=Path("/sys/class/drm")):
     """The host's first card that can stand behind QEMU's (a processor's Vulkan can't: our drivers refuse it, rightly)."""
     for r in sorted(drm.glob("renderD*")):
@@ -375,7 +382,7 @@ def install(a, out):
     bystander = out / "bystander.raw"
     make_bystander(bystander, a.size_gib)
     before = digest(bystander)
-    port = a.port
+    port = a.port or free_port()
     disks = ["-drive", f"if=none,id=stick,readonly=on,format=raw,file={stick}", "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0",
              "-drive", f"if=none,id=target,format=raw,file={a.target},discard=unmap,detect-zeroes=unmap,cache=none,aio=native", "-device", "nvme,serial=ANATHEMAE2E01,drive=target",
              # the bystander is written to if the installer writes to it: no snapshot, no read-only flag
@@ -536,9 +543,7 @@ def finish_install(a, out, result, proc, bystander, before):
 
 def boot(a, out, name="boot", card=None):
     password = (out / "password").read_text().strip()
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        ssh_port = free.getsockname()[1]
+    ssh_port = free_port()
     disks = ["-drive", f"if=none,id=target,format=raw,file={a.target},discard=unmap,cache=none,aio=native", "-device", "nvme,serial=ANATHEMAE2E01,drive=target,bootindex=0",
              "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{ssh_port}-:22", "-device", "e1000e,netdev=n0"]
     bdir = out / name
@@ -621,7 +626,7 @@ def main():
     ap.add_argument("--boot-mem", type=int, default=8192)
     ap.add_argument("--boot-smp", type=int, default=4)
     ap.add_argument("--seconds", type=int, default=900, help="how long the first start may take")
-    ap.add_argument("--port", type=int, default=47411, help="local port forwarded to the installer's debug port")
+    ap.add_argument("--port", type=int, help="local port forwarded to the installer's debug port (default: a free one)")
     ap.add_argument("--user", default="ada", help="the installed account's short name, for asking the started system over ssh")
     ap.add_argument("--visible", action="store_true", help="show the guest in a window (it takes no keyboard or mouse unless clicked)")
     ap.add_argument("--skip-boot", action="store_true")
