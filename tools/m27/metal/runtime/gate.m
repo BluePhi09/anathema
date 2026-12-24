@@ -6,7 +6,7 @@
 //     device the layer would draw on is hardware (Venus on a host GPU, NVK, ANV, hasvk; vulkanHardware below). On a CPU
 //     device (the host's lavapipe through Venus) every process is turned away, WindowServer too, which then
 //     composites in software as before. Only the programs of kOnProcessor, which don't work without Metal, get the
-//     processor's device then: also on a PC whose card has no Metal of ours, where AnathemaMetalApps names the layer.
+//     processor's device then: also on a PC whose card has no Metal of ours, where the layer is only named for programs.
 //   anametal=1 (normal builds, the "UI gate"): only processes that opt in: ANATHEMA_METAL=1 in their environment, or
 //     their name in /Library/Preferences/net.summyt.anathema.metal.plist (array "Processes"); the desktop's own
 //     processes (kNever) never get it, whatever they say.
@@ -66,8 +66,8 @@ static BOOL listed(const char *const *list, const char *me)
 	return NO;
 }
 
-// Does a graphics card's accelerator name the layer? If not, AnathemaMetalApps does (kext/AnathemaAccel/MetalApps.cpp), and there
-// is no card worth asking its Vulkan driver.
+// Does a graphics card's accelerator name the layer? If not, it is only named for programs (kext/AnathemaAccel/MetalApps.cpp), and
+// there is no card worth asking its Vulkan driver.
 static BOOL cardHasMetal(void)
 {
 	BOOL has = NO;
@@ -75,11 +75,11 @@ static BOOL cardHasMetal(void)
 	if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AnathemaGA"), &it) != KERN_SUCCESS)
 		return NO;
 	for (io_service_t s; (s = IOIteratorNext(it)); IOObjectRelease(s)) {
-		CFTypeRef n = IORegistryEntryCreateCFProperty(s, CFSTR("MetalPluginName"), NULL, 0);
-		if (n) {
-			has = YES;
-			CFRelease(n);
-		}
+		CFTypeRef name = IORegistryEntryCreateCFProperty(s, CFSTR("MetalPluginName"), NULL, 0);
+		CFTypeRef apps = IORegistryEntryCreateCFProperty(s, CFSTR(kAnaMetalAppsKey), NULL, 0);
+		has |= name && !apps;
+		if (name) CFRelease(name);
+		if (apps) CFRelease(apps);
 	}
 	IOObjectRelease(it);
 	return has;
