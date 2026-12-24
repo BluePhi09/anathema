@@ -11,8 +11,8 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>ProcessType</key>
-	<string>Background</string>
-	<key>LowPriorityIO</key>
-	<true/>
+	<string>Standard</string>
+	<key>Nice</key>
+	<integer>10</integer>
 </dict>
 </plist>

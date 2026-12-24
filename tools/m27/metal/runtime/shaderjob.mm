@@ -3,31 +3,51 @@
 // once per card, driver and build of the layer, so that no program has to do it while somebody waits, and no program needs a cache of
 // its own that a user could write. What it writes: shared_format.h. Who reads it: shared.mm.
 // It takes nothing from anybody. The list (pipelines.txt, beside this program, root's like everything there) names libraries of macOS
-// by path and hash, functions, constants and states; the shaders come from those libraries. No arguments but -v, no
-// environment, no messages, nothing out of a user's folder. launchd starts it at every boot; most times there is nothing to do.
-// It runs in the background, writes the file when it is whole, and gives up after two tries that did not end well.
+// by path and hash, functions, constants and states; the shaders come from those libraries. No environment, no messages, nothing out
+// of a user's folder. launchd starts it at every boot; most times there is nothing to do.
+// Stages: the list is in the order of what a pipeline saves. The first time, kFirst seconds of it are compiled at once (login takes
+// longer than that on a PC that is new to macOS); the rest only while nobody uses the PC and it isn't on battery, at the lowest
+// priority, stopped within a second when somebody comes back. The file is handed out after each part, programs look at it again.
+// Two processes: this one keeps the time, the file and the count and never loads a driver; a helper (the same program, "--compile")
+// compiles, one pipeline at a time, and tells what came out through a pipe. A helper that crashes, hangs or needs more memory than
+// this PC can spare costs one line of the list, nothing else.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include "drivers.h"
 #include "shared.h"
 #include "shared_format.h"
 #include <CommonCrypto/CommonDigest.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/ps/IOPowerSources.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <algorithm>
 #include <atomic>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <map>
 #include <os/log.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
 #include <sstream>
 #include <string>
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
+#include <sys/wait.h>
 #include <vector>
 
 #define LIST "/Library/Anathema/Metal-" ANA_METAL_MARK "/pipelines.txt"
 static const size_t kMaxList = 16u << 20, kMaxLine = 16384, kMaxLibrary = 256u << 20;
-static const uint64_t kMaxPipeline = 300; // seconds for one, in the background on a busy PC; none takes ten when it is quiet
+static const uint64_t kMaxPipeline = 300; // seconds for one, in the background on a busy PC; none takes twenty when it is quiet
+#ifdef ANA_SHARED_TEST
+static const uint64_t kFirst = 5, kIdle = 3; // seconds: the first stage; without a key or the mouse before the rest goes on
+#else
+static const uint64_t kFirst = 30, kIdle = 60;
+#endif
+#define SELF "/Library/Anathema/Metal-" ANA_METAL_MARK "/metalshaders"
+static uint64_t now() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 @protocol AnaPrivate
 - (void)anaCollect:(void (^)(const uint8_t *key, const void *data, size_t size, uint64_t ns))f;
@@ -305,7 +325,9 @@ static bool writeFile(int dir, const std::string &name, AnaSharedHeader h, std::
 	int fd = openat(dir, tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
 	bool ok = fd >= 0 && writeAll(fd, &h, sizeof h) && writeAll(fd, index.data(), index.size() * sizeof index[0]);
 	for (auto &i : entries) ok = ok && writeAll(fd, i.second.data.data(), i.second.data.size());
-	ok = ok && !fcntl(fd, F_FULLFSYNC);
+	// The disk is made to write it down only when it is whole. The parts are for programs that look now, while somebody logs in and the
+	// disk has enough to do; what a power cut leaves of one fails its hashes, for the reader and for judge(), and is made again.
+	if (h.complete) ok = ok && !fcntl(fd, F_FULLFSYNC);
 	if (fd >= 0) close(fd);
 	ok = ok && !renameat(dir, tmp.c_str(), dir, name.c_str());
 	if (!ok) say("the file could not be written: %s", strerror(errno)), unlinkat(dir, tmp.c_str(), 0);
@@ -313,7 +335,7 @@ static bool writeFile(int dir, const std::string &name, AnaSharedHeader h, std::
 }
 
 // 2: nothing to do; 1: only the driver file's dates are others, its bytes are the same (entries is filled); 0: to be made
-static int judge(const std::string &path, const AnaSharedHeader &want, std::map<std::string, Entry> &entries, bool &complete)
+static int judge(const std::string &path, const AnaSharedHeader &want, std::map<std::string, Entry> &entries, uint32_t &next)
 {
 	std::vector<char> b;
 	struct stat st;
@@ -322,7 +344,7 @@ static int judge(const std::string &path, const AnaSharedHeader &want, std::map<
 	memcpy(&h, b.data(), sizeof h);
 	if (memcmp(h.magic, want.magic, sizeof h.magic) || memcmp(h.mark, want.mark, sizeof h.mark) || h.vendor != want.vendor || h.device != want.device ||
 	    memcmp(h.cacheUuid, want.cacheUuid, sizeof h.cacheUuid) || memcmp(h.driverSha, want.driverSha, 32) || memcmp(h.listSha, want.listSha, 32) || memcmp(h.macos, want.macos, sizeof h.macos) ||
-	    memcmp(h.driver.uuid, want.driver.uuid, 16) || !h.count || h.count > kAnaSharedMaxEntries || sizeof h + (uint64_t)h.count * sizeof(AnaSharedEntry) > b.size())
+	    memcmp(h.driver.uuid, want.driver.uuid, 16) || h.count > kAnaSharedMaxEntries || sizeof h + (uint64_t)h.count * sizeof(AnaSharedEntry) > b.size())
 		return 0;
 	uint8_t s[32];
 	sha(b.data() + sizeof h, h.count * sizeof(AnaSharedEntry), s);
@@ -336,7 +358,7 @@ static int judge(const std::string &path, const AnaSharedHeader &want, std::map<
 		if (memcmp(s, e.e.sha, 32)) return 0;
 		entries[std::string((const char *)e.e.key, 32)] = std::move(e);
 	}
-	complete = h.complete != 0;
+	next = h.next;
 	return memcmp(&h.driver, &want.driver, sizeof h.driver) ? 1 : 2;
 }
 
@@ -361,123 +383,361 @@ static int triesBefore(int dir, const std::string &name, const std::string &what
 	return ok ? n : 99;
 }
 
+// ---- the helper: "--compile" ----
+// Tells on kOut, one record after the other: D the header (card, driver, list) and how many recipes there are; B a recipe begins;
+// P a pipeline (key, time, data); E the recipe is done (0: could not be made). Reads the first recipe's number on 0, once.
+static const int kOut = 3;
+struct Record {
+	uint32_t kind, size; // size: of what follows
+};
+
+static void tell(uint32_t kind, const void *a, size_t na, const void *b = nullptr, size_t nb = 0)
+{
+	const Record r{kind, (uint32_t)(na + nb)};
+	if (!writeAll(kOut, &r, sizeof r) || !writeAll(kOut, a, na) || !writeAll(kOut, b, nb)) _exit(5); // nobody listens any more
+}
+
+static uint64_t footprint()
+{
+	task_vm_info_data_t v;
+	mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+	return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&v, &n) ? 0 : std::max<uint64_t>(v.phys_footprint, v.resident_size);
+}
+
+// An eighth of the memory: 512 MB on a PC with 4 GB, at most 2 GB. Looked at ten times a second, one shader's compile grows slower
+static uint64_t mostMemory()
+{
+	uint64_t ram = 0;
+	size_t n = sizeof ram;
+	sysctlbyname("hw.memsize", &ram, &n, nullptr, 0);
+	return std::min<uint64_t>(std::max<uint64_t>(ram / 8, 512u << 20), 2ull << 30);
+}
+
+static int helper(bool background)
+{
+	signal(SIGPIPE, SIG_IGN);
+	setpriority(PRIO_PROCESS, 0, 20);
+	if (background) setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
+	setprogname(ANA_SHADERJOB);
+	static List list;
+	if (!readList(list)) return 6;
+	id<MTLDevice> dev = nil;
+	for (int i = 0; i < 60 && !(dev = MTLCreateSystemDefaultDevice()); i++) sleep(5); // the card's driver may need a moment after the start
+	if (![dev respondsToSelector:@selector(anaCollect:)]) return 7;
+#ifndef ANA_SHARED_TEST
+	if ([dev.name containsString:@"llvmpipe"]) return 7;
+#endif
+	id ours = dev;
+	if ([ours anaDriver].length != 24 + sizeof(AnaDriverId)) return 8;
+	AnaSharedHeader h;
+	memset(&h, 0, sizeof h);
+	memcpy(h.magic, kAnaSharedMagic, sizeof h.magic);
+	memcpy(h.mark, ANA_METAL_MARK, sizeof ANA_METAL_MARK);
+	const char *drv = (const char *)[ours anaDriver].bytes;
+	memcpy(&h.vendor, drv, 4), memcpy(&h.device, drv + 4, 4), memcpy(h.cacheUuid, drv + 8, 16), memcpy(&h.driver, drv + 24, sizeof h.driver);
+	size_t n = sizeof h.macos - 1;
+	sysctlbyname("kern.osversion", h.macos, &n, nullptr, 0);
+	memcpy(h.listSha, list.hash, 32);
+	{
+		std::vector<char> d;
+		if (!readRoots([ours anaDriverPath].UTF8String, 1u << 30, d)) return 8;
+		sha(d.data(), d.size(), h.driverSha);
+	}
+	const uint32_t total = (uint32_t)list.lines.size();
+	uint32_t at = 0;
+	tell('D', &h, sizeof h, &total, sizeof total);
+	if (read(0, &at, sizeof at) != sizeof at) return 0; // nothing to do
+
+	static uint64_t most = mostMemory();
+	pthread_t w;
+	pthread_create(&w, nullptr, [](void *) -> void * {
+		for (;; usleep(100000))
+			if (footprint() > most) _exit(4);
+	}, nullptr);
+	[ours anaCollect:^(const uint8_t *key, const void *data, size_t size, uint64_t ns) {
+		char head[40];
+		memcpy(head, key, 32), memcpy(head + 32, &ns, 8);
+		static std::mutex m;
+		std::lock_guard<std::mutex> g(m);
+		if (size <= kAnaSharedMaxEntry) tell('P', head, sizeof head, data, size);
+	}];
+	Maker maker{dev, list};
+	for (; at < total; at++) {
+		@autoreleasepool {
+			tell('B', &at, sizeof at);
+			const uint32_t ok = maker.make(list.lines[at]);
+			if (!ok) say("line left out: %s", list.lines[at].recipe.substr(0, 300).c_str());
+			tell('E', &ok, sizeof ok);
+		}
+		if (footprint() > most / 2) return 0; // a new one goes on, with empty hands
+	}
+	return 0;
+}
+
+// ---- the parent ----
+struct Helper {
+	pid_t pid = 0;
+	int in = -1, out = -1;
+	std::vector<char> buf;
+
+	bool start(bool background)
+	{
+		int a[2], b[2];
+		if (pipe(a)) return false;
+		if (pipe(b)) return close(a[0]), close(a[1]), false;
+		posix_spawn_file_actions_t f;
+		posix_spawnattr_t t;
+		posix_spawn_file_actions_init(&f), posix_spawnattr_init(&t);
+		// first out of the way of 0 to 3, then into place
+		int r = fcntl(a[0], F_DUPFD_CLOEXEC, 10), w = fcntl(b[1], F_DUPFD_CLOEXEC, 10);
+		close(a[0]), close(b[1]);
+		posix_spawn_file_actions_adddup2(&f, r, 0);
+		posix_spawn_file_actions_addopen(&f, 1, "/dev/null", O_WRONLY, 0);
+		if (verbose) posix_spawn_file_actions_adddup2(&f, 2, 2);
+		else posix_spawn_file_actions_addopen(&f, 2, "/dev/null", O_WRONLY, 0);
+		posix_spawn_file_actions_adddup2(&f, w, kOut);
+		posix_spawnattr_setflags(&t, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+		sigset_t all, none;
+		sigfillset(&all), sigemptyset(&none);
+		posix_spawnattr_setsigdefault(&t, &all), posix_spawnattr_setsigmask(&t, &none);
+		char self[] = SELF, what[] = "--compile", how[] = "background", *args[] = {self, what, background ? how : nullptr, nullptr}, *env[] = {nullptr};
+		const int e = r < 0 || w < 0 ? EMFILE : posix_spawn(&pid, self, &f, &t, args, env);
+		posix_spawn_file_actions_destroy(&f), posix_spawnattr_destroy(&t);
+		close(r), close(w);
+		in = a[1], out = b[0];
+		fcntl(in, F_SETFD, FD_CLOEXEC), fcntl(out, F_SETFD, FD_CLOEXEC);
+		buf.clear();
+		if (!e) return true;
+		say("the helper did not start: %s", strerror(e));
+		pid = 0;
+		stop(false);
+		return false;
+	}
+
+	// 1: a record; 0: none within a second; -1: the helper is gone
+	int next(uint32_t &kind, std::vector<char> &data)
+	{
+		Record r;
+		for (;;) {
+			if (buf.size() >= sizeof r) {
+				memcpy(&r, buf.data(), sizeof r);
+				if (r.size > kAnaSharedMaxEntry + 64) return -1;
+				if (buf.size() >= sizeof r + r.size) {
+					kind = r.kind;
+					data.assign(buf.begin() + sizeof r, buf.begin() + (ptrdiff_t)(sizeof r + r.size));
+					buf.erase(buf.begin(), buf.begin() + (ptrdiff_t)(sizeof r + r.size));
+					return 1;
+				}
+			}
+			struct pollfd p{out, POLLIN, 0};
+			const int n = poll(&p, 1, 1000);
+			if (n <= 0) return 0;
+			char b[65536];
+			const ssize_t got = read(out, b, sizeof b);
+			if (got <= 0) return -1;
+			buf.insert(buf.end(), b, b + got);
+		}
+	}
+
+	int stop(bool now) // its exit code, or 128 + the signal
+	{
+		int st = 0;
+		if (in >= 0) close(in);
+		if (now && pid) kill(pid, SIGKILL);
+		if (out >= 0) close(out);
+		if (pid) while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+		pid = 0, in = out = -1;
+		return WIFSIGNALED(st) ? 128 + WTERMSIG(st) : WEXITSTATUS(st);
+	}
+};
+
+static volatile sig_atomic_t ending;
+
+// Nobody at the keyboard or the mouse for a while, no film running, no battery in use, memory left. null: go on
+static const char *busy()
+{
+	CFTypeRef info = IOPSCopyPowerSourcesInfo();
+	CFStringRef from = info ? IOPSGetProvidingPowerSourceType(info) : nullptr;
+	const bool mains = !from || CFEqual(from, CFSTR("AC Power"));
+	if (info) CFRelease(info);
+	if (!mains) return "on battery";
+	uint64_t idle = ~0ull;
+	io_service_t hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"));
+	if (hid) {
+		CFTypeRef v = IORegistryEntryCreateCFProperty(hid, CFSTR("HIDIdleTime"), nullptr, 0);
+		if (v && CFGetTypeID(v) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)v, kCFNumberSInt64Type, &idle);
+		if (v) CFRelease(v);
+		IOObjectRelease(hid);
+	}
+	if (idle < kIdle * 1000000000ull) return "in use";
+	CFDictionaryRef held = nullptr;
+	int film = 0;
+	if (!IOPMCopyAssertionsStatus(&held) && held) {
+		auto v = (CFNumberRef)CFDictionaryGetValue(held, kIOPMAssertPreventUserIdleDisplaySleep);
+		if (v) CFNumberGetValue(v, kCFNumberIntType, &film);
+		CFRelease(held);
+	}
+	if (film) return "a program keeps the display on";
+	int level = 100;
+	size_t n = sizeof level;
+	if (!sysctlbyname("kern.memorystatus_level", &level, &n, nullptr, 0) && level < 15) return "little memory left";
+	return nullptr;
+}
+
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
 		if (geteuid() != 0 || getuid() != 0) return 1;
-		verbose = argc > 1 && !strcmp(argv[1], "-v");
 		static char *none[] = { nullptr };
 		*_NSGetEnviron() = none;
-		setprogname(ANA_SHADERJOB);
 		umask(022);
-		setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
-		const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-		List list;
-		if (!readList(list)) {
-			say("no list: %s", anaRefused[0] ? anaRefused : LIST);
-			return 0;
-		}
-		if (!anaOnlyRootWrites(ANA_SHARED_DIR)) {
+		if (argc > 1 && !strcmp(argv[1], "--compile")) return helper(argc > 2);
+		verbose = argc > 1 && !strcmp(argv[1], "-v");
+		signal(SIGPIPE, SIG_IGN);
+		signal(SIGTERM, [](int) { ending = 1; });
+		if (!anaOnlyRootWrites(SELF) || !anaOnlyRootWrites(ANA_SHARED_DIR)) {
 			say("%s", anaRefused);
 			return 0;
 		}
-		id<MTLDevice> dev = nil;
-		for (int i = 0; i < 60 && !(dev = MTLCreateSystemDefaultDevice()); i++) sleep(5); // the card's driver may need a moment after the start
-		if (![dev respondsToSelector:@selector(anaCollect:)]) {
-			say("no device of ours: nothing to do");
-			return 0;
-		}
-#ifndef ANA_SHARED_TEST
-		if ([dev.name containsString:@"llvmpipe"]) {
-			say("no graphics card: nothing to do, the processor's driver compiles at the first draw");
-			return 0;
-		}
-#endif
-		id ours = dev;
-		if ([ours anaDriver].length != 24 + sizeof(AnaDriverId)) return 1;
+		int dir = open(ANA_SHARED_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if (dir < 0 || flock(dir, LOCK_EX | LOCK_NB)) return 0; // another one is at work
+
+		Helper helper;
+		uint32_t kind = 0, total = 0, next = 0;
+		std::vector<char> d;
 		AnaSharedHeader h;
-		memset(&h, 0, sizeof h);
-		memcpy(h.magic, kAnaSharedMagic, sizeof h.magic);
-		memcpy(h.mark, ANA_METAL_MARK, sizeof ANA_METAL_MARK);
-		const char *drv = (const char *)[ours anaDriver].bytes;
-		memcpy(&h.vendor, drv, 4), memcpy(&h.device, drv + 4, 4), memcpy(h.cacheUuid, drv + 8, 16), memcpy(&h.driver, drv + 24, sizeof h.driver);
-		size_t n = sizeof h.macos - 1;
-		sysctlbyname("kern.osversion", h.macos, &n, nullptr, 0);
-		memcpy(h.listSha, list.hash, 32);
-		{
-			std::vector<char> d;
-			if (!readRoots([ours anaDriverPath].UTF8String, 1u << 30, d)) return 1;
-			sha(d.data(), d.size(), h.driverSha);
-		}
+		// the helper waits up to five minutes for the card's driver, and answers with the header
+		auto begin = [&](bool background, AnaSharedHeader &got) {
+			if (!helper.start(background)) return false;
+			const uint64_t t = now();
+			int r;
+			while (!(r = helper.next(kind, d)) && !ending && now() - t < 400000000000ull) {}
+			if (r == 1 && kind == 'D' && d.size() == sizeof got + 4) return memcpy(&got, d.data(), sizeof got), memcpy(&total, d.data() + sizeof got, 4), true;
+			const int code = helper.stop(r >= 0);
+			say(code == 7 ? "no graphics card with a driver of ours: nothing to do" : code == 6 ? "no list" : "the helper ended before it began (%d)", code);
+			return false;
+		};
+		if (!begin(false, h)) return 0;
 		char name[80];
 		snprintf(name, sizeof name, "%04x-%04x-%s.anapc", h.vendor, h.device, hexOf(h.cacheUuid, 16).c_str());
 		const std::string tries = std::string(name) + ".tries";
-		int dir = open(ANA_SHARED_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-		if (dir < 0 || flock(dir, LOCK_EX | LOCK_NB)) return 0; // another one is at work
 		std::map<std::string, Entry> entries;
-		bool complete = false;
-		const int have = judge(std::string(ANA_SHARED_DIR "/") + name, h, entries, complete);
-		if (have && complete) {
-			h.complete = 1;
-			say(have == 2 ? "%zu pipelines are there already" : "%zu pipelines are there, the driver's file has new dates", entries.size());
-			return have == 2 || writeFile(dir, name, h, entries) ? 0 : 1;
+		const int have = judge(std::string(ANA_SHARED_DIR "/") + name, h, entries, next);
+		if (!have) entries.clear(), next = 0;
+		h.next = next, h.complete = next >= total;
+		if (have == 1 && !writeFile(dir, name, h, entries)) return helper.stop(true), 1;
+		if (h.complete) {
+			helper.stop(true);
+			say("%zu pipelines are there already%s", entries.size(), have == 1 ? ", the driver's file has new dates" : "");
+			return 0;
 		}
-		entries.clear();
 		const std::string what = hexOf(h.driverSha, 16) + hexOf(h.listSha, 16) + h.macos;
+		// The first stage is for once: from then on there is a file, even if this PC was too slow for one pipeline
+		bool first = !have, fresh = first, saved = true;
+		if (!first) helper.stop(true); // the rest is for one that runs in the background
+		uint64_t began = now(), written = began, worked = 0;
+		uint32_t skipped = 0;
+		int unborn = 0;
+		const uint64_t t0 = began;
+		auto save = [&] {
+			h.next = next, h.complete = next >= total;
+			written = now(), saved = writeFile(dir, name, h, entries);
+			return saved;
+		};
+		// Counted while a helper works, taken back when it stops: what is left in the count are crashes of the whole PC and kills
 		if (triesBefore(dir, tries, what, false) >= 2) {
+			helper.stop(true);
 			say("two tries did not end well: left alone until the next installation");
 			return 0;
 		}
-
-		std::atomic<uint64_t> since{0}, *sinceP = &since; // the pipeline in work began then
-		pthread_t w;
-		pthread_create(&w, nullptr, [](void *p) -> void * {
-			for (;;) {
-				sleep(5);
-				const uint64_t b = ((std::atomic<uint64_t> *)p)->load();
-				if (b && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - b > kMaxPipeline * 1000000000ull) {
-					say("a pipeline took more than %llu s: given up", kMaxPipeline);
-					_exit(3);
+		const char *why = nullptr; // it waits
+		while (next < total && !ending) {
+			if (!first) {
+				const char *b = busy();
+				if (b) {
+					if (helper.pid) helper.stop(true);
+					if (!why) say("%u of %u recipes, %zu pipelines; waiting: %s", next, total, entries.size(), b), triesBefore(dir, tries, what, true);
+					why = b;
+					for (int i = 0; i < (kIdle > 10 ? 10 : 2) && !ending; i++) sleep(1);
+					continue;
 				}
+				if (why && triesBefore(dir, tries, what, false) >= 2) return 0;
+				why = nullptr;
 			}
-		}, sinceP);
-		std::map<std::string, Entry> *into = &entries;
-		std::string now, *line = &now; // which line of the list is in work, for -v
-		std::atomic<uint64_t> bytes{0}, *bytesP = &bytes;
-		[ours anaCollect:^(const uint8_t *key, const void *data, size_t size, uint64_t ns) {
-			static std::mutex m;
-			std::lock_guard<std::mutex> g(m);
-			std::string k((const char *)key, 32);
-			if (size > kAnaSharedMaxEntry || into->size() >= kAnaSharedMaxEntries || into->count(k)) return;
-			Entry e;
-			memset(&e.e, 0, sizeof e.e);
-			memcpy(e.e.key, key, 32);
-			e.e.size = (uint32_t)size;
-			e.data.assign((const char *)data, (const char *)data + size);
-			sha(data, size, e.e.sha);
-			*bytesP += size;
-			if (verbose) printf("made %s %.1f ms %zu bytes\n", line->c_str(), ns / 1e6, size);
-			(*into)[k] = std::move(e);
-		}];
-		Maker maker{dev, list};
-		size_t at = 0, bad = 0;
-		for (const Line &l : list.lines) {
-			@autoreleasepool {
-				since = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-				now = std::to_string(at);
-				if (!maker.make(l) && bad++ < 20) say("line left out: %s", l.recipe.substr(0, 300).c_str());
-				since = 0;
+			AnaSharedHeader again;
+			if (!helper.pid) {
+				if (!begin(!first, again)) {
+					if (++unborn < 3 && !ending) continue;
+					break;
+				}
+				// another driver or card than a moment ago: the next start sees to it
+				if (memcmp(&again, &h, offsetof(AnaSharedHeader, count))) break;
 			}
-			if (++at % 100 == 0) say("%zu of %zu recipes, %zu pipelines, %llu bytes", at, list.lines.size(), entries.size(), bytes.load());
+			if (!writeAll(helper.in, &next, sizeof next)) {
+				helper.stop(true);
+				if (++unborn < 3) continue;
+				break;
+			}
+			const uint64_t from = now();
+			uint64_t since = 0; // a recipe is in work
+			std::vector<Entry> part;
+			const char *stopped = nullptr;
+			bool skip = false;
+			for (;;) {
+				const int r = helper.next(kind, d);
+				if (r < 0) break;
+				if (r == 1 && kind == 'B') since = now(), part.clear();
+				else if (r == 1 && kind == 'P' && d.size() > 40) {
+					Entry e;
+					uint64_t ns;
+					memset(&e.e, 0, sizeof e.e);
+					memcpy(e.e.key, d.data(), 32), memcpy(&ns, d.data() + 32, 8);
+					e.data.assign(d.begin() + 40, d.end());
+					e.e.size = (uint32_t)e.data.size();
+					sha(e.data.data(), e.data.size(), e.e.sha);
+					if (verbose) printf("made %u %.1f ms %u bytes\n", next, ns / 1e6, e.e.size);
+					part.push_back(std::move(e));
+				} else if (r == 1 && kind == 'E' && d.size() == 4) {
+					uint32_t ok;
+					memcpy(&ok, d.data(), 4);
+					skipped += !ok;
+					for (Entry &e : part)
+						if (entries.size() < kAnaSharedMaxEntries) entries.emplace(std::string((const char *)e.e.key, 32), std::move(e));
+					part.clear();
+					since = 0, unborn = 0, next++, saved = false;
+					// soon in the first stage, somebody may be logging in; later a minute's work at a time
+					if (now() - written > (first ? 5 : 60) * 1000000000ull) save();
+				}
+				if (ending) stopped = "macOS ends";
+				else if (first && now() - began > kFirst * 1000000000ull) stopped = "the first stage's time is over";
+				else if (!first && (stopped = busy())) {}
+				else if (since && now() - since > kMaxPipeline * 1000000000ull) stopped = "one pipeline took too long", skip = true;
+				if (stopped) break;
+			}
+			const int code = helper.stop(stopped != nullptr);
+			worked += now() - from;
+			if (!stopped && code) { // died by itself: this recipe is left to the programs
+				say(code == 4 ? "recipe %u needs more memory than this PC can spare: left out" : "recipe %u: the helper died (%d): left out", next, code);
+				skip = since != 0;
+				if (!skip && ++unborn >= 3) break;
+			}
+			if (skip) next++, skipped++, saved = false;
+			if (first && (stopped || next >= total)) {
+				first = false;
+				say("first stage: %u of %u recipes, %zu pipelines, %.1f s", next, total, entries.size(), (now() - t0) / 1e9);
+			}
+			if ((!saved || fresh) && !save()) break;
+			fresh = false;
 		}
-		h.complete = 1;
-		const bool ok = !entries.empty() && writeFile(dir, name, h, entries);
-		if (ok) triesBefore(dir, tries, what, true);
+		if (helper.pid) helper.stop(true);
+		if (!saved) save();
+		triesBefore(dir, tries, what, unborn < 3);
 		struct rusage u;
-		getrusage(RUSAGE_SELF, &u);
-		say("%zu pipelines, %llu bytes, %zu recipes left out, %.0f s, %.0f s of processor time, at most %ld MB%s", entries.size(), bytes.load(), bad,
-		    (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e9, u.ru_utime.tv_sec + u.ru_stime.tv_sec + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6, u.ru_maxrss >> 20,
-		    ok ? "" : ", but NOT handed out");
-		return ok ? 0 : 1;
+		getrusage(RUSAGE_CHILDREN, &u);
+		uint64_t bytes = 0;
+		for (auto &e : entries) bytes += e.second.data.size();
+		say("%s: %u of %u recipes, %zu pipelines, %llu bytes, %u left out, %.0f s of work, %.0f s of processor time, at most %ld MB", next >= total ? "done" : "not done", next, total,
+		    entries.size(), bytes, skipped, worked / 1e9, u.ru_utime.tv_sec + u.ru_stime.tv_sec + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6, u.ru_maxrss >> 20);
+		return 0;
 	}
 }

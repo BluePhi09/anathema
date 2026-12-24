@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define ANA_SHARED_DIR "/Library/Anathema/Shaders-" ANA_METAL_MARK
-static const char kAnaSharedMagic[8] = {'a', 'n', 'a', 'p', 'c', 's', 'h', '1'};
+static const char kAnaSharedMagic[8] = {'a', 'n', 'a', 'p', 'c', 's', 'h', '2'};
 static const uint32_t kAnaSharedMaxEntries = 20000, kAnaSharedMaxEntry = 32u << 20;
 static const uint64_t kAnaSharedMaxFile = 512ull << 20;
 
@@ -26,7 +26,8 @@ struct AnaSharedHeader {
 	struct AnaDriverId driver;
 	uint8_t driverSha[32], listSha[32]; // for shaderjob.mm: does it have to work again?
 	char macos[16];
-	uint32_t count, complete;
+	uint32_t count; // entries; may be 0 while root's job is at work
+	uint32_t next, complete; // lines of the list that are done; 1: all of them. Until then programs look for a newer file now and then
 	uint8_t indexSha[32];
 };
 

@@ -12,6 +12,8 @@
 #include <atomic>
 #include <fcntl.h>
 #include <mach-o/loader.h>
+#include <map>
+#include <memory>
 #include <mutex>
 
 AnaHash anaHash(const void *p, size_t n)
@@ -159,41 +161,49 @@ bool keyOf(const AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const VkCompu
 	return k.key(out);
 }
 
+// one file, open; it stays readable for whoever holds it when root's job has put a newer one in its place
+struct Opened {
+	int fd = -1;
+	uint64_t size = 0, inode = 0;
+	bool complete = false;
+	std::vector<AnaSharedEntry> index;
+	~Opened() { if (fd >= 0) close(fd); }
+};
+
 class SharedFile {
 public:
 	std::vector<char> find(AnaVk *vk, const AnaHash &key)
 	{
 		std::vector<char> data;
-		int fd = -1;
-		AnaSharedEntry e;
+		std::shared_ptr<Opened> f;
 		{
 			std::lock_guard<std::mutex> g(lock);
-			// not there yet: root's job may be at work after an installation. Looked for again now and then
+			// not there or not whole yet: root's job may be at work after an installation. Looked for again now and then
 			const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-			if (!file && now >= next) {
+			if ((!file || !file->complete) && now >= next) {
 				next = now + 30000000000ull;
 				open(vk);
 			}
-			if (!file) return data;
-			auto it = std::lower_bound(index.begin(), index.end(), key, [](const AnaSharedEntry &a, const AnaHash &k) { return memcmp(a.key, k.data(), sizeof a.key) < 0; });
-			if (it == index.end() || memcmp(it->key, key.data(), sizeof it->key)) return data;
-			e = *it, fd = file;
+			f = file;
 		}
-		if (!e.size || e.size > kAnaSharedMaxEntry || e.offset > size || e.size > size - e.offset) return data;
+		if (!f) return data;
+		const auto &index = f->index;
+		auto it = std::lower_bound(index.begin(), index.end(), key, [](const AnaSharedEntry &a, const AnaHash &k) { return memcmp(a.key, k.data(), sizeof a.key) < 0; });
+		if (it == index.end() || memcmp(it->key, key.data(), sizeof it->key)) return data;
+		const AnaSharedEntry &e = *it;
+		if (!e.size || e.size > kAnaSharedMaxEntry || e.offset > f->size || e.size > f->size - e.offset) return data;
 		data.resize(e.size);
-		if (pread(fd, data.data(), data.size(), (off_t)e.offset) != (ssize_t)data.size() || memcmp(anaHash(data.data(), data.size()).data(), e.sha, sizeof e.sha)) {
+		if (pread(f->fd, data.data(), data.size(), (off_t)e.offset) != (ssize_t)data.size() || memcmp(anaHash(data.data(), data.size()).data(), e.sha, sizeof e.sha)) {
 			anaLog("compiled pipelines: a damaged entry in the shared file, compiled here instead");
 			data.clear();
 		}
 		return data;
 	}
-	size_t count() const { return index.size(); }
 
 private:
 	std::mutex lock;
-	uint64_t next = 0, size = 0;
-	int file = 0; // never closed
-	std::vector<AnaSharedEntry> index;
+	uint64_t next = 0;
+	std::shared_ptr<Opened> file;
 
 	void open(AnaVk *vk)
 	{
@@ -201,36 +211,40 @@ private:
 		char path[PATH_MAX], hex[33];
 		for (int i = 0; i < 16; i++) snprintf(hex + 2 * i, 3, "%02x", p.pipelineCacheUUID[i]);
 		snprintf(path, sizeof path, ANA_SHARED_DIR "/%04x-%04x-%s.anapc", p.vendorID, p.deviceID, hex);
-		if (access(path, F_OK)) return;
+		struct stat st;
+		if (stat(path, &st) || (file && file->inode == st.st_ino)) return;
 		const char *why = "may be written by others than root";
 		int fd = anaOnlyRootWrites(path) ? ::open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1;
+		auto f = std::make_shared<Opened>();
 		if (fd >= 0) {
-			why = check(vk, fd);
-			if (why) close(fd), index.clear();
-			else file = fd;
+			f->fd = fd;
+			why = check(vk, *f);
+			if (!why) file = f;
 		}
 		if (why) anaLog("compiled pipelines: %s not used: %s", path, why);
-		else anaLog("compiled pipelines: %zu in %s", index.size(), path);
+		else anaLog("compiled pipelines: %zu in %s%s", f->index.size(), path, f->complete ? "" : ", more to come");
 	}
 
-	const char *check(AnaVk *vk, int fd)
+	const char *check(AnaVk *vk, Opened &f)
 	{
+		const int fd = f.fd;
 		struct stat st, lib;
 		if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) || st.st_nlink != 1) return "not a file of root's alone";
 		// a volume somebody mounted here can say anything about owners
 		if (stat("/Library", &lib) || lib.st_dev != st.st_dev) return "on another volume";
 		if (st.st_size < (off_t)sizeof(AnaSharedHeader) || (uint64_t)st.st_size > kAnaSharedMaxFile) return "size";
-		size = (uint64_t)st.st_size;
+		f.size = (uint64_t)st.st_size, f.inode = st.st_ino;
 		AnaSharedHeader h;
 		if (pread(fd, &h, sizeof h, 0) != (ssize_t)sizeof h || memcmp(h.magic, kAnaSharedMagic, sizeof h.magic) || memcmp(h.mark, ANA_METAL_MARK, sizeof ANA_METAL_MARK)) return "of another build of the layer";
 		if (h.vendor != vk->props.vendorID || h.device != vk->props.deviceID || memcmp(h.cacheUuid, vk->props.pipelineCacheUUID, sizeof h.cacheUuid)) return "for another card";
 		if (vk->driverId.size == 0 || memcmp(h.driver.uuid, vk->driverId.uuid, sizeof h.driver.uuid) || h.driver.size != vk->driverId.size || h.driver.inode != vk->driverId.inode ||
 		    h.driver.mtime != vk->driverId.mtime || h.driver.mtimeNs != vk->driverId.mtimeNs || h.driver.ctime != vk->driverId.ctime || h.driver.ctimeNs != vk->driverId.ctimeNs)
 			return "made with another driver file";
-		if (!h.count || h.count > kAnaSharedMaxEntries || sizeof h + (uint64_t)h.count * sizeof(AnaSharedEntry) > size) return "cut off";
-		index.resize(h.count);
-		const size_t n = index.size() * sizeof index[0];
-		if (pread(fd, index.data(), n, sizeof h) != (ssize_t)n || memcmp(anaHash(index.data(), n).data(), h.indexSha, sizeof h.indexSha)) return "damaged";
+		if (h.count > kAnaSharedMaxEntries || sizeof h + (uint64_t)h.count * sizeof(AnaSharedEntry) > f.size) return "cut off";
+		f.complete = h.complete != 0;
+		f.index.resize(h.count);
+		const size_t n = f.index.size() * sizeof f.index[0];
+		if (pread(fd, f.index.data(), n, sizeof h) != (ssize_t)n || memcmp(anaHash(f.index.data(), n).data(), h.indexSha, sizeof h.indexSha)) return "damaged";
 		return nullptr;
 	}
 };
@@ -288,7 +302,19 @@ VkResult anaMakePipeline(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const
 	AnaHash key;
 	const bool keyed = keyOf(vk, g, c, modules, key);
 	if (collect) {
-		VkPipelineCache own = cacheOf(vk, {});
+		// CoreAnimation makes five pipelines of its largest shader that differ in blending and formats only: what the first of a pair of
+		// modules left is given to the others, the driver takes from it what fits. Not chained, so an entry is at most twice its size
+		static std::map<std::vector<uint8_t>, std::vector<char>> &firsts = *new std::map<std::vector<uint8_t>, std::vector<char>>;
+		static std::mutex m;
+		std::vector<uint8_t> mods;
+		for (uint32_t k = 0; k < (g ? g->stageCount : 1); k++) mods.insert(mods.end(), modules[k].begin(), modules[k].end());
+		std::vector<char> seed;
+		{
+			std::lock_guard<std::mutex> l(m);
+			auto it = firsts.find(mods);
+			if (it != firsts.end()) seed = it->second;
+		}
+		VkPipelineCache own = cacheOf(vk, seed);
 		const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 		VkResult r = vk->compile([&] { return create(vk, g, c, own, out); }, name);
 		const uint64_t ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
@@ -296,7 +322,11 @@ VkResult anaMakePipeline(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const
 		std::vector<char> data;
 		if (r == VK_SUCCESS && keyed && own && vk->vkGetPipelineCacheData(vk->dev, own, &n, nullptr) == VK_SUCCESS && n) {
 			data.resize(n);
-			if (vk->vkGetPipelineCacheData(vk->dev, own, &n, data.data()) == VK_SUCCESS) data.resize(n), collect(key, data, ns);
+			if (vk->vkGetPipelineCacheData(vk->dev, own, &n, data.data()) == VK_SUCCESS) {
+				data.resize(n), collect(key, data, ns);
+				std::lock_guard<std::mutex> l(m);
+				firsts.emplace(mods, data);
+			}
 		}
 		if (own) vk->vkDestroyPipelineCache(vk->dev, own, nullptr);
 		return r;

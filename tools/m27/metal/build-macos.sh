@@ -34,6 +34,7 @@ mkdir -p "$OUT/obj"
 MARK=$(bash "$here/mark.sh")
 T="-target x86_64-apple-macos15 -isysroot $SDK -DANA_METAL_MARK=\"$MARK\""
 # headers with assertions put their own path into the program: no folder of the builder's in what people get
+[ -z "${SHARED_TEST:-}" ] || T="$T -DANA_SHARED_TEST" # the shared file on the processor's driver too, short stages (tests of its checks); never for users
 [ -z "${RECORD:-}" ] || T="$T -DANA_RECORDER" # writes down every pipeline (runtime/recorder.mm); never for users
 T="$T -ffile-prefix-map=$here=metal -ffile-prefix-map=$OUT=out -ffile-prefix-map=$VULKAN_HEADERS=vulkan ${LLVM_MACOS:+-ffile-prefix-map=$LLVM_MACOS=llvm}"
 CXXF="$T -O2 -g0 -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wno-unused-variable -Wno-unused-function -Wno-protocol \
@@ -48,7 +49,7 @@ else
 	LLVMF="-I${LLVM_INC:?LLVM_INC=<a folder with only llvm/ and llvm-c/ headers>}" # compile check only
 fi
 objs=()
-for s in spvbuilder translate passes cfg insts intrinsics air_intrinsics simd graphics textures fntables stitch; do
+for s in spvbuilder translate passes shrink cfg insts intrinsics air_intrinsics simd graphics textures fntables stitch; do
 	clang++ $CXXF $LLVMF -c "$here/air2spv/$s.cpp" -o "$OUT/obj/$s.o" &
 	objs+=("$OUT/obj/$s.o")
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n
@@ -77,7 +78,7 @@ cp "$SPIRV_LICENSE" "$B/Resources/LICENSES/SPIRV-Headers-LICENSE"
 $LD -bundle -o "$B/MacOS/AnathemaMetalGate" "$OUT/obj/gate.o" -framework Foundation -framework Metal -framework IOKit -lobjc -lSystem
 # root's job that has macOS's own pipelines compiled ahead, its list and launchd's file; the installer puts them into /Library/Anathema/Metal-MARK
 mkdir -p "$B/Resources/Metal"
-$LD -o "$B/Resources/Metal/metalshaders" "$OUT/obj/shaderjob.o" -framework Foundation -framework Metal -lobjc -lc++ -lSystem
+$LD -o "$B/Resources/Metal/metalshaders" "$OUT/obj/shaderjob.o" -framework Foundation -framework IOKit -framework Metal -lobjc -lc++ -lSystem
 cp "$here/runtime/pipelines.txt" "$B/Resources/Metal/"
 sed "s/@MARK@/$MARK/" "$here/runtime/net.summyt.anathema.metalshaders.plist" >"$B/Resources/Metal/net.summyt.anathema.metalshaders.plist"
 LLVMLIBS=$("$LLVM_MACOS/bin/llvm-config" --link-static --libs bitreader core linker passes transformutils scalaropts ipo analysis support)
@@ -106,7 +107,7 @@ $LD -execute -o "$OUT/mtldevs" "$OUT/obj/mtldevs.o" -framework Foundation -frame
 clang $T -O2 -fobjc-arc -Wall -c "$here/harness/sevtest.m" -o "$OUT/obj/sevtest.o"
 $LD -execute -o "$OUT/sevtest" "$OUT/obj/sevtest.o" -framework Foundation -framework Metal -framework QuartzCore -lobjc -lSystem
 clang++ $CXXF $LLVMF -x objective-c++ -fobjc-arc -c "$here/harness/mlscan.mm" -o "$OUT/obj/mlscan.o"
-AIRO=(); for s in spvbuilder translate passes cfg insts intrinsics air_intrinsics simd graphics textures fntables; do AIRO+=("$OUT/obj/$s.o"); done
+AIRO=(); for s in spvbuilder translate passes shrink cfg insts intrinsics air_intrinsics simd graphics textures fntables; do AIRO+=("$OUT/obj/$s.o"); done
 $LD -execute -o "$OUT/mlscan" "$OUT/obj/mlscan.o" "${AIRO[@]}" -L"$("$LLVM_MACOS/bin/llvm-config" --libdir)" $LLVMLIBS $LLVMSYS -framework Foundation -framework Metal -lobjc -lc++ -lSystem
 for p in mtlref mtlref_tex mtlref_draw mtlref_comp mtlref_ci; do clang $T -O1 -fobjc-arc -c "$here/harness/$p.m" -o "$OUT/obj/$p.o"; done
 $LD -execute -o "$OUT/mtlref" "$OUT"/obj/mtlref.o "$OUT"/obj/mtlref_{tex,draw,comp,ci}.o -framework Foundation -framework Metal -framework CoreImage -framework CoreGraphics -framework CoreVideo -framework IOSurface -lobjc -lSystem
