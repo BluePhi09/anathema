@@ -75,8 +75,6 @@ static int bootMode(void)
 //   - IOPresentment: CoreDisplay's preferences useIOP and useIOP_onIG are on unless set to NO (gpu-cleanroom spec 02, 05;
 //     fix39 sets both to NO). The file is read directly, like ours: cfprefsd may not answer this early.
 // Not seen here: a shared cache with fix40's patch, which turns IOPresentment off in code; such images carry fix39 too.
-static void oldKextOver(io_service_t ga, NSDictionary *coreDisplay);
-#define kCoreDisplay "/Library/Preferences/com.apple.CoreDisplay.plist"
 static BOOL displayPathNow(const char **why)
 {
 	BOOL pipes = NO;
@@ -88,15 +86,13 @@ static BOOL displayPathNow(const char **why)
 			pipes = [sup respondsToSelector:@selector(boolValue)] && [sup boolValue];
 			CFRelease(c);
 		}
-		if (!strcmp(getprogname(), "WindowServer"))
-			oldKextOver(ga, [NSDictionary dictionaryWithContentsOfFile:@kCoreDisplay]);
 		IOObjectRelease(ga);
 	}
 	if (!pipes) {
 		*why = ga ? "GPU display path off: AnathemaGA has no display pipes" : "GPU display path off: no AnathemaGA";
 		return NO;
 	}
-	NSDictionary *cd = [NSDictionary dictionaryWithContentsOfFile:@kCoreDisplay];
+	NSDictionary *cd = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/com.apple.CoreDisplay.plist"];
 	for (NSString *k in @[@"useIOP", @"useIOP_onIG"]) {
 		id v = cd[k];
 		if (v && [v respondsToSelector:@selector(boolValue)] && ![v boolValue]) {
@@ -216,57 +212,6 @@ static bool switchOff(const char *why)
 	return off;
 }
 
-// An AnathemaAccel from before the switch (this bundle was updated, the kernel collection not): AnathemaVirtGPU takes the same
-// wish where virtio-gpu has a 3D side. Elsewhere only CoreDisplay's own preference keeps WindowServer off the pipes (the one
-// `anathema-core` sets for software drawing); it outlasts the boot, so it is marked as ours and taken back by oldKextOver below.
-#define kOurMark @"AnathemaOldKext"
-static bool writeCoreDisplay(NSMutableDictionary *d)
-{
-	NSData *x = [NSPropertyListSerialization dataWithPropertyList:d format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-	const uid_t was = geteuid(); // WindowServer: real user root, effective user _windowserver
-	seteuid(0);
-	bool ok = x && [x writeToFile:@kCoreDisplay options:NSDataWritingAtomic error:nil] && !chmod(kCoreDisplay, 0644);
-	seteuid(was);
-	return ok;
-}
-static bool switchOffOldKext(void)
-{
-	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaVirtGPU"));
-	io_connect_t c = 0;
-	if (s) {
-		uint64_t now = 0;
-		uint32_t n = 1;
-		kern_return_t kr = IOServiceOpen(s, mach_task_self(), 0, &c);
-		if (kr == KERN_SUCCESS) {
-			kr = IOConnectCallScalarMethod(c, 22 /* ANVGPU_METAL_CPU */, NULL, 0, &now, &n);
-			IOServiceClose(c);
-		}
-		IOObjectRelease(s);
-		if (kr == KERN_SUCCESS)
-			return true;
-	}
-	NSMutableDictionary *d = [NSMutableDictionary dictionaryWithContentsOfFile:@kCoreDisplay] ?: [NSMutableDictionary dictionary];
-	d[@"useIOP"] = @NO;
-	d[kOurMark] = @YES;
-	if (!writeCoreDisplay(d))
-		return false;
-	os_log_error(gateLog(), "AnathemaAccel is older than this Metal layer: the screen stays in software until both come from the same build "
-	                        "(or: sudo defaults delete " kCoreDisplay " useIOP)");
-	return true;
-}
-// the kernel's side has the switch now: the preference goes, from the next start on the GPU draws again
-static void oldKextOver(io_service_t ga, NSDictionary *coreDisplay)
-{
-	if (!coreDisplay[kOurMark])
-		return;
-	if (!anaMetalSwitchFits(switchVersion(ga)))
-		return;
-	NSMutableDictionary *d = [coreDisplay mutableCopy];
-	[d removeObjectsForKeys:@[@"useIOP", kOurMark]];
-	if (writeCoreDisplay(d))
-		os_log(gateLog(), "AnathemaAccel and the Metal layer fit again: the GPU display path is on from the next start");
-}
-
 // Where the layer can't draw (no driver may be used, none works, only the processor's) the kernel's default (Metal and display
 // pipes on wherever the GPU has a 3D side) is wrong, and only this side can tell: a WindowServer without a Metal device never
 // draws while the pipes are there. WindowServer, and no other program, has AnathemaGA turn both off for the rest of the boot
@@ -279,7 +224,7 @@ static void drawInSoftware(const char *found)
 	if (strcmp(getprogname(), "WindowServer") || (geteuid() != 0 && geteuid() != 88))
 		return;
 	const char *path;
-	bool off = switchOff(found) || switchOffOldKext();
+	bool off = switchOff(found);
 	off = off && !displayPathNow(&path); // only what really is off lets the next one draw
 	os_log_error(gateLog(), "%{public}s: %{public}s", found, off ? "the screen is drawn in software until the next start"
 	                                                             : "and AnathemaGA could not be told to draw in software");
