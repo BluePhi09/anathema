@@ -3,6 +3,7 @@
 #include "calltimes.h"
 #include "vk.h"
 #include "drivers.h"
+#include "fits.h"
 #include "shared.h"
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -101,6 +102,8 @@ bool AnaVk::init(std::string &why)
 	for (int k = 0; k < drivers; k++) {
 		if (bestScore >= 2 && k == drivers - 1 && strstr(paths[k], "libvulkan_lvp") && !(want && bestScore < 10))
 			break; // there is a GPU: the processor's driver (LLVM, 67 MB) stays on the disk
+		if (!anaDriverFits(paths[k]))
+			continue;
 		PFN_vkGetInstanceProcAddr g = anaOpenDriver(paths[k]);
 		step(strrchr(paths[k], '/') + 1);
 		auto create = g ? (PFN_vkCreateInstance)g(nullptr, "vkCreateInstance") : nullptr;
