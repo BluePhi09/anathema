@@ -10,7 +10,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
-#include <mach-o/dyld.h>
+#include <libproc.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -98,9 +98,8 @@ static inline bool anaProtected(void)
 	                        0x10000 /* hardened runtime */ | 0x4000000 /* platform binary */;
 	if (issetugid() || csops(getpid(), 0 /* CS_OPS_STATUS */, &f, sizeof f) || (f & strict))
 		return true;
-	char p[PATH_MAX], r[PATH_MAX];
-	uint32_t n = sizeof p;
-	return _NSGetExecutablePath(p, &n) || !realpath(p, r) || !strncmp(r, "/System/", 8) || (!strncmp(r, "/usr/", 5) && strncmp(r, "/usr/local/", 11));
+	char p[PROC_PIDPATHINFO_MAXSIZE]; // the kernel's word: the path in the process is what its starter wrote, and links in it can be changed later
+	return proc_pidpath(getpid(), p, sizeof p) <= 0 || !strncmp(p, "/System/", 8) || (!strncmp(p, "/usr/", 5) && strncmp(p, "/usr/local/", 11));
 }
 
 // The drivers and the layer read variables that change what they compile, load and write to files. In a protected

@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
-	<string>AnathemaMetal</string>
+	<string>AnathemaMetalGate</string>
 	<key>CFBundleIdentifier</key>
 	<string>net.summyt.anathema.metal</string>
 	<key>CFBundleInfoDictionaryVersion</key>

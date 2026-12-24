@@ -40,8 +40,9 @@ whatever the display's driver is) and ends. AnathemaGA also does it by itself wh
 crashes them, a layer from an older build). CoreDisplay opens the pipes before it asks for a Metal device, so only the next
 WindowServer finds neither and composites in software, as with `anametal=0`. The kernel's log has the reason and, for wrong
 file rights, the commands that repair them (`dmesg | grep "drawn in software"`, also `AnathemaMetalOffWhy` on AnathemaGA in ioreg).
-This bundle and `AnathemaAccel.kext` belong to one build. A new bundle on an older kext can't use the switch: it then sets
-CoreDisplay's preference `useIOP` to NO, marked `AnathemaOldKext`, and takes that back once the kext fits.
+This bundle and `AnathemaAccel.kext` belong to one build. The kext looks for `Contents/MacOS/AnathemaMetalGate`; before the switch
+existed that file was called `AnathemaMetal`, so a kext and a bundle from the two sides of it don't find each other and the
+screen is drawn in software.
 Where this bundle is not installed at all (the installer's systems, pipeline builds without it), no gate runs: AnathemaGA
 looks for it when the first display-pipe client opens and, without it, takes both off itself (no restart).
 
