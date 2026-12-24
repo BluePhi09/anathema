@@ -92,22 +92,25 @@ class LooksLike(unittest.TestCase):
 
 
 class CardDrew(unittest.TestCase):
-    SHOW = "2026-12-24T22:00:00.000000Z virtio_gpu_cmd_set_scanout_blob id 0, res 0x{:x}, w 1280, h 800, x 0, y 0\n"
-    WORK = "2026-12-24T22:00:00.000000Z virtio_gpu_cmd_ctx_submit ctx 0x1, size 64\n"
+    SHOW = "2026-12-24T22:00:00.000000Z virtio_gpu_cmd_res_flush res 0x1, w 1280, h 800, x 0, y 0\n"
+    WORK = "2026-12-24T22:00:00.000000Z virtio_gpu_cmd_ctx_submit ctx 0x{:x}, size 64\n"
 
     def test_windowserver_on_the_card(self):
-        f = e2e.card_drew("".join(self.WORK + self.SHOW.format(0x20 + i % 3) for i in range(30)))
-        self.assertEqual((f["card"], f["buffers_shown"], f["changes"], f["work"]), (True, 3, 29, 30))
+        f = e2e.card_drew((self.WORK.format(2) * 9 + self.WORK.format(14) + self.SHOW) * 30 + self.SHOW)
+        self.assertEqual((f["card"], f["pictures"], f["after_work_of_one_program"]), (True, 31, 30))
 
     def test_the_processor_draws(self):
         self.assertFalse(e2e.card_drew("")["card"])
-        self.assertFalse(e2e.card_drew(self.SHOW.format(4) * 3)["card"])  # the framebuffer, set again after a change of mode
+        self.assertFalse(e2e.card_drew(self.SHOW * 200)["card"])
 
-    def test_a_program_computes_on_the_card(self):
-        self.assertFalse(e2e.card_drew(self.SHOW.format(4) + self.WORK * 5000)["card"])
+    def test_programs_use_the_card_and_the_processor_draws(self):
+        busy = (self.WORK.format(0x14) * 9 + self.SHOW * 4) * 40
+        self.assertFalse(e2e.card_drew(busy)["card"])
+        # many programs, each now and then: no one of them draws the screen
+        self.assertFalse(e2e.card_drew("".join(self.WORK.format(i % 5) + self.SHOW for i in range(100)))["card"])
 
-    def test_buffers_without_work(self):
-        self.assertFalse(e2e.card_drew("".join(self.SHOW.format(4 + i % 2) for i in range(30)))["card"])
+    def test_a_card_that_stood_still(self):
+        self.assertFalse(e2e.card_drew((self.WORK.format(2) + self.SHOW) * 3)["card"])
 
     def test_the_card_of_this_host(self):
         with tempfile.TemporaryDirectory() as d:

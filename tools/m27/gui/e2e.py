@@ -48,6 +48,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -235,16 +236,24 @@ def card_args(node, mem):
     """QEMU's arguments for the card: virtio-gpu whose 3D side is this host's card, and a trace of what it is told."""
     return ["-vga", "none", "-display", f"egl-headless,rendernode={node}", "-object", f"memory-backend-memfd,id=mem,size={mem}M,share=on",
             "-device", "virtio-vga-gl,id=vgpu,max_outputs=1,xres=1280,yres=800,blob=true,venus=on,hostmem=4G",
-            "-trace", "virtio_gpu_cmd_set_scanout_blob", "-trace", "virtio_gpu_cmd_ctx_submit"]
+            "-trace", "virtio_gpu_cmd_res_flush", "-trace", "virtio_gpu_cmd_ctx_submit"]
 
 
 def card_drew(trace):
-    """Who drew, from QEMU's trace of virtio-gpu. Without the card the screen shows one buffer, the framebuffer the processor
-    draws into, for as long as the mode stays. WindowServer on the card turns over buffers of its own: the screen is set to one
-    after another, and work goes to the card between them. A program that only computes on the card does not change the screen."""
-    shown = [int(i, 16) for i in re.findall(r"virtio_gpu_cmd_set_scanout_blob \D*\d+, res 0x([0-9a-f]+)", trace)]
-    f = {"buffers_shown": len(set(shown)), "changes": sum(a != b for a, b in zip(shown, shown[1:])), "work": trace.count("virtio_gpu_cmd_ctx_submit ")}
-    f["card"] = f["buffers_shown"] >= 2 and f["changes"] >= 10 and f["work"] >= 10
+    """Who drew, from QEMU's trace of virtio-gpu: "res_flush" is a new picture on the screen, "ctx_submit" work for the card,
+    by a number for each program that uses it. When WindowServer draws on the card, there is work of one and the same program
+    before each new picture. When the processor draws, pictures come without it, however busy other programs keep the card:
+    on the same disk 338 of 344 pictures with it, and 65 of 248 when CoreDisplay's setting kept WindowServer off the card."""
+    pictures, before, since = 0, Counter(), set()
+    for ctx in re.findall(r"virtio_gpu_cmd_(?:ctx_submit ctx (0x[0-9a-f]+)|res_flush )", trace):
+        if ctx:
+            since.add(ctx)
+        else:
+            pictures += 1
+            before.update(since)
+            since = set()
+    f = {"pictures": pictures, "after_work_of_one_program": max(before.values(), default=0)}
+    f["card"] = pictures >= 10 and f["after_work_of_one_program"] >= 0.8 * pictures
     return f
 
 
