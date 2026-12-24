@@ -59,7 +59,8 @@ trap 'rm -rf "$tmp"' EXIT
 gh release download "$tag" --repo "$repo" --pattern SHA256SUMS --dir "$tmp" || die "the draft has no SHA256SUMS yet (run the Installer release workflow first)"
 for file in "$@"; do
     name=$(basename "$file")
-    sum=$(shasum -a 256 "$file" | cut -d' ' -f1)
+    sum=$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | cut -d' ' -f1)
+    [ ${#sum} = 64 ] || die "no checksum of $file (needs sha256sum or shasum)"
     awk -v name="$name" '$2 != name' "$tmp/SHA256SUMS" > "$tmp/new"
     echo "$sum  $name" >> "$tmp/new"
     mv "$tmp/new" "$tmp/SHA256SUMS"
