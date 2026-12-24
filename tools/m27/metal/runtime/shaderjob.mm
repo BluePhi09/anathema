@@ -325,7 +325,9 @@ static bool writeFile(int dir, const std::string &name, AnaSharedHeader h, std::
 	int fd = openat(dir, tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
 	bool ok = fd >= 0 && writeAll(fd, &h, sizeof h) && writeAll(fd, index.data(), index.size() * sizeof index[0]);
 	for (auto &i : entries) ok = ok && writeAll(fd, i.second.data.data(), i.second.data.size());
-	ok = ok && !fcntl(fd, F_FULLFSYNC);
+	// The disk is made to write it down only when it is whole. The parts are for programs that look now, while somebody logs in and the
+	// disk has enough to do; what a power cut leaves of one fails its hashes, for the reader and for judge(), and is made again.
+	if (h.complete) ok = ok && !fcntl(fd, F_FULLFSYNC);
 	if (fd >= 0) close(fd);
 	ok = ok && !renameat(dir, tmp.c_str(), dir, name.c_str());
 	if (!ok) say("the file could not be written: %s", strerror(errno)), unlinkat(dir, tmp.c_str(), 0);
