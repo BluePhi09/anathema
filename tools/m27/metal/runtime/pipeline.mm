@@ -188,7 +188,7 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorUnsupported, @"%@: too many textures and samplers for this device", fn.name);
 		return nil;
 	}
-	_spvHash = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
+	if (vk->fixedBindings) _spvHash = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
 	VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
 	smi.codeSize = spv.size() * 4;
 	smi.pCode = spv.data();

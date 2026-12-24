@@ -278,6 +278,8 @@ bool AnaVk::init(std::string &why)
 	const VkSubgroupFeatureFlags simdOps = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT |
 	                                       VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
 	simd32 = simd32 && (subgroup.supportedOperations & simdOps) == simdOps && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT);
+	anaLog("SIMD-groups of 32: %s (subgroups of %u to %u, operations 0x%x, stages 0x%x)", simd32 ? "native" : "not native", minSubgroup, maxSubgroup,
+	       subgroup.supportedOperations, subgroup.supportedStages);
 	e13.computeFullSubgroups = fullSubgroups = f13.computeFullSubgroups;
 	e13.maintenance4 = f13.maintenance4;
 	e13.pipelineCreationCacheControl = cacheControl = f13.pipelineCreationCacheControl;

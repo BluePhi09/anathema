@@ -371,7 +371,7 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 	_vs = makeModule(vk, spv);
 	_modules[0] = anaHash(spv.data(), spv.size() * 4);
 	_airs[0] = airOf(air, _vsName, opt);
-	_spvHash[0] = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
+	if (vk->fixedBindings) _spvHash[0] = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
 	_vsConst = constUpload(vk, _vsInfo.constantData);
 	if (!(_vsSamplers = anaConstSamplers(d, _vsInfo, _vsSamplerSlots)))
 		return fail(@"constexpr samplers of the vertex function");
@@ -397,7 +397,7 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 		_fs = makeModule(vk, spv);
 		_modules[1] = anaHash(spv.data(), spv.size() * 4);
 		_airs[1] = airOf(air, _fsName, opt);
-		_spvHash[1] = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
+		if (vk->fixedBindings) _spvHash[1] = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
 		_fsConst = constUpload(vk, _fsInfo.constantData);
 		if (!(_fsSamplers = anaConstSamplers(d, _fsInfo, _fsSamplerSlots)))
 			return fail(@"constexpr samplers of the fragment function");
