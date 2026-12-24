@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define ANA_SHARED_DIR "/Library/Anathema/Shaders-" ANA_METAL_MARK
-static const char kAnaSharedMagic[8] = {'a', 'n', 'a', 'p', 'c', 's', 'h', '2'};
+static const char kAnaSharedMagic[8] = {'a', 'n', 'a', 'p', 'c', 's', 'h', '3'};
 static const uint32_t kAnaSharedMaxEntries = 20000, kAnaSharedMaxEntry = 32u << 20;
 static const uint64_t kAnaSharedMaxFile = 512ull << 20;
 
@@ -35,5 +35,6 @@ struct AnaSharedEntry {
 	uint8_t key[32];
 	uint64_t offset;
 	uint32_t size, zero;
+	uint64_t what; // the same key with the functions before translation in it: only to notice a pipeline that should have been found
 	uint8_t sha[32];
 };

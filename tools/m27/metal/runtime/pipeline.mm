@@ -109,6 +109,7 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 	AnaMemRef _const;
 	VkShaderModule _module;
 	AnaHash _moduleHash;
+	uint64_t _air;
 	std::string _entry;
 	NSUInteger _maxThreads;
 	std::mutex _lock;
@@ -170,6 +171,8 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 	smi.codeSize = spv.size() * 4;
 	smi.pCode = spv.data();
 	_moduleHash = anaHash(spv.data(), spv.size() * 4);
+	const uint64_t options[] = {opt.linked.size(), opt.stageIn.size()};
+	_air = anaRough(anaRough(anaRough(1, air.data(), air.size()), _entry.data(), _entry.size()), options, sizeof options);
 	if (vk->vkCreateShaderModule(vk->dev, &smi, nullptr, &_module) != VK_SUCCESS) {
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorInternal, @"%@: vkCreateShaderModule failed", fn.name);
 		return nil;
@@ -304,7 +307,7 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 #ifdef ANA_RECORDER
 	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #endif
-	VkResult r = anaMakePipeline(vk, nullptr, &ci, &_moduleHash, &p, _entry.c_str());
+	VkResult r = anaMakePipeline(vk, nullptr, &ci, &_moduleHash, &_air, &p, _entry.c_str());
 #ifdef ANA_RECORDER
 	std::string what;
 	for (uint32_t k : key) what += std::to_string(k) + " ";

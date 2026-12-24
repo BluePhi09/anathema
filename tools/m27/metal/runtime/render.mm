@@ -280,6 +280,7 @@ static_assert(sizeof(ana_args) == 26 * 64 && ANA_ARGS_OFF_ZEROS % 64 == 0 && ANA
 
 @implementation AnaRenderPipeline {
 	AnaHash _modules[2];
+	uint64_t _airs[2];
 #ifdef ANA_RECORDER
 	std::string _recipe;
 #endif
@@ -327,6 +328,13 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	return std::make_shared<AnaMem>(a);
 }
 
+// what a stage is translated from (anaMakePipeline's airs)
+static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, const air2spv::Options &opt)
+{
+	const uint64_t o[] = {opt.samples, opt.alphaTargets, opt.linked.size()};
+	return anaRough(anaRough(anaRough(1, air.data(), air.size()), name.data(), name.size()), o, sizeof o);
+}
+
 - (instancetype)initWithDevice:(AnaDevice *)d descriptor:(MTLRenderPipelineDescriptor *)desc error:(NSError **)error
 {
 	if (!(self = [super initWithDevice:d]))
@@ -360,6 +368,7 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	anaNameless(spv);
 	_vs = makeModule(vk, spv);
 	_modules[0] = anaHash(spv.data(), spv.size() * 4);
+	_airs[0] = airOf(air, _vsName, opt);
 	_vsConst = constUpload(vk, _vsInfo.constantData);
 	if (!(_vsSamplers = anaConstSamplers(d, _vsInfo, _vsSamplerSlots)))
 		return fail(@"constexpr samplers of the vertex function");
@@ -383,6 +392,7 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 		anaNameless(spv);
 		_fs = makeModule(vk, spv);
 		_modules[1] = anaHash(spv.data(), spv.size() * 4);
+		_airs[1] = airOf(air, _fsName, opt);
 		_fsConst = constUpload(vk, _fsInfo.constantData);
 		if (!(_fsSamplers = anaConstSamplers(d, _fsInfo, _fsSamplerSlots)))
 			return fail(@"constexpr samplers of the fragment function");
@@ -685,7 +695,7 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 #ifdef ANA_RECORDER
 	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #endif
-	VkResult r = anaMakePipeline(vk, &gp, nullptr, _modules, &p, self.label.length ? self.label.UTF8String : _fsName.c_str());
+	VkResult r = anaMakePipeline(vk, &gp, nullptr, _modules, _airs, &p, self.label.length ? self.label.UTF8String : _fsName.c_str());
 #ifdef ANA_RECORDER
 	std::string what;
 	for (int f : key.color) what += std::to_string(f) + " ";
