@@ -50,8 +50,8 @@ Run on a Linux machine, from a clean checkout of the release commit. Every kext,
 that one checkout: the kext finds only the layer of its own build (`tools/m27/metal/mark.sh` prints the mark both carry).
 
 What it needs besides Rust: clang, lld, llvm, cmake, ninja, meson, glslc, git, curl, bubblewrap, Python with mako and yaml,
-about 25 GB in `WORK`. The LLVM tools must be **exactly 23.1.5** for the first run, or put a finished `WORK/vulkan/llvm` of
-an earlier run there; with any other 23.1.x the first run stops.
+about 25 GB in `WORK`. LLVM may be any 23.1.x: the first run builds LLVM 23.1.5 for macOS
+from its sources, and its `llvm-tblgen` too when the machine has another version (half an hour on a busy PC).
 
 ```sh
 export WORK=/big/work SDK=/big/work/sdk/MacOSX.sdk JOBS=8     # tools/m27/kext/fetch_kernel_headers.py makes the SDK folder
