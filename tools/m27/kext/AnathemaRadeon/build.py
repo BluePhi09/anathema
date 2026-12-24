@@ -40,6 +40,8 @@ RENAMES = {
                         **{n: 'xkpi_s_' + n for n in ('amdgpu_ib_pool_init', 'amdgpu_ucode_create_bo',
                                                       'amdgpu_fence_driver_hw_init')}},
     'amdgpu_job.c': {'amdgpu_gpu_recovery': 'xkpi_ring_recovery'},  # one queue, not the whole GPU (xkpi_recover.c)
+    'amdgpu_object.c': {n: 'xkpi_s_' + n for n in ('drm_gem_object_release', 'ttm_bo_kmap')},
+    'amdgpu_gem.c': {'amdgpu_bo_create_user': 'xkpi_s_amdgpu_bo_create_user'},
     'gmc_v11_0.c': {n: 'xkpi_s_' + n for n in ('amdgpu_bo_init', 'amdgpu_gart_table_vram_alloc', 'amdgpu_vm_update_fault_cache')},
     'amdgpu_ttm.c': {n: 'xkpi_s_' + n for n in ('amdgpu_vram_mgr_init', 'amdgpu_gtt_mgr_init',
                                                 'amdgpu_doorbell_create_kernel_doorbells')},
@@ -130,7 +132,7 @@ def drmkmod_jobs(drm, sysdir, obj_root):
                 extra += [f'-D{a}={b}' for a, b in RENAMES.get(os.path.basename(s), {}).items()]
             jobs.append((mod, src, os.path.join(obj, s[:-2] + '.o'), fl + extra))
         # ours, built like the module they look into
-        for src in {'drm': ['tests/selftest_drm.c'], 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_present.c', 'xkpi_recover.c']}.get(mod, []):
+        for src in {'drm': ['tests/selftest_drm.c'], 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_memory.c', 'xkpi_present.c', 'xkpi_recover.c']}.get(mod, []):
             jobs.append((mod, os.path.join(HERE, src), os.path.join(obj, 'x_' + os.path.basename(src)[:-2] + '.o'), fl))
     return jobs
 
@@ -253,20 +255,31 @@ def report_bad(out, name, bad):
         sys.exit(f'{name}: {len(bad)} files failed, see {out}/failed-{name}.txt')
 
 
-def host_test(out):
-    """The layer and its self-tests as a Linux program on xb_host.c (pthreads), run once."""
+def host_test(out, driver=False):
+    """The layer and its self-tests as a Linux program on xb_host.c (pthreads), run once. driver: with drm, ttm and amdgpu
+    themselves instead of the self-tests, and tests/driver_memory.c in amdgpu_ttm.c's place."""
     drm, sysdir, obj_root, base = setup(out)
     hdir = os.path.join(out, 'host')
     os.makedirs(hdir, exist_ok=True)
     hbase = [x for x in base if x not in ('-mkernel',)]
     hbase[hbase.index('-target') + 1] = 'x86_64-unknown-linux-gnu'
     hbase += ['-fno-pic', '-g', '-U__linux__', '-U__linux', '-Ulinux', '-U__gnu_linux__']  # FreeBSD kernel code
-    srcs = layer_sources(sysdir, tests=True)
+    srcs = layer_sources(sysdir, tests=not driver)
     jobs = [(s, os.path.join(hdir, n + '.o'), []) for s, n in srcs]
+    mods = []
+    if driver:
+        # the test includes amdgpu_ttm.c; the DRM self-test calls the layer's, which are not here
+        for _, src, o, extra in drmkmod_jobs(drm, sysdir, os.path.join(hdir, 'obj')):
+            if src.endswith('/amdgpu_ttm.c'):
+                src, extra = os.path.join(HERE, 'tests', 'driver_memory.c'), extra + ['-I' + os.path.dirname(src)]
+            if not src.endswith('/selftest_drm.c'):
+                mods.append((src, o, extra))
+        report_bad(out, 'driver', compile_all(mods, lambda src: hbase, 'driver', os.path.join(hdir, 'obj'),
+                                              int(os.environ.get('JOBS', os.cpu_count()))))
     bad = compile_all(jobs, lambda src: layer_flags(hbase, sysdir, src) if src else hbase, 'host', hdir,
                       int(os.environ.get('JOBS', os.cpu_count())))
     report_bad(out, 'host', bad)
-    objs = [o for _, o, _ in jobs]
+    objs = [o for _, o, _ in jobs[:1] + mods + jobs[1:]]    # linker sets: between lset_begin and lset_end
     # the layer defines malloc, printf, ... with FreeBSD's signatures: rename those libc also has
     libc_so = next((c for c in ('/usr/lib/libc.so.6', '/lib/x86_64-linux-gnu/libc.so.6', '/usr/lib/x86_64-linux-gnu/libc.so.6',
                                 '/lib64/libc.so.6') if os.path.exists(c)), None) or sys.exit('no libc.so.6 found')
@@ -288,7 +301,7 @@ def host_test(out):
     hobjs.insert(-1, stub_o)  # before lset_end
     exe = os.path.join(hdir, 'selftest')
     cc = ['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-I' + os.path.join(HERE, 'xb')]
-    rc, txt = run(cc + ['-o', exe, os.path.join(HERE, 'xb', 'xb_host.c'), os.path.join(HERE, 'tests', 'host_main.c')]
+    rc, txt = run(cc + ['-o', exe, os.path.join(HERE, 'xb', 'xb_host.c'), os.path.join(HERE, 'tests', 'host_driver.c' if driver else 'host_main.c')]
                   + hobjs + ['-lpthread'])
     if rc:
         sys.exit(txt)
@@ -462,7 +475,9 @@ def link_kext(out, fbsd_objs, njobs):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == '--host-test':
         return host_test(os.path.abspath(sys.argv[2]))
-    out = os.path.abspath(sys.argv[1]) if len(sys.argv) == 2 else sys.exit('usage: build.py [--host-test] OUT')
+    if len(sys.argv) == 3 and sys.argv[1] == '--host-driver':
+        return host_test(os.path.abspath(sys.argv[2]), driver=True)
+    out = os.path.abspath(sys.argv[1]) if len(sys.argv) == 2 else sys.exit('usage: build.py [--host-test | --host-driver] OUT')
     njobs = int(os.environ.get('JOBS', os.cpu_count()))
     drm, sysdir, obj_root, base = setup(out)
     jobs = drmkmod_jobs(drm, sysdir, obj_root)

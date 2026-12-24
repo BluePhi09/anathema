@@ -366,33 +366,64 @@ int xb_copyin(const void *uaddr, void *kaddr, size_t len) { return copyin((user_
 int xb_copyout(const void *kaddr, void *uaddr, size_t len) { return copyout(kaddr, (user_addr_t)uaddr, len); }
 
 void *
-xb_user_map(void *task, const uint64_t *phys, unsigned count, int cache, uint64_t fixed, uint64_t *addr)
+xb_memory_alloc(uint64_t size)
 {
-	IOAddressRange *r;
-	IOMemoryDescriptor *md;
-	IOMemoryMap *map = NULL;
-	unsigned i, n;
+	// pageable: IOKit makes a memory object for it (MAP_MEM_NAMED_CREATE), which every mapping refers to. The kernel's own
+	// wired buffers have none that could outlive them
+	IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::inTaskWithOptions(NULL,
+	    kIODirectionInOut | kIOMemoryPageable | kIOMemoryKernelUserShared, size, PAGE_SIZE);
 
-	for (i = 1, n = 1; i < count; i++)	// runs of neighbouring pages
-		n += phys[i] != phys[i - 1] + PAGE_SIZE;
-	r = (IOAddressRange *)IOMallocZero(n * sizeof(*r));
-	if (r == NULL)
-		return NULL;
-	for (i = 0, n = 0; i < count; i++) {
-		if (i != 0 && phys[i] == phys[i - 1] + PAGE_SIZE) {
-			r[n - 1].length += PAGE_SIZE;
-			continue;
+	if (b != NULL && b->prepare(kIODirectionInOut) != kIOReturnSuccess) {
+		b->release();
+		b = NULL;
+	}
+	return static_cast<IOMemoryDescriptor *>(b);
+}
+
+void
+xb_memory_release(void *memory)
+{
+	IOMemoryDescriptor *md = (IOMemoryDescriptor *)memory;
+
+	md->complete(kIODirectionInOut);
+	md->release();
+}
+
+unsigned
+xb_memory_runs(void *memory, uint64_t size, uint64_t *runs)
+{
+	IOMemoryDescriptor *md = (IOMemoryDescriptor *)memory;
+	uint64_t start = 0, end = 0;
+	unsigned n = 0;
+
+	for (uint64_t at = 0; at < size;) {
+		IOByteCount len = 0;
+		const uint64_t phys = md->getPhysicalSegment(at, &len, kIOMemoryMapperNone);
+
+		len = len < size - at ? len : size - at;
+		if (phys == 0 || len == 0 || ((phys | len) & (PAGE_SIZE - 1)) != 0)
+			return 0;
+		// a run's length has to fit the scatter list's 32 bits
+		if (n == 0 || phys != end || phys + len - start > (1ull << 31)) {
+			start = phys;
+			n++;
 		}
-		r[n].address = phys[i];
-		r[n++].length = PAGE_SIZE;
+		end = phys + len;
+		if (runs != NULL) {
+			runs[2 * n - 2] = start;
+			runs[2 * n - 1] = end - start;
+		}
+		at += len;
 	}
-	md = IOMemoryDescriptor::withAddressRanges(r, n, kIODirectionInOut | kIOMemoryTypePhysical64, NULL);
-	IOFree(r, n * sizeof(*r));
-	if (md != NULL) {
-		map = md->createMappingInTask((task_t)task, fixed, (fixed ? 0 : kIOMapAnywhere) |
-		    (cache == 2 ? kIOMapCopybackCache : cache_option(cache)));
-		md->release();	// the map keeps it
-	}
+	return n;
+}
+
+void *
+xb_user_map(void *task, void *memory, uint64_t size, uint64_t fixed, uint64_t *addr)
+{
+	IOMemoryMap *map = ((IOMemoryDescriptor *)memory)->createMappingInTask((task_t)task, fixed, fixed ? 0 : kIOMapAnywhere, 0,
+	    size);
+
 	if (map == NULL)
 		return NULL;
 	*addr = map->getAddress();

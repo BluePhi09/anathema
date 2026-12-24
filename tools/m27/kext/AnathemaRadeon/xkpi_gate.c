@@ -5,8 +5,7 @@
  * Linux:
  *  - the argument is a kernel copy, reached through linuxkpi's ioctl buffer (bsd_ioctl_data), so what the rules checked
  *    (xkpi_gate.h) is what amdgpu reads; pointers inside it go through copyin/copyout to the calling task;
- *  - there are no page faults on mapped buffers, so a buffer object stays pinned while user space has it mapped.
- *    shortcut: mapped buffers cannot be evicted; a program that keeps all of VRAM mapped gets its next buffers in system memory. */
+ *  - what a program can map is never amdgpu's own memory (xkpi_memory.c). */
 #include "amdgpu.h"
 #include "amdgpu_object.h"
 #include "amdgpu_ring.h"
@@ -40,7 +39,7 @@ CTASSERT(NR(DRM_IOCTL_AMDGPU_VM) == 0x53 && NR(DRM_IOCTL_AMDGPU_GEM_OP) == 0x50 
 
 struct umap {
 	struct list_head link;
-	struct amdgpu_bo *bo;	/* a reference, and a pin */
+	struct amdgpu_bo *bo;	/* a reference */
 	uint64_t addr;
 	void *handle;		/* the IOMemoryMap */
 };
@@ -55,6 +54,9 @@ struct client {
 int drm_open_helper(struct file *filp, struct drm_minor *minor);	/* drm_file.c, declared in DRM's own drm_internal.h */
 
 static struct drm_device *gate_dev;
+
+/* xkpi_memory.c */
+void *xkpi_memory_of(struct amdgpu_bo *bo);
 
 void xkpi_thread_release(void);
 
@@ -123,12 +125,7 @@ xkpi_gate_open(void **out)
 static void
 umap_drop(struct umap *m)
 {
-	xb_user_unmap(m->handle);	/* first: nothing may reach the pages once they can move */
-	if (amdgpu_bo_reserve(m->bo, true) == 0) {
-		amdgpu_bo_unpin(m->bo);
-		amdgpu_bo_unreserve(m->bo);
-	} else
-		printf("AnathemaRadeon: a mapped buffer stays pinned: no reservation\n");
+	xb_user_unmap(m->handle);
 	drm_gem_object_put(&m->bo->tbo.base);
 	kfree(m);
 }
@@ -220,48 +217,6 @@ bo_at(struct client *c, uint64_t offset, uint64_t size)
 	return (gem_to_amdgpu_bo(obj));
 }
 
-/* pins bo where user space can reach it and writes down its pages. The bo is reserved. Returns a negative errno. */
-static int
-pin_pages(struct amdgpu_bo *bo, uint64_t *phys, size_t n, int *cache)
-{
-	const uint32_t both = AMDGPU_GEM_DOMAIN_VRAM | AMDGPU_GEM_DOMAIN_GTT;
-	uint32_t want = bo->preferred_domains & both;
-	long w;
-	size_t i;
-	int r;
-
-	if (want == 0)	/* CPU domain buffers become system memory the GPU can reach; doorbells, GDS etc. are not mapped */
-		want = (bo->preferred_domains & AMDGPU_GEM_DOMAIN_CPU) ? AMDGPU_GEM_DOMAIN_GTT : 0;
-	if (want == 0)
-		return (-EINVAL);
-	r = amdgpu_bo_pin(bo, want);
-	if (r != 0 && (bo->allowed_domains & AMDGPU_GEM_DOMAIN_GTT) && bo->tbo.pin_count == 0)
-		r = amdgpu_bo_pin(bo, AMDGPU_GEM_DOMAIN_GTT);
-	if (r != 0)
-		return (r);
-	/* a move the pin started must be over before the CPU looks */
-	w = dma_resv_wait_timeout(bo->tbo.base.resv, DMA_RESV_USAGE_KERNEL, false, 10 * HZ);
-	if (w <= 0) {
-		amdgpu_bo_unpin(bo);
-		return (w < 0 ? (int)w : -EBUSY);
-	}
-	switch (bo->tbo.resource->mem_type) {
-	case TTM_PL_TT:
-		*cache = 2;	/* every system page is write-back and snooped (KCONFIG: no X86_PAT, so no USWC) */
-		for (i = 0; i < n; i++)
-			phys[i] = page_to_phys(bo->tbo.ttm->pages[i]);
-		return (0);
-	case TTM_PL_VRAM:
-		*cache = 1;
-		for (i = 0; i < n; i++)
-			phys[i] = (uint64_t)bo->tbo.bdev->funcs->io_mem_pfn(&bo->tbo, i) << PAGE_SHIFT;
-		return (0);
-	default:
-		amdgpu_bo_unpin(bo);
-		return (-EINVAL);
-	}
-}
-
 /* task: the caller's task_t, for the bridge. Returns a positive errno. */
 int xkpi_gate_mmap(void *cookie, void *task, uint64_t offset, uint64_t size, uint64_t fixed, uint64_t *addr);
 int
@@ -270,10 +225,7 @@ xkpi_gate_mmap(void *cookie, void *task, uint64_t offset, uint64_t size, uint64_
 	struct client *c = cookie;
 	struct amdgpu_bo *bo;
 	struct umap *m;
-	uint64_t *phys;
-	size_t n = size >> PAGE_SHIFT;
-	const char *what = "allocating";	/* for the log, when it fails */
-	int cache = 2, r;
+	void *memory;
 
 	if (size == 0 || ((offset | size | fixed) & (PAGE_SIZE - 1)) != 0) {	/* linuxkpi's PAGE_MASK is Linux's, the inverse */
 		printf("AnathemaRadeon: gate: mmap: bad request: %#llx bytes at %#llx, address %#llx\n",
@@ -286,58 +238,28 @@ xkpi_gate_mmap(void *cookie, void *task, uint64_t offset, uint64_t size, uint64_
 		    (unsigned long long)offset);
 		return (EINVAL);
 	}
-	if (size > bo->tbo.base.size || (bo->flags & AMDGPU_GEM_CREATE_NO_CPU_ACCESS) || amdgpu_ttm_tt_get_usermm(bo->tbo.ttm)) {
+	memory = xkpi_memory_of(bo);
+	if (memory == NULL || size > bo->tbo.base.size) {
 		printf("AnathemaRadeon: gate: mmap: buffer of %#llx bytes (flags %#llx) is not for the processor\n",
 		    (unsigned long long)bo->tbo.base.size, (unsigned long long)bo->flags);
 		drm_gem_object_put(&bo->tbo.base);
 		return (EPERM);
 	}
 	m = kzalloc(sizeof(*m), GFP_KERNEL);
-	phys = kvmalloc_array(n, sizeof(*phys), GFP_KERNEL);
-	if (m == NULL || phys == NULL) {
-		r = -ENOMEM;
-		goto out;
+	if (m != NULL)
+		m->handle = xb_user_map(task, memory, size, fixed, &m->addr);
+	if (m == NULL || m->handle == NULL) {
+		printf("AnathemaRadeon: gate: mmap: %#llx bytes could not be mapped into the program\n", (unsigned long long)size);
+		kfree(m);
+		drm_gem_object_put(&bo->tbo.base);
+		return (ENOMEM);
 	}
-	what = "reserving";
-	r = amdgpu_bo_reserve(bo, true);
-	if (r != 0)
-		goto out;
-	what = "pinning";
-	r = pin_pages(bo, phys, n, &cache);
-	amdgpu_bo_unreserve(bo);
-	if (r != 0)
-		goto out;
-	what = "mapping into the program";
 	m->bo = bo;
-	m->handle = xb_user_map(task, phys, (unsigned)n, cache, fixed, &m->addr);
-	if (m->handle == NULL) {
-		if (amdgpu_bo_reserve(bo, true) == 0) {
-			amdgpu_bo_unpin(bo);
-			amdgpu_bo_unreserve(bo);
-		}
-		r = -ENOMEM;
-		goto out;
-	}
-	kvfree(phys);
 	mutex_lock(&c->lock);
 	list_add(&m->link, &c->maps);
 	mutex_unlock(&c->lock);
 	*addr = m->addr;
-	{
-		static int logged;
-
-		if (logged++ < 4)
-			printf("AnathemaRadeon: gate: mmap: %zu pages mapped, cache %d\n", n, cache);
-	}
 	return (0);
-out:
-	printf("AnathemaRadeon: gate: mmap: %s failed: %d (%zu pages, domains %#x of %#x, cache %d, first page %#llx)\n", what, r, n,
-	    bo->preferred_domains, bo->allowed_domains, cache,
-	    phys != NULL && what[0] == 'm' ? (unsigned long long)phys[0] : 0);
-	kvfree(phys);
-	kfree(m);
-	drm_gem_object_put(&bo->tbo.base);
-	return (r < 0 ? -r : r);
 }
 
 int xkpi_gate_munmap(void *cookie, uint64_t addr);

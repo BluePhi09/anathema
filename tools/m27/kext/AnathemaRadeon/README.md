@@ -71,8 +71,15 @@ panel stays black until the next boot. It is here for further work only; without
 An IOUserClient on the `AnathemaRadeon` service carries amdgpu's own ioctls (`user/AnathemaRadeonUser.h`, `xkpi_gate.c`):
 buffers, GPU addresses, command submission, fences and sync objects, plus CPU mappings of buffers. It opens only when the
 stage left graphics and copy rings ready. `xkpi_gate.h` lists the allowed commands; nothing that passes file descriptors,
-takes over user memory or needs a DRM master gets through. It has not run: it compiles, and only the rules have a host
-test (`tests/gate_rules.c`).
+takes over user memory or needs a DRM master gets through (`tests/gate_rules.c`).
+
+What a program can map is never the driver's own memory (`xkpi_memory.c`). A program can take a mapping of its own twice
+(`mach_vm_remap`, a memory entry, `fork`) and the driver never hears of it. With TTM's pages that ended in a kernel panic
+(`pmap_recycle_page: page ... is referenced`) once the buffer was closed. So a buffer that may be mapped gets pageable IOKit
+memory, wired while the buffer lives: the pages belong to a memory object and go back when the last mapping is gone, in whatever
+process. It lies in system memory also when video memory was asked for, which on an APU is the same DRAM.
+`tests/memory_test.c` runs it on the host, and
+`build.py --host-driver OUT` runs the first submissions, an eviction and the buffer's end with the real TTM and amdgpu code.
 
 Who may connect with `radeonapps=1`: root, WindowServer's account (`_windowserver`, it composites on this GPU) and programs signed
 with the entitlement `net.summyt.anathema.radeon`. Everyone else gets `kIOReturnNotPrivileged`. `radeonapps=2` lets every local

@@ -336,8 +336,77 @@ xb_vmap(const uint64_t *phys, unsigned count, int cache, void **handle)
 void xb_vunmap(void *handle) { }
 int xb_copyin(const void *u, void *k, size_t len) { memcpy(k, u, len); return 0; }
 int xb_copyout(const void *k, void *u, size_t len) { memcpy(u, k, len); return 0; }
-void *xb_user_map(void *task, const uint64_t *phys, unsigned n, int cache, uint64_t fixed, uint64_t *addr) { return NULL; }
-void xb_user_unmap(void *handle) { }
+
+/* a memory object is a memfd: like XNU's, it lives as long as anything maps it, and mremap of a shared mapping with old size 0 makes
+ * a second one behind our back, as mach_vm_remap does */
+struct memory { int fd; void *va; uint64_t size; };
+struct user_map { void *va; uint64_t size; };
+int xb_host_memories;	/* wired ones */
+
+void *
+xb_memory_alloc(uint64_t size)
+{
+	struct memory *m = calloc(1, sizeof(*m));
+
+	m->size = size;
+	m->fd = memfd_create("xb_memory", 0);
+	if (m->fd < 0 || ftruncate(m->fd, size) != 0 ||
+	    (m->va = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, m->fd, 0)) == MAP_FAILED)
+		abort();
+	__sync_fetch_and_add(&xb_host_memories, 1);
+	return m;
+}
+
+void
+xb_memory_release(void *memory)
+{
+	struct memory *m = memory;
+
+	munmap(m->va, m->size);
+	close(m->fd);
+	free(m);
+	__sync_fetch_and_sub(&xb_host_memories, 1);
+}
+
+unsigned
+xb_memory_runs(void *memory, uint64_t size, uint64_t *runs)	/* two pages each: scattered enough */
+{
+	struct memory *m = memory;
+	unsigned n = 0;
+	uint64_t at;
+
+	for (at = 0; at < size; at += 8192, n++)
+		if (runs != NULL) {
+			runs[2 * n] = (uint64_t)(uintptr_t)m->va + at;
+			runs[2 * n + 1] = size - at < 8192 ? size - at : 8192;
+		}
+	return n;
+}
+
+void *
+xb_user_map(void *task, void *memory, uint64_t size, uint64_t fixed, uint64_t *addr)
+{
+	struct user_map *u = malloc(sizeof(*u));
+
+	u->size = size;
+	u->va = mmap((void *)(uintptr_t)fixed, size, PROT_READ | PROT_WRITE, MAP_SHARED | (fixed ? MAP_FIXED_NOREPLACE : 0),
+	    ((struct memory *)memory)->fd, 0);
+	if (u->va == MAP_FAILED) {
+		free(u);
+		return NULL;
+	}
+	*addr = (uint64_t)(uintptr_t)u->va;
+	return u;
+}
+
+void
+xb_user_unmap(void *handle)
+{
+	struct user_map *u = handle;
+
+	munmap(u->va, u->size);
+	free(u);
+}
 uint64_t xb_mem_bytes(void) { return (uint64_t)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); }
 void xb_on_all_cpus(void (*fn)(void *), void *arg) { fn(arg); }
 
