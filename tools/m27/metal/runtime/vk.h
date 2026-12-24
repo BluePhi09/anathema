@@ -177,7 +177,8 @@ public:
 
 	// command buffers come from pools that are recycled whole after their work completed
 	VkCommandPool takePool();
-	void givePool(VkCommandPool p);
+	void givePool(VkCommandPool p, bool spoilt = false); // spoilt: destroyed, not used again
+	VkCommandBuffer commandBuffer(VkCommandPool p); // the pool's next one, not begun
 	// runs `rec` in a command buffer and waits for it (zeroing Private memory, small copies)
 	bool immediate(const std::function<void(VkCommandBuffer)> &rec);
 	// the same without the wait: for work whose outcome only later submissions need (one queue, in order, each begins with
@@ -194,6 +195,8 @@ private:
 	uint64_t timelineNext = 0;
 	std::mutex poolLock;
 	std::vector<VkCommandPool> pools;
+	struct PoolBuffers { std::vector<VkCommandBuffer> all; size_t used = 0; };
+	std::map<VkCommandPool, PoolBuffers> poolBuffers;
 	std::mutex slotLock;
 	std::vector<uint32_t> slotFree[5];
 	std::map<uint32_t, std::vector<uint32_t>> slotRuns; // storage slots given back in runs, by length

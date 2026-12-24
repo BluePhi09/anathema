@@ -1213,27 +1213,61 @@ VkCommandPool AnaVk::takePool()
 	return p;
 }
 
-void AnaVk::givePool(VkCommandPool p)
+// A command buffer that once ran out of memory while it was recorded stays broken in some drivers (Mesa's anv and hasvk set its state
+// only when it is made, not at a reset): its pool goes, or the same picture would be missing again and again.
+void AnaVk::givePool(VkCommandPool p, bool spoilt)
 {
-	vkResetCommandPool(dev, p, 0);
+	if (!spoilt && vkResetCommandPool(dev, p, 0) == VK_SUCCESS) { // its command buffers stay allocated, ready to be recorded again
+		std::lock_guard<std::mutex> g(poolLock);
+		poolBuffers[p].used = 0;
+		pools.push_back(p);
+		return;
+	}
+	{
+		std::lock_guard<std::mutex> g(poolLock);
+		poolBuffers.erase(p);
+	}
+	vkDestroyCommandPool(dev, p, nullptr);
+}
+
+// A pool's command buffers live until the pool is destroyed or they are freed; resetting it doesn't do that. So they are used
+// again: with a new one each time, every command buffer a program ever made stayed in memory and each reset walked all of them
+// (r2test cbleak, 2026-12-24: 20,000 small ones cost 211 MB).
+VkCommandBuffer AnaVk::commandBuffer(VkCommandPool p)
+{
+	{
+		std::lock_guard<std::mutex> g(poolLock);
+		PoolBuffers &b = poolBuffers[p];
+		if (b.used < b.all.size())
+			return b.all[b.used++];
+	}
+	VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+	ai.commandPool = p;
+	ai.commandBufferCount = 1;
+	VkCommandBuffer cb = VK_NULL_HANDLE;
+	VkResult r = vkAllocateCommandBuffers(dev, &ai, &cb);
+	if (r != VK_SUCCESS) {
+		anaLog("no command buffer from the driver: VkResult %d", (int)r);
+		return VK_NULL_HANDLE;
+	}
 	std::lock_guard<std::mutex> g(poolLock);
-	pools.push_back(p);
+	PoolBuffers &b = poolBuffers[p];
+	b.all.push_back(cb);
+	b.used++;
+	return cb;
 }
 
 static uint64_t submitOnce(AnaVk *vk, VkCommandPool pool, const std::function<void(VkCommandBuffer)> &rec)
 {
-	VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-	ai.commandPool = pool;
-	ai.commandBufferCount = 1;
-	VkCommandBuffer cb;
-	vk->vkAllocateCommandBuffers(vk->dev, &ai, &cb);
+	VkCommandBuffer cb = vk->commandBuffer(pool);
+	if (!cb)
+		return 0;
 	VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	vk->vkBeginCommandBuffer(cb, &bi);
+	if (vk->vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS)
+		return 0;
 	rec(cb);
-	vk->vkEndCommandBuffer(cb);
-	uint64_t v = vk->submit(cb);
-	return v;
+	return vk->vkEndCommandBuffer(cb) == VK_SUCCESS ? vk->submit(cb) : 0;
 }
 
 bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
@@ -1241,7 +1275,7 @@ bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
 	VkCommandPool pool = takePool();
 	uint64_t v = submitOnce(this, pool, rec);
 	bool ok = v && wait(v);
-	givePool(pool);
+	givePool(pool, !v);
 	return ok;
 }
 
@@ -1251,7 +1285,7 @@ bool AnaVk::later(const std::function<void(VkCommandBuffer)> &rec, std::shared_p
 	VkCommandPool pool = takePool();
 	uint64_t v = submitOnce(this, pool, rec);
 	if (!v) {
-		givePool(pool);
+		givePool(pool, true);
 		return false;
 	}
 	std::lock_guard<std::mutex> g(laterLock);

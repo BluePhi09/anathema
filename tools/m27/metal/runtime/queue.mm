@@ -734,6 +734,8 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 	double _shapeWait;
 	AnaCallSpan _callSpan; // and from then to the commit
 	VkCommandBuffer _prologue; // IOSurface uploads, before the first segment (R4.11.3)
+	uint64_t _prologueValue;
+	BOOL _recordFailed, _prologueFailed; // the driver had no memory for the commands: no segment is submitted, the pool isn't used again
 	NSMutableArray<dispatch_block_t> *_onComplete;
 	NSMutableSet *_writtenSurfaces;
 	// a command buffer that writes IOSurface textures reports "scheduled" only once its GPU work is done and the
@@ -791,8 +793,8 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 		[_queue releaseSlot];
 	for (auto &u : _uploads)
 		_vk->giveUpload(u);
-	if (_pool)
-		_vk->givePool(_pool);
+	if (_pool) // (never committed: nobody asked the driver whether the recording went well)
+		_vk->givePool(_pool, _recordFailed || (_slotHeld && (_prologue || !_segs.empty())));
 }
 
 - (id<MTLCommandQueue>)commandQueue { return _queue; }
@@ -810,13 +812,10 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 {
 	if (_needSegment) {
 		AnaSegment s;
-		VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-		ai.commandPool = _pool;
-		ai.commandBufferCount = 1;
-		_vk->vkAllocateCommandBuffers(_vk->dev, &ai, &s.cb);
+		s.cb = _vk->commandBuffer(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		_vk->vkBeginCommandBuffer(s.cb, &bi);
+		if (_vk->vkBeginCommandBuffer(s.cb, &bi) != VK_SUCCESS) _recordFailed = YES;
 		fullBarrier(_vk, s.cb); // after everything submitted before (R4.6.26)
 		if (!_segs.empty() && _segs.back().cb == VK_NULL_HANDLE) {
 			// a segment that only carried waits/signals takes the command buffer
@@ -854,7 +853,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 {
 	if (!_segs.empty() && _segs.back().cb && !_needSegment) {
 		fullBarrier(_vk, _segs.back().cb, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-		_vk->vkEndCommandBuffer(_segs.back().cb);
+		if (_vk->vkEndCommandBuffer(_segs.back().cb) != VK_SUCCESS) _recordFailed = YES;
 	}
 	_needSegment = YES;
 }
@@ -879,13 +878,10 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 - (VkCommandBuffer)prologueCb
 {
 	if (!_prologue) {
-		VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-		ai.commandPool = _pool;
-		ai.commandBufferCount = 1;
-		_vk->vkAllocateCommandBuffers(_vk->dev, &ai, &_prologue);
+		_prologue = _vk->commandBuffer(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		_vk->vkBeginCommandBuffer(_prologue, &bi);
+		if (_vk->vkBeginCommandBuffer(_prologue, &bi) != VK_SUCCESS) _recordFailed = _prologueFailed = YES;
 		fullBarrier(_vk, _prologue);
 	}
 	return _prologue;
@@ -1237,7 +1233,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	}
 	if (_prologue) {
 		fullBarrier(_vk, _prologue);
-		_vk->vkEndCommandBuffer(_prologue);
+		if (_vk->vkEndCommandBuffer(_prologue) != VK_SUCCESS) _recordFailed = _prologueFailed = YES;
 	}
 	[self endSegment];
 	if (gCallTimes) _callSpan = anaCallSpan(_callMark);
@@ -1254,9 +1250,18 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 			anaLog("waitForFence: the update was not submitted within 10 s; going on");
 	for (AnaBuffer *b in _noCopy) // the client's pages go in at commit (R4.3.10)
 		memcpy(b.mem->a.map, b.clientBytes, b.length);
-	bool failed = false;
+	// test hook for r2test cbfail: a command buffer labelled as ANATHEMA_METAL_TEST_FAIL says fails while it is recorded, or, with
+	// more than one segment, at the submission of its second one
+	static const char *failLabel = getenv("ANATHEMA_METAL_TEST_FAIL");
+	const bool testFail = failLabel && self.label && !strcmp(self.label.UTF8String, failLabel);
+	if (testFail && _segs.size() < 2)
+		_recordFailed = YES;
+	bool failed = _recordFailed;
 	bool first = true;
-	if (_prologue && !_vk->submit(_prologue)) // IOSurface uploads, ordered before the segments by the queue
+	if (failed)
+		anaLog("the driver could not record a command buffer (out of memory?): it ends with an error");
+	// IOSurface uploads and new buffers' zeros, ordered before the segments by the queue; without the segments too: nobody does them again
+	if (_prologue && !_prologueFailed && !(_prologueValue = _vk->submit(_prologue)))
 		failed = true;
 	// test hook for RT-1-41 (device loss surfacing) without faulting a real GPU: a command buffer labelled as
 	// ANATHEMA_METAL_TEST_LOSE says reports the device lost at its submission
@@ -1285,13 +1290,15 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	else if (stallPlist.first && _writtenSurfaces.count && ++surfaceWriters == stallPlist.first)
 		_vk->testStall(stallPlist.second);
 	for (auto &s : _segs) {
+		if (_recordFailed)
+			break;
 		for (auto &w : s.waitsBefore)
 			[w.first waitFor:w.second timeoutMS:UINT64_MAX]; // host-side wait (R4.10.21)
 		if (!s.hostBefore.empty()) {
 			_vk->wait(_vk->lastSubmitted());
 			for (dispatch_block_t b : s.hostBefore) b();
 		}
-		s.value = _vk->submit(s.cb);
+		s.value = testFail && &s != &_segs.front() ? 0 : _vk->submit(s.cb);
 		if (!s.value) {
 			failed = true;
 			break;
@@ -1502,12 +1509,13 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 		if (gCallTimes) anaCallDone();
 		for (MTLCommandBufferHandler h in done)
 			h(self);
-		if (timedOut) { // the GPU still uses all of it: let go (and recycle the pool, in dealloc) when it is through
-			uint64_t last = 0;
-			for (auto &s : self->_segs) last = std::max(last, s.value);
+		uint64_t last = self->_prologueValue;
+		for (auto &s : self->_segs) last = std::max(last, s.value);
+		// the GPU still uses it, after a timeout or because only a part was submitted: let go (and recycle the pool, in dealloc) when it is through
+		if (timedOut || (failed && last > self->_vk->completed())) {
 			std::thread([self, last] {
 				while (self->_vk->waitProgress(last, 60ull * 1000000000) == AnaVk::Waited::Stuck) {}
-				anaLog("watchdog: the timed-out command buffer's work is over (%s)", self->_vk->lost ? "device lost" : "it finished late");
+				anaLog("watchdog: the failed command buffer's work is over (%s)", self->_vk->lost ? "device lost" : "it finished late");
 				self->_keep.clear();
 				[self->_objects removeAllObjects];
 			}).detach();

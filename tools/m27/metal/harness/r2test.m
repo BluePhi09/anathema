@@ -11,6 +11,7 @@
 //                                     cdlib (CoreDisplay's own metallib, what its MetalDevice builds: gpu-cleanroom spec 01/03)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <mach/mach.h>
 #import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
@@ -2149,9 +2150,125 @@ static void boundsCases(void)
 	}
 }
 
+// Thousands of small command buffers, as WindowServer makes them in minutes: a finished one must leave nothing behind
+static uint64_t footprint(void)
+{
+	task_vm_info_data_t v;
+	mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+	return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&v, &n) == KERN_SUCCESS ? v.phys_footprint : 0;
+}
+static void cbLeakCases(void)
+{
+	id<MTLBuffer> b = [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+	uint64_t at[3];
+	double ms[3];
+	const int n = 10000;
+	int failed = 0, wrong = 0;
+	for (int round = 0; round < 3; round++) { // the first one fills the caches
+		CFTimeInterval t0 = CACurrentMediaTime();
+		for (int i = 0; i < n; i++)
+			@autoreleasepool {
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+				[e fillBuffer:b range:NSMakeRange(0, 4096) value:(uint8_t)i];
+				[e endEncoding];
+				[cb commit];
+				if (i % 16 != 15) continue;
+				[cb waitUntilCompleted];
+				failed += cb.status != MTLCommandBufferStatusCompleted;
+				wrong += ((uint8_t *)b.contents)[4095] != (uint8_t)i;
+			}
+		ms[round] = (CACurrentMediaTime() - t0) * 1e3;
+		at[round] = footprint();
+	}
+	double grown = ((double)at[2] - (double)at[0]) / 1048576;
+	result("cbleak", at[0] && at[2] && grown < 8 && !failed && !wrong, @"%.1f MB more after %d command buffers, %d failed, %d wrong", grown, 2 * n, failed, wrong);
+	printf("time %d command buffers: %.0f, %.0f, %.0f ms\n", n, ms[0], ms[1], ms[2]);
+}
+
+// Command buffers that fail (only our layer has the hook, see submitOnQueue): one while it is recorded, one whose second part can't be
+// submitted while the GPU still works for the first. The program hears of it, and nothing after them is spoilt.
+static id<MTLCommandBuffer> fillCb(id<MTLBuffer> b, uint8_t v, NSString *label)
+{
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	cb.label = label;
+	id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+	[e fillBuffer:b range:NSMakeRange(0, b.length) value:v];
+	[e endEncoding];
+	return cb;
+}
+static int notAll(id<MTLBuffer> b, uint8_t v)
+{
+	int bad = 0;
+	for (NSUInteger i = 0; i < b.length; i++) bad += ((uint8_t *)b.contents)[i] != v;
+	return bad;
+}
+static void cbFailCases(void)
+{
+	id<MTLBuffer> a = [dev newBufferWithLength:65536 options:MTLResourceStorageModeShared], b = [dev newBufferWithLength:65536 options:MTLResourceStorageModeShared],
+	              c = [dev newBufferWithLength:65536 options:MTLResourceStorageModeShared];
+	@autoreleasepool {
+		id<MTLBuffer> p = nil; // a new Private buffer reads as zero even when the first command buffer that uses it fails
+		for (int i = 0; i < 8; i++) @autoreleasepool { // (over memory that was used before)
+			id<MTLCommandBuffer> z = fillCb(p = [dev newBufferWithLength:65536 options:MTLResourceStorageModePrivate], 0xee, nil);
+			[z commit];
+			[z waitUntilCompleted];
+			p = nil;
+		}
+		p = [dev newBufferWithLength:65536 options:MTLResourceStorageModePrivate];
+		id<MTLCommandBuffer> x = fillCb(a, 1, @"cbfail");
+		id<MTLBlitCommandEncoder> e = [x blitCommandEncoder];
+		[e copyFromBuffer:p sourceOffset:0 toBuffer:a destinationOffset:0 size:16];
+		[e endEncoding];
+		[x commit];
+		[x waitUntilCompleted];
+		id<MTLCommandBuffer> z = [queue commandBuffer];
+		e = [z blitCommandEncoder];
+		[e copyFromBuffer:p sourceOffset:0 toBuffer:c destinationOffset:0 size:65536];
+		[e endEncoding];
+		[z commit];
+		[z waitUntilCompleted];
+		const int old = notAll(c, 0);
+		id<MTLCommandBuffer> y = fillCb(b, 2, nil);
+		[y commit];
+		[y waitUntilCompleted];
+		result("cbfail-record", x.status == MTLCommandBufferStatusError && !notAll(a, 0) && y.status == MTLCommandBufferStatusCompleted && !notAll(b, 2) && !old,
+		       @"status %lu, %d bytes of it written; the next one: status %lu, %d bytes wrong; its new Private buffer: %d bytes not zero", (unsigned long)x.status, notAll(a, 0),
+		       (unsigned long)y.status, notAll(b, 2), old);
+		memset(c.contents, 0, 65536);
+	}
+	MTLCommandBufferStatus was;
+	id<MTLCommandQueue> first = queue;
+	@autoreleasepool {
+		id<MTLCommandBuffer> busy = [queue commandBuffer]; // the GPU stands for half a second
+		busy.label = @"newtex-stall";
+		[[busy blitCommandEncoder] endEncoding];
+		[busy commit];
+		[busy waitUntilScheduled];
+		queue = [dev newCommandQueue]; // (a queue tells of its command buffers in their order: on the same one the GPU would be through)
+		id<MTLCommandBuffer> x = fillCb(a, 7, @"cbfail");
+		[x encodeSignalEvent:[dev newSharedEvent] value:1];
+		id<MTLBlitCommandEncoder> e = [x blitCommandEncoder];
+		[e fillBuffer:c range:NSMakeRange(0, 65536) value:8];
+		[e endEncoding];
+		[x commit];
+		[x waitUntilCompleted];
+		was = x.status;
+	}
+	id<MTLCommandBuffer> last = nil;
+	for (int i = 0; i < 20; i++)
+		@autoreleasepool { [(last = fillCb(b, (uint8_t)(20 + i), nil)) commit]; }
+	[last waitUntilCompleted];
+	queue = first;
+	result("cbfail-part", was == MTLCommandBufferStatusError && !notAll(a, 7) && !notAll(b, 39) && !notAll(c, 0),
+	       @"status %lu; %d bytes of its first part wrong, %d of the second written, %d wrong of the 20 after it", (unsigned long)was, notAll(a, 7), notAll(c, 0), notAll(b, 39));
+}
+
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
+		setenv("ANATHEMA_METAL_TEST_FAIL", "cbfail", 1); // both are read once, at the first command buffer
+		setenv("ANATHEMA_METAL_TEST_STALL", "newtex-stall:0.5", 1);
 		int frames = 300;
 		NSMutableSet *only = [NSMutableSet set];
 		for (int i = 1; i < argc; i++) {
@@ -2478,6 +2595,9 @@ int main(int argc, char **argv)
 			result("texperf", p && abs(c[0] - 127) <= 2 && abs(c[1] - 127) <= 2, @"centre %d %d %d %d", c[0], c[1], c[2], c[3]);
 			printf("time %d textured passes %dx%d: %.3f us per pass\n", frames, S, S, us);
 		}
+
+		if (want(only, @"cbleak")) cbLeakCases();
+		if (want(only, @"cbfail")) cbFailCases();
 
 		if (want(only, @"surfperf")) { // frames into a 1280x800 IOSurface texture, each waited for (T2-G4 without CoreAnimation)
 			NSDictionary *props = @{(id)kIOSurfaceWidth: @1280, (id)kIOSurfaceHeight: @800, (id)kIOSurfaceBytesPerElement: @4,
