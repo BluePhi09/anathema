@@ -495,7 +495,7 @@ fn rejects_oversize_and_too_many_entries() {
     bad_unpack((0..3995).map(|i| file(&format!("Anathema.app/f{i}"), 0o644, b"")).collect(), "4001 entries");
     let r = Rig::new();
     let mut b = bundle("0.2.0", ID);
-    b.extend((0..3994).map(|i| file(&format!("Anathema.app/f{i}"), 0o644, b"")));
+    b.extend((0..3993).map(|i| file(&format!("Anathema.app/f{i}"), 0o644, b"")));
     assert_eq!(r.apply(&r.stage("0.2.0", &b)), Outcome::Failed);
     assert_eq!(r.message(), ROLLED_BACK_MSG, "4000 entries are fine");
 }
@@ -517,11 +517,11 @@ fn the_new_info_plist_must_be_ours_and_the_announced_version() {
 fn an_app_without_a_driver_manager_and_a_system_without_one() {
     let r = Rig::new();
     let old: Vec<Entry> = bundle("0.2.0", ID).into_iter().filter(|e| !e.name.ends_with("anathema-driver")).collect();
-    assert_eq!(r.apply(&r.stage("0.2.0", &old)), Outcome::Done);
+    assert_eq!(r.apply_and_launch(&r.stage("0.2.0", &old), "0.2.0\n").0, Outcome::Done);
     assert_eq!(fs::read_to_string(r.driver()).unwrap(), "driver 0.1.0");
     let r = Rig::new();
     fs::remove_file(r.driver()).unwrap();
-    assert_eq!(r.apply(&r.stage("0.2.0", &bundle("0.2.0", ID))), Outcome::Done);
+    assert_eq!(r.apply_and_launch(&r.stage("0.2.0", &bundle("0.2.0", ID)), "0.2.0\n").0, Outcome::Done);
     assert!(!r.driver().exists());
     assert_eq!(fs::read_dir(r.work()).unwrap().count(), 0);
 }
