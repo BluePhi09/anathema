@@ -2977,7 +2977,7 @@ int main(int argc, char **argv)
 			}
 			result("argument-arrays-textures", good, @"%@", why);
 			fn = [l newFunctionWithName:@"args"]; // entries nobody set: zeros, and the program goes on drawing (NVIDIA cards end its channel for a read of address 0)
-			k = [dev newComputePipelineStateWithFunction:fn error:&le];
+			k = [dev.name containsString:@"NVK"] || [dev.name containsString:@"NVIDIA"] ? [dev newComputePipelineStateWithFunction:fn error:&le] : nil; // elsewhere it's the driver's affair; on the processor's it ends the program
 			if (k) {
 				id<MTLBuffer> ab = [dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
 				MTLCommandBufferStatus st[2];
@@ -2996,7 +2996,7 @@ int main(int argc, char **argv)
 				}
 				good = st[0] == MTLCommandBufferStatusCompleted && st[1] == MTLCommandBufferStatusCompleted;
 				for (int i = 0; i < 12; i++) good &= ((float *)out.contents)[i] == 0;
-				if ([dev.name containsString:@"NVK"] || [dev.name containsString:@"NVIDIA"]) result("argument-arrays-unset", good, @"status %lu, then %lu, first %g", (unsigned long)st[0], (unsigned long)st[1], ((float *)out.contents)[0]);
+				result("argument-arrays-unset", good, @"status %lu, then %lu, first %g", (unsigned long)st[0], (unsigned long)st[1], ((float *)out.contents)[0]);
 			}
 		}
 		if (want(only, @"uniform-promise")) {
