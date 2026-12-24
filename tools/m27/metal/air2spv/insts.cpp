@@ -220,7 +220,9 @@ void Translator::storeWords(Type *t, unsigned as, Id off, Id v)
 }
 
 // the bound buffer argument a pointer comes from, through GEPs, casts, selects and phis that all agree (-1: none, not
-// checked). An undefined value is no address, only a path that never uses it (mergeCalls leaves such): it has no say.
+// checked); kConstSlot for the program's own constant data. An undefined value is no address, only a path that never uses
+// it (mergeCalls leaves such), and a null pointer (a table that a function constant left out) is outside every buffer:
+// they have no say, and where there is nothing else no access is in range (kNullSlot).
 // The whole web of phis is looked at for each pointer: one inside a cycle depends on all of the cycle's others
 int Translator::slotOf(const Value *ptr)
 {
@@ -238,7 +240,7 @@ int Translator::slotOf(const Value *ptr)
 		const Value *p = work.back();
 		work.pop_back();
 		int slot = -1;
-		if (isa<UndefValue>(p))
+		if (isa<UndefValue>(p) || isa<ConstantPointerNull>(p))
 			continue;
 		if (auto *g = dyn_cast<GEPOperator>(p)) {
 			from(g->getPointerOperand());
@@ -267,10 +269,12 @@ int Translator::slotOf(const Value *ptr)
 					slot = (int)n;
 			}
 		}
+		if (auto *g = dyn_cast<GlobalVariable>(p); g && constGlobalOff.count(g) && slotBaseLen.count(kConstSlot))
+			slot = kConstSlot;
 		r = r == -2 || r == slot ? slot : -1;
 	}
 	if (r == -2)
-		r = -1;
+		r = opt.boundsChecks ? (int)kNullSlot : -1;
 	return slotCache[ptr] = r;
 }
 
@@ -290,6 +294,10 @@ Id Translator::addOff(Id addr, uint64_t off)
 // len >= size && off <= len - size (03 §3.8)
 Id Translator::inRange(Id addr, uint64_t size)
 {
+	if (curSlot == (int)kNullSlot) {
+		info.checkedAccesses++;
+		return b.cBool(false);
+	}
 	if (curSlot < 0 || !slotBaseLen.count((uint32_t)curSlot)) {
 		info.uncheckedAccesses++;
 		return 0;
@@ -297,6 +305,8 @@ Id Translator::inRange(Id addr, uint64_t size)
 	info.checkedAccesses++;
 	auto &sl = slotBaseLen.at((uint32_t)curSlot);
 	auto k = knownOff.find(addr);
+	if (curSlot == (int)kConstSlot && k != knownOff.end() && k->second + size <= info.constantData.size())
+		return 0; // checked here and now
 	if (k != knownOff.end() && k->second < 1u << 31) // the same test with the offset known: one compare
 		return b.op(spv::OpUGreaterThanEqual, tBool, {sl.len32, b.cU32((uint32_t)(k->second + size))});
 	Id off = b.op(spv::OpISub, tU64, {addr, sl.base});
