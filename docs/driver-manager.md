@@ -177,3 +177,4 @@ While something is on trial, or a notice is from this start, the service keeps `
   7. No switch for "off, but still there": remove it, add the file again. Double click opens `.kext` only; `.zip` and `.dmg` come through "Add a Driver" or by dropping them.
 - 12-24, 7 (additions): a start with added drivers that ends suddenly (no shutdown in order) within 15 minutes counts as failed: a trial becomes `trial-failed`, not `trial-over`; three such starts in a row with kept drivers make them
   `off-bad-starts` with `reason` = `ended-suddenly`. The start that notices it still runs them: `running:true`, `restart_needed:true`; the next one is without. `state` also has `session` and `notice_new` (the notice is from this start).
+- 12-24, 8 (addition): every driver in `state.drivers` has `in_use`: true/false/null like in `builtin`. `running:true` with `in_use:false` = loaded, but no device of this PC uses it (another driver has the device, or there is none).
