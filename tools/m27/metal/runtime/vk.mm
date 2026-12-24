@@ -4,6 +4,7 @@
 #include "vk.h"
 #include "drivers.h"
 #include "fits.h"
+#include "onprocessor.h"
 #include "shared.h"
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -46,6 +47,27 @@ void anaLog(const char *fmt, ...)
 
 bool AnaVk::processorOnly = false;
 
+static std::atomic<uint64_t> gLastWork{0}; // CLOCK_UPTIME_RAW ns: the last submission, on the processor's device
+
+// A service of kLeavesWhenIdle ends itself once it has drawn nothing for a minute, the way launchd's services do when they have
+// nothing to do: xpc_transaction_exit_clean() waits for questions still being answered, and launchd starts it with the next one.
+static void leaveWhenIdle(AnaVk *vk)
+{
+	const double idle = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - gLastWork) / 1e9;
+	const double in = anaLeaveIn(getprogname(), idle, vk->compiling || vk->completed() < vk->lastSubmitted());
+	if (in < 0) return;
+	if (in == 0) {
+		if (auto leave = (void (*)(void))dlsym(RTLD_DEFAULT, "xpc_transaction_exit_clean")) {
+			anaLog("nothing drawn for %.0f s: %s leaves, its memory comes back; launchd starts it when it is needed", idle, getprogname());
+			leave();
+		}
+		return;
+	}
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(in * 1e9) + 100000000), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		leaveWhenIdle(vk);
+	});
+}
+
 AnaVk *AnaVk::get(std::string *why)
 {
 	static AnaVk *the;
@@ -53,9 +75,11 @@ AnaVk *AnaVk::get(std::string *why)
 	static std::once_flag once;
 	std::call_once(once, [] {
 		auto *v = new AnaVk;
-		if (v->init(reason))
+		if (v->init(reason)) {
 			the = v;
-		else
+			gLastWork = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+			if (processorOnly) leaveWhenIdle(v);
+		} else
 			anaLog("no Vulkan device: %s", reason.c_str());
 	});
 	if (!the && why)
@@ -1065,6 +1089,7 @@ uint64_t AnaVk::submit(VkCommandBuffer cb)
 	if (lost)
 		return 0;
 	uint64_t v = ++timelineNext;
+	if (processorOnly) gLastWork = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	VkTimelineSemaphoreSubmitInfo ts{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
 	ts.signalSemaphoreValueCount = 1;
 	ts.pSignalSemaphoreValues = &v;
