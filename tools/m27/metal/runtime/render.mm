@@ -4,6 +4,8 @@
 // Vulkan dynamic state (viewport, scissor, cull, winding, depth/stencil, bias, blend colour); topology class, fill
 // mode and depth clip select a cached pipeline variant. Metal's y-up clip space is flipped with a negative-height
 // viewport (§15 of 03), which also keeps Metal's winding names.
+#import "recorder.h"
+#include "shared.h"
 #import "texture.h"
 #include <sys/stat.h>
 #import "encoders.h"
@@ -277,6 +279,10 @@ static constexpr uint32_t argLine(uint32_t offset) { return 1u << (offset / 64);
 static_assert(sizeof(ana_args) == 26 * 64 && ANA_ARGS_OFF_ZEROS % 64 == 0 && ANA_ARGS_OFF_SAMPLER % 64 == 0, "ana_args in lines");
 
 @implementation AnaRenderPipeline {
+	AnaHash _modules[2];
+#ifdef ANA_RECORDER
+	std::string _recipe;
+#endif
 	air2spv::KernelInfo _vsInfo, _fsInfo;
 	AnaMemRef _vsConst, _fsConst;
 	NSArray *_vsSamplers, *_fsSamplers; // constexpr samplers, kept alive with the pipeline
@@ -335,6 +341,9 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	};
 	if (!vk->rendering)
 		return fail(@"the Vulkan device has no dynamic rendering");
+#ifdef ANA_RECORDER
+	_recipe = anaRecipe(desc);
+#endif
 	id<MTLFunction> vf = desc.vertexFunction, ff = desc.fragmentFunction;
 	if (!vf)
 		return fail(@"no vertex function");
@@ -347,7 +356,9 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	_vsName = vf.name.UTF8String;
 	if (air.empty() || !air2spv::translate(air.data(), air.size(), _vsName, opt, spv, _vsInfo, err))
 		return fail([NSString stringWithFormat:@"%@: %s", vf.name, air.empty() ? "no AIR" : err.c_str()]);
+	anaNameless(spv);
 	_vs = makeModule(vk, spv);
+	_modules[0] = anaHash(spv.data(), spv.size() * 4);
 	_vsConst = constUpload(vk, _vsInfo.constantData);
 	if (!(_vsSamplers = anaConstSamplers(d, _vsInfo, _vsSamplerSlots)))
 		return fail(@"constexpr samplers of the vertex function");
@@ -368,7 +379,9 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 			return nil;
 		}
 		anaDumpShader(_fsName, air, spv);
+		anaNameless(spv);
 		_fs = makeModule(vk, spv);
+		_modules[1] = anaHash(spv.data(), spv.size() * 4);
 		_fsConst = constUpload(vk, _fsInfo.constantData);
 		if (!(_fsSamplers = anaConstSamplers(d, _fsInfo, _fsSamplerSlots)))
 			return fail(@"constexpr samplers of the fragment function");
@@ -558,6 +571,15 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 - (NSUInteger)imageblockSampleLength { return 0; }
 - (MTLShaderValidation)shaderValidation { return MTLShaderValidationDefault; }
 
+// shaderjob.mm: colour formats 0 to 7, depth, stencil, topology, fill, clip, as recorder.mm writes them
+- (void)anaMakeVariant:(const int *)v
+{
+	AnaRenderVariantKey k{};
+	for (int i = 0; i < 8; i++) k.color[i] = v[i];
+	k.depth = v[8], k.stencil = v[9], k.topologyClass = v[10], k.fill = v[11], k.depthClamp = v[12];
+	[self variant:k];
+}
+
 - (VkPipeline)variant:(const AnaRenderVariantKey &)key
 {
 	std::lock_guard<std::mutex> g(_lock);
@@ -574,13 +596,13 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	VkSpecializationInfo fsSpec{(uint32_t)fsEnts.size(), fsEnts.data(), 4 * _fsSamplerSlots.size(), _fsSamplerSlots.data()};
 	st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
 	st[0].module = _vs;
-	st[0].pName = _vsName.c_str();
+	st[0].pName = "main";
 	st[0].pSpecializationInfo = vsEnts.empty() ? nullptr : &vsSpec;
 	uint32_t nst = 1;
 	if (_fs) {
 		st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
 		st[1].module = _fs;
-		st[1].pName = _fsName.c_str();
+		st[1].pName = "main";
 		st[1].pSpecializationInfo = fsEnts.empty() ? nullptr : &fsSpec;
 		nst = 2;
 	}
@@ -659,8 +681,16 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	gp.pDynamicState = &dsi;
 	gp.layout = vk->layout;
 	VkPipeline p = VK_NULL_HANDLE;
-	VkResult r = vk->compile([&] { return vk->vkCreateGraphicsPipelines(vk->dev, vk->pipelineCache, 1, &gp, nullptr, &p); },
-	                         self.label.length ? self.label.UTF8String : _fsName.c_str());
+#ifdef ANA_RECORDER
+	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#endif
+	VkResult r = anaMakePipeline(vk, &gp, nullptr, _modules, &p, self.label.length ? self.label.UTF8String : _fsName.c_str());
+#ifdef ANA_RECORDER
+	std::string what;
+	for (int f : key.color) what += std::to_string(f) + " ";
+	for (int f : {(int)key.depth, (int)key.stencil, (int)key.topologyClass, (int)key.fill, (int)key.depthClamp}) what += std::to_string(f) + " ";
+	anaRecord("v", clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0, what + "| " + _recipe);
+#endif
 	if (r != VK_SUCCESS)
 		anaLog("vkCreateGraphicsPipelines (%s, %s): %d", _vsName.c_str(), _fsName.c_str(), r);
 	_variants[key] = p;

@@ -2,6 +2,8 @@
 // device.mm: the layer's MTLDevice, a subclass of Metal's _MTLDevice (PROBE.md §8). Libraries, functions and MSL
 // compiles stay with _MTLDevice and Apple's compiler service; this class answers identity, limits and features
 // (spec 04 §4.2) and makes buffers, queues, pipelines and synchronization objects.
+#import "recorder.h"
+#include "shared.h"
 #import "runtime.h"
 #import "texture.h"
 #include "calltimes.h"
@@ -299,6 +301,9 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 	_name = [NSString stringWithFormat:@"Anathema Metal (Vulkan: %s)", vk->driverName.c_str()];
 	anaHookStitchReflection();
 	anaLog("device %s, registry id 0x%llx, Vulkan device %s", _name.UTF8String, _registryID, vk->props.deviceName);
+#ifdef ANA_RECORDER
+	anaRecordStart(self);
+#endif
 	anaWarmPipelines(self);
 	return self;
 }
@@ -686,6 +691,21 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 {
 	return [[AnaDepthStencilState alloc] initWithDevice:self descriptor:d];
 }
+// shaderjob.mm: gives out what the driver made of every pipeline from now on (shared.mm). Nothing comes in this way
+- (void)anaCollect:(void (^)(const uint8_t *key, const void *data, size_t size, uint64_t ns))f
+{
+	anaCollectPipelines([f](const AnaHash &k, const std::vector<char> &d, uint64_t ns) { f(k.data(), d.data(), d.size(), ns); });
+}
+- (NSData *)anaDriver // of the device in use: vendor, device, cache UUID, AnaDriverId
+{
+	NSMutableData *d = [NSMutableData dataWithBytes:&_vk->props.vendorID length:4];
+	[d appendBytes:&_vk->props.deviceID length:4];
+	[d appendBytes:_vk->props.pipelineCacheUUID length:16];
+	[d appendBytes:&_vk->driverId length:sizeof _vk->driverId];
+	return d;
+}
+- (NSString *)anaDriverPath { return @(_vk->driverPath.c_str()); }
+
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error
 {
 	anaNoteRecipe(d);

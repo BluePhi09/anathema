@@ -1,0 +1,1 @@
+# the pipelines of macOS's own programs (shaderjob.mm says what the lines mean, recorder.mm wrote them)

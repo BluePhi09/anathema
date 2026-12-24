@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "shared_format.h"
 #include "vkfuncs.h"
 
 struct AnaBlock;
@@ -95,11 +96,14 @@ public:
 	uint32_t fixedSamplerGroups = 0;
 	void writeSlot(int kind, uint32_t slot, VkImageView view, VkSampler sampler, VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL);
 	VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+	std::string driverPath;
+	AnaDriverId driverId{};    // the driver's file and build, for the shared file of compiled pipelines (shared.mm)
+	bool cacheControl = false; // the driver can be told not to compile
 	// Pipelines are compiled on threads of their own, the caller waits. On Venus a thread that also records or submits
 	// creates pipelines asynchronously on the ring its submits go through, so one long host compile (8-10 s for
 	// CoreAnimation's generic shader) held up every later submit; a thread that only compiles gets a ring of its own.
 	// name is for the log: compiles over 100 ms are reported.
-	VkResult compile(const std::function<VkResult()> &create, const char *name);
+	VkResult compile(const std::function<VkResult()> &create, const char *name); // through anaMakePipeline (shared.h)
 	void loadPipelineCache(); // the process's compiled pipelines from the last run (per-user cache folder)
 	void savePipelineCache();
 	uint64_t warmed = 0;          // the list of pipelines (warm.mm) that is in the cache already
