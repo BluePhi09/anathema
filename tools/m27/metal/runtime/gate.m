@@ -77,41 +77,44 @@ static int bootMode(void)
 // Not seen here: a shared cache with fix40's patch, which turns IOPresentment off in code; such images carry fix39 too.
 static void oldKextOver(io_service_t ga, NSDictionary *coreDisplay);
 #define kCoreDisplay "/Library/Preferences/com.apple.CoreDisplay.plist"
+static BOOL displayPathNow(const char **why)
+{
+	BOOL pipes = NO;
+	io_service_t ga = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGA"));
+	if (ga) {
+		CFTypeRef c = IORegistryEntryCreateCFProperty(ga, CFSTR("IOAccelDisplayPipeCapabilities"), NULL, 0);
+		if (c) {
+			id sup = CFGetTypeID(c) == CFDictionaryGetTypeID() ? ((__bridge NSDictionary *)c)[@"DisplayPipeSupported"] : nil;
+			pipes = [sup respondsToSelector:@selector(boolValue)] && [sup boolValue];
+			CFRelease(c);
+		}
+		if (!strcmp(getprogname(), "WindowServer"))
+			oldKextOver(ga, [NSDictionary dictionaryWithContentsOfFile:@kCoreDisplay]);
+		IOObjectRelease(ga);
+	}
+	if (!pipes) {
+		*why = ga ? "GPU display path off: AnathemaGA has no display pipes" : "GPU display path off: no AnathemaGA";
+		return NO;
+	}
+	NSDictionary *cd = [NSDictionary dictionaryWithContentsOfFile:@kCoreDisplay];
+	for (NSString *k in @[@"useIOP", @"useIOP_onIG"]) {
+		id v = cd[k];
+		if (v && [v respondsToSelector:@selector(boolValue)] && ![v boolValue]) {
+			*why = [k isEqualToString:@"useIOP"] ? "GPU display path off: useIOP=NO in com.apple.CoreDisplay"
+			                                     : "GPU display path off: useIOP_onIG=NO in com.apple.CoreDisplay";
+			return NO;
+		}
+	}
+	*why = "GPU display path on: display pipes present, IOPresentment not turned off";
+	return YES;
+}
+// as it was when this process first asked: what it holds doesn't change any more
 static BOOL gpuDisplayPath(const char **why)
 {
 	static BOOL on;
 	static const char *reason;
 	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		BOOL pipes = NO;
-		io_service_t ga = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGA"));
-		if (ga) {
-			CFTypeRef c = IORegistryEntryCreateCFProperty(ga, CFSTR("IOAccelDisplayPipeCapabilities"), NULL, 0);
-			if (c) {
-				id sup = CFGetTypeID(c) == CFDictionaryGetTypeID() ? ((__bridge NSDictionary *)c)[@"DisplayPipeSupported"] : nil;
-				pipes = [sup respondsToSelector:@selector(boolValue)] && [sup boolValue];
-				CFRelease(c);
-			}
-			if (!strcmp(getprogname(), "WindowServer"))
-				oldKextOver(ga, [NSDictionary dictionaryWithContentsOfFile:@kCoreDisplay]);
-			IOObjectRelease(ga);
-		}
-		if (!pipes) {
-			reason = ga ? "GPU display path off: AnathemaGA has no display pipes" : "GPU display path off: no AnathemaGA";
-			return;
-		}
-		NSDictionary *cd = [NSDictionary dictionaryWithContentsOfFile:@kCoreDisplay];
-		for (NSString *k in @[@"useIOP", @"useIOP_onIG"]) {
-			id v = cd[k];
-			if (v && [v respondsToSelector:@selector(boolValue)] && ![v boolValue]) {
-				reason = [k isEqualToString:@"useIOP"] ? "GPU display path off: useIOP=NO in com.apple.CoreDisplay"
-				                                       : "GPU display path off: useIOP_onIG=NO in com.apple.CoreDisplay";
-				return;
-			}
-		}
-		on = YES;
-		reason = "GPU display path on: display pipes present, IOPresentment not turned off";
-	});
+	dispatch_once(&once, ^{ on = displayPathNow(&reason); });
 	*why = reason;
 	return on;
 }
@@ -120,9 +123,9 @@ static BOOL gpuDisplayPath(const char **why)
 // VulkanDevice by name, else a Vulkan 1.3 GPU before a CPU device; guest-side lavapipe is not asked, so only what
 // Venus forwards counts). Once per process, and only where the default mode would hand out the device.
 // Returns YES for a hardware device; why says what was found.
-static BOOL vulkanHardware(const char **why, BOOL *cpu)
+static BOOL vulkanHardware(const char **why)
 {
-	static BOOL hw, onlyCPU;
+	static BOOL hw;
 	static char reason[sizeof anaRefused + 100];
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
@@ -187,14 +190,19 @@ static BOOL vulkanHardware(const char **why, BOOL *cpu)
 			return;
 		}
 		hw = best.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
-		onlyCPU = !hw;
 		snprintf(reason, sizeof reason, "%s Vulkan device %s", hw ? "hardware" : "CPU", best.deviceName);
 	});
 	*why = reason;
-	*cpu = onlyCPU;
 	return hw;
 }
 
+static uint32_t switchVersion(io_service_t ga) // 0: an AnathemaAccel from before the switch
+{
+	CFTypeRef c = IORegistryEntryCreateCFProperty(ga, CFSTR(kAnaMetalSwitchKey), NULL, 0);
+	uint32_t v = c && CFGetTypeID(c) == CFNumberGetTypeID() ? [(__bridge NSNumber *)c unsignedIntValue] : 0;
+	if (c) CFRelease(c);
+	return v;
+}
 static bool switchOff(const char *why)
 {
 	bool off = false;
@@ -202,7 +210,8 @@ static bool switchOff(const char *why)
 	if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AnathemaGA"), &it) != KERN_SUCCESS)
 		return false;
 	for (io_service_t s; (s = IOIteratorNext(it)); IOObjectRelease(s))
-		off |= IORegistryEntrySetCFProperties(s, (__bridge CFTypeRef)@{@kAnaMetalOffWhyKey: @(why), @kAnaMetalOffKey: @YES}) == KERN_SUCCESS;
+		off |= anaMetalSwitchFits(switchVersion(s)) &&
+		        IORegistryEntrySetCFProperties(s, (__bridge CFTypeRef)@{@kAnaMetalOffWhyKey: @(why), @kAnaMetalOffKey: @YES}) == KERN_SUCCESS;
 	IOObjectRelease(it);
 	return off;
 }
@@ -250,10 +259,8 @@ static void oldKextOver(io_service_t ga, NSDictionary *coreDisplay)
 {
 	if (!coreDisplay[kOurMark])
 		return;
-	CFTypeRef c = IORegistryEntryCreateCFProperty(ga, CFSTR(kAnaMetalSwitchKey), NULL, 0);
-	if (!c)
+	if (!anaMetalSwitchFits(switchVersion(ga)))
 		return;
-	CFRelease(c);
 	NSMutableDictionary *d = [coreDisplay mutableCopy];
 	[d removeObjectsForKeys:@[@"useIOP", kOurMark]];
 	if (writeCoreDisplay(d))
@@ -262,20 +269,21 @@ static void oldKextOver(io_service_t ga, NSDictionary *coreDisplay)
 
 // Where the layer can't draw (no driver may be used, none works, only the processor's) the kernel's default (Metal and display
 // pipes on wherever the GPU has a 3D side) is wrong, and only this side can tell: a WindowServer without a Metal device never
-// draws while the pipes are there. WindowServer (or root) has AnathemaGA turn both off for the rest of the boot
+// draws while the pipes are there. WindowServer, and no other program, has AnathemaGA turn both off for the rest of the boot
 // (kext/AnathemaAccel/metal_switch.h), whatever the display's driver is, and other processes no longer load this bundle at all.
 // CoreDisplay opens the display pipes before it asks for a Metal device, so the WindowServer that finds out already holds pipes
 // and would stay black: it exits, and launchd starts one that finds no pipes and no plugin and composites in software exactly
-// as with anametal=0. It cannot loop: it only comes here with pipes offered, and only exits once they are taken back.
+// as with anametal=0. It cannot loop: it only comes here with the GPU display path on, and only exits once that reads as off.
 static void drawInSoftware(const char *found)
 {
-	if (geteuid() != 0 && geteuid() != 88)
+	if (strcmp(getprogname(), "WindowServer") || (geteuid() != 0 && geteuid() != 88))
 		return;
-	const BOOL ws = !strcmp(getprogname(), "WindowServer");
-	bool off = switchOff(found) || (ws && switchOffOldKext());
+	const char *path;
+	bool off = switchOff(found) || switchOffOldKext();
+	off = off && !displayPathNow(&path); // only what really is off lets the next one draw
 	os_log_error(gateLog(), "%{public}s: %{public}s", found, off ? "the screen is drawn in software until the next start"
 	                                                             : "and AnathemaGA could not be told to draw in software");
-	if (off && ws) {
+	if (off) {
 		os_log(gateLog(), "WindowServer restarts without display pipes (it opened them before the Metal device)");
 		_exit(75); // EX_TEMPFAIL; launchd keeps WindowServer alive
 	}
@@ -304,12 +312,9 @@ static BOOL optedIn(const char **why)
 		if (mode == -1) {
 			static char line[sizeof anaRefused + 200];
 			const char *vk = "";
-			BOOL cpu = NO, hw = vulkanHardware(&vk, &cpu);
+			BOOL hw = vulkanHardware(&vk);
 			snprintf(line, sizeof line, "default mode, %s%s", vk, hw ? "" : ": turned away (anametal=1 or 2 to use it anyway)");
 			*why = line;
-			// root's other programs may say so too, but only when they saw the processor's device: one that merely can't
-			// read the drivers' folder must not take the GPU from the desktop
-			if (cpu) drawInSoftware(vk);
 			return hw;
 		}
 		if (!ws) *why = "anametal=2 (no UI gate)"; // WindowServer: gpuDisplayPath's reason
