@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // simd.cpp: SIMD-group and quad-group functions (spec 03 §8). SIMD-groups are 32 lanes of consecutive linear
 // thread indices on every device. With 32-wide Vulkan subgroups (the runtime asks for exactly 32 and full subgroups
-// where the device allows it) they map to GroupNonUniform operations. Narrower subgroups (lavapipe: 8) are emulated
+// where the device allows it) they map to GroupNonUniform operations. A subgroup of 64 (Radeons before RDNA know no other size)
+// holds two SIMD-groups, each of which must see its own half only. Narrower subgroups (lavapipe: 8) are emulated
 // through a per-SIMD-group scratch area in threadgroup memory (simdEmulated).
 #include "internal.h"
 
@@ -36,8 +37,9 @@ Id Translator::quadLane(const std::string &op, Id lane, Id delta, Id *inside)
 
 Id Translator::simdCall(CallInst *ci, const std::string &full, const std::string &op, const std::string &rest)
 {
-	if (opt.subgroupSize != 32)
+	if (!opt.nativeSimd())
 		return simdEmulated(ci, full, op, rest);
+	const bool two = opt.subgroupSize == 64;
 	Type *t = ci->getType();
 	Id ty = t->isVoidTy() ? 0 : mapType(t);
 	auto arg = [&](unsigned i) { return value(ci->getArgOperand(i)); };
@@ -51,15 +53,44 @@ Id Translator::simdCall(CallInst *ci, const std::string &full, const std::string
 		Id x = value(v);
 		return v->getType()->getIntegerBitWidth() == 32 ? x : b.op(spv::OpUConvert, tU32, {x});
 	};
+	Id upper = 0, half = 0; // two: whether this is the subgroup's second SIMD-group, and that one's first lane (0 or 32)
+	if (two) {
+		half = b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpLoad, tU32, {inLocalIndex}), b.cU32(32)});
+		upper = b.op(spv::OpINotEqual, tBool, {half, b.cU32(0)});
+	}
 	auto shuffle = [&](Id v, Id lane) {
 		b.capability(spv::CapabilityGroupNonUniformShuffle);
+		if (two) lane = b.op(spv::OpBitwiseOr, tU32, {half, b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(31)})});
 		return b.op(spv::OpGroupNonUniformShuffle, ty, {sg, v, lane});
 	};
 	auto reduce = [&](spv::GroupOperation g, spv::Op fop, spv::Op iop, spv::Op sop, spv::Op uop) {
 		b.capability(spv::CapabilityGroupNonUniformArithmetic);
 		spv::Op o = isF ? fop : (sop != spv::OpNop && sgn ? sop : (uop != spv::OpNop && !sgn ? uop : iop));
-		return b.op(o, ty, {sg, (uint32_t)g, arg(0)});
+		if (!two)
+			return b.op(o, ty, {sg, (uint32_t)g, arg(0)});
+		if (g == spv::GroupOperationReduce) {
+			b.capability(spv::CapabilityGroupNonUniformClustered);
+			return b.op(o, ty, {sg, (uint32_t)spv::GroupOperationClusteredReduce, arg(0), b.cU32(32)});
+		}
+		// scans (sums and products): the first half's lanes come first anyway; for the second half they are left out
+		Type *et = t->getScalarType();
+		auto *vt = dyn_cast<FixedVectorType>(t);
+		const bool sum = fop == spv::OpGroupNonUniformFAdd;
+		Id none = isF ? floatConst(et, sum ? APFloat::getZero(APFloat::IEEEsingle(), true) : APFloat(1.0f)) : b.cInt(mapType(et), sum ? 0 : 1);
+		if (vt) none = b.cComposite(ty, std::vector<Id>(vt->getNumElements(), none));
+		Id c = !vt ? upper : b.op(spv::OpCompositeConstruct, b.tVec(tBool, vt->getNumElements()), std::vector<uint32_t>(vt->getNumElements(), upper));
+		Id low = b.op(o, ty, {sg, (uint32_t)g, arg(0)});
+		Id high = b.op(o, ty, {sg, (uint32_t)g, b.op(spv::OpSelect, ty, {c, arg(0), none})});
+		return b.op(spv::OpSelect, ty, {c, high, low});
 	};
+	// this SIMD-group's lanes for which p holds
+	auto ballot = [&](Id p) {
+		b.capability(spv::CapabilityGroupNonUniformBallot);
+		Id v4 = b.op(spv::OpGroupNonUniformBallot, b.tVec(tU32, 4), {sg, p});
+		Id lo = b.op(spv::OpCompositeExtract, tU32, {v4, 0});
+		return two ? b.op(spv::OpSelect, tU32, {upper, b.op(spv::OpCompositeExtract, tU32, {v4, 1}), lo}) : lo;
+	};
+	auto firstOf = [&](Id bits) { return b.op(spv::OpExtInst, tU32, {b.glsl450(), 73 /* FindILsb */, bits}); };
 	std::string o = op;
 	Id lane = laneId();
 	if (o == "simd_shuffle" || o == "simd_broadcast") return shuffle(arg(0), lane32(1));
@@ -92,16 +123,13 @@ Id Translator::simdCall(CallInst *ci, const std::string &full, const std::string
 		Id dv = shuffle(arg(0), src), fv = shuffle(arg(1), src);
 		return b.op(spv::OpSelect, ty, {fromData, dv, fv});
 	}
-	if (o == "simd_ballot") {
-		b.capability(spv::CapabilityGroupNonUniformBallot);
-		Id v4 = b.op(spv::OpGroupNonUniformBallot, b.tVec(tU32, 4), {sg, arg(0)});
-		Id lo = b.op(spv::OpCompositeExtract, tU32, {v4, 0});
-		return b.op(spv::OpUConvert, tU64, {lo}); // 32 lanes: the high half is 0
-	}
-	if (o == "simd_active_threads_mask") {
-		b.capability(spv::CapabilityGroupNonUniformBallot);
-		Id v4 = b.op(spv::OpGroupNonUniformBallot, b.tVec(tU32, 4), {sg, b.cBool(true)});
-		return b.op(spv::OpUConvert, tU64, {b.op(spv::OpCompositeExtract, tU32, {v4, 0})});
+	if (o == "simd_ballot") return b.op(spv::OpUConvert, tU64, {ballot(arg(0))}); // 32 lanes: the high half is 0
+	if (o == "simd_active_threads_mask") return b.op(spv::OpUConvert, tU64, {ballot(b.cBool(true))});
+	if (two) {
+		if (o == "simd_any") return b.op(spv::OpINotEqual, tBool, {ballot(arg(0)), b.cU32(0)});
+		if (o == "simd_all") return b.op(spv::OpIEqual, tBool, {ballot(b.op(spv::OpLogicalNot, tBool, {arg(0)})), b.cU32(0)});
+		if (o == "simd_is_first") return b.op(spv::OpIEqual, tBool, {lane, firstOf(ballot(b.cBool(true)))});
+		if (o == "simd_broadcast_first") return shuffle(arg(0), firstOf(ballot(b.cBool(true))));
 	}
 	if (o == "simd_all" || o == "simd_any") {
 		b.capability(spv::CapabilityGroupNonUniformVote);
@@ -114,17 +142,13 @@ Id Translator::simdCall(CallInst *ci, const std::string &full, const std::string
 	}
 	if (o == "quad_all" || o == "quad_any" || o == "quad_ballot" || o == "quad_is_first" || o == "quad_broadcast_first" || o == "quad_active_threads_mask") {
 		// from the SIMD-group's ballot: this quad's four bits
-		b.capability(spv::CapabilityGroupNonUniformBallot);
 		Id base = b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(~3u)});
-		auto quadBits = [&](Id p) {
-			Id lo = b.op(spv::OpCompositeExtract, tU32, {b.op(spv::OpGroupNonUniformBallot, b.tVec(tU32, 4), {sg, p}), 0});
-			return b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpShiftRightLogical, tU32, {lo, base}), b.cU32(15)});
-		};
+		auto quadBits = [&](Id p) { return b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpShiftRightLogical, tU32, {ballot(p), base}), b.cU32(15)}); };
 		if (o == "quad_ballot" || o == "quad_active_threads_mask")
 			return b.op(spv::OpUConvert, ty, {quadBits(o == "quad_ballot" ? arg(0) : b.cBool(true))});
 		if (o == "quad_any") return b.op(spv::OpINotEqual, tBool, {quadBits(arg(0)), b.cU32(0)});
 		if (o == "quad_all") return b.op(spv::OpIEqual, tBool, {quadBits(b.op(spv::OpLogicalNot, tBool, {arg(0)})), b.cU32(0)});
-		Id first = b.op(spv::OpBitwiseOr, tU32, {base, b.op(spv::OpExtInst, tU32, {b.glsl450(), 73 /* FindILsb */, quadBits(b.cBool(true))})});
+		Id first = b.op(spv::OpBitwiseOr, tU32, {base, firstOf(quadBits(b.cBool(true)))});
 		return o == "quad_is_first" ? b.op(spv::OpIEqual, tBool, {lane, first}) : shuffle(arg(0), first);
 	}
 	if (o == "quad_shuffle_rotate_down" || o == "quad_shuffle_rotate_up") return shuffle(arg(0), quadLane(o, lane, lane32(1), nullptr));

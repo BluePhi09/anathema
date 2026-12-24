@@ -47,6 +47,15 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
 	"                  uint i [[thread_position_in_grid]]) {\n"
 	"  bfloat x = a[i], y = bfloat(f[i]); o[i] = y; o[i + 64] = x * y + 1.5bf; o[i + 128] = as_type<bfloat>(ushort(i * 517)); o[i + 192] = bfloat(int(i) * 257);\n"
 	"  g[i] = float(x); g[i + 64] = float(half(y)); bfloat4 v = bfloat4(x, y, x, y); g[i + 128] = dot(float4(v), float4(1, 2, 4, 8)); g[i + 192] = float(as_type<ushort>(-x)); }\n"
+	"kernel void sg_ways(device uint *out [[buffer(0)]], constant uint &mode [[buffer(1)]], uint i [[thread_index_in_threadgroup]], uint g [[threadgroup_position_in_grid]],\n"
+	"                    uint s [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {\n"
+	"  uint n = g * 4 + s, r = 0, o = (g * 128 + i) * 16; if (n == 5) return;\n" // one SIMD-group leaves early, the others go round 1 to 4 times
+	"  for (uint k = 0; k <= n % 4; k++) r = r * 3 + simd_sum(i + k) + simd_shuffle_xor(i, 1 << k);\n"
+	"  out[o] = r; out[o + 1] = simd_prefix_exclusive_sum(l + 1); out[o + 2] = simd_prefix_inclusive_sum(n + 1); out[o + 3] = uint(simd_prefix_exclusive_product(l < 5 ? 2.0f : 1.0f));\n"
+	"  out[o + 4] = uint(ulong(simd_vote::vote_t(simd_active_threads_mask()))); out[o + 5] = simd_max(i) * 1000 + simd_min(i); out[o + 6] = simd_any(l == 31 && (n & 1)) * 2 + simd_all(l < 32 - (n & 1));\n"
+	"  out[o + 7] = simd_broadcast(i, 7) * 1000 + simd_broadcast_first(i); out[o + 8] = simd_is_first(); out[o + 9] = quad_sum(i) * 2 + quad_all(i % 8 < 4); out[o + 10] = simd_shuffle_and_fill_up(i, i + 1000, 3);\n"
+	"  out[o + 11] = uint(simd_sum(float(i))) + simd_xor(i * 7); out[o + 12] = simd_shuffle_down(i, 2) * (l < 30) + 1; int v = simd_min(int(l) - int(n)); out[o + 13] = uint(v);\n"
+	"  if (l & 1) out[o + 14] = simd_sum(l) * 100 + simd_broadcast_first(l); out[o + 15] = 1; }\n"
 	"kernel void inc(device uint *p [[buffer(0)]], uint gid [[thread_position_in_grid]]) { p[gid] += 1; }\n"
 	"kernel void tg_initial(device uint *out [[buffer(0)]], device const uint *never [[buffer(1)]], uint l [[thread_index_in_threadgroup]]) {\n"
 	"  threadgroup uint t[256]; if (l == never[0]) t[l] = 5; threadgroup_barrier(mem_flags::mem_threadgroup); out[l] = t[l]; }\n"
@@ -1134,6 +1143,28 @@ int main(int argc, char **argv)
 				        gs[i] != vx || gs[i + 64] != (float)(__fp16)vy || fabsf(gs[i + 128] - (5 * vx + 10 * vy)) > 1e-4f || gs[i + 192] != (float)(xs[i] ^ 0x8000);
 			}
 			result(61, !bad && !badB, @"%d of 256 values at odd places wrong, %d of 64 bfloats", bad, badB);
+		}
+		if (want(only, 62)) { // SIMD-groups that go different ways in one threadgroup: each sees its own 32 lanes only
+			enum { G = 6, T = 128 };
+			id<MTLBuffer> o = buf(G * T * 64), m = buf(4);
+			memset(o.contents, 0xff, o.length);
+			run1(@"sg_ways", @[o, m], MTLSizeMake(G, 1, 1), MTLSizeMake(T, 1, 1), NO);
+			int bad[16] = {0}, odd = 0;
+			for (uint32_t g = 0; g < G; g++)
+				for (uint32_t i = 0; i < T; i++) {
+					const uint32_t *v = (uint32_t *)o.contents + (g * T + i) * 16, l = i % 32, b = i - l, n = g * 4 + i / 32, all = b * 32 + 496;
+					uint32_t w[16] = {0}, x = 0;
+					for (uint32_t k = 0; k <= n % 4; k++) w[0] = w[0] * 3 + all + 32 * k + (i ^ 1u << k);
+					for (uint32_t k = 0; k < 32; k++) x ^= (b + k) * 7;
+					w[1] = l * (l + 1) / 2; w[2] = (n + 1) * (l + 1); w[3] = 1u << MIN(l, 5u); w[4] = 0xffffffff; w[5] = (b + 31) * 1000 + b; w[6] = n & 1 ? 2 : 1;
+					w[7] = (b + 7) * 1000 + b; w[8] = !l; w[9] = ((i & ~3u) * 4 + 6) * 2 + (i % 8 < 4); w[10] = l < 3 ? b + 29 + l + 1000 : i - 3; w[11] = all + x; w[12] = l < 30 ? i + 3 : 1;
+					w[13] = -n; w[14] = l & 1 ? 25601 : 0xffffffff; w[15] = 1;
+					for (int k = 0; k < 16; k++) if (v[k] != (n == 5 ? 0xffffffff : w[k])) k == 14 ? odd++ : bad[k]++;
+				}
+			NSMutableString *s = [NSMutableString string];
+			int sum = 0;
+			for (int k = 0; k < 16; k++) [s appendFormat:@" %d", bad[k]], sum += bad[k];
+			result(62, !sum, @"wrong by function:%@; in a branch that half of the lanes take: %d of 368%@", s, odd, odd ? @" (known where SIMD-groups are emulated)" : @"");
 		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;

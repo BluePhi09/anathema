@@ -106,6 +106,7 @@ struct KernelInfo {
 
 struct Options {
 	uint32_t subgroupSize = 32;        // the Vulkan device's subgroup size (SIMD-groups are always 32 wide)
+	bool nativeSimd() const { return subgroupSize == 32 || subgroupSize == 64; } // else emulated (simd.cpp)
 	bool float16 = true, int8 = true, int16 = true; // shaderFloat16, shaderInt8, shaderInt16
 	bool float64 = false; // shaderFloat64: correctly rounded rsqrt (MSL Table 8.1) through double precision
 	bool storage8 = true, storage16 = true;         // 8/16-bit storage access (PhysicalStorageBuffer)

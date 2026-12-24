@@ -33,7 +33,11 @@ std::vector<uint8_t> anaFunctionAIR(id<MTLFunction> fn)
 air2spv::Options anaTranslatorOptions(AnaVk *vk)
 {
 	air2spv::Options opt;
-	opt.subgroupSize = vk->simd32 ? 32 : vk->subgroup.subgroupSize == 32 ? 1 : vk->subgroup.subgroupSize;
+	// always 64: two SIMD-groups each. 1: emulated
+	const VkSubgroupFeatureFlags need = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT |
+	                                    VK_SUBGROUP_FEATURE_SHUFFLE_BIT | VK_SUBGROUP_FEATURE_CLUSTERED_BIT;
+	const bool simd64 = vk->minSubgroup == 64 && vk->maxSubgroup == 64 && (vk->subgroup.supportedOperations & need) == need;
+	opt.subgroupSize = vk->simd32 ? 32 : simd64 ? 64 : 1;
 	opt.float16 = vk->float16;
 	opt.int8 = vk->int8;
 	opt.float64 = vk->float64;
