@@ -281,6 +281,10 @@ void anaCollectPipelines(AnaCollect f) { collect = std::move(f); }
 
 VkResult anaMakePipeline(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const VkComputePipelineCreateInfo *c, const AnaHash *modules, VkPipeline *out, const char *name)
 {
+	// lavapipe makes its code at the first draw and gives none of it out: nothing to look for
+#ifndef ANA_SHARED_TEST
+	if (vk->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) return vk->compile([&] { return create(vk, g, c, vk->pipelineCache, out); }, name);
+#endif
 	AnaHash key;
 	const bool keyed = keyOf(vk, g, c, modules, key);
 	if (collect) {

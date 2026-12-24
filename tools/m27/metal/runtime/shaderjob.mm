@@ -151,7 +151,9 @@ struct Maker {
 			const std::string &hash = it->second.first, &path = it->second.second;
 			std::vector<char> data;
 			uint8_t h[32];
-			if ((path.compare(0, 8, "/System/") && path.compare(0, 5, "/usr/")) || path.find("/../") != std::string::npos || !readRoots(path.c_str(), kMaxLibrary, data))
+			// a framework's Resources is a link into Versions: what counts is where it leads, and what is in it
+			char real[PATH_MAX];
+			if (!realpath(path.c_str(), real) || (strncmp(real, "/System/", 8) && strncmp(real, "/usr/", 5)) || !readRoots(real, kMaxLibrary, data))
 				say("%s: not there, or not root's", path.c_str());
 			else if (sha(data.data(), data.size(), h), hexOf(h, 32) != hash)
 				say("%s: another version than the list's, left out", path.c_str());
@@ -384,6 +386,12 @@ int main(int argc, char **argv)
 			say("no device of ours: nothing to do");
 			return 0;
 		}
+#ifndef ANA_SHARED_TEST
+		if ([dev.name containsString:@"llvmpipe"]) {
+			say("no graphics card: nothing to do, the processor's driver compiles at the first draw");
+			return 0;
+		}
+#endif
 		id ours = dev;
 		if ([ours anaDriver].length != 24 + sizeof(AnaDriverId)) return 1;
 		AnaSharedHeader h;
