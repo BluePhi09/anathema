@@ -3,6 +3,7 @@
 //! its own: halves that don't fit give a system that draws in software, and nobody but its user would notice.
 
 use crate::payload::{GPU_METAL, GPU_VULKAN};
+use anathema_rootapply::{METAL_JOB, METAL_JOB_DIR, METAL_LIST, METAL_PLIST};
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::fs;
@@ -35,7 +36,8 @@ pub fn fits(assets: &Path) -> Result<String> {
 
 /// `assets`: may an installer be made with this layer?
 pub fn check(assets: &Path) -> Result<()> {
-    for f in ["Contents/Info.plist", GATE, RUNTIME] {
+    let job = [METAL_JOB, METAL_LIST, METAL_PLIST].map(|f| format!("{METAL_JOB_DIR}/{f}"));
+    for f in ["Contents/Info.plist", GATE, RUNTIME].into_iter().chain(job.iter().map(String::as_str)) {
         let p = assets.join(GPU_METAL).join(f);
         ensure!(fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() > 0), "{GPU_METAL}/{f} is missing: tools/m27/metal/assets.sh makes the Metal layer (an image without it, on purpose: --no-metal)");
     }
@@ -46,7 +48,14 @@ pub fn check(assets: &Path) -> Result<()> {
     for f in DRIVERS {
         ensure!(have.contains(f), "{GPU_VULKAN} has no {f}");
     }
-    fits(assets)?;
+    let m = fits(assets)?;
+    // root's job: launchd must find the program, the program its list and the folder the layer reads, and the list must have something in it
+    let read = |f: &str| fs::read(assets.join(GPU_METAL).join(METAL_JOB_DIR).join(f)).with_context(|| format!("{GPU_METAL}/{METAL_JOB_DIR}/{f}"));
+    let has = |d: &[u8], what: &str| d.windows(what.len()).any(|w| w == what.as_bytes());
+    let (plist, job) = (format!("<string>/Library/Anathema/Metal-{m}/{METAL_JOB}</string>"), format!("/Library/Anathema/Metal-{m}/{METAL_LIST}"));
+    ensure!(has(&read(METAL_PLIST)?, &plist), "{METAL_PLIST} doesn't start /Library/Anathema/Metal-{m}/{METAL_JOB}: two builds mixed");
+    ensure!(has(&read(METAL_JOB)?, &job), "{METAL_JOB} doesn't use {job}: two builds mixed");
+    ensure!(String::from_utf8_lossy(&read(METAL_LIST)?).lines().any(|l| !l.trim().is_empty() && !l.starts_with('#')), "{METAL_LIST} lists no pipeline: nothing would be compiled ahead");
     Ok(())
 }
 
@@ -106,10 +115,26 @@ mod tests {
         put(&d.join(GPU_METAL).join(GATE), "gate");
         says("libanametal.dylib is missing");
         put(&d.join(GPU_METAL).join(RUNTIME), &format!("..\0/Library/Anathema/Vulkan-{A}/lib\0"));
+        says("Metal/metalshaders is missing");
+        let job = |f: &str, s: &str| put(&d.join(GPU_METAL).join(METAL_JOB_DIR).join(f), s);
+        let plist = |m: &str| job(METAL_PLIST, &format!("<string>/Library/Anathema/Metal-{m}/metalshaders</string>"));
+        job(METAL_JOB, &format!("..\0/Library/Anathema/Metal-{A}/pipelines.txt\0"));
+        says("pipelines.txt is missing");
+        job(METAL_LIST, "# only a comment\n");
+        says("metalshaders.plist is missing");
+        plist(A);
         says("anathema-vulkan-macos-x86_64.tar.gz, the Metal layer's drivers, is missing");
         drivers(&d, &DRIVERS[..1]);
         says("has no Library/Anathema/Vulkan/lib/libvulkan_lvp.dylib");
         drivers(&d, &DRIVERS);
+        says("lists no pipeline");
+        job(METAL_LIST, "# a comment\nc one\n");
+        plist(B);
+        says("metalshaders.plist doesn't start");
+        plist(A);
+        job(METAL_JOB, &format!("..\0/Library/Anathema/Metal-{B}/pipelines.txt\0"));
+        says("metalshaders doesn't use");
+        job(METAL_JOB, &format!("..\0/Library/Anathema/Metal-{A}/pipelines.txt\0"));
         check(&d).unwrap();
         // the kext of another build; one whose Info.plist only claims to fit; one from before the marks; one nobody filled in
         kext(&d, B, B);

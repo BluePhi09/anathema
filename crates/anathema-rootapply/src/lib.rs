@@ -140,11 +140,20 @@ pub fn metal_mark(info: &Path) -> Result<String> {
 }
 
 /// Every folder of one build's Metal layer: made new, owned by root, and taken away together once no kext on the boot
-/// partition has the mark any more. A cache of compiled shaders that only root may fill would be one more
-/// (/Library/Anathema/Shaders-MARK, inside it one folder per card and driver).
+/// partition has the mark any more. Metal-MARK holds root's job ([`METAL_JOB`]) and its list, Shaders-MARK what the job
+/// compiled ahead for the card in this PC; an installation leaves it empty.
 pub fn metal_folders(mark: &str) -> Vec<String> {
-    vec![format!("/Library/Anathema/Vulkan-{mark}"), format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle")]
+    let ours = ["Vulkan", "Metal", "Shaders"].map(|d| format!("/Library/Anathema/{d}-{mark}"));
+    ours.into_iter().chain([format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle")]).collect()
 }
+
+/// In the Metal bundle as it is built: the job, its list and launchd's file for it, which have places of their own on the disk.
+pub const METAL_JOB_DIR: &str = "Contents/Resources/Metal";
+/// The job: a program of ours that launchd starts as root, as the updater. Like that one it isn't in the trust list: the
+/// list says "one of the system's own", with the rights that go with it.
+pub const METAL_JOB: &str = "metalshaders";
+pub const METAL_LIST: &str = "pipelines.txt";
+pub const METAL_PLIST: &str = "net.summyt.anathema.metalshaders.plist";
 
 fn files_under(dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
     let mut names: Vec<String> = fs::read_dir(dir)
@@ -1009,11 +1018,23 @@ impl Applier {
             let dir = &format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle");
             let mut files = Vec::new();
             files_under(&b, "", &mut files)?;
-            for r in files {
+            for r in files.into_iter().filter(|r| !r.starts_with(&format!("{METAL_JOB_DIR}/"))) {
                 let exec = r.starts_with("Contents/MacOS/") || r.ends_with(".dylib");
                 self.t.place(&format!("{dir}/{r}"), if exec { 0o755 } else { 0o644 }, 0, Some(0), Content::Copy(b.join(&r)))?;
             }
             self.t.chown_r(dir, 0, 0);
+            let job = b.join(METAL_JOB_DIR);
+            let to = format!("/Library/Anathema/Metal-{mark}");
+            self.t.mkdir_p("/Library/LaunchDaemons")?;
+            for (f, to, mode) in [(METAL_JOB, format!("{to}/{METAL_JOB}"), 0o755), (METAL_LIST, format!("{to}/{METAL_LIST}"), 0o644), (METAL_PLIST, format!("/Library/LaunchDaemons/{METAL_PLIST}"), 0o644)] {
+                ensure!(job.join(f).is_file(), "the Metal layer is not whole: {METAL_JOB_DIR}/{f} is missing");
+                self.t.place(&to, mode, 0, Some(0), Content::Copy(job.join(f)))?;
+            }
+            for d in [to, format!("/Library/Anathema/Shaders-{mark}")] {
+                self.t.mkdir_p(&d)?;
+                self.t.chmod(&d, 0o755);
+                self.t.chown(&d, 0, 0);
+            }
             self.metal_check(&mark)?;
         }
 
@@ -1047,8 +1068,11 @@ impl Applier {
         let mut files = vec![format!("{bundle}/MacOS/AnathemaMetalGate"), format!("{bundle}/Frameworks/libanametal.dylib")];
         files.extend(["virtio", "lvp"].map(|d| format!("{lib}/libvulkan_{d}.dylib")));
         files.extend(self.t.list(&lib).into_iter().filter(|n| n.starts_with("libvulkan_") && n.ends_with(".dylib")).map(|n| format!("{lib}/{n}")));
+        let shaders = format!("/Library/Anathema/Shaders-{mark}");
+        ensure!(self.t.is_dir(&shaders) && self.t.list(&shaders).is_empty(), "{shaders} is not an empty folder");
+        files.extend([format!("/Library/Anathema/Metal-{mark}/{METAL_JOB}"), format!("/Library/Anathema/Metal-{mark}/{METAL_LIST}"), format!("/Library/LaunchDaemons/{METAL_PLIST}"), shaders.clone()]);
         for f in &files {
-            ensure!(self.t.is_file(f), "the Metal layer is not whole: {f} is missing");
+            ensure!(self.t.is_file(f) || *f == shaders, "the Metal layer is not whole: {f} is missing");
             let mut p = f.as_str();
             loop {
                 ensure!(self.t.resolve(p, true) == p, "{p} is a link: the Metal layer would not use {f}");

@@ -395,6 +395,9 @@ fn metal_layer_in_every_build_fix39_only_without_gpu() {
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/Info.plist", b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>AnathemaMetalMark</key><string>0123456789abcdef</string></dict></plist>");
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/Frameworks/libanametal.dylib", b"runtime");
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate", b"gate");
+    put(&pay, "gpu/AnathemaMetal.bundle/Contents/Resources/Metal/metalshaders", b"job");
+    put(&pay, "gpu/AnathemaMetal.bundle/Contents/Resources/Metal/pipelines.txt", b"list");
+    put(&pay, "gpu/AnathemaMetal.bundle/Contents/Resources/Metal/net.summyt.anathema.metalshaders.plist", b"plist");
     put(&pay, "aot/list.tsv", b"");
     put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
     put(&pay, "creds/user", b"alice\n");
@@ -433,6 +436,13 @@ fn metal_layer_in_every_build_fix39_only_without_gpu() {
         assert_eq!((e("/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan.1.dylib")["uid"].as_u64(), e("/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan.1.dylib")["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(0o755)));
         assert_eq!(e("/usr/local/share/vulkan/icd.d/anathema_venus_icd.x86_64.json")["uid"].as_u64(), Some(0));
         assert_eq!(e("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/MacOS/AnathemaMetalGate")["mode"].as_u64().map(|m| m & 0o7777), Some(0o755));
+        // root's job for the shaders: program, list and launchd's file in their places and no second time in the bundle, its folder empty
+        for (p, mode) in [("/Library/Anathema/Metal-0123456789abcdef", 0o755), ("/Library/Anathema/Metal-0123456789abcdef/metalshaders", 0o755), ("/Library/Anathema/Metal-0123456789abcdef/pipelines.txt", 0o644),
+            ("/Library/LaunchDaemons/net.summyt.anathema.metalshaders.plist", 0o644), ("/Library/Anathema/Shaders-0123456789abcdef", 0o755)] {
+            assert_eq!((e(p)["uid"].as_u64(), e(p)["gid"].as_u64(), e(p)["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(0), Some(mode)), "{p}");
+        }
+        assert_eq!(fs::read_dir(tree.join("Library/Anathema/Shaders-0123456789abcdef")).unwrap().count(), 0);
+        assert!(!tree.join("System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Metal").exists());
         assert_eq!(fs::read(tree.join("private/var/db/nvclean/gsp_ga10x.bin")).unwrap(), b"gsp");
         let fw = "/private/var/db/anathema/firmware";
         assert_eq!(fs::read(tree.join("private/var/db/anathema/firmware/iwlwifi-cc-a0-77.ucode")).unwrap(), b"intel");
@@ -472,6 +482,9 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
         put(&pay, "gpu/AnathemaMetal.bundle/Contents/Info.plist", format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>AnathemaMetalMark</key><string>{mark}</string></dict></plist>").as_bytes());
         put(&pay, "gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate", b"gate");
         put(&pay, "gpu/AnathemaMetal.bundle/Contents/Frameworks/libanametal.dylib", b"runtime");
+        for f in ["metalshaders", "pipelines.txt", "net.summyt.anathema.metalshaders.plist"].iter().filter(|f| name != "no-job" || **f != "metalshaders") {
+            put(&pay, &format!("gpu/AnathemaMetal.bundle/Contents/Resources/Metal/{f}"), b"job");
+        }
         put(&pay, "aot/list.tsv", b"");
         put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
         put(&pay, "creds/user", b"alice\n");
@@ -479,6 +492,9 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
         put(&pay, "Index.plist", b"idx");
         if name == "planted" {
             put(&tree, &format!("Library/Anathema/Vulkan-{mark}/lib/libvulkan_evil.dylib"), b"not ours");
+        }
+        if name == "planted-shaders" {
+            put(&tree, &format!("Library/Anathema/Shaders-{mark}/10de-2191.anapc"), b"not ours");
         }
         let b = work.join(name).join("base.jsonl");
         fs::write(&b, base).unwrap();
@@ -488,6 +504,8 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
     const GOOD: &str = "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0,\"extra\":1}\n";
     const M: &str = "0123456789abcdef";
     run("good", &["virtio", "lvp"], GOOD, M).unwrap();
+    assert!(run("no-job", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("metalshaders is missing"));
+    assert!(run("planted-shaders", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("Shaders-0123456789abcdef is already there"));
     assert!(run("no-lvp", &["virtio"], GOOD, M).unwrap_err().contains("libvulkan_lvp.dylib is missing"));
     assert!(run("writable", &["virtio", "lvp"], &GOOD.replace("493", "509"), M).unwrap_err().contains("/Library (owner 0, mode 775) can be written"));
     assert!(run("owner", &["virtio", "lvp"], &GOOD.replace("\"uid\":0", "\"uid\":501"), M).unwrap_err().contains("owner 501"));
