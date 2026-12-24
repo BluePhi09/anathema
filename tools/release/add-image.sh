@@ -12,6 +12,11 @@
 #   anathema-online-installer-X.Y.Z-text-x86_64.img.zst    text installer
 #   ...-x86_64.img.zip, ...-text-x86_64.img.zip            the same images for other USB writers
 #   ...-licenses.tar[.zst], ...-text-licenses.tar[.zst]    licences and sources, published next to each image
+#
+# The graphical installer's image needs CARD_TEST=DIR: the results of
+# `tools/m27/gui/e2e.py IMAGE.img TARGET --out DIR --card venus ...` with this very image. What it installed has to draw its
+# desktop on a graphics card: 0.1.0 to 0.1.3 never did, and every test disk of ours did. CARD_TEST="none: REASON" goes on
+# without and says so.
 set -euo pipefail
 
 die() { echo "add-image: $*" >&2; exit 1; }
@@ -38,6 +43,24 @@ for file in "$@"; do
         *.zip) python3 -I -c 'import sys, zipfile; sys.exit(zipfile.ZipFile(sys.argv[1]).testzip() is not None)' "$file" 2> /dev/null || die "$name is not a valid zip file" ;;
         *.tar) tar -tf "$file" > /dev/null 2>&1 || die "$name is not a valid tar file" ;;
     esac
+    if [ "$name" = "$stem-x86_64.img.zst" ]; then
+        case ${CARD_TEST:-} in
+            "none: "?*) echo "add-image: NOT TESTED whether an installation from $name draws on a graphics card (${CARD_TEST#none: })" >&2 ;;
+            "") die "$name needs CARD_TEST=DIR, the results of tools/m27/gui/e2e.py --card venus with it (see the top of this script)" ;;
+            *) python3 -I -c '
+import json, sys
+d = sys.argv[1]
+try:
+    image, drawn = json.load(open(d + "/install.json"))["image_sha256"], json.load(open(d + "/boot-card.json"))["drawn"]
+except (OSError, ValueError, KeyError) as e:
+    sys.exit(f"add-image: {d} has no finished run of e2e.py --card venus: {e!r}")
+if image != sys.argv[2]:
+    sys.exit(f"add-image: {d} is about another image ({image[:16]}, this one is {sys.argv[2][:16]})")
+if drawn.get("card") is not True:
+    sys.exit(f"add-image: in {d} the processor drew the desktop, not the graphics card: {drawn}")
+' "$CARD_TEST" "$(zstd -dcq "$file" | shasum -a 256 | cut -d' ' -f1)" || exit 1 ;;
+        esac
+    fi
     # the archive that goes with an image has the licences of the Rust crates in it, as they are in this checkout
     case $name in *-licenses.tar | *-licenses.tar.zst)
         case $name in *.zst) unpack=(zstd -dcq) ;; *) unpack=(cat) ;; esac

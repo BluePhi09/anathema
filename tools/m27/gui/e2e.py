@@ -36,6 +36,7 @@ Needs: qemu-system-x86_64 with KVM, OVMF, mtools (to write cmdline.txt into the 
 file; with discard it holds about 20 GB at the end.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -309,7 +310,6 @@ def make_bystander(path, gib):
 
 def digest(path):
     """sha256 of a sparse file's data, holes skipped (a hole is zeros; where the holes are is part of the digest)."""
-    import hashlib
     h = hashlib.sha256()
     with open(path, "rb") as f:
         end = os.fstat(f.fileno()).st_size
@@ -376,7 +376,9 @@ def install(a, out):
     shots.mkdir(exist_ok=True)
     t_power = time.monotonic()
     proc = qemu(a, "install", out, disks, a.visible, a.mem, a.smp, "host")
-    result = {"ok": False, "bystander_sha256_before": before}
+    with open(a.image, "rb") as f:
+        image = hashlib.file_digest(f, "sha256").hexdigest()
+    result = {"ok": False, "image_sha256": image, "bystander_sha256_before": before}
     try:
         d = None
         for _ in range(180):
