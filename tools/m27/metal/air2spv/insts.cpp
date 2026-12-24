@@ -396,6 +396,19 @@ unsigned Translator::pieceOf(unsigned scalarBits, uint64_t align)
 	return n;
 }
 
+// kernels on cards that end the program's channel when a vector isn't aligned to its size (Options::splitUnaligned): whether
+// the address keeps the alignment the code promises; 0: nothing to ask. unit: the bytes a piece has when it doesn't. The constant
+// address space keeps its promise by Metal's own rule for bind offsets (Metal Feature Set Tables, "minimum constant buffer offset alignment")
+Id Translator::keepsAlign(Type *t, unsigned as, Id addr, uint64_t align, unsigned &unit)
+{
+	const uint64_t size = DL.getTypeStoreSize(t);
+	unit = std::min<unsigned>(4, (unsigned)DL.getTypeStoreSize(t->getScalarType()));
+	const uint64_t need = std::min<uint64_t>({align, 16, PowerOf2Ceil(size)});
+	if (!opt.splitUnaligned || stage != Stage::Kernel || as == 2 || t->isPtrOrPtrVectorTy() || need <= unit)
+		return 0;
+	return b.op(spv::OpIEqual, tBool, {b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpUConvert, tU32, {addr}), b.cU32((uint32_t)need - 1)}), b.cU32(0)});
+}
+
 // device/constant memory: typed PhysicalStorageBuffer access at the address; aggregates are split
 Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 {
@@ -439,9 +452,8 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 	Id ok = select ? 0 : inRange(addr, DL.getTypeStoreSize(t));
 	if (!select && !ok)
 		addr = guarded(addr, DL.getTypeStoreSize(t), false);
-	const unsigned piece = pieceOf(es, align);
-	auto doLoad = [&] {
-		if (piece) { // Vulkan wants every access aligned to its component (VUID 06314): two uchar4 behind a half, say
+	auto loadAs = [&](uint64_t align) {
+		if (const unsigned piece = pieceOf(es, align)) { // Vulkan wants every access aligned to its component (VUID 06314): two uchar4 behind a half, say
 			auto *vt = dyn_cast<FixedVectorType>(t);
 			const Id it = b.tInt(es), pt = b.tInt(piece * 8), ptr = b.tPtr(spv::StorageClassPhysicalStorageBuffer, pt), et = mapType(t->getScalarType());
 			std::vector<uint32_t> parts;
@@ -459,6 +471,23 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 		Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
 		return b.op(spv::OpLoad, ty, {p, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
 	};
+	auto doLoad = [&]() -> Id {
+		unsigned unit;
+		const Id whole = keepsAlign(t, as, addr, align, unit);
+		if (!whole) return loadAs(align);
+		Id yes = b.newId(), no = b.newId(), done = b.newId();
+		b.opNoResult(spv::OpSelectionMerge, {done, spv::SelectionControlMaskNone});
+		b.opNoResult(spv::OpBranchConditional, {whole, yes, no});
+		b.label(yes);
+		Id v = loadAs(align);
+		b.opNoResult(spv::OpBranch, {done});
+		b.label(no);
+		Id w = loadAs(unit);
+		b.opNoResult(spv::OpBranch, {done});
+		b.label(done);
+		curLabel = done;
+		return b.op(spv::OpPhi, ty, {v, yes, w, no});
+	};
 	if (!ok)
 		return doLoad();
 	// kernels: a branch, not a select on the address: a selected address kept lavapipe from vectorizing the access (9x
@@ -470,6 +499,7 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 	b.label(doIt);
 	curLabel = doIt;
 	Id v = doLoad();
+	doIt = curLabel;
 	b.opNoResult(spv::OpBranch, {after});
 	b.label(after);
 	curLabel = after;
@@ -536,20 +566,38 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 		b.label(doIt);
 		curLabel = doIt;
 	}
-	if (const unsigned piece = pieceOf(es, align)) {
-		auto *vt = dyn_cast<FixedVectorType>(t);
-		const Id it = b.tInt(es), pt = b.tInt(piece * 8), ptr = b.tPtr(spv::StorageClassPhysicalStorageBuffer, pt), et = mapType(t->getScalarType());
-		for (unsigned i = 0; i < (vt ? vt->getNumElements() : 1); i++) {
-			Id x = vt ? b.op(spv::OpCompositeExtract, et, {v, i}) : v;
-			if (et != it) x = b.op(spv::OpBitcast, it, {x});
-			for (unsigned k = 0; k < es / 8; k += piece) {
-				Id y = b.op(spv::OpUConvert, pt, {k ? b.op(spv::OpShiftRightLogical, it, {x, b.cU32(k * 8)}) : x});
-				b.opNoResult(spv::OpStore, {b.op(spv::OpConvertUToPtr, ptr, {addOff(addr, i * es / 8 + k)}), y, spv::MemoryAccessAlignedMask, piece});
+	auto storeAs = [&](uint64_t align) {
+		if (const unsigned piece = pieceOf(es, align)) {
+			auto *vt = dyn_cast<FixedVectorType>(t);
+			const Id it = b.tInt(es), pt = b.tInt(piece * 8), ptr = b.tPtr(spv::StorageClassPhysicalStorageBuffer, pt), et = mapType(t->getScalarType());
+			for (unsigned i = 0; i < (vt ? vt->getNumElements() : 1); i++) {
+				Id x = vt ? b.op(spv::OpCompositeExtract, et, {v, i}) : v;
+				if (et != it) x = b.op(spv::OpBitcast, it, {x});
+				for (unsigned k = 0; k < es / 8; k += piece) {
+					Id y = b.op(spv::OpUConvert, pt, {k ? b.op(spv::OpShiftRightLogical, it, {x, b.cU32(k * 8)}) : x});
+					b.opNoResult(spv::OpStore, {b.op(spv::OpConvertUToPtr, ptr, {addOff(addr, i * es / 8 + k)}), y, spv::MemoryAccessAlignedMask, piece});
+				}
 			}
+		} else {
+			Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
+			b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
 		}
+	};
+	unsigned unit;
+	if (const Id whole = keepsAlign(t, as, addr, align, unit)) {
+		Id yes = b.newId(), no = b.newId(), done = b.newId();
+		b.opNoResult(spv::OpSelectionMerge, {done, spv::SelectionControlMaskNone});
+		b.opNoResult(spv::OpBranchConditional, {whole, yes, no});
+		b.label(yes);
+		storeAs(align);
+		b.opNoResult(spv::OpBranch, {done});
+		b.label(no);
+		storeAs(unit);
+		b.opNoResult(spv::OpBranch, {done});
+		b.label(done);
+		curLabel = done;
 	} else {
-		Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
-		b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
+		storeAs(align);
 	}
 	if (ok) {
 		b.opNoResult(spv::OpBranch, {after});

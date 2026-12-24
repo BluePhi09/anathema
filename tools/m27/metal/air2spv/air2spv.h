@@ -111,6 +111,7 @@ struct Options {
 	bool float64 = false; // shaderFloat64: correctly rounded rsqrt (MSL Table 8.1) through double precision
 	bool storage8 = true, storage16 = true;         // 8/16-bit storage access (PhysicalStorageBuffer)
 	bool boundsChecks = true;          // range-check accesses through bound buffer arguments (spec 03 §3.8)
+	bool splitUnaligned = false;       // kernels: vectors behind a pointer that isn't aligned to them are read and written in pieces
 	// ways to keep shaders small, each off for tests that compare with and without it
 	bool branchChecks = false;         // vertex and fragment loads: a branch around each checked load, not a safe address
 	bool copyCalls = false;            // every call of a large function gets a copy of its own

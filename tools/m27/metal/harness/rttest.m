@@ -58,6 +58,9 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
 	"  if (l & 1) out[o + 14] = simd_sum(l) * 100 + simd_broadcast_first(l); out[o + 15] = 1; }\n"
 	"kernel void sat(device uint4 *o [[buffer(0)]], uint i [[thread_position_in_grid]]) { uint a = i * 0x01234567u, b = i * 0x89abcdefu; ushort2 h = ushort2(a, b >> 7), k = ushort2(b, a >> 9);\n"
 	"  o[i] = uint4(a > b ? a - b : 0, a > ~b ? ~0u : a + b, as_type<uint>(select(ushort2(0), h - k, h > k)), uint(clamp(int(short(h.x)) + int(short(k.x)), -32768, 32767))); }\n"
+	"kernel void unal(device char *o [[buffer(0)]], device const char *a [[buffer(1)]], constant uint &off [[buffer(2)]], uint i [[thread_position_in_grid]]) { uint n = i * 100 + off;\n"
+	"  *(device float4 *)(o + n) = *(device const float4 *)(a + n) * 2; *(device half4 *)(o + n + 18) = *(device const half4 *)(a + n + 18); *(device int2 *)(o + n + 28) = *(device const int2 *)(a + n + 28) + 1;\n"
+	"  *(device ulong *)(o + n + 36) = *(device const ulong *)(a + n + 36) + 1; *(device float3 *)(o + n + 48) = *(device const float3 *)(a + n + 48); *(device float2x4 *)(o + n + 64) = *(device const float2x4 *)(a + n + 64); }\n"
 	"kernel void inc(device uint *p [[buffer(0)]], uint gid [[thread_position_in_grid]]) { p[gid] += 1; }\n"
 	"kernel void tg_initial(device uint *out [[buffer(0)]], device const uint *never [[buffer(1)]], uint l [[thread_index_in_threadgroup]]) {\n"
 	"  threadgroup uint t[256]; if (l == never[0]) t[l] = 5; threadgroup_barrier(mem_flags::mem_threadgroup); out[l] = t[l]; }\n"
@@ -1254,6 +1257,30 @@ int main(int argc, char **argv)
 				       v[3] != (uint32_t)MAX(-32768, MIN(32767, s));
 			}
 			result(65, !bad && cb.status == MTLCommandBufferStatusCompleted, @"%d of 1024 wrong", bad);
+		}
+		if (want(only, 66)) { // vectors at addresses that keep only their components' alignment: llama.cpp's norms of a view. NVIDIA's cards end the channel for it
+			id<MTLBuffer> o = buf(25616), a = buf(25616), k = buf(4);
+			int bad = 0, dead = 0;
+			for (uint32_t off = 0; off < 16; off += 4) {
+				for (int i = 0; i < 6404; i++) ((float *)a.contents)[i] = i + 1;
+				memset(o.contents, 0, 25616);
+				*(uint32_t *)k.contents = off;
+				dead += run1(@"unal", @[o, a, k], MTLSizeMake(256, 1, 1), MTLSizeMake(64, 1, 1), YES).status != MTLCommandBufferStatusCompleted;
+				for (int i = 0; i < 256; i++) {
+					char w[100] = {0}, *x = (char *)a.contents + i * 100 + off, *y = (char *)o.contents + i * 100 + off;
+					memcpy(w, x, 16);
+					for (int j = 0; j < 4; j++) ((float *)w)[j] *= 2;
+					memcpy(w + 18, x + 18, 8);
+					memcpy(w + 28, x + 28, 32);
+					((int *)w)[7]++, ((int *)w)[8]++;
+					uint64_t l;
+					memcpy(&l, x + 36, 8), l++, memcpy(w + 36, &l, 8);
+					memset(w + 44, 0, 4);
+					memcpy(w + 48, x + 48, 12), memcpy(w + 60, "\0\0\0", 4), memcpy(w + 64, x + 64, 32);
+					bad += memcmp(w, y, 60) || memcmp(w + 64, y + 64, 32);
+				}
+			}
+			result(66, !bad && !dead, @"%d of 1024 wrong, %d of 4 command buffers failed", bad, dead);
 		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;

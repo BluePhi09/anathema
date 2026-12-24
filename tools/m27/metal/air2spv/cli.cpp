@@ -80,6 +80,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--no-bounds")) opt.boundsChecks = false;
 		else if (!strcmp(argv[i], "--no-float64")) opt.float64 = false;
 		else if (!strcmp(argv[i], "--no-float16")) opt.float16 = false;
+		else if (!strcmp(argv[i], "--split-unaligned")) opt.splitUnaligned = true;
 		else if (!strcmp(argv[i], "--branch-checks")) opt.branchChecks = true;
 		else if (!strcmp(argv[i], "--null-guard")) opt.nullGuard = true;
 		else if (!strcmp(argv[i], "--copy-calls")) opt.copyCalls = true;

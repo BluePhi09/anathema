@@ -44,6 +44,10 @@ air2spv::Options anaTranslatorOptions(AnaVk *vk)
 	opt.int16 = vk->int16;
 	opt.storage8 = vk->storage8;
 	opt.storage16 = vk->storage16;
+	// Apple's and AMD's GPUs read a float4 at any multiple of 4, and programs count on it (llama.cpp's norms of a view, MPSGraph's
+	// reductions). NVIDIA's end the channel instead (Xid 13, "Misaligned Address"), and Mesa's NVK believes the Aligned of
+	// SPIR-V (nak_mem_access_size_align in nak_nir.c)
+	opt.splitUnaligned = vk->props.vendorID == 0x10de;
 	opt.minLod = vk->features.shaderResourceMinLod;
 	opt.gatherExtended = vk->features.shaderImageGatherExtended;
 	opt.geometry = vk->features.geometryShader;
@@ -57,7 +61,7 @@ air2spv::Options anaTranslatorOptions(AnaVk *vk)
 	opt.fragmentSubgroups = (vk->subgroup.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) && (vk->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT);
 	// debug (plist TranslatorOff = array of "float16", "int8", "int16", "float64"): translate as if the device lacked
 	// them (wider types instead), to find driver differences in the code we generate; "bounds": no range checks on
-	// buffer accesses
+	// buffer accesses; "unaligned": the other choice for vectors that aren't aligned
 	static NSArray *off = [] {
 		NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
 		return [pl[@"TranslatorOff"] isKindOfClass:[NSArray class]] ? (NSArray *)pl[@"TranslatorOff"] : @[];
@@ -66,6 +70,7 @@ air2spv::Options anaTranslatorOptions(AnaVk *vk)
 	if ([off containsObject:@"int8"]) opt.int8 = false;
 	if ([off containsObject:@"int16"]) opt.int16 = false;
 	if ([off containsObject:@"float64"]) opt.float64 = false;
+	if ([off containsObject:@"unaligned"]) opt.splitUnaligned = !opt.splitUnaligned;
 	if ([off containsObject:@"bounds"]) opt.boundsChecks = false;
 	return opt;
 }

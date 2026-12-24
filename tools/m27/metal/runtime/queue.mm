@@ -186,6 +186,9 @@ struct AnaSlot {
 		[_cb recordFailed]; // without it the program would go on with wrong numbers
 		return NO;
 	}
+	if (gTraceRes) // where its memory is: a fault's address (Xid 31) then has a name
+		for (const air2spv::BufferArg &x : _pipe.bufferArgs)
+			if (x.index < ANA_MAX_BUFFERS) anaTraceRes("  buffer(%u)%s 0x%llx + 0x%x", x.index, x.write ? " written" : "", (unsigned long long)_slots[x.index].addr, _slots[x.index].len);
 	for (const air2spv::BufferArg &x : _pipe.bufferArgs)
 		if (x.write && x.index < ANA_MAX_BUFFERS && _slots[x.index].buf) [_cb wroteBuffer:_slots[x.index].buf];
 	ana_args a{};

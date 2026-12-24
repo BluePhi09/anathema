@@ -59,6 +59,7 @@ public:
 	static bool wide(unsigned addressSpace); // 64-bit pointer representation
 	static bool narrowPointer(llvm::Type *t);
 	unsigned pieceOf(unsigned scalarBits, uint64_t align);
+	Id keepsAlign(llvm::Type *t, unsigned as, Id addr, uint64_t align, unsigned &unit);
 	Id constant(llvm::Constant *c);
 	Id value(llvm::Value *v);
 	void setupModule();
