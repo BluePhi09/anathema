@@ -233,12 +233,16 @@ fn boot_files_are_only_for_installs_that_can_start_them() {
         }
         Ok(manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap().min_from)
     };
-    for target in ["esp:EFI/BOOT/BOOTX64.EFI:loader", "esp:anathema/xkc.bin:kexts", "esp:anathema/xkernel:kernel"] {
+    for target in ["esp:EFI/BOOT/BOOTX64.EFI:loader", "esp:anathema/xkc.bin:kexts", "esp:anathema/xkernel:kernel", "esp:anathema/xcp3.bin"] {
+        // the file itself decides, also in an update that calls itself older than the floor
+        assert!(min_from(&[], "0.1.2", target).unwrap_err().contains("no install could take"), "{target}");
         assert_eq!(min_from(&[], "0.1.4", target), Ok(Some("0.1.3".into())), "{target}");
         assert_eq!(min_from(&["--min-from", "0.10.0"], "0.11.0", target), Ok(Some("0.10.0".into())));
         assert!(min_from(&["--min-from", "0.1.2"], "0.3.0", target).unwrap_err().contains("needs 0.1.3 or newer"));
         assert!(min_from(&[], "0.1.3", target).unwrap_err().contains("no install could take"));
     }
+    // written another way the name can't slip past the floor: the script takes it for a boot file, the updater refuses it
+    assert!(min_from(&[], "0.1.2", "esp:anathema/XCP3.BIN").unwrap_err().contains("no install could take"));
     // what the released installers write into an installation: 0.1.0 and 0.1.1 both "0.1.0"
     min_from(&[], "0.1.4", "esp:anathema/xkc.bin:kexts").unwrap();
     let m = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();

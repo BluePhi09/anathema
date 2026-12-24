@@ -397,6 +397,33 @@ fn the_collection_and_xcp3_go_together() {
     assert!(why.contains("xkc.bin") && why.lines().count() == 2 && why.lines().last().unwrap().contains("previous xcp3.bin back"), "{why}");
 }
 
+/// Runs the script's own lines that look for Quarantine, AppleMatch and the disk image drivers, on made-up collections: a
+/// kext that only stands among another one's libraries is not there.
+#[cfg(unix)]
+fn kext_checks_of_a_stick_script(name: &str, script: &str) {
+    let from = script.find("grep -aqF 'Quarantine policy'").unwrap_or_else(|| panic!("{name}: no check for Quarantine"));
+    let lines = &script[from..from + script[from..].find("\ndone\n").unwrap() + 6];
+    let d = std::env::temp_dir().join(format!("anx-stick-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let passes = |kexts: &[&str]| {
+        let mut kc = String::from("<key>OSBundleLibraries</key><dict>");
+        for k in ["com.apple.kext.AppleMatch", "com.apple.driver.AppleDiskImages2", "com.apple.driver.DiskImages"] {
+            kc += &format!("<key>{k}</key><string>1.0.0d1</string>");
+        }
+        for k in kexts {
+            kc += &if *k == "Quarantine" { "\0Quarantine policy\0".to_string() } else { format!("<key>CFBundleIdentifier</key><string>{k}</string>") };
+        }
+        std::fs::write(d.join("xkc.bin"), kc).unwrap();
+        std::process::Command::new("bash").arg("-c").arg(format!("die() {{ exit 1; }}\n{lines}")).env("S", &d).status().unwrap().success()
+    };
+    let all = ["Quarantine", "com.apple.kext.AppleMatch", "com.apple.driver.AppleDiskImages2", "com.apple.driver.DiskImages"];
+    assert!(passes(&all), "{name}");
+    for k in all {
+        assert!(!passes(&all.into_iter().filter(|x| *x != k).collect::<Vec<_>>()), "{name}: passes without {k}");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// The stick scripts make no stick this loader refuses: both build AnathemaAMFI into the collection (or stop), and both
 /// check the finished collection for the same takeover text the loader looks for.
 #[test]
@@ -427,6 +454,8 @@ fn stick_scripts_check_the_amfi_takeover() {
         assert!(script[..kcbuild].contains("SBX_ROOTS=\"com.apple.security.sandbox com.apple.security.quarantine\""), "{name}");
         assert!(script[..kcbuild].contains("AnathemaSandbox.kext\" \"$S/ext_ana/") || script[..kcbuild].contains("kext_build AnathemaSandbox"), "{name}: AnathemaSandbox is not built");
         assert!(script[..kcbuild].contains("cp -R \"$M27T/kext/shared\" \"$S/shared\""), "{name}: AnathemaSandbox includes ../shared/plist.h");
+        #[cfg(unix)]
+        kext_checks_of_a_stick_script(name, script);
         let at = script.find(&guard).unwrap_or_else(|| panic!("{name}: no sandbox check on xkc.bin"));
         assert!(at > kcbuild && script[at..].contains("# ---- 5. UEFI loader"), "{name}");
     }

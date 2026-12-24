@@ -480,7 +480,8 @@ grep -aqF 'AnathemaSandbox: policy "Sandbox"' "$S/xkc.bin" ||
 grep -aqF 'Quarantine policy' "$S/xkc.bin" ||
   die "the kext collection has no Quarantine.kext: the loader would refuse this stick"
 for k in com.apple.kext.AppleMatch com.apple.driver.AppleDiskImages2 com.apple.driver.DiskImages; do
-  grep -aqF "$k<" "$S/xkc.bin" || die "the kext collection has no $k"
+  # its own CFBundleIdentifier: as a library of another kext the name stands in a <key>
+  grep -aqF "<string>$k</string>" "$S/xkc.bin" || die "the kext collection has no $k"
 done
 
 # ---- 5. UEFI loader

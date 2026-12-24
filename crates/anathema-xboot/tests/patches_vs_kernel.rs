@@ -456,3 +456,22 @@ fn kext_patches_match_once() {
     assert_eq!(patch_xhci_intx(&mut kc), 1, "AppleUSBXHCIPCI::start");
     assert_eq!(patch_pci_10bit_tags(&mut kc), 1, "IOPCIFamily probeBusGated");
 }
+
+/// The loader's checks of a collection know Apple's real Quarantine.kext of 26C60's KDK (macOS 27.3) by its text, and miss
+/// it when it isn't there. A made-up collection (tests/boot_data.rs) can't show that.
+#[test]
+fn a_real_collection_passes_the_loaders_checks() {
+    use anathema_xboot::boot_data::{amfi_pairing, sandbox_pairing, QUARANTINE_POLICY_TEXT};
+    let Ok(path) = std::env::var("ANATHEMA_XKC") else {
+        println!("ANATHEMA_XKC not set, the loader's checks not tried on a real collection");
+        return;
+    };
+    let xcp3 = include_bytes!("../../anathema-setup/assets/xcp3.bin");
+    let mut kc = std::fs::read(path).unwrap();
+    amfi_pairing(&kc, true).unwrap();
+    assert!(sandbox_pairing(&kc, true, xcp3).unwrap().starts_with("AnathemaSandbox"));
+    let at: Vec<usize> = kc.windows(QUARANTINE_POLICY_TEXT.len()).enumerate().filter(|(_, w)| *w == QUARANTINE_POLICY_TEXT).map(|(i, _)| i).collect();
+    assert_eq!(at.len(), 1, "one policy of that name");
+    kc[at[0] + 1] = b'X';
+    assert!(sandbox_pairing(&kc, true, xcp3).unwrap_err().contains("Quarantine.kext"));
+}
