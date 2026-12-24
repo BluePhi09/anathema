@@ -114,7 +114,7 @@ static BOOL gpuDisplayPath(const char **why)
 static BOOL vulkanHardware(const char **why)
 {
 	static BOOL hw;
-	static char reason[200];
+	static char reason[sizeof anaRefused + 100];
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
 		anaCloseEnvironment();
@@ -130,6 +130,8 @@ static BOOL vulkanHardware(const char **why)
 		uint32_t newest = 0, np = 0;
 		static char paths[ANA_MAX_DRIVERS][PATH_MAX];
 		int drivers = anaDrivers(paths, false);
+		if (anaRefused[0])
+			os_log_error(gateLog(), "Vulkan driver left out: %{public}s", anaRefused);
 		for (int k = 0; k < drivers; k++) {
 			PFN_vkGetInstanceProcAddr gipa = anaOpenDriver(paths[k]);
 			PFN_vkCreateInstance create = gipa ? (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance") : NULL;
@@ -164,6 +166,10 @@ static BOOL vulkanHardware(const char **why)
 				}
 			}
 			if (destroy) destroy(inst, NULL);
+		}
+		if (bestScore < 0 && !drivers && anaRefused[0]) {
+			snprintf(reason, sizeof reason, "no Vulkan driver: %s", anaRefused);
+			return;
 		}
 		if (bestScore < 0) {
 			// (a GPU with only Vulkan 1.2, such as Haswell's hasvk, is hardware but the layer needs 1.3)
@@ -215,6 +221,16 @@ static BOOL optedIn(const char **why)
 	BOOL ws = !strcmp(me, "WindowServer");
 	if (ws && !gpuDisplayPath(why))
 		return NO;
+	if (ws) { // no driver at all, not even the processor's: with display pipes and no device the screen would stay black, in every mode
+		static char paths[ANA_MAX_DRIVERS][PATH_MAX], line[sizeof anaRefused + 50];
+		if (!anaDrivers(paths, true)) {
+			snprintf(line, sizeof line, "no Vulkan driver: %s", anaRefused[0] ? anaRefused : ANA_DRIVER_DIR " has none");
+			os_log_error(gateLog(), "%{public}s", line);
+			*why = line;
+			turnOffOnCPU(line);
+			return NO;
+		}
+	}
 	const char *e = getenv("ANATHEMA_METAL");
 	NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
 	const int mode = bootMode();
@@ -230,7 +246,7 @@ static BOOL optedIn(const char **why)
 			return NO;
 		}
 		if (mode == -1) {
-			static char line[260];
+			static char line[sizeof anaRefused + 200];
 			const char *vk = "";
 			BOOL hw = vulkanHardware(&vk);
 			snprintf(line, sizeof line, "default mode, %s%s", vk, hw ? "" : ": turned away (anametal=1 or 2 to use it anyway)");

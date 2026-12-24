@@ -80,6 +80,8 @@ bool AnaVk::init(std::string &why)
 	}
 	static char paths[ANA_MAX_DRIVERS][PATH_MAX];
 	int drivers = anaDrivers(paths, true), bestScore = -1;
+	if (anaRefused[0])
+		anaLog("Vulkan driver left out: %s", anaRefused);
 	PFN_vkGetInstanceProcAddr gipa = nullptr;
 #define ANA_LOAD_I(f) f = (PFN_##f)gipa(instance, #f);
 	for (int k = 0; k < drivers; k++) {
@@ -124,7 +126,7 @@ bool AnaVk::init(std::string &why)
 			((PFN_vkDestroyInstance)g(inst, "vkDestroyInstance"))(inst, nullptr);
 	}
 	if (bestScore < 0) {
-		why = drivers ? "no Vulkan 1.3 device" : "no Vulkan driver in " ANA_DRIVER_DIR " that only root can write";
+		why = drivers ? "no Vulkan 1.3 device" : anaRefused[0] ? std::string("no Vulkan driver: ") + anaRefused : "no Vulkan driver in " ANA_DRIVER_DIR;
 		return false;
 	}
 	ANA_VK_INSTANCE_FUNCS(ANA_LOAD_I)

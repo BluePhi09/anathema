@@ -41,9 +41,16 @@ without the plugin:
   `useIOP`/`useIOP_onIG` are not set to NO). Otherwise it gets no Metal device of ours and composites in software.
 
 Processes that get the device load the implementation (`Contents/Frameworks/libanametal.dylib`: translator, LLVM's
-bitcode reader, the Vulkan runtime); the rest stay as light as before. Vulkan is found at run time
-(`/Library/Anathema/Vulkan`, the package `tools/m27/virtio3d/build-vulkan.sh` makes); `ANATHEMA_METAL_VK=llvmpipe`
-picks lavapipe where both are there.
+bitcode reader, the Vulkan runtime); the rest stay as light as before. The layer opens its Vulkan drivers itself:
+every `libvulkan_NAME.dylib` in `/Library/Anathema/Vulkan/lib` (the package `tools/m27/virtio3d/build-vulkan.sh` makes),
+lavapipe (`libvulkan_lvp.dylib`) last. It asks neither Khronos' loader nor manifests: those are for programs that use Vulkan
+themselves. The files and every folder above them must belong to root and be writable by nobody else, without symbolic links:
+
+    sudo chown -R root:wheel /Library/Anathema/Vulkan; sudo chmod -R go-w /Library/Anathema/Vulkan
+
+A driver that isn't is left out, and the log says which and why (`log show --predicate 'subsystem == "net.summyt.anathema"'`);
+with none left the desktop is drawn in software. `ANATHEMA_METAL_VK=llvmpipe` picks lavapipe where both are there. Variables
+of the layer and its drivers (`ANATHEMA_METAL_*`, `MESA_*`, ...) count only in programs without the hardened runtime.
 
 ## Build
 

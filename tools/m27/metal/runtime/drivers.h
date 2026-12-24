@@ -8,6 +8,7 @@
 #pragma once
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
 #include <stdbool.h>
@@ -34,11 +35,29 @@ extern "C" int csops(pid_t pid, unsigned int ops, void *data, size_t size);
 int csops(pid_t pid, unsigned int ops, void *data, size_t size);
 #endif
 
+// why the first driver (or the folder) was left out, for the log: a developer's install made without sudo must not look like
+// "no graphics card"
+static char anaRefused[PATH_MAX + 200];
+
+static inline bool anaRefuse(const char *path, const char *what)
+{
+	if (!anaRefused[0])
+		snprintf(anaRefused, sizeof anaRefused, "%s %s; drivers are only taken from where nobody but root may write (sudo chown -R root:wheel %s; sudo chmod -R go-w %s)",
+		         path, what, "/Library/Anathema/Vulkan", "/Library/Anathema/Vulkan");
+	return false;
+}
+
 static inline bool anaOnlyRootWritesOne(const char *path)
 {
 	struct stat st;
-	if (lstat(path, &st) || st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)))
-		return false;
+	if (lstat(path, &st))
+		return anaRefuse(path, errno == ENOENT ? "is missing" : strerror(errno));
+	if (!(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)))
+		return anaRefuse(path, "is a link or something else that is no file or folder");
+	if (st.st_uid != 0)
+		return anaRefuse(path, "does not belong to root");
+	if (st.st_mode & (S_IWGRP | S_IWOTH))
+		return anaRefuse(path, "may be written by others than root");
 	acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
 	bool ok = true;
 	acl_entry_t e; // macOS puts "everyone may not delete it" on some folders; only a permission counts here
@@ -48,7 +67,7 @@ static inline bool anaOnlyRootWritesOne(const char *path)
 	}
 	if (acl)
 		acl_free(acl);
-	return ok;
+	return ok || anaRefuse(path, "has an access list that lets others in");
 }
 
 // the file and every folder above it: whoever may write one of them could put another file there. No symbolic links.
@@ -92,8 +111,10 @@ static inline void anaCloseEnvironment(void)
 		setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
 	if (!anaProtected())
 		return;
-	static const char *const prefixes[] = {"VK_", "MESA_", "GALLIVM_", "GALLIUM_", "LP_", "LVP_", "VN_", "NVK_", "NAK_", "NOUVEAU_", "ANV_",
-	                                       "INTEL_", "HASVK_", "ANATHEMA_METAL_"};
+	// (Khronos' VK_ variables stay: no driver reads them, and a program that brings a Vulkan of its own may have set them itself)
+	static const char *const prefixes[] = {"MESA_", "GALLIVM_", "GALLIUM_", "LP_", "LVP_", "VN_", "VTEST_", "NVK_", "NAK_", "NV50_", "NOUVEAU_", "ANV_",
+	                                       "INTEL_", "ISL_", "JAY_", "HASVK_", "NIR_", "TGSI_", "DRAW_", "LIBGL_", "ZINK_", "JIT_SYMBOL_MAP_DIR", "PERF_BUILDID_DIR",
+	                                       "ANATHEMA_METAL_"};
 	char **e = *_NSGetEnviron();
 	while (e && *e) {
 		const char *eq = strchr(*e, '=');
