@@ -28,8 +28,13 @@
 #include <sys/sysctl.h>
 #include <stdlib.h>
 #include "drivers.h"
+#include "../../kext/AnathemaAccel/metal_switch.h"
 
 @interface _MTLDevice : NSObject <MTLDevice>
+@end
+
+@interface NSObject (AnaDevice)
++ (NSString *)anaWhyNoDevice; // libanametal's class (device.mm)
 @end
 
 @interface AnathemaMetalDevice : _MTLDevice
@@ -111,9 +116,9 @@ static BOOL gpuDisplayPath(const char **why)
 // VulkanDevice by name, else a Vulkan 1.3 GPU before a CPU device; guest-side lavapipe is not asked, so only what
 // Venus forwards counts). Once per process, and only where the default mode would hand out the device.
 // Returns YES for a hardware device; why says what was found.
-static BOOL vulkanHardware(const char **why)
+static BOOL vulkanHardware(const char **why, BOOL *cpu)
 {
-	static BOOL hw;
+	static BOOL hw, onlyCPU;
 	static char reason[sizeof anaRefused + 100];
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
@@ -178,41 +183,74 @@ static BOOL vulkanHardware(const char **why)
 			return;
 		}
 		hw = best.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+		onlyCPU = !hw;
 		snprintf(reason, sizeof reason, "%s Vulkan device %s", hw ? "hardware" : "CPU", best.deviceName);
 	});
 	*why = reason;
+	*cpu = onlyCPU;
 	return hw;
 }
 
-// On a CPU device (or none the layer can use: no Vulkan package, no Vulkan 1.3 device) the kernel's default (Metal and display pipes on wherever the GPU has a 3D side) is wrong, and only
-// this side can tell: a WindowServer turned away while the pipes are there never draws. WindowServer (or root) asks
-// AnathemaVirtGPU to turn both off for the rest of the boot (ANVGPU_METAL_CPU), and other processes no longer load
-// this bundle at all. CoreDisplay opens the display pipes before it asks for a Metal device, so the WindowServer that
-// finds the CPU device already holds pipes and would stay black: it exits once, right after the kernel turned them
-// off (never when they already were, so it cannot loop), and launchd starts a WindowServer that finds no pipes and no
-// plugin and composites in software exactly as with anametal=0.
-static void turnOffOnCPU(const char *found)
+static bool setOnAccelerators(NSDictionary *what)
 {
-	if (getuid() != 0 && getuid() != 88)
-		return;
-	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaVirtGPU"));
-	if (!s)
-		return;
-	io_connect_t c = 0;
-	uint64_t now = 0;
-	kern_return_t kr = IOServiceOpen(s, mach_task_self(), 0, &c);
-	IOObjectRelease(s);
-	if (kr == KERN_SUCCESS) {
-		uint32_t n = 1;
-		kr = IOConnectCallScalarMethod(c, 22 /* ANVGPU_METAL_CPU */, NULL, 0, &now, &n);
-		IOServiceClose(c);
+	bool all = false;
+	io_iterator_t it = 0;
+	if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AnathemaGA"), &it) != KERN_SUCCESS)
+		return false;
+	for (io_service_t s; (s = IOIteratorNext(it)); IOObjectRelease(s)) {
+		kern_return_t kr = IORegistryEntrySetCFProperties(s, (__bridge CFTypeRef)what);
+		all = kr == KERN_SUCCESS;
+		if (kr != KERN_SUCCESS)
+			os_log_error(gateLog(), "AnathemaGA refused %{public}s: 0x%x", ((NSString *)what.allKeys.firstObject).UTF8String, kr);
+		if (!all) {
+			IOObjectRelease(s);
+			break;
+		}
 	}
-	os_log(gateLog(), "%{public}s: Metal and display pipes turned off for this boot (%{public}s: 0x%x, now %llu)", found,
-	       getprogname(), kr, now);
-	if (kr == KERN_SUCCESS && now == 1 && !strcmp(getprogname(), "WindowServer")) {
+	IOObjectRelease(it);
+	return all;
+}
+
+// Where the layer can't draw (no driver may be used, none works, only the processor's) the kernel's default (Metal and display
+// pipes on wherever the GPU has a 3D side) is wrong, and only this side can tell: a WindowServer without a Metal device never
+// draws while the pipes are there. WindowServer (or root) has AnathemaGA turn both off for the rest of the boot
+// (kext/AnathemaAccel/metal_switch.h), whatever the display's driver is, and other processes no longer load this bundle at all.
+// CoreDisplay opens the display pipes before it asks for a Metal device, so the WindowServer that finds out already holds pipes
+// and would stay black: it exits, and launchd starts one that finds no pipes and no plugin and composites in software exactly
+// as with anametal=0. It cannot loop: it only comes here with pipes offered, and only exits once they are taken back.
+static void drawInSoftware(const char *found)
+{
+	if (geteuid() != 0 && geteuid() != 88)
+		return;
+	bool off = setOnAccelerators(@{@kAnaMetalOffWhyKey: @(found), @kAnaMetalOffKey: @YES});
+	os_log_error(gateLog(), "%{public}s: %{public}s", found, off ? "the screen is drawn in software until the next start"
+	                                                             : "and AnathemaGA could not be told to draw in software");
+	if (off && !strcmp(getprogname(), "WindowServer")) {
 		os_log(gateLog(), "WindowServer restarts without display pipes (it opened them before the Metal device)");
 		_exit(75); // EX_TEMPFAIL; launchd keeps WindowServer alive
 	}
+}
+
+// A driver that takes WindowServer down with it would do so again after every restart. The kernel keeps the number of tries;
+// one that lives for 20 seconds with its device sets it back.
+static void countTry(void)
+{
+	uint32_t n = 0;
+	io_service_t ga = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGA"));
+	if (ga) {
+		CFTypeRef c = IORegistryEntryCreateCFProperty(ga, CFSTR(kAnaMetalTriesKey), NULL, 0);
+		if (c && CFGetTypeID(c) == CFNumberGetTypeID())
+			n = [(__bridge NSNumber *)c unsignedIntValue];
+		if (c) CFRelease(c);
+		IOObjectRelease(ga);
+	}
+	if (anaMetalGivenUp(n))
+		drawInSoftware("WindowServer ended soon after it started to draw with the graphics driver, three times in a row (its crash reports are in "
+		               "/Library/Logs/DiagnosticReports; reinstall the drivers in " ANA_DRIVER_DIR ")");
+	setOnAccelerators(@{@kAnaMetalTriesKey: @(n + 1)});
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		setOnAccelerators(@{@kAnaMetalTriesKey: @0});
+	});
 }
 
 static BOOL optedIn(const char **why)
@@ -221,15 +259,9 @@ static BOOL optedIn(const char **why)
 	BOOL ws = !strcmp(me, "WindowServer");
 	if (ws && !gpuDisplayPath(why))
 		return NO;
-	if (ws) { // no driver at all, not even the processor's: with display pipes and no device the screen would stay black, in every mode
-		static char paths[ANA_MAX_DRIVERS][PATH_MAX], line[sizeof anaRefused + 50];
-		if (!anaDrivers(paths, true)) {
-			snprintf(line, sizeof line, "no Vulkan driver: %s", anaRefused[0] ? anaRefused : ANA_DRIVER_DIR " has none");
-			os_log_error(gateLog(), "%{public}s", line);
-			*why = line;
-			turnOffOnCPU(line);
-			return NO;
-		}
+	if (ws) { // before the first driver is opened, and only once in this process
+		static dispatch_once_t once;
+		dispatch_once(&once, ^{ countTry(); });
 	}
 	const char *e = getenv("ANATHEMA_METAL");
 	NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
@@ -248,10 +280,12 @@ static BOOL optedIn(const char **why)
 		if (mode == -1) {
 			static char line[sizeof anaRefused + 200];
 			const char *vk = "";
-			BOOL hw = vulkanHardware(&vk);
+			BOOL cpu = NO, hw = vulkanHardware(&vk, &cpu);
 			snprintf(line, sizeof line, "default mode, %s%s", vk, hw ? "" : ": turned away (anametal=1 or 2 to use it anyway)");
 			*why = line;
-			if (!hw) turnOffOnCPU(vk);
+			// root's other programs may say so too, but only when they saw the processor's device: one that merely can't
+			// read the drivers' folder must not take the GPU from the desktop
+			if (cpu) drawInSoftware(vk);
 			return hw;
 		}
 		if (!ws) *why = "anametal=2 (no UI gate)"; // WindowServer: gpuDisplayPath's reason
@@ -299,20 +333,27 @@ static BOOL optedIn(const char **why)
 		}
 		os_log(gateLog(), "allocWithZone in %{public}s from %{public}s", getprogname(), callers);
 	}
-	const char *why = "";
+	const char *why = "", *path;
+	const BOOL ws = !strcmp(getprogname(), "WindowServer");
 	if (!optedIn(&why)) {
 		os_log(gateLog(), "no Metal device for %{public}s: %{public}s", getprogname(), why);
+		if (ws && gpuDisplayPath(&path)) drawInSoftware(why); // turned away for whatever reason, but the pipes are there
 		return nil;
 	}
 	NSBundle *me = [NSBundle bundleForClass:[AnathemaMetalDevice class]];
 	NSString *lib = [me.bundlePath stringByAppendingPathComponent:@"Contents/Frameworks/libanametal.dylib"];
-	if (!dlopen(lib.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL)) {
-		os_log_error(gateLog(), "libanametal: %{public}s", dlerror());
+	void *h = dlopen(lib.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+	Class impl = h ? NSClassFromString(@"AnaDevice") : nil;
+	char broken[sizeof anaRefused + 100] = "";
+	if (!impl)
+		snprintf(broken, sizeof broken, "the Metal layer can't be loaded: %s", h ? "libanametal.dylib has no AnaDevice" : dlerror());
+	else if (ws) // with pipes and no device it would stay black, in every mode: ask before Metal does
+		snprintf(broken, sizeof broken, "%s", [impl anaWhyNoDevice].UTF8String ?: "");
+	if (broken[0]) {
+		os_log_error(gateLog(), "%{public}s", broken);
+		if (ws) drawInSoftware(broken);
 		return nil;
 	}
-	Class impl = NSClassFromString(@"AnaDevice");
-	if (!impl)
-		return nil;
 	os_log(gateLog(), "Metal device for %{public}s (%{public}s)", getprogname(), why);
 	return [impl allocWithZone:zone];
 }

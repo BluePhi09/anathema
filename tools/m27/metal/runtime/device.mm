@@ -260,6 +260,13 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 	return r;
 }
 
+// for the gate in WindowServer (gate.m), before Metal makes the device: nil when there is one, else why not
++ (NSString *)anaWhyNoDevice
+{
+	std::string why;
+	return AnaVk::get(&why) ? nil : @(why.c_str());
+}
+
 - (instancetype)initWithAcceleratorPort:(io_connect_t)port
 {
 	anaIdentityLog(self, "initWithAcceleratorPort:", port);

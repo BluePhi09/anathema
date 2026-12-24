@@ -27,18 +27,21 @@ without the plugin:
 - no `anametal` (the default): every process, except those named in
   `/Library/Preferences/net.summyt.anathema.metal.plist`, array `Never`, or started with `ANATHEMA_METAL=0`, but only
   when the Vulkan device the layer would draw on is hardware (Venus on a host GPU, NVK, ANV). On a CPU device (the
-  host's lavapipe through Venus), or none it can use, every process is turned away and WindowServer tells the kernel
-  (AnathemaVirtGPU selector `ANVGPU_METAL_CPU`) to take the plugin and the pipes off for the boot. CoreDisplay opens
-  the display pipes before it asks for a Metal device, so that first WindowServer exits once and launchd starts one
-  that finds neither: the desktop is composited in software, as with `anametal=0`. Where this bundle is not installed
-  at all (the installer's systems, pipeline builds without it), no gate runs: AnathemaGA looks for it when the first
-  display-pipe client opens and, without it, takes the plugin and the pipes off itself before WindowServer holds a
-  pipe (no restart).
+  host's lavapipe through Venus), or none it can use, every process is turned away.
 - `anametal=1`: only processes that opt in (`ANATHEMA_METAL=1` in their environment, or their name in that plist's
   array `Processes`), on any Vulkan device, lavapipe included. The desktop's own processes never get it.
 - `anametal=2`: every process, on any Vulkan device, except those named under `Never` or started with `ANATHEMA_METAL=0`.
 - WindowServer, in every mode: only when the GPU display path is on (AnathemaGA has display pipes and CoreDisplay's
   `useIOP`/`useIOP_onIG` are not set to NO). Otherwise it gets no Metal device of ours and composites in software.
+
+When WindowServer has display pipes but the layer can't draw (no driver may be used or none works, only a CPU device in the
+default mode, the layer itself is broken, or WindowServer ended three times in a row within 20 seconds of taking a device), its
+gate has AnathemaGA take the plugin and the pipes off for the boot (`kext/AnathemaAccel/metal_switch.h`; one switch,
+whatever the display's driver is) and ends. CoreDisplay opens the pipes before it asks for a Metal device, so only the next
+WindowServer finds neither and composites in software, as with `anametal=0`. The kernel's log has the reason and, for wrong
+file rights, the commands that repair them (`dmesg | grep "drawn in software"`, also `AnathemaMetalOffWhy` on AnathemaGA in ioreg).
+Where this bundle is not installed at all (the installer's systems, pipeline builds without it), no gate runs: AnathemaGA
+looks for it when the first display-pipe client opens and, without it, takes both off itself (no restart).
 
 Processes that get the device load the implementation (`Contents/Frameworks/libanametal.dylib`: translator, LLVM's
 bitcode reader, the Vulkan runtime); the rest stay as light as before. The layer opens its Vulkan drivers itself:
