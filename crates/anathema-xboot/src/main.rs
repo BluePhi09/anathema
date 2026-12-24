@@ -3481,6 +3481,21 @@ mod uefi_app {
                 }
                 None => com1("anathema-xboot: no misaligned sse handler in the kext collection, user_trap not hooked\n"),
             }
+            for d in anathema_xboot::zerodiv::GUARDED_DIVS {
+                if skip_vas[..skip_n].contains(&d.site_va()) {
+                    com1("anathema-xboot: patch left out (xskip): ");
+                } else {
+                    let site = core::slice::from_raw_parts_mut(d.site as *mut u8, d.expect.len());
+                    let room = core::slice::from_raw_parts_mut(d.cave as *mut u8, d.code.len());
+                    com1(if d.install(site, room) {
+                        "anathema-xboot: patched "
+                    } else {
+                        "anathema-xboot: patch skipped (bytes differ): "
+                    });
+                }
+                com1(d.why);
+                com1("\n");
+            }
             for pt in &topo_patches {
                 let dst = core::slice::from_raw_parts_mut((pt.va - KBASE) as *mut u8, pt.expect.len());
                 match apply_dyn_patch_in_buf(dst, pt.va, pt) {

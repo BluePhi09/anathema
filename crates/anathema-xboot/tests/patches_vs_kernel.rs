@@ -21,6 +21,7 @@ use anathema_xboot::patches::{
     PLATFORM_UUID_DONE_PA, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
 };
 
+use anathema_xboot::zerodiv::GUARDED_DIVS;
 use anathema_xboot::ssealign::{SSE_CAVE_LEN, SSE_CAVE_PA, USER_TRAP_BYTES, USER_TRAP_PA};
 
 /// Every kernel address the loader and its stubs use: (physical address, symbol, offset into it). Many patches expect a
@@ -86,6 +87,7 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0x41e020, "_xcpm_bootstrap", 0x0),
     (0x41eb00, "_xcpm_init", 0x0),
     (0x45f2e0, "_random", 0x0),
+    (0x6c7702, "_tcp_prr_update", 0xb2),
     (0x7c05db, "_csrctl", 0x7b),
     (0x7e6895, "_proc_exec_switch_task", 0x1045),
     (0x7e6e04, "_proc_exec_switch_task", 0x15b4),
@@ -171,6 +173,7 @@ fn addresses_in_use() -> Vec<u64> {
         .map(|pa| KBASE + pa),
     );
     va.push(DEBUG_BUF_INIT_VA);
+    va.extend(GUARDED_DIVS.iter().map(|d| d.site_va()));
     for f in ["commpage_stub.c", "commpage_enter.c", "loadkexts.c"] {
         let path = format!("{}/../../tools/xcp/{f}", env!("CARGO_MANIFEST_DIR"));
         let c = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
@@ -313,6 +316,10 @@ fn hook_sites_match_and_caves_are_empty() {
     );
     assert_eq!(at(LOAD_INIT_PA, 8), [0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56]);
     assert_eq!(at(USER_TRAP_PA, 6), USER_TRAP_BYTES);
+    for d in GUARDED_DIVS {
+        assert_eq!(&img[d.site as usize..d.site as usize + d.expect.len()], d.expect, "{}", d.why);
+        assert!(is_zero(&img, d.cave, d.code.len()), "the cave of a guarded division is not empty");
+    }
     assert!(is_zero(&img, SSE_CAVE_PA, SSE_CAVE_LEN), "misaligned sse cave is not empty");
     assert_eq!(at(CP_INIT_PA, 5), [0x55, 0x48, 0x89, 0xe5, 0x83]);
     assert_eq!(at(CP_TEXT_INIT_PA, 5), [0x55, 0x48, 0x89, 0xe5, 0x83]);
@@ -332,14 +339,16 @@ fn hook_sites_match_and_caves_are_empty() {
     assert_eq!(rd32(&img, MSGBUF_PA as usize), MSG_MAGIC);
     assert_eq!(rd64(&img, DEBUG_BUF_BASE_PA as usize), DEBUG_BUF_INIT_VA);
     assert_eq!(rd64(&img, DEBUG_BUF_BASE_PA as usize + 8), DEBUG_BUF_INIT_VA);
-    disjoint(&[
+    let mut ranges = vec![
         ("misaligned sse cave", SSE_CAVE_PA, SSE_CAVE_PA + SSE_CAVE_LEN as u64),
         ("kprintf cave", KPUTC_CAVE_PA, KPUTC_CAVE_PA + 51),
         ("early vm stubs", 0xc4_d700, 0xc4_d800 + 197),
         ("commpage stub", CP_PA, CP_PA + cp.len() as u64),
         ("commpage enter stub", CP2_PA, CP2_PA + cp2.len() as u64),
         ("amd cpuid spoof cave", AMD_CAVE_PA, AMD_CAVE_PA + 26),
-    ]);
+    ];
+    ranges.extend(GUARDED_DIVS.iter().map(|d| ("guarded division cave", d.cave, d.cave + d.code.len() as u64)));
+    disjoint(&ranges);
 }
 
 #[test]
@@ -369,7 +378,8 @@ fn xmark_sites_match_and_caves_are_empty() {
     }
     // and none of them sits on a stub the loader writes itself (the 0xc4d700 early vm stubs, the commpage stubs)
     let (cp, cp2) = (asset("xcp.bin"), asset("xcp2.bin"));
-    let loader = [(SSE_CAVE_PA, SSE_CAVE_PA + SSE_CAVE_LEN as u64), (KPUTC_CAVE_PA, KPUTC_CAVE_PA + 51), (0xc4_d700u64, 0xc4_d800 + 197), (CP_PA, CP_PA + cp.len() as u64), (CP2_PA, CP2_PA + cp2.len() as u64), (AMD_CAVE_PA, AMD_CAVE_PA + 26)];
+    let mut loader = vec![(SSE_CAVE_PA, SSE_CAVE_PA + SSE_CAVE_LEN as u64), (KPUTC_CAVE_PA, KPUTC_CAVE_PA + 51), (0xc4_d700u64, 0xc4_d800 + 197), (CP_PA, CP_PA + cp.len() as u64), (CP2_PA, CP2_PA + cp2.len() as u64), (AMD_CAVE_PA, AMD_CAVE_PA + 26)];
+    loader.extend(GUARDED_DIVS.iter().map(|d| (d.cave, d.cave + d.code.len() as u64)));
     for (lo, hi, i) in &caves {
         for (a, z) in &loader {
             assert!(hi <= a || z <= lo, "entry {i}: cave {lo:#x} overlaps a loader stub at {a:#x}");
