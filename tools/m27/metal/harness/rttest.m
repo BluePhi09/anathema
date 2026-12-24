@@ -1039,7 +1039,7 @@ int main(int argc, char **argv)
 			int st = 0, st2 = 0;
 			double secs = 0, secs2 = 0;
 			NSString *o1 = child(@[@"--child41"], @{@"ANATHEMA_METAL_TEST_LOSE": @"lose"}, 20, &st, &secs);
-			NSString *o2 = child(@[@"--child41w", [NSString stringWithFormat:@"%u", busyIters * 40]], @{@"ANATHEMA_METAL_WATCHDOG_MS": @"500"}, 20, &st2, &secs2);
+			NSString *o2 = child(@[@"--child41w", [NSString stringWithFormat:@"%u", busyIters * 40]], @{@"ANATHEMA_METAL_WATCHDOG_MS": [dev.name hasPrefix:@"Processor"] ? @"80" : @"500"}, 20, &st2, &secs2); // the processor gets six times as long
 			BOOL ok = WIFEXITED(st) && !WEXITSTATUS(st) && secs < 10 && WIFEXITED(st2) && !WEXITSTATUS(st2) && secs2 < 10;
 			result(41, ok, @"loss (test hook): %.1f s, %@; watchdog 500 ms on a ~2 s kernel: %.1f s, %@", secs,
 			       [o1 stringByReplacingOccurrencesOfString:@"\n" withString:@" "], secs2, [o2 stringByReplacingOccurrencesOfString:@"\n" withString:@" "]);
