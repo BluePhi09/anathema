@@ -10,6 +10,7 @@
 //                                     queuespi (setCompletionQueue:/setSubmissionQueue:/setGPUPriority:, SPI CoreDisplay uses),
 //                                     msaa (four samples resolved by store actions, by an empty pass, by shaders),
 //                                     pixel-coords (samplers with pixel coordinates where one texel gives way to the next), uniform-promise,
+//                                     argument-arrays (an argument encoder's arrays of pointers, constants and structs),
 //                                     cdlib (CoreDisplay's own metallib, what its MetalDevice builds: gpu-cleanroom spec 01/03)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -141,6 +142,12 @@ static NSString *const kPcSource = @"#include <metal_stdlib>\nusing namespace me
 	"vertex PcOut pc_vs(uint vid [[vertex_id]]) { PcOut o; o.pos = float4(float2((vid << 1) & 2, vid & 2) * 2.0 - 1.0, 0.0, 1.0); return o; }\n"
 	"fragment float4 pc_fs(PcOut in [[stage_in]], texture2d<float> t [[texture(0)]]) { uint2 p = uint2(in.pos.xy); return t.sample(near, float2(p)).x == t.read(p).x ? float4(0, 1, 0, 1) : float4(1, 0, 0, 1); }\n";
 // uniform<T>: a promise about a value, which must not change it (MPS's convolutions make it)
+static NSString *const kArgArrays = @"#include <metal_stdlib>\nusing namespace metal;\n"
+	"struct D { float v; };\nstruct In { constant D *p [[id(0)]]; float k [[id(1)]]; };\n"
+	"struct A { array<constant D *, 3> a [[id(0)]]; array<device const D *, 2> b [[id(3)]]; array<float, 2> c [[id(5)]]; float d [[id(7)]]; array<In, 2> e [[id(8)]]; };\n"
+	"kernel void args(constant A &x [[buffer(0)]], device float *o [[buffer(1)]]) {\n"
+	" for (int i = 0; i < 3; i++) o[i] = x.a[i]->v; o[3] = x.b[0]->v; o[4] = x.b[1]->v; o[5] = x.c[0]; o[6] = x.c[1]; o[7] = x.d;\n"
+	" for (int i = 0; i < 2; i++) { o[8 + 2 * i] = x.e[i].p->v; o[9 + 2 * i] = x.e[i].k; } }\n";
 static NSString *const kUniSource = @"#include <metal_stdlib>\nusing namespace metal;\n"
 	"kernel void uni(device uint *out [[buffer(0)]], constant uint2 &o [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
 	"  uniform<uint> u = make_uniform(o.x); uint2 v = make_uniform(o); out[i] = u * 1000 + v.y * 10 + i; }\n";
@@ -2873,6 +2880,51 @@ int main(int argc, char **argv)
 				       b[7], b[9], drawn, b[4], b[5], b[8]);
 			}
 			lib = keep;
+		}
+		if (want(only, @"argument-arrays")) { // every element of an array has an index of its own, whatever the array is made of
+			NSError *le = nil;
+			id<MTLLibrary> l = [dev newLibraryWithSource:kArgArrays options:nil error:&le];
+			id<MTLFunction> fn = [l newFunctionWithName:@"args"];
+			id<MTLComputePipelineState> k = fn ? [dev newComputePipelineStateWithFunction:fn error:&le] : nil;
+			id<MTLArgumentEncoder> en = k ? [fn newArgumentEncoderWithBufferIndex:0] : nil;
+			id<MTLBuffer> out = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared], vals = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
+			NSString *why = le.description ?: @"no encoder";
+			BOOL good = NO;
+			if (en) {
+				id<MTLBuffer> ab = [dev newBufferWithLength:en.encodedLength options:MTLResourceStorageModeShared];
+				[en setArgumentBuffer:ab offset:0];
+				why = @"";
+				for (int i = 0; i < 12; i++) {
+					((float *)vals.contents)[i] = i + 1;
+					if (i < 5 || i == 8 || i == 10) {
+						[en setBuffer:vals offset:i * 4 atIndex:i];
+						continue;
+					}
+					float *p = [en constantDataAtIndex:i];
+					if (p) *p = i + 1;
+					else why = [why stringByAppendingFormat:@" no constant %d", i];
+				}
+				BOOL all = YES; // an address that isn't there would end the program's channel on a real card
+				for (NSUInteger i = 0; i < 5; i++) if (!((uint64_t *)ab.contents)[i]) all = NO, why = [why stringByAppendingFormat:@" no pointer %lu", (unsigned long)i];
+				if (all) {
+					id<MTLCommandBuffer> cb = [queue commandBuffer];
+					id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+					[e setComputePipelineState:k];
+					[e setBuffer:ab offset:0 atIndex:0];
+					[e setBuffer:out offset:0 atIndex:1];
+					[e useResource:vals usage:MTLResourceUsageRead];
+					[e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+					[e endEncoding];
+					[cb commit];
+					[cb waitUntilCompleted];
+					good = cb.status == MTLCommandBufferStatusCompleted;
+					for (int i = 0; i < 12; i++) {
+						why = [why stringByAppendingFormat:@" %g", ((float *)out.contents)[i]];
+						good &= ((float *)out.contents)[i] == i + 1;
+					}
+				}
+			}
+			result("argument-arrays", good, @"%@", why);
 		}
 		if (want(only, @"uniform-promise")) {
 			NSError *le = nil;

@@ -179,6 +179,10 @@ static void argMembers(const MDNode *n, uint32_t off, uint32_t id, std::vector<A
 			m.kind = r.role == "air.visible_function_table" ? 'f' : r.role == "air.texture" ? 't' : r.role == "air.sampler" ? 's' : r.role == "air.buffer" || r.role == "air.indirect_buffer" ? 'b'
 			       : r.role == "air.indirect_constant" ? 'c' : 'x';
 			m.stride = m.kind == 'c' ? size : 8;
+			// metal::array<constant T *, n>: the node says one index and only the length says n (ANGLE's arrays of uniform blocks);
+			// every element has its own index all the same
+			if (m.kind != 'x')
+				m.count = std::max(m.count, len);
 			if (r.role == "air.indirect_buffer" && r.has("air.struct_type_info")) {
 				argMembers(cast<MDNode>(r.keys.at("air.struct_type_info")[0]), 0, 0, m.pointee, depth + 1);
 				m.pointeeSize = r.has("air.arg_type_size") ? (uint32_t)mdInt(r.keys.at("air.arg_type_size")[0]) : 0;
@@ -223,7 +227,7 @@ void structFields(const MDNode *n, std::vector<StructField> &out, unsigned depth
 			if (auto *an = dyn_cast<MDNode>(arg)) {
 				ArgRole r = parseArgNode(an, 1);
 				auto &loc = r.keys.at("air.location_index");
-				f.argIndex = (uint32_t)mdInt(loc[0]), f.argCount = std::max(1u, (uint32_t)mdInt(loc[1]));
+				f.argIndex = (uint32_t)mdInt(loc[0]), f.argCount = std::max({1u, (uint32_t)mdInt(loc[1]), f.arrayLength});
 				const bool buf = r.role == "air.buffer" || r.role == "air.indirect_buffer";
 				f.kind = r.role == "air.texture" ? 't' : r.role == "air.sampler" ? 's' : buf ? 'b' : r.role == "air.visible_function_table" ? 'f' : r.role == "air.indirect_constant" ? 'v' : 'x';
 				f.write = r.has("air.read_write") || r.has("air.write");
