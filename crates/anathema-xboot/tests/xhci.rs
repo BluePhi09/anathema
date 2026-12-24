@@ -1,4 +1,5 @@
-use anathema_xboot::xhci::{cfg_addr, intx_wanted, mcfg_segment0, msi_vectors};
+use anathema_xboot::xhci::{cfg_addr, intx_wanted, mcfg_segment0, msi_vectors, stop_and_reset, Stopped};
+use std::cell::RefCell;
 
 fn cfg(caps: &[(usize, u8, u16)]) -> Vec<u8> {
     let mut c = vec![0u8; 0x100];
@@ -68,4 +69,74 @@ fn usb_handoff_helpers() {
     };
     assert_eq!(ehci_legacy_cap(0x68, &mut |o| cfg(o)), Some(0x68));
     assert_eq!(ehci_legacy_cap(0, &mut |o| cfg(o)), None);
+}
+
+/// An xHCI with its operational registers at 0x40. `halt` and `reset`: milliseconds until each is done, None = never.
+struct Fake {
+    ms: u32,
+    cmd: u32,
+    halt: Option<u32>,
+    reset: Option<u32>,
+    stop_at: Option<u32>,
+    reset_at: Option<u32>,
+    contexts: bool,
+}
+
+fn stopped(halt: Option<u32>, reset: Option<u32>, cmd: u32) -> (Stopped, bool, u32) {
+    let halted_already = cmd & 1 == 0;
+    let x = RefCell::new(Fake { ms: 0, cmd, halt, reset, stop_at: halted_already.then_some(0), reset_at: None, contexts: true });
+    let halted = |x: &Fake| match x.halt {
+        Some(h) => x.stop_at.is_some_and(|t| x.ms >= t + h),
+        None => false,
+    };
+    let r = stop_and_reset(
+        &|o| {
+            let mut x = x.borrow_mut();
+            assert!(x.reset_at != Some(x.ms), "read in the first millisecond of the reset");
+            let done = matches!((x.reset_at, x.reset), (Some(t), Some(r)) if x.ms >= t + r);
+            if done {
+                x.cmd &= !2;
+                x.contexts = false;
+            }
+            match o {
+                0 => 0x0100_0040,
+                0x40 => x.cmd,
+                0x44 => halted(&x) as u32 | ((x.reset_at.is_some() && !done) as u32) << 11,
+                _ => panic!("read at {o:#x}"),
+            }
+        },
+        &|o, v| {
+            let mut x = x.borrow_mut();
+            assert_eq!(o, 0x40);
+            if v & 1 == 0 && x.stop_at.is_none() {
+                x.stop_at = Some(x.ms);
+            }
+            if v & 2 != 0 {
+                assert!(halted(&x), "reset while it runs");
+                x.reset_at = Some(x.ms);
+            }
+            x.cmd = v;
+        },
+        &|us| x.borrow_mut().ms += us / 1000,
+    );
+    let x = x.into_inner();
+    (r, x.contexts, x.ms)
+}
+
+#[test]
+fn a_controller_forgets_the_firmwares_contexts() {
+    // running, and halted by the firmware already: either way it has to be reset
+    assert_eq!(stopped(Some(5), Some(3), 5), (Stopped::Reset, false, 8));
+    assert_eq!(stopped(Some(0), Some(1), 4), (Stopped::Reset, false, 1));
+}
+
+#[test]
+fn a_controller_that_does_not_answer_holds_nothing_up() {
+    let (r, _, ms) = stopped(None, Some(1), 1);
+    assert_eq!(r, Stopped::Running);
+    assert!(ms <= 40);
+    let (r, _, ms) = stopped(Some(1), None, 1);
+    assert_eq!(r, Stopped::ResetPending);
+    assert!(ms <= 1100);
+    assert_eq!(stop_and_reset(&|_| u32::MAX, &|_, _| panic!("written to"), &|_| ()), Stopped::Gone);
 }

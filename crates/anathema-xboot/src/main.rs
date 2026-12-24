@@ -2981,6 +2981,7 @@ mod uefi_app {
         }
         hw.push_str(&copies_note);
         // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
+        let mut xhcis = xhci::Xhcis::default();
         if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
             println!("usb handoff: skipped, \\anathema\\no-usb-handoff exists");
             hw.push_str("usb handoff: skipped by marker\n");
@@ -2995,7 +2996,7 @@ mod uefi_app {
                 hw.push_str(s);
                 hw.push('\n');
             };
-            unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(core::time::Duration::from_micros(us as u64)), &mut note) };
+            xhcis = unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(core::time::Duration::from_micros(us as u64)), &mut note) };
             let t1 = unsafe { core::arch::x86_64::_rdtsc() };
             let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
             note(&line);
@@ -3107,6 +3108,26 @@ mod uefi_app {
         crate::apple_set_os::set_os();
         let mmap = unsafe { boot::exit_boot_services(Some(MemoryType::LOADER_DATA)) };
         probe(1);
+        // before the kernel gets the memory the firmware's usb drivers used (xhci.rs, stop_and_reset)
+        for &base in xhcis.bases() {
+            let ticks_per_us = tsc_ratio.max(1) as u64 * 100;
+            let state = unsafe {
+                xhci::stop_and_reset_at(base, &|us| {
+                    let t0 = core::arch::x86_64::_rdtsc();
+                    while core::arch::x86_64::_rdtsc().wrapping_sub(t0) < us as u64 * ticks_per_us {
+                        core::hint::spin_loop();
+                    }
+                })
+            };
+            com1("anathema-xboot: xhci at ");
+            com1_hex(base);
+            com1(match state {
+                xhci::Stopped::Reset => " stopped and reset\n",
+                xhci::Stopped::Running => " does not halt, left alone\n",
+                xhci::Stopped::ResetPending => " halted, its reset did not finish\n",
+                xhci::Stopped::Gone => " does not answer\n",
+            });
+        }
         let raw = mmap.buffer();
         let meta = mmap.meta();
         let mut phys: u64 = 0;

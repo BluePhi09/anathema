@@ -160,14 +160,93 @@ unsafe fn take_ownership(
     log(&format!("{}: after: legacy support {:#010x} control {:#010x}", name, rd32(cap), rd32(cap + 4)));
 }
 
+/// The xHCIs `usb_handoff` found, for `stop_and_reset` once boot services, and with them the allocator, are gone
+#[derive(Default)]
+pub struct Xhcis {
+    base: [u64; 16],
+    n: usize,
+}
+
+impl Xhcis {
+    pub fn push(&mut self, base: u64) {
+        if self.n < self.base.len() {
+            self.base[self.n] = base;
+            self.n += 1;
+        }
+    }
+    pub fn bases(&self) -> &[u64] {
+        &self.base[..self.n]
+    }
+}
+
+/// How `stop_and_reset` left a controller
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    Reset,
+    /// it never said that it halted, so it was not reset
+    Running,
+    /// halted, but the reset did not finish in time
+    ResetPending,
+    /// its registers read as all ones
+    Gone,
+}
+
+const USBCMD_RS: u32 = 1;
+const USBCMD_HCRST: u32 = 1 << 1;
+const USBSTS_HCH: u32 = 1;
+const USBSTS_CNR: u32 = 1 << 11;
+
+/// Halt an xHCI and reset it, so that it forgets the firmware's rings and contexts. Their memory belongs to the kernel
+/// after exit_boot_services, seconds before AppleUSBXHCI resets the controller. Firmware halts it, which should be
+/// enough, but QEMU's keeps writing the context of an endpoint whose device has news (a mouse moved, a network
+/// adapter's link report): that overwrote the kernel's list of free pages at every start.
+/// `rd` and `wr` take offsets from BAR0.
+pub fn stop_and_reset(rd: &dyn Fn(u32) -> u32, wr: &dyn Fn(u32, u32), wait_us: &dyn Fn(u32)) -> Stopped {
+    let caps = rd(0);
+    if caps == u32::MAX {
+        return Stopped::Gone;
+    }
+    let (cmd, sts) = (caps & 0xff, (caps & 0xff) + 4);
+    let until = |ms: u32, done: &dyn Fn() -> bool| {
+        for _ in 0..ms {
+            if done() {
+                return true;
+            }
+            wait_us(1000);
+        }
+        done()
+    };
+    wr(cmd, rd(cmd) & !USBCMD_RS);
+    if !until(32, &|| rd(sts) & USBSTS_HCH != 0) {
+        return Stopped::Running;
+    }
+    wr(cmd, rd(cmd) | USBCMD_HCRST);
+    // Intel's hang the machine when their registers are read in the first millisecond of a reset
+    wait_us(1000);
+    if until(1000, &|| rd(cmd) & USBCMD_HCRST == 0 && rd(sts) & USBSTS_CNR == 0) {
+        Stopped::Reset
+    } else {
+        Stopped::ResetPending
+    }
+}
+
+/// `stop_and_reset` for the controller with BAR0 at `base`
+///
+/// # Safety
+/// The BAR must be mapped and nothing else may be using the controller.
+pub unsafe fn stop_and_reset_at(base: u64, wait_us: &dyn Fn(u32)) -> Stopped {
+    stop_and_reset(&|o| rd32(base + o as u64), &|o, v| wr32(base + o as u64, v), wait_us)
+}
+
 /// Hand every usb controller (pci class 0c03) over from the firmware, like OpenCore's ReleaseUsbOwnership, and on Intel
-/// PCH xHCIs route the ports to xHCI.
+/// PCH xHCIs route the ports to xHCI. Returns the xHCIs.
 ///
 /// # Safety
 /// The ECAM window and the controllers' BARs must be mapped as they are while boot services run, and nothing else may
 /// be using the controllers.
-pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usize), log: &mut dyn FnMut(&str)) {
+pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usize), log: &mut dyn FnMut(&str)) -> Xhcis {
     use alloc::format;
+    let mut found = Xhcis::default();
     for b in first..=last {
         for d in 0..32u8 {
             for f in 0..8u8 {
@@ -202,6 +281,7 @@ pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usiz
                     continue;
                 }
                 if progif == 0x30 {
+                    found.push(base);
                     let xecp = rd32(base + 0x10) >> 16;
                     let mut read = |o: u32| rd32(base + o as u64);
                     match xhci_legacy_cap(xecp, &mut read) {
@@ -228,4 +308,5 @@ pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usiz
             }
         }
     }
+    found
 }
