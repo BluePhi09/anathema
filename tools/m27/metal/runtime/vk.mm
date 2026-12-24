@@ -3,6 +3,7 @@
 #include "calltimes.h"
 #include "vk.h"
 #include "drivers.h"
+#include "fits.h"
 #include "shared.h"
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -89,11 +90,22 @@ bool AnaVk::init(std::string &why)
 	if (anaRefused[0])
 		anaLog("Vulkan driver left out: %s", anaRefused);
 	PFN_vkGetInstanceProcAddr gipa = nullptr;
+	std::string took; // what each step cost, for the log: WebKit gives its GPU process 3 s for all of this
+	auto since = std::chrono::steady_clock::now();
+	auto step = [&](const char *what) {
+		auto now = std::chrono::steady_clock::now();
+		took += (took.empty() ? "" : ", ") + std::string(what) + " " +
+		        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - since).count());
+		since = now;
+	};
 #define ANA_LOAD_I(f) f = (PFN_##f)gipa(instance, #f);
 	for (int k = 0; k < drivers; k++) {
 		if (bestScore >= 2 && k == drivers - 1 && strstr(paths[k], "libvulkan_lvp") && !(want && bestScore < 10))
 			break; // there is a GPU: the processor's driver (LLVM, 67 MB) stays on the disk
+		if (!anaDriverFits(paths[k]))
+			continue;
 		PFN_vkGetInstanceProcAddr g = anaOpenDriver(paths[k]);
+		step(strrchr(paths[k], '/') + 1);
 		auto create = g ? (PFN_vkCreateInstance)g(nullptr, "vkCreateInstance") : nullptr;
 		VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
 		app.pApplicationName = "Anathema Metal";
@@ -130,6 +142,7 @@ bool AnaVk::init(std::string &why)
 		}
 		if (!taken)
 			((PFN_vkDestroyInstance)g(inst, "vkDestroyInstance"))(inst, nullptr);
+		step("card");
 	}
 	if (bestScore < 0) {
 		why = drivers ? "no Vulkan 1.3 device" : anaRefused[0] ? std::string("no Vulkan driver: ") + anaRefused : "no Vulkan driver in " ANA_DRIVER_DIR;
@@ -370,6 +383,7 @@ bool AnaVk::init(std::string &why)
 		r = vkCreateDevice(phys, &dci, nullptr, &dev);
 	}
 	if (r == VK_SUCCESS && qci.pNext) globalPriority = gp.globalPriority;
+	step("device");
 	anaLog("memory budget query: %s", memoryBudget ? "VK_EXT_memory_budget" : "none (heap size only)");
 	std::string enabled;
 	for (uint32_t i = 0; i < dci.enabledExtensionCount; i++) enabled += std::string(i ? " " : "") + devExts[i];
@@ -511,8 +525,9 @@ bool AnaVk::init(std::string &why)
 	st.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
 	VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &st};
 	vkCreateSemaphore(dev, &sci, nullptr, &timeline);
-	anaLog("Vulkan device: %s (%s), subgroups %u..%u, shared memory type %d, private %d", props.deviceName,
-	       driverName.c_str(), minSubgroup, maxSubgroup, memShared, memPrivate);
+	step("objects");
+	anaLog("Vulkan device: %s (%s), subgroups %u..%u, shared memory type %d, private %d; ms: %s", props.deviceName,
+	       driverName.c_str(), minSubgroup, maxSubgroup, memShared, memPrivate, took.c_str());
 	return true;
 }
 
