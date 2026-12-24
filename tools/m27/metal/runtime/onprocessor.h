@@ -21,6 +21,7 @@ static const char *const kOnProcessor[] = {
 	"Games",   // crashes when it opens
 	"Preview", // pictures stay empty
 	"FindMy",  // no map
+	"Freeform", // crashes when a board opens (PencilKit)
 	"iconservicesagent", // draws every icon: folders and documents without their body, empty squares in System Settings
 	0};
 
