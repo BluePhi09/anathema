@@ -11,7 +11,8 @@
 // priority, stopped within a second when somebody comes back. The file is handed out after each part, programs look at it again.
 // Two processes: this one keeps the time, the file and the count and never loads a driver; a helper (the same program, "--compile")
 // compiles, one pipeline at a time, and tells what came out through a pipe. A helper that crashes, hangs or needs more memory than
-// this PC can spare costs one line of the list, nothing else.
+// this PC can spare costs one line of the list, nothing else. What comes from outside (a helper killed because others took the memory,
+// a PC too busy or a table of open files too full to start one) costs nothing for good: the line is tried again, at a later start too.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include "drivers.h"
@@ -22,6 +23,7 @@
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <algorithm>
+#include <functional>
 #include <atomic>
 #include <fcntl.h>
 #include <mach/mach.h>
@@ -43,7 +45,8 @@
 
 #define LIST "/Library/Anathema/Metal-" ANA_METAL_MARK "/pipelines.txt"
 static const size_t kMaxList = 16u << 20, kMaxLine = 16384, kMaxLibrary = 256u << 20;
-static const uint64_t kMaxPipeline = 300; // seconds for one, in the background on a busy PC; none takes twenty when it is quiet
+static const uint64_t kMaxPipeline = 300, kMaxWait = 1200; // seconds for one, of processor time and by the clock; none takes twenty
+static const uint32_t kMaxAgain = 3; // starts that may leave lines, lost to something outside, to a later one
 #ifdef ANA_SHARED_TEST
 static const uint64_t kFirst = 5, kFirstAtMost = 60, kIdle = 3; // seconds: the first stage, processor time and by the clock; without a key or the mouse before the rest goes on
 #else
@@ -162,7 +165,7 @@ struct Maker {
 	const List &list;
 	std::map<std::string, id<MTLLibrary>> libs;
 	std::map<std::string, id<MTLFunction>> made;
-	int skippedLibraries = 0;
+	bool later = false; // the line in work failed for want of something (a full table of open files, the card's memory): not its fault
 
 	id<MTLLibrary> library(const std::string &n)
 	{
@@ -176,8 +179,11 @@ struct Maker {
 			uint8_t h[32];
 			// a framework's Resources is a link into Versions: what counts is where it leads, and what is in it
 			char real[PATH_MAX];
+#ifdef ANA_SHARED_TEST
+			if (!access("/private/var/tmp/ana-no-library", F_OK)) return later = true, nil;
+#endif
 			if (!realpath(path.c_str(), real) || (strncmp(real, "/System/", 8) && strncmp(real, "/usr/", 5)) || !readRoots(real, kMaxLibrary, data))
-				say("%s: not there, or not root's", path.c_str());
+				return say("%s: could not be read, or is not root's", path.c_str()), later = true, nil; // any user can fill the table of open files
 			else if (sha(data.data(), data.size(), h), hexOf(h, 32) != hash)
 				say("%s: another version than the list's, left out", path.c_str());
 			else {
@@ -186,7 +192,6 @@ struct Maker {
 				l = [dev newLibraryWithData:d error:&e];
 				if (!l) say("%s: %s", path.c_str(), e.localizedDescription.UTF8String ?: "no library");
 			}
-			skippedLibraries += !l;
 		}
 		return libs[n] = l;
 	}
@@ -222,7 +227,7 @@ struct Maker {
 			}
 			if (ok) f = [l newFunctionWithName:base constantValues:v error:nil];
 		}
-		return made[s] = f;
+		return later ? nil : made[s] = f;
 	}
 
 	MTLRenderPipelineDescriptor *descriptor(const std::string &recipe)
@@ -287,6 +292,7 @@ struct Maker {
 				for (size_t k = 3; k < x.size(); k++) lengths[k - 3] = (uint32_t)x[k];
 				[p anaMakeSize:MTLSizeMake((NSUInteger)x[0], (NSUInteger)x[1], (NSUInteger)x[2]) tgmem:lengths];
 			}
+			later |= f && !p;
 			return p != nil;
 		}
 		MTLRenderPipelineDescriptor *d = descriptor(l.recipe);
@@ -296,6 +302,7 @@ struct Maker {
 			for (int k = 0; k < 13; k++) v[k] = (int)x[(size_t)k];
 			[p anaMakeVariant:v];
 		}
+		later |= d && !p;
 		return p != nil;
 	}
 };
@@ -322,7 +329,7 @@ static bool writeFile(int dir, const std::string &name, AnaSharedHeader h, std::
 	uint64_t at = sizeof h + entries.size() * sizeof(AnaSharedEntry);
 	for (auto &i : entries) i.second.e.offset = at, at += i.second.e.size, index.push_back(i.second.e); // a map is in the order of its keys
 	h.count = (uint32_t)index.size();
-	sha(index.data(), index.size() * sizeof index[0], h.indexSha);
+	anaIndexSha(h, index.data(), h.indexSha);
 	const std::string tmp = name + ".new";
 	unlinkat(dir, tmp.c_str(), 0); // of a try that was cut off; nobody but root can have put one here, and only one of us runs
 	int fd = openat(dir, tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
@@ -338,7 +345,7 @@ static bool writeFile(int dir, const std::string &name, AnaSharedHeader h, std::
 }
 
 // 2: nothing to do; 1: only the driver file's dates are others, its bytes are the same (entries is filled); 0: to be made
-static int judge(const std::string &path, const AnaSharedHeader &want, std::map<std::string, Entry> &entries, uint32_t &next)
+static int judge(const std::string &path, const AnaSharedHeader &want, std::map<std::string, Entry> &entries, uint32_t &next, uint32_t &again)
 {
 	std::vector<char> b;
 	struct stat st;
@@ -350,18 +357,20 @@ static int judge(const std::string &path, const AnaSharedHeader &want, std::map<
 	    memcmp(h.driver.uuid, want.driver.uuid, 16) || h.count > kAnaSharedMaxEntries || sizeof h + (uint64_t)h.count * sizeof(AnaSharedEntry) > b.size())
 		return 0;
 	uint8_t s[32];
-	sha(b.data() + sizeof h, h.count * sizeof(AnaSharedEntry), s);
+	std::vector<AnaSharedEntry> index(h.count);
+	memcpy(index.data(), b.data() + sizeof h, h.count * sizeof index[0]);
+	anaIndexSha(h, index.data(), s);
 	if (memcmp(s, h.indexSha, 32)) return 0;
 	for (uint32_t k = 0; k < h.count; k++) {
 		Entry e;
-		memcpy(&e.e, b.data() + sizeof h + k * sizeof e.e, sizeof e.e);
+		e.e = index[k];
 		if (e.e.offset > b.size() || e.e.size > b.size() - e.e.offset) return 0;
 		e.data.assign(b.data() + e.e.offset, b.data() + e.e.offset + e.e.size);
 		sha(e.data.data(), e.data.size(), s);
 		if (memcmp(s, e.e.sha, 32)) return 0;
 		entries[std::string((const char *)e.e.key, 32)] = std::move(e);
 	}
-	next = h.next;
+	next = h.next, again = h.again;
 	return memcmp(&h.driver, &want.driver, sizeof h.driver) ? 1 : 2;
 }
 
@@ -388,7 +397,7 @@ static int triesBefore(int dir, const std::string &name, const std::string &what
 
 // ---- the helper: "--compile" ----
 // Tells on kOut, one record after the other: D the header (card, driver, list) and how many recipes there are; B a recipe begins;
-// P a pipeline (key, time, what, data); E the recipe is done (0: could not be made). Reads the first recipe's number on 0, once.
+// P a pipeline (key, time, what, data); E the recipe is done (0: can't be made, 1: made, 2: not now). Reads the first recipe's number on 0, once.
 static const int kOut = 3;
 struct Record {
 	uint32_t kind, size; // size: of what follows
@@ -467,8 +476,12 @@ static int helper(bool background)
 	for (; at < total; at++) {
 		@autoreleasepool {
 			tell('B', &at, sizeof at);
-			const uint32_t ok = maker.make(list.lines[at]);
-			if (!ok) say("line left out: %s", list.lines[at].recipe.substr(0, 300).c_str());
+#ifdef ANA_SHARED_TEST
+			if (!at && !access("/private/var/tmp/ana-kill-line", F_OK)) raise(SIGKILL); // as the memory killer would
+#endif
+			maker.later = false;
+			const uint32_t ok = maker.make(list.lines[at]) ? 1 : maker.later ? 2 : 0;
+			if (ok != 1) say("line left out%s: %s", ok ? " for now" : "", list.lines[at].recipe.substr(0, 300).c_str());
 			tell('E', &ok, sizeof ok);
 		}
 		if (footprint() > most / 2) return 0; // a new one goes on, with empty hands
@@ -477,6 +490,9 @@ static int helper(bool background)
 }
 
 // ---- the parent ----
+static volatile sig_atomic_t ending;
+static std::function<void()> forget = [] {}; // takes the counted try back
+
 struct Helper {
 	pid_t pid = 0;
 	int in = -1, out = -1;
@@ -541,13 +557,24 @@ struct Helper {
 		}
 	}
 
-	int stop(bool now) // its exit code, or 128 + the signal
+	// Its exit code, or 128 + the signal. A killed one can take a minute to go when the disk or the card is busy: if macOS ends
+	// meanwhile, launchd kills this process too, and that is no bad try
+	int stop(bool now)
 	{
 		int st = 0;
 		if (in >= 0) close(in);
 		if (now && pid) kill(pid, SIGKILL);
 		if (out >= 0) close(out);
-		if (pid) while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+		uint64_t since = 0;
+		bool slow = false, limit = true;
+#ifdef ANA_SHARED_TEST // a helper that doesn't go away; with "-old" as it was before there was a limit
+		slow = !access("/private/var/tmp/ana-slow-end", F_OK), limit = access("/private/var/tmp/ana-slow-end-old", F_OK) != 0;
+#endif
+		for (int r; pid && !(r = slow ? 0 : waitpid(pid, &st, WNOHANG)); usleep(20000)) {
+			if (!ending || !limit) continue;
+			if (!since) since = ::now(), forget(), kill(pid, SIGKILL);
+			else if (::now() - since > 5000000000ull) { st = SIGKILL; break; }
+		}
 		pid = 0, in = out = -1;
 		return WIFSIGNALED(st) ? 128 + WTERMSIG(st) : WEXITSTATUS(st);
 	}
@@ -562,8 +589,6 @@ static uint64_t usedBy(pid_t pid)
 	if (!pid || proc_pid_rusage(pid, RUSAGE_INFO_V0, (rusage_info_t *)&r)) return 0;
 	return (r.ri_user_time + r.ri_system_time) * t.numer / t.denom;
 }
-
-static volatile sig_atomic_t ending;
 
 // Nobody at the keyboard or the mouse for a while, no film running, no battery in use, memory left. null: go on
 static const char *busy()
@@ -612,7 +637,9 @@ int main(int argc, char **argv)
 			return 0;
 		}
 		int dir = open(ANA_SHARED_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-		if (dir < 0 || flock(dir, LOCK_EX | LOCK_NB)) return 0; // another one is at work
+		// One at a time. The lock is a file only root can open: anybody may open the folder, and lock what he has open
+		int lock = dir < 0 ? -1 : openat(dir, "lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+		if (lock < 0 || fchmod(lock, 0600) || flock(lock, LOCK_EX | LOCK_NB)) return say("another one is at work, or the folder can't be written: %s", strerror(errno)), 0;
 
 		Helper helper;
 		uint32_t kind = 0, total = 0, next = 0;
@@ -634,8 +661,8 @@ int main(int argc, char **argv)
 		snprintf(name, sizeof name, "%04x-%04x-%s.anapc", h.vendor, h.device, hexOf(h.cacheUuid, 16).c_str());
 		const std::string tries = std::string(name) + ".tries";
 		std::map<std::string, Entry> entries;
-		const int have = judge(std::string(ANA_SHARED_DIR "/") + name, h, entries, next);
-		if (!have) entries.clear(), next = 0;
+		const int have = judge(std::string(ANA_SHARED_DIR "/") + name, h, entries, next, h.again);
+		if (!have) entries.clear(), next = 0, h.again = 0;
 		h.next = next, h.complete = next >= total;
 		if (have == 1 && !writeFile(dir, name, h, entries)) return helper.stop(true), 1;
 		if (h.complete) {
@@ -650,26 +677,33 @@ int main(int argc, char **argv)
 		uint64_t began = now(), written = began, worked = 0;
 		uint32_t skipped = 0;
 		uint64_t spent = 0; // processor time of the first stage's helpers that are gone
-		int unborn = 0;
+		int unborn = 0, killed = 0, killedHere = 0; // helpers: that did not begin, one after the other; that somebody else ended, in all and at this line
+		uint32_t lost = UINT32_MAX; // the first line that was lost that way: a later start goes on from there
 		const uint64_t t0 = began;
 		auto save = [&] {
-			h.next = next, h.complete = next >= total;
+			h.next = std::min(next, lost), h.complete = next >= total;
 			written = now(), saved = writeFile(dir, name, h, entries);
 			return saved;
 		};
 		// Counted while a helper works, taken back when it stops: what is left in the count are crashes of the whole PC and kills
-		if (triesBefore(dir, tries, what, false) >= 2) {
+		if (const int n = triesBefore(dir, tries, what, false); n >= 2) {
 			helper.stop(true);
-			say("two tries did not end well: left alone until the next installation");
+			say(n == 99 ? "the tries can't be counted now: left to the next start" : "two tries did not end well: left alone until the next installation");
 			return 0;
 		}
+		forget = [&] { triesBefore(dir, tries, what, true); };
+		auto lose = [&] {
+			if (lost == UINT32_MAX && h.again >= kMaxAgain) return; // it was tried often enough
+			if (lost == UINT32_MAX) h.again++;
+			lost = std::min(lost, next), saved = false;
+		};
 		const char *why = nullptr; // it waits
 		while (next < total && !ending) {
 			if (!first) {
 				const char *b = busy();
 				if (b) {
 					if (helper.pid) helper.stop(true);
-					if (!why) say("%u of %u recipes, %zu pipelines; waiting: %s", next, total, entries.size(), b), triesBefore(dir, tries, what, true);
+					if (!why) say("%u of %u recipes, %zu pipelines; waiting: %s", next, total, entries.size(), b), forget();
 					why = b;
 					for (int i = 0; i < (kIdle > 10 ? 10 : 2) && !ending; i++) sleep(1);
 					continue;
@@ -680,7 +714,7 @@ int main(int argc, char **argv)
 			AnaSharedHeader again;
 			if (!helper.pid) {
 				if (!begin(!first, again)) {
-					if (++unborn < 3 && !ending) continue;
+					if (++unborn < 3 && !ending) { sleep(2); continue; }
 					break;
 				}
 				// another driver or card than a moment ago: the next start sees to it
@@ -692,14 +726,14 @@ int main(int argc, char **argv)
 				break;
 			}
 			const uint64_t from = now();
-			uint64_t since = 0; // a recipe is in work
+			uint64_t since = 0, usedThen = 0; // a recipe is in work
 			std::vector<Entry> part;
 			const char *stopped = nullptr;
 			bool skip = false;
 			for (;;) {
 				const int r = helper.next(kind, d);
 				if (r < 0) break;
-				if (r == 1 && kind == 'B') since = now(), part.clear();
+				if (r == 1 && kind == 'B') since = now(), usedThen = usedBy(helper.pid), part.clear();
 				else if (r == 1 && kind == 'P' && d.size() > 48) {
 					Entry e;
 					uint64_t ns;
@@ -713,25 +747,32 @@ int main(int argc, char **argv)
 				} else if (r == 1 && kind == 'E' && d.size() == 4) {
 					uint32_t ok;
 					memcpy(&ok, d.data(), 4);
-					skipped += !ok;
+					skipped += ok != 1;
+					if (ok == 2) lose();
 					for (Entry &e : part)
 						if (entries.size() < kAnaSharedMaxEntries) entries.emplace(std::string((const char *)e.e.key, 32), std::move(e));
 					part.clear();
-					since = 0, unborn = 0, next++, saved = false;
+					since = 0, unborn = 0, killedHere = 0, next++, saved = false;
 					// soon in the first stage, somebody may be logging in; later a minute's work at a time
 					if (now() - written > (first ? 5 : 60) * 1000000000ull) save();
 				}
 				if (ending) stopped = "macOS ends";
 				else if (first && (spent + usedBy(helper.pid) > kFirst * 1000000000ull || now() - began > kFirstAtMost * 1000000000ull)) stopped = "the first stage's time is over";
 				else if (!first && (stopped = busy())) {}
-				else if (since && now() - since > kMaxPipeline * 1000000000ull) stopped = "one pipeline took too long", skip = true;
+				else if (since && usedBy(helper.pid) > usedThen + kMaxPipeline * 1000000000ull) stopped = "one pipeline took too long", skip = true;
+				else if (since && now() - since > kMaxWait * 1000000000ull) stopped = "one pipeline got no time", skip = true, lose();
 				if (stopped) break;
 			}
 			const int code = helper.stop(stopped != nullptr);
 			struct rusage gone;
 			if (!getrusage(RUSAGE_CHILDREN, &gone)) spent = (gone.ru_utime.tv_sec + gone.ru_stime.tv_sec) * 1000000000ull + (gone.ru_utime.tv_usec + gone.ru_stime.tv_usec) * 1000ull;
 			worked += now() - from;
-			if (!stopped && code) { // died by itself: this recipe is left to the programs
+			if (!stopped && code == 128 + SIGKILL) { // not its own doing
+				say("recipe %u: the helper was killed from outside", next);
+				if (++killed >= 10) { lose(); break; }
+				if (++killedHere >= 3) skip = true, killedHere = 0, lose();
+				else sleep(1);
+			} else if (!stopped && code) { // died by itself: this recipe is left to the programs
 				say(code == 4 ? "recipe %u needs more memory than this PC can spare: left out" : "recipe %u: the helper died (%d): left out", next, code);
 				skip = since != 0;
 				if (!skip && ++unborn >= 3) break;
@@ -741,12 +782,13 @@ int main(int argc, char **argv)
 				first = false;
 				say("first stage: %u of %u recipes, %zu pipelines, %.1f s", next, total, entries.size(), (now() - t0) / 1e9);
 			}
+			if (first && entries.empty()) continue; // killed from outside before there was anything: without a file the next start is a first one again
 			if ((!saved || fresh) && !save()) break;
 			fresh = false;
 		}
 		if (helper.pid) helper.stop(true);
-		if (!saved) save();
-		triesBefore(dir, tries, what, unborn < 3);
+		if (!saved && !(first && entries.empty())) save();
+		forget();
 		struct rusage u;
 		getrusage(RUSAGE_CHILDREN, &u);
 		uint64_t bytes = 0;

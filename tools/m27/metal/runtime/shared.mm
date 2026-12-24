@@ -266,7 +266,8 @@ private:
 	{
 		const int fd = f.fd;
 		struct stat st, lib;
-		if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) || st.st_nlink != 1) return "not a file of root's alone";
+		if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH))) return "not a file of root's alone";
+		// The number of links says nothing: any user can make one to this file, and it stays root's. Counting them let one "ln" turn the list off for everybody
 		// a volume somebody mounted here can say anything about owners
 		if (stat("/Library", &lib) || lib.st_dev != st.st_dev) return "on another volume";
 		if (st.st_size < (off_t)sizeof(AnaSharedHeader) || (uint64_t)st.st_size > kAnaSharedMaxFile) return "size";
@@ -275,13 +276,14 @@ private:
 		if (pread(fd, &h, sizeof h, 0) != (ssize_t)sizeof h || memcmp(h.magic, kAnaSharedMagic, sizeof h.magic) || memcmp(h.mark, ANA_METAL_MARK, sizeof ANA_METAL_MARK)) return "of another build of the layer";
 		if (h.vendor != vk->props.vendorID || h.device != vk->props.deviceID || memcmp(h.cacheUuid, vk->props.pipelineCacheUUID, sizeof h.cacheUuid)) return "for another card";
 		if (vk->driverId.size == 0 || memcmp(h.driver.uuid, vk->driverId.uuid, sizeof h.driver.uuid) || h.driver.size != vk->driverId.size || h.driver.inode != vk->driverId.inode ||
-		    h.driver.mtime != vk->driverId.mtime || h.driver.mtimeNs != vk->driverId.mtimeNs || h.driver.ctime != vk->driverId.ctime || h.driver.ctimeNs != vk->driverId.ctimeNs)
+		    h.driver.mtime != vk->driverId.mtime || h.driver.mtimeNs != vk->driverId.mtimeNs)
 			return "made with another driver file";
 		if (h.count > kAnaSharedMaxEntries || sizeof h + (uint64_t)h.count * sizeof(AnaSharedEntry) > f.size) return "cut off";
 		f.complete = h.complete != 0;
 		f.index.resize(h.count);
 		const size_t n = f.index.size() * sizeof f.index[0];
-		if (pread(fd, f.index.data(), n, sizeof h) != (ssize_t)n || memcmp(anaHash(f.index.data(), n).data(), h.indexSha, sizeof h.indexSha)) return "damaged";
+		uint8_t s[32];
+		if (pread(fd, f.index.data(), n, sizeof h) != (ssize_t)n || (anaIndexSha(h, f.index.data(), s), memcmp(s, h.indexSha, sizeof s))) return "damaged";
 		return nullptr;
 	}
 };
@@ -322,7 +324,6 @@ bool anaDriverId(const char *path, const void *inImage, AnaDriverId &id) // vk.m
 		if (lc->cmd == LC_UUID) {
 			memcpy(id.uuid, ((const uuid_command *)lc)->uuid, sizeof id.uuid);
 			id.size = (uint64_t)st.st_size, id.inode = st.st_ino, id.mtime = st.st_mtimespec.tv_sec, id.mtimeNs = st.st_mtimespec.tv_nsec;
-			id.ctime = st.st_ctimespec.tv_sec, id.ctimeNs = st.st_ctimespec.tv_nsec;
 			return true;
 		}
 	return false;
