@@ -58,6 +58,9 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
 	"  if (l & 1) out[o + 14] = simd_sum(l) * 100 + simd_broadcast_first(l); out[o + 15] = 1; }\n"
 	"kernel void sat(device uint4 *o [[buffer(0)]], uint i [[thread_position_in_grid]]) { uint a = i * 0x01234567u, b = i * 0x89abcdefu; ushort2 h = ushort2(a, b >> 7), k = ushort2(b, a >> 9);\n"
 	"  o[i] = uint4(a > b ? a - b : 0, a > ~b ? ~0u : a + b, as_type<uint>(select(ushort2(0), h - k, h > k)), uint(clamp(int(short(h.x)) + int(short(k.x)), -32768, 32767))); }\n"
+	"kernel void small_scratch(device uint *o [[buffer(0)]], constant uint &n [[buffer(1)]], uint i [[thread_position_in_grid]]) { uint a[64]; for (uint k = 0; k < 64; k++) a[k] = k * i;\n"
+	"  for (uint j = 0; j < n; j++) a[(j * 7 + i) & 63] += a[(j * 13) & 63] ^ j; uint s = 0; for (uint k = 0; k < 64; k++) s = s * 31 + a[k]; o[i] = s; }\n"
+	"kernel void large_scratch(device uint *o [[buffer(0)]], constant uint &n [[buffer(1)]], uint i [[thread_position_in_grid]]) { uint a[2048]; for (uint k = 0; k < 2048; k++) a[k] = k ^ i; for (uint j = 0; j < n; j++) a[(j * 7 + i) & 2047] += a[(j * 13) & 2047]; o[i] = a[i & 2047] + a[n & 2047]; }\n"
 	"kernel void unal(device char *o [[buffer(0)]], device const char *a [[buffer(1)]], constant uint &off [[buffer(2)]], uint i [[thread_position_in_grid]]) { uint n = i * 100 + off;\n"
 	"  *(device float4 *)(o + n) = *(device const float4 *)(a + n) * 2; *(device half4 *)(o + n + 18) = *(device const half4 *)(a + n + 18); *(device int2 *)(o + n + 28) = *(device const int2 *)(a + n + 28) + 1;\n"
 	"  *(device ulong *)(o + n + 36) = *(device const ulong *)(a + n + 36) + 1; *(device float3 *)(o + n + 48) = *(device const float3 *)(a + n + 48); *(device float2x4 *)(o + n + 64) = *(device const float2x4 *)(a + n + 64); }\n"
@@ -1281,6 +1284,44 @@ int main(int argc, char **argv)
 				}
 			}
 			result(66, !bad && !dead, @"%d of 1024 wrong, %d of 4 command buffers failed", bad, dead);
+		}
+		if (want(only, 67)) { // a kernel that needs more private memory than any before it is submitted while an earlier one still works on its own
+			enum { N = 4096 };
+			id<MTLBuffer> o = buf(4 * N), ref = buf(4 * N), big = buf(4 * N), n = buf(4);
+			double t0 = 0;
+			for (*(uint32_t *)n.contents = 1000; t0 < 0.02 && *(uint32_t *)n.contents < 1u << 26; *(uint32_t *)n.contents *= 4) { // alone: how long it takes
+				double a = CACurrentMediaTime();
+				run1(@"small_scratch", @[ref, n], MTLSizeMake(N, 1, 1), MTLSizeMake(64, 1, 1), YES);
+				t0 = CACurrentMediaTime() - a;
+			}
+			run1(@"small_scratch", @[ref, n], MTLSizeMake(N, 1, 1), MTLSizeMake(64, 1, 1), YES);
+			id<MTLComputePipelineState> ps[2];
+			for (int k = 0; k < 2; k++) ps[k] = pso(k ? @"large_scratch" : @"small_scratch");
+			id<MTLBuffer> few = buf(4);
+			*(uint32_t *)few.contents = 5000;
+			id<MTLCommandBuffer> cb[2];
+			for (int k = 0; k < 2; k++) {
+				cb[k] = [queue commandBuffer];
+				id<MTLComputeCommandEncoder> c = [cb[k] computeCommandEncoder];
+				[c setComputePipelineState:ps[k]];
+				[c setBuffer:k ? big : o offset:0 atIndex:0];
+				[c setBuffer:k ? few : n offset:0 atIndex:1];
+				[c dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+				[c endEncoding];
+				[cb[k] commit];
+				if (!k) usleep(5000);
+			}
+			for (int k = 0; k < 2; k++) [cb[k] waitUntilCompleted];
+			int bad = 0, bigBad = 0;
+			for (uint32_t i = 0; i < N; i++) {
+				bad += ((uint32_t *)o.contents)[i] != ((uint32_t *)ref.contents)[i];
+				uint32_t a[2048];
+				for (uint32_t k = 0; k < 2048; k++) a[k] = k ^ i;
+				for (uint32_t j = 0; j < 5000; j++) a[(j * 7 + i) & 2047] += a[(j * 13) & 2047];
+				bigBad += ((uint32_t *)big.contents)[i] != a[i & 2047] + a[5000 & 2047];
+			}
+			result(67, !bad && !bigBad && cb[0].status == MTLCommandBufferStatusCompleted && cb[1].status == MTLCommandBufferStatusCompleted,
+			       @"the small one (%.0f ms alone): %d of 4096 wrong, status %d; the large one: %d wrong, status %d", t0 * 4000, bad, (int)cb[0].status, bigBad, (int)cb[1].status);
 		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;
