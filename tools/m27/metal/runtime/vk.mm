@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <map>
+#include <set>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -207,6 +208,7 @@ bool AnaVk::init(std::string &why)
 	bool hasHostMemory = false;
 	bool hasRobust2 = false, hasLocalRead = false, hasDivisor = false, hasLoopLayout = false, hasLoopState = false;
 	const char *prioExt = nullptr;
+	bool hasPush = false;
 	VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR fdv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_KHR};
 	VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR flr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
 	{
@@ -217,6 +219,8 @@ bool AnaVk::init(std::string &why)
 		for (auto &e : ex)
 			if (!strcmp(e.extensionName, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME))
 				hasRobust2 = true;
+			else if (!strcmp(e.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
+				hasPush = true;
 			else if (!strcmp(e.extensionName, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME))
 				hasLocalRead = true;
 			else if (!strcmp(e.extensionName, VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME))
@@ -270,6 +274,10 @@ bool AnaVk::init(std::string &why)
 	// a reported size of 32 is no promise: Mesa's Intel driver reports 32 and runs 8 or 16 lanes unless a pipeline
 	// requires a size (pipeline.mm does). Without a way to be sure, SIMD-groups are emulated
 	simd32 = (minSubgroup == 32 && maxSubgroup == 32) || (subgroupSizeControl && stage32 && minSubgroup <= 32 && maxSubgroup >= 32);
+	// and with all we translate SIMD-group functions to: hasvk on Haswell has the size, but no arithmetic, and its compiler aborts on it
+	const VkSubgroupFeatureFlags simdOps = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT |
+	                                       VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+	simd32 = simd32 && (subgroup.supportedOperations & simdOps) == simdOps && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT);
 	e13.computeFullSubgroups = fullSubgroups = f13.computeFullSubgroups;
 	e13.maintenance4 = f13.maintenance4;
 	e13.pipelineCreationCacheControl = cacheControl = f13.pipelineCreationCacheControl;
@@ -305,6 +313,15 @@ bool AnaVk::init(std::string &why)
 	e12.shaderStorageImageArrayNonUniformIndexing = f12.shaderStorageImageArrayNonUniformIndexing;
 	bindless = f12.runtimeDescriptorArray && f12.descriptorBindingPartiallyBound && f12.descriptorBindingSampledImageUpdateAfterBind &&
 	           f12.descriptorBindingStorageImageUpdateAfterBind && f12.descriptorBindingUpdateUnusedWhilePending;
+	// without descriptor indexing: fixed bindings (vk.h). ANATHEMA_METAL_FIXED_BINDINGS or the plist's FixedBindings: on any device, for tests
+	bool wantFixed = getenv("ANATHEMA_METAL_FIXED_BINDINGS");
+	if (CFPropertyListRef v = CFPreferencesCopyValue(CFSTR("FixedBindings"), CFSTR("/Library/Preferences/net.summyt.anathema.metal"),
+	                                                 kCFPreferencesAnyUser, kCFPreferencesCurrentHost)) {
+		wantFixed |= CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)v);
+		CFRelease(v);
+	}
+	fixedBindings = (!bindless || wantFixed) && hasPush && nullDescriptor;
+	if (fixedBindings) bindless = false;
 	bool texelBindless = f12.descriptorBindingUniformTexelBufferUpdateAfterBind && f12.descriptorBindingStorageTexelBufferUpdateAfterBind;
 	e12.descriptorBindingUniformTexelBufferUpdateAfterBind = f12.descriptorBindingUniformTexelBufferUpdateAfterBind;
 	e12.descriptorBindingStorageTexelBufferUpdateAfterBind = f12.descriptorBindingStorageTexelBufferUpdateAfterBind;
@@ -399,6 +416,7 @@ bool AnaVk::init(std::string &why)
 	uint32_t nde = 0;
 	if (hasRobust2) devExts[nde++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
 	if (barycentric) devExts[nde++] = VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME;
+	if (fixedBindings) devExts[nde++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
 	if (stencilExport) devExts[nde++] = VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
 	if (localRead) devExts[nde++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
 	if (feedbackLoop) {
@@ -522,25 +540,30 @@ bool AnaVk::init(std::string &why)
 				}
 			} else
 				anaLog("no nullDescriptor: unbound textures are undefined");
-			VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-			si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-			si.maxLod = VK_LOD_CLAMP_NONE;
-			VkSampler ds = sampler(si);
-			for (uint32_t v = 0; v < ANA_SAMPLER_VARIANTS; v++) {
-				si.compareEnable = v % ANA_SAMPLER_UNCLAMPED == ANA_SAMPLER_COMPARE;
-				si.compareOp = VK_COMPARE_OP_NEVER;
-				writeSlot(2, v, VK_NULL_HANDLE, si.compareEnable ? sampler(si) : ds);
-			}
-			fixedSamplerGroups = std::min<uint32_t>(512, maxSamplers / ANA_SAMPLER_VARIANTS / 4);
-			slotNext[2] = ANA_SAMPLER_VARIANTS * (1 + fixedSamplerGroups);
+			reserveSamplers();
 		}
 	}
-	if (!setLayout)
+	if (fixedBindings) {
+		VkPhysicalDevicePushDescriptorPropertiesKHR pp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
+		VkPhysicalDeviceProperties2 pp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &pp};
+		vkGetPhysicalDeviceProperties2(phys, &pp2);
+		maxPush = pp.maxPushDescriptors;
+		maxSampled = kMaxSampled;
+		maxStorage = kMaxStorage;
+		maxSamplers = kMaxSamplers;
+		maxTexel = kMaxTexelBuffers;
+		const uint32_t sizes[5] = {maxSampled, maxStorage, maxSamplers, maxTexel, maxTexel};
+		for (int k = 0; k < 5; k++) slotTable[k].assign(sizes[k], Slot{});
+		// the same reserved slots as in the bindless set: 0 is nothing, sampler group 0 the default sampler
+		slotNext[0] = slotNext[1] = slotNext[3] = slotNext[4] = 1;
+		reserveSamplers();
+		anaLog("no descriptor indexing: textures and samplers have fixed bindings (%u at most in a pipeline)", maxPush);
+	} else if (!setLayout)
 		anaLog("no bindless descriptor set (descriptor indexing missing): textures and samplers are unavailable");
 	VkPushConstantRange pcr{VK_SHADER_STAGE_ALL, 0, 16};
 	VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 	// set 1: input attachments for framebuffer fetch (only with local read; pipelines without fetch never bind it)
-	if (setLayout && localRead) {
+	if ((setLayout || fixedBindings) && localRead) {
 		VkDescriptorSetLayoutBinding fb[8];
 		for (uint32_t i = 0; i < 8; i++) fb[i] = {i, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 		VkDescriptorBindingFlags ff[8];
@@ -803,6 +826,155 @@ VkResult AnaVk::compile(const std::function<VkResult()> &create, const char *nam
 	c->work.notify_one();
 	c->done.wait(g, [&] { return finished; });
 	return r;
+}
+
+// The same with a limit, and a list of what the driver refused (vk.h): devices with fixed bindings
+std::string AnaVk::pipelineKey(std::initializer_list<std::pair<const void *, size_t>> parts)
+{
+	CC_SHA256_CTX c;
+	CC_SHA256_Init(&c);
+	for (auto &p : parts) {
+		uint64_t n = p.second;
+		CC_SHA256_Update(&c, &n, sizeof n);
+		CC_SHA256_Update(&c, p.first, (CC_LONG)p.second);
+	}
+	std::string k(CC_SHA256_DIGEST_LENGTH, 0);
+	CC_SHA256_Final((unsigned char *)&k[0], &c);
+	return k;
+}
+
+// Refused pipelines: the keys, one after the other, beside the pipeline cache (whose name has the driver's UUID in it).
+struct AnaRefused {
+	std::mutex m;
+	std::set<std::string> now, kept; // this process; in the file
+	std::string name; // in the cache folder; empty: nothing is kept
+};
+static const size_t kMaxRefused = 1024;
+
+static AnaRefused *refusedPipelines(AnaVk *vk)
+{
+	static AnaRefused *r = [vk] {
+		AnaRefused *n = new AnaRefused;
+		std::string path;
+		int dir = cacheDir(path);
+		if (dir < 0)
+			return n;
+		n->name = pipelineCacheName(vk) + ".refused";
+		path += "/" + n->name;
+		int fd = openat(dir, n->name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+		close(dir);
+		struct stat st;
+		if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 077) && st.st_nlink == 1 && !hasAcl(fd)) {
+			std::string k(CC_SHA256_DIGEST_LENGTH, 0);
+			while (n->kept.size() < kMaxRefused && read(fd, &k[0], k.size()) == (ssize_t)k.size()) n->kept.insert(k);
+		}
+		if (fd >= 0) close(fd);
+		if (!n->kept.empty()) anaLog("%zu pipelines this driver refused before are not tried again (%s)", n->kept.size(), path.c_str());
+		return n;
+	}();
+	return r;
+}
+
+VkResult AnaVk::compileLimited(CompileFn create, const std::string &name, const std::string &key, VkPipeline *out, std::function<void(VkPipeline)> late)
+{
+	static AnaCompiler *c = new AnaCompiler;
+	static const double limit = [] {
+		NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
+		if (const char *e = getenv("ANATHEMA_METAL_COMPILE_SECONDS")) return atof(e);
+		return [pl[@"CompileSeconds"] isKindOfClass:[NSNumber class]] ? [pl[@"CompileSeconds"] doubleValue] : 120.;
+	}();
+	AnaRefused *refused = refusedPipelines(this);
+	*out = VK_NULL_HANDLE;
+	{
+		std::lock_guard<std::mutex> g(refused->m);
+		if (refused->now.count(key) || refused->kept.count(key))
+			return VK_ERROR_UNKNOWN;
+	}
+	auto timed = [this, create, name, key, refused](VkPipeline *p) {
+		uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+		++compiling;
+		static const char *refuse = getenv("ANATHEMA_METAL_TEST_REFUSE"); // tests: part of a pipeline's name
+		VkResult r = refuse && name.find(refuse) != std::string::npos ? VK_ERROR_UNKNOWN : create(p);
+		--compiling;
+		uint64_t ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1000000;
+		if (r != VK_SUCCESS)
+			anaLog("pipeline %s refused by the driver after %llu ms: %d", name.c_str(), (unsigned long long)ms, r);
+		else if (ms >= 100)
+			anaLog("pipeline %s compiled in %llu ms", name.c_str(), (unsigned long long)ms);
+		if (r == VK_ERROR_UNKNOWN || (r != VK_SUCCESS && r != VK_ERROR_DEVICE_LOST && ms >= 1000)) {
+			std::lock_guard<std::mutex> g(refused->m);
+			refused->now.insert(key);
+			if (r == VK_ERROR_UNKNOWN && !refused->name.empty() && refused->kept.size() < kMaxRefused && refused->kept.insert(key).second) {
+				std::string path;
+				int dir = cacheDir(path), fd = dir < 0 ? -1 : openat(dir, refused->name.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+				if (fd >= 0) {
+					if (write(fd, key.data(), key.size()) != (ssize_t)key.size()) unlinkat(dir, refused->name.c_str(), 0);
+					close(fd);
+				}
+				if (dir >= 0) close(dir);
+			}
+		}
+		return r;
+	};
+	if (tCompilerThread)
+		return timed(out);
+	struct Job {
+		VkResult r = VK_ERROR_UNKNOWN;
+		VkPipeline p = VK_NULL_HANDLE;
+		bool finished = false, abandoned = false;
+	};
+	auto job = std::make_shared<Job>();
+	std::unique_lock<std::mutex> g(c->m);
+	c->q.push_back([job, timed, late] {
+		VkPipeline p = VK_NULL_HANDLE;
+		VkResult x = timed(&p);
+		std::unique_lock<std::mutex> g2(c->m);
+		job->r = x;
+		job->p = p;
+		job->finished = true;
+		c->dirty = true;
+		c->done.notify_all();
+		bool abandoned = job->abandoned;
+		g2.unlock();
+		if (abandoned && x == VK_SUCCESS) late(p);
+	});
+	if (c->idle < c->q.size() && c->threads < 4) {
+		c->threads++;
+		std::thread([this] {
+			pthread_setname_np("anametal compiler");
+			tCompilerThread = true;
+			std::unique_lock<std::mutex> l(c->m);
+			for (;;) {
+				c->idle++;
+				bool got = c->work.wait_for(l, std::chrono::seconds(1), [] { return !c->q.empty(); });
+				c->idle--;
+				if (got) {
+					auto job = std::move(c->q.front());
+					c->q.pop_front();
+					l.unlock();
+					uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+					job();
+					job = nullptr; // what it owns may be the last reference to a pipeline object
+					if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 > 1000000000ull)
+						savePipelineCache(); // worth keeping even if the process ends right after
+					l.lock();
+				} else if (c->dirty) { // quiet for a while: keep what was compiled for the next run
+					c->dirty = false;
+					l.unlock();
+					savePipelineCache();
+					l.lock();
+				}
+			}
+		}).detach();
+	}
+	c->work.notify_one();
+	if (!c->done.wait_for(g, std::chrono::duration<double>(limit), [&] { return job->finished; })) {
+		job->abandoned = true;
+		anaLog("pipeline %s: not compiled within %.0f s, drawn without it until it is", name.c_str(), limit);
+		return VK_TIMEOUT;
+	}
+	*out = job->p;
+	return job->r;
 }
 
 __attribute__((target("sse4.1"))) void AnaVk::readMapped(void *to, const void *from, size_t n)
@@ -1383,6 +1555,114 @@ void AnaVk::collectLater()
 
 // ---- bindless descriptor slots ----
 
+// sampler group 0, the default sampler (03 §11.4), and the groups kept for constexpr samplers
+void AnaVk::reserveSamplers()
+{
+	VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+	si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	si.maxLod = VK_LOD_CLAMP_NONE;
+	VkSampler ds = sampler(si);
+	for (uint32_t v = 0; v < ANA_SAMPLER_VARIANTS; v++) {
+		si.compareEnable = v % ANA_SAMPLER_UNCLAMPED == ANA_SAMPLER_COMPARE;
+		si.compareOp = VK_COMPARE_OP_NEVER;
+		writeSlot(2, v, VK_NULL_HANDLE, si.compareEnable ? sampler(si) : ds);
+	}
+	fixedSamplerGroups = std::min<uint32_t>(512, maxSamplers / ANA_SAMPLER_VARIANTS / 4);
+	slotNext[2] = ANA_SAMPLER_VARIANTS * (1 + fixedSamplerGroups);
+}
+
+static VkDescriptorType descriptorType(air2spv::Binding::Kind k)
+{
+	static const VkDescriptorType t[] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
+	                                     VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER};
+	return t[k];
+}
+
+VkPipelineLayout AnaVk::layoutFor(const std::vector<air2spv::Binding> &vs, const std::vector<air2spv::Binding> &fs)
+{
+	if (!fixedBindings)
+		return layout;
+	std::vector<VkDescriptorSetLayoutBinding> b;
+	std::string key;
+	for (auto *v : {&vs, &fs})
+		for (auto &x : *v) {
+			b.push_back({x.binding, descriptorType(x.kind), 1, VK_SHADER_STAGE_ALL, nullptr});
+			key += (char)('0' + x.kind);
+		}
+	if (b.size() > maxPush) {
+		anaLog("a pipeline with %zu textures and samplers, the device can push %u", b.size(), maxPush);
+		return VK_NULL_HANDLE;
+	}
+	std::lock_guard<std::mutex> g(layoutLock);
+	auto it = layouts.find(key);
+	if (it != layouts.end())
+		return it->second;
+	VkDescriptorSetLayoutCreateInfo di{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+	di.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+	di.bindingCount = (uint32_t)b.size();
+	di.pBindings = b.data();
+	VkDescriptorSetLayout sets[2] = {VK_NULL_HANDLE, fetchLayout};
+	VkPipelineLayout l = VK_NULL_HANDLE;
+	if (vkCreateDescriptorSetLayout(dev, &di, nullptr, &sets[0]) != VK_SUCCESS)
+		return VK_NULL_HANDLE;
+	VkPushConstantRange pcr{VK_SHADER_STAGE_ALL, 0, 16};
+	VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+	li.setLayoutCount = fetchLayout ? 2 : 1;
+	li.pSetLayouts = sets;
+	li.pushConstantRangeCount = 1;
+	li.pPushConstantRanges = &pcr;
+	if (vkCreatePipelineLayout(dev, &li, nullptr, &l) != VK_SUCCESS)
+		return VK_NULL_HANDLE;
+	return layouts[key] = l;
+}
+
+// what the argument blocks' handles mean (abi.h), looked up here instead of in the shader
+void AnaVk::pushBindings(VkCommandBuffer cb, VkPipelineBindPoint point, VkPipelineLayout l, const StageBindings *stages, int count)
+{
+	std::vector<VkDescriptorImageInfo> ii(maxPush);
+	std::vector<VkBufferView> bv(maxPush);
+	std::vector<VkWriteDescriptorSet> w;
+	{
+		std::lock_guard<std::mutex> g(slotLock);
+		for (int s = 0; s < count; s++)
+			for (const air2spv::Binding &x : *stages[s].bindings) {
+				const ana_args &a = *stages[s].args;
+				const bool bound = x.kind == air2spv::Binding::Sampler || x.index < ANA_MAX_TEXTURES;
+				uint32_t slot = 0;
+				switch (x.kind) {
+				case air2spv::Binding::Sampled:
+				case air2spv::Binding::UniformTexel:
+					slot = bound ? a.texture[x.index] : 0;
+					break;
+				case air2spv::Binding::StorageTexel:
+					slot = bound ? a.texture_storage[x.index] : 0;
+					break;
+				case air2spv::Binding::Storage: {
+					const uint32_t t = bound ? a.texture_storage[x.index] : 0;
+					if ((t & ANA_STORAGE_INDEX) && x.level <= ((t >> ANA_STORAGE_LEVELS_SHIFT) & 15)) slot = (t & ANA_STORAGE_INDEX) + x.level;
+					break;
+				}
+				case air2spv::Binding::Sampler:
+					slot = ((x.defaultSampler ? 0 : x.constSampler ? (*stages[s].constSamplers)[x.index] : a.sampler[x.index]) & ~ANA_SAMPLER_FLAGS) + x.variant;
+					break;
+				}
+				const size_t n = w.size();
+				const Slot e = slot < slotTable[x.kind].size() ? slotTable[x.kind][slot] : Slot{};
+				ii[n] = {e.sampler, e.view, e.view ? e.layout : VK_IMAGE_LAYOUT_GENERAL};
+				bv[n] = e.texels;
+				VkWriteDescriptorSet d{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+				d.dstBinding = x.binding;
+				d.descriptorCount = 1;
+				d.descriptorType = descriptorType(x.kind);
+				d.pImageInfo = &ii[n];
+				d.pTexelBufferView = &bv[n];
+				w.push_back(d);
+			}
+	}
+	if (!w.empty())
+		vkCmdPushDescriptorSetKHR(cb, point, l, 0, (uint32_t)w.size(), w.data());
+}
+
 uint32_t AnaVk::takeSlot(int kind, uint32_t count)
 {
 	std::lock_guard<std::mutex> g(slotLock);
@@ -1411,6 +1691,11 @@ void AnaVk::giveSlot(int kind, uint32_t s, uint32_t count)
 
 void AnaVk::writeSlot(int kind, uint32_t slot, VkImageView view, VkSampler sampler, VkImageLayout layout)
 {
+	if (fixedBindings && slot < slotTable[kind].size()) {
+		std::lock_guard<std::mutex> g(slotLock);
+		slotTable[kind][slot] = {view, sampler, VK_NULL_HANDLE, layout};
+		return;
+	}
 	if (!descSet || slot == UINT32_MAX)
 		return;
 	VkDescriptorImageInfo ii{sampler, view, layout};
@@ -1449,6 +1734,11 @@ VkSampler AnaVk::sampler(const VkSamplerCreateInfo &ci)
 
 void AnaVk::writeTexelSlot(int kind, uint32_t slot, VkBufferView view)
 {
+	if (fixedBindings && slot < slotTable[kind].size()) {
+		std::lock_guard<std::mutex> g(slotLock);
+		slotTable[kind][slot] = {VK_NULL_HANDLE, VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+		return;
+	}
 	if (!descSet || !maxTexel || slot == UINT32_MAX)
 		return;
 	VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};

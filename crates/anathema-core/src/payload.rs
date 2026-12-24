@@ -456,6 +456,8 @@ pub const GPU_METAL: &str = "AnathemaMetal.bundle";
 /// NVK, Mesa's Vulkan driver for NVIDIA cards (tools/m27/kext/NVClean/tools/nvk/build.sh's tarball: the library in
 /// /Library/Anathema/Vulkan, its manifest for the loader, the licence texts)
 pub const GPU_NVK: &str = "anathema-nvk-macos-x86_64.tar.gz";
+/// hasvk, Mesa's Vulkan driver for the HD 4600 of 4th generation Core processors (tools/m27/hasvk/build.sh's tarball, the same three things)
+pub const GPU_HASVK: &str = "anathema-hasvk-macos-x86_64.tar.gz";
 /// Whether the assets hold the Metal layer (both parts); a build without it still works, without Metal.
 pub fn has_metal_layer(assets: &Path) -> bool {
     assets.join(GPU_VULKAN).is_file() && assets.join(GPU_METAL).join("Contents/Info.plist").is_file()
@@ -466,14 +468,19 @@ pub fn has_nvk(assets: &Path) -> bool {
     assets.join(GPU_NVK).is_file() && crate::kexts::linked(assets, "NVClean")
 }
 
+/// The same for hasvk and AnathemaHSW.
+pub fn has_hasvk(assets: &Path) -> bool {
+    assets.join(GPU_HASVK).is_file() && crate::kexts::linked(assets, "AnathemaHSW")
+}
+
 /// For root-apply: the Vulkan package, unpacked from its gzip into gpu/vulkan.tar, and the Metal bundle
-/// (gpu/AnathemaMetal.bundle); NVK the same way as gpu/nvk.tar.
+/// (gpu/AnathemaMetal.bundle); NVK and hasvk the same way as gpu/nvk.tar and gpu/hasvk.tar.
 pub fn metal_layer(out: &Path, assets: &Path) -> Result<()> {
     let g = out.join("gpu");
     let _ = fs::remove_dir_all(&g);
     fs::create_dir_all(&g)?;
-    for (from, to) in [(GPU_VULKAN, "vulkan.tar"), (GPU_NVK, "nvk.tar")] {
-        if from == GPU_NVK && !has_nvk(assets) {
+    for (from, to, goes_in) in [(GPU_VULKAN, "vulkan.tar", true), (GPU_NVK, "nvk.tar", has_nvk(assets)), (GPU_HASVK, "hasvk.tar", has_hasvk(assets))] {
+        if !goes_in {
             continue;
         }
         let gz = fs::File::open(assets.join(from)).with_context(|| format!("assets/{from}"))?;
@@ -577,6 +584,14 @@ mod tests {
         fs::copy(assets.join(super::GPU_VULKAN), assets.join(super::GPU_NVK)).unwrap();
         super::metal_layer(&out, &assets).unwrap();
         assert!(!out.join("gpu/nvk.tar").exists());
+        // hasvk goes in with AnathemaHSW beside it, and only then
+        fs::copy(assets.join(super::GPU_VULKAN), assets.join(super::GPU_HASVK)).unwrap();
+        super::metal_layer(&out, &assets).unwrap();
+        assert!(!out.join("gpu/hasvk.tar").exists());
+        fs::create_dir_all(assets.join("AnathemaHSW.kext/Contents")).unwrap();
+        fs::write(assets.join("AnathemaHSW.kext/Contents/Info.plist"), b"info").unwrap();
+        super::metal_layer(&out, &assets).unwrap();
+        assert_eq!(fs::read(out.join("gpu/hasvk.tar")).unwrap(), b"tar bytes");
         let _ = fs::remove_dir_all(&d);
     }
 

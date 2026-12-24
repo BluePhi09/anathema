@@ -75,6 +75,8 @@ void anaNoteRecipe(MTLRenderPipelineDescriptor *d);
 @property(nonatomic, readonly) AnaMemRef constData;
 - (const std::vector<air2spv::BufferArg> &)bufferArgs; // without a copy: asked at every dispatch
 // the Vulkan pipeline for a threadgroup size and threadgroup memory lengths (cached; created on first use)
+@property(nonatomic, readonly) VkPipelineLayout layout;
+- (AnaVk::StageBindings)stageBindings:(const ana_args *)a; // fixed bindings (vk.h)
 - (VkPipeline)variantForSize:(MTLSize)tg tgmem:(const uint32_t *)lengths error:(NSString **)err;
 @end
 

@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 #include "shared_format.h"
+#include "../air2spv/abi.h"
+#include "../air2spv/air2spv.h"
 #include "vkfuncs.h"
 
 struct AnaBlock;
@@ -76,6 +78,17 @@ public:
 	// host's, which other VMs share); without it the host can run out first and Venus aborts in vn_relax (RT-1-42)
 	bool memoryBudget = false;
 	uint64_t hostImport = 0; // VK_EXT_external_memory_host: what an address must be aligned to; 0 without it
+	// a device without descriptor indexing: the slots above are places in tables here, and a pipeline's textures and
+	// samplers are descriptors of its own layout (air2spv KernelInfo::bindings), pushed for each draw and dispatch
+	bool fixedBindings = false;
+	uint32_t maxPush = 0;
+	struct Slot { VkImageView view; VkSampler sampler; VkBufferView texels; VkImageLayout layout; };
+	std::vector<Slot> slotTable[5];
+	VkPipelineLayout layoutFor(const std::vector<air2spv::Binding> &vs, const std::vector<air2spv::Binding> &fs); // `layout` unless fixedBindings; 0: too many
+	std::mutex layoutLock;
+	std::map<std::string, VkPipelineLayout> layouts; // by the descriptor types in order; kept for the device's life
+	struct StageBindings { const std::vector<air2spv::Binding> *bindings; const ana_args *args; const std::vector<uint32_t> *constSamplers; };
+	void pushBindings(VkCommandBuffer cb, VkPipelineBindPoint point, VkPipelineLayout l, const StageBindings *stages, int count);
 	VkDescriptorSetLayout fetchLayout = VK_NULL_HANDLE;
 	VkDescriptorPool fetchPool = VK_NULL_HANDLE;
 	std::mutex fetchLock;
@@ -93,6 +106,7 @@ public:
 	void writeTexelSlot(int kind, uint32_t slot, VkBufferView view);
 	VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
 	VkDescriptorSet descSet = VK_NULL_HANDLE;
+	void reserveSamplers();
 	uint32_t takeSlot(int kind, uint32_t count = 1); // kind 0 sampled, 1 storage, 2 sampler, 3/4 texel buffers; UINT32_MAX when full
 	void giveSlot(int kind, uint32_t slot, uint32_t count = 1);
 	// sampler groups kept for constexpr samplers, placed by their contents (render.mm): the first ones after group 0
@@ -107,6 +121,13 @@ public:
 	// CoreAnimation's generic shader) held up every later submit; a thread that only compiles gets a ring of its own.
 	// name is for the log: compiles over 100 ms are reported.
 	VkResult compile(const std::function<VkResult()> &create, const char *name); // through anaMakePipeline (shared.h)
+	// Nobody waits longer than the plist's CompileSeconds (120): the answer is VK_TIMEOUT then, the compile goes on, and
+	// late gets the pipeline when it is there. So create and late must own what they use. A pipeline that the driver's
+	// compiler refuses is remembered by its key (pipelineKey) and not tried again: in this process, and for the next ones
+	// if the driver said VK_ERROR_UNKNOWN (which is not for want of memory); a new driver has a new list.
+	using CompileFn = std::function<VkResult(VkPipeline *)>;
+	VkResult compileLimited(CompileFn create, const std::string &name, const std::string &key, VkPipeline *out, std::function<void(VkPipeline)> late);
+	static std::string pipelineKey(std::initializer_list<std::pair<const void *, size_t>> parts); // SHA-256
 	void loadPipelineCache(); // the process's compiled pipelines from the last run (per-user cache folder)
 	void savePipelineCache();
 	uint64_t warmed = 0;          // the list of pipelines (warm.mm) that is in the cache already

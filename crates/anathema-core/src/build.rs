@@ -506,6 +506,7 @@ pub fn run(a: &Args) -> Result<()> {
         }
     }
     let root_params = if metal && payload::has_nvk(&ctx.assets) { format!("{root_params} nvk {}", fingerprint(&ctx.assets.join(payload::GPU_NVK))) } else { root_params };
+    let root_params = if metal && payload::has_hasvk(&ctx.assets) { format!("{root_params} hasvk {}", fingerprint(&ctx.assets.join(payload::GPU_HASVK))) } else { root_params };
     let root_params = format!("{root_params}{}", crate::firmware::stamp(&ctx.cache));
     if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
         return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");

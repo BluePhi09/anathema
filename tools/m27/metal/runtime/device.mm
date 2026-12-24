@@ -442,7 +442,7 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 - (uint32_t)peerCount { return 0; }
 - (BOOL)isDepth24Stencil8PixelFormatSupported { return NO; }
 // resources are 64-bit handles and addresses in client memory, read by the shaders themselves: tier 2 is what this is
-- (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier2; }
+- (MTLArgumentBuffersTier)argumentBuffersSupport { return self.vk->fixedBindings ? MTLArgumentBuffersTier1 : MTLArgumentBuffersTier2; }
 - (id)newIndirectArgumentBufferLayoutWithStructType:(MTLStructType *)st NS_RETURNS_RETAINED { return anaStructLayout(self, st); }
 - (id)newIndirectArgumentEncoderWithLayout:(id)l NS_RETURNS_RETAINED { return anaLayoutEncoder(self, l); }
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)args { return anaArgumentEncoder(self, args); }

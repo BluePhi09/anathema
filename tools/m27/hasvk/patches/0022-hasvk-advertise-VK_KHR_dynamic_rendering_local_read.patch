@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anathema <noreply@example.invalid>
+Date: Thu, 24 Dec 2026 11:40:58 -0700
+Subject: [PATCH] hasvk: advertise VK_KHR_dynamic_rendering_local_read
+
+Input attachments are sampled through their descriptors already, and render
+passes become dynamic rendering in the common code, so a barrier inside a
+rendering works as in a subpass with a self-dependency. New is only the
+location map: the binding table and the write masks go by shader location,
+the blend states and the rest by attachment.
+---
+ src/intel/vulkan_hasvk/anv_device.c      |  4 +++
+ src/intel/vulkan_hasvk/anv_pipeline.c    | 39 ++++++++++++++++++++----
+ src/intel/vulkan_hasvk/anv_private.h     |  3 ++
+ src/intel/vulkan_hasvk/gfx7_cmd_buffer.c | 13 ++++----
+ src/intel/vulkan_hasvk/gfx8_cmd_buffer.c | 13 ++++----
+ 5 files changed, 54 insertions(+), 18 deletions(-)
+
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 7887ad4..8aab5a1 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -190,6 +190,7 @@ get_device_extensions(const struct anv_physical_device *device,
+       .KHR_draw_indirect_count               = true,
+       .KHR_driver_properties                 = true,
+       .KHR_dynamic_rendering                 = true,
++      .KHR_dynamic_rendering_local_read      = true,
+       .KHR_external_fence                    = has_syncobj_wait,
+       .KHR_external_fence_fd                 = has_syncobj_wait && !ANV_ANATHEMA,
+       .KHR_external_memory                   = true,
+@@ -665,6 +666,9 @@ get_features(const struct anv_physical_device *pdevice,
+       /* VK_KHR_shader_relaxed_extended_instruction */
+       .shaderRelaxedExtendedInstruction = true,
+ 
++      /* VK_KHR_dynamic_rendering_local_read */
++      .dynamicRenderingLocalRead = true,
++
+       /* VK_KHR_maintenance5 */
+       .maintenance5 = true,
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index 2373e67..692781a 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -368,6 +368,7 @@ static void
+ anv_pipeline_hash_graphics(struct anv_graphics_pipeline *pipeline,
+                            struct anv_pipeline_layout *layout,
+                            struct anv_pipeline_stage *stages,
++                           const struct vk_color_attachment_location_state *cal,
+                            unsigned char *blake3_out)
+ {
+    blake3_hasher ctx;
+@@ -376,6 +377,10 @@ anv_pipeline_hash_graphics(struct anv_graphics_pipeline *pipeline,
+    _mesa_blake3_update(&ctx, &pipeline->view_mask,
+                      sizeof(pipeline->view_mask));
+ 
++   /* The attachments are in the binding table by shader location */
++   if (cal)
++      _mesa_blake3_update(&ctx, cal->color_map, sizeof(cal->color_map));
++
+    if (layout)
+       _mesa_blake3_update(&ctx, layout->blake3, sizeof(layout->blake3));
+ 
+@@ -917,8 +922,24 @@ anv_pipeline_compile_gs(const struct elk_compiler *compiler,
+ static void
+ anv_pipeline_link_fs(const struct elk_compiler *compiler,
+                      struct anv_pipeline_stage *stage,
+-                     const struct vk_render_pass_state *rp)
++                     const struct vk_render_pass_state *rp,
++                     const struct vk_color_attachment_location_state *cal)
+ {
++   /* The attachment each shader output goes to.  Without shader objects the
++    * map set with vkCmdSetRenderingAttachmentLocations has to be the
++    * pipeline's, so it can be compiled in.
++    */
++   uint32_t rt_to_att[MAX_RTS];
++   uint32_t locations = 0;
++   memset(rt_to_att, 0xff, sizeof(rt_to_att));
++   for (uint32_t i = 0; i < rp->color_attachment_count; i++) {
++      const unsigned rt = cal ? cal->color_map[i] : i;
++      if (rt < MAX_RTS) {
++         rt_to_att[rt] = i;
++         locations |= BITFIELD_BIT(rt);
++      }
++   }
++
+    /* Initially the valid outputs value is set to all possible render targets
+     * valid (see populate_fs_prog_key()), before we look at the shader
+     * variables. Here we look at the output variables of the shader an compute
+@@ -936,8 +957,7 @@ anv_pipeline_link_fs(const struct elk_compiler *compiler,
+ 
+       stage->key.fs.color_outputs_valid |= BITFIELD_RANGE(rt, array_len);
+    }
+-   stage->key.fs.color_outputs_valid &=
+-      (1u << rp->color_attachment_count) - 1;
++   stage->key.fs.color_outputs_valid &= locations;
+    stage->key.fs.nr_color_regions =
+       util_last_bit(stage->key.fs.color_outputs_valid);
+ 
+@@ -949,7 +969,7 @@ anv_pipeline_link_fs(const struct elk_compiler *compiler,
+          if (stage->key.fs.color_outputs_valid & BITFIELD_BIT(rt)) {
+             rt_bindings[rt] = (struct anv_pipeline_binding) {
+                .set = ANV_DESCRIPTOR_SET_COLOR_ATTACHMENTS,
+-               .index = rt,
++               .index = rt_to_att[rt],
+             };
+          } else {
+             /* Setup a null render target */
+@@ -1351,7 +1371,7 @@ anv_graphics_pipeline_compile(struct anv_graphics_pipeline *pipeline,
+    anv_graphics_pipeline_init_keys(pipeline, state, stages);
+ 
+    unsigned char blake3[BLAKE3_KEY_LEN];
+-   anv_pipeline_hash_graphics(pipeline, layout, stages, blake3);
++   anv_pipeline_hash_graphics(pipeline, layout, stages, state->cal, blake3);
+ 
+    for (unsigned s = 0; s < ARRAY_SIZE(stages); s++) {
+       if (!stages[s].info)
+@@ -1402,7 +1422,7 @@ anv_graphics_pipeline_compile(struct anv_graphics_pipeline *pipeline,
+          anv_pipeline_link_gs(compiler, &stages[s], next_stage);
+          break;
+       case MESA_SHADER_FRAGMENT:
+-         anv_pipeline_link_fs(compiler, &stages[s], state->rp);
++         anv_pipeline_link_fs(compiler, &stages[s], state->rp, state->cal);
+          break;
+       default:
+          UNREACHABLE("Invalid graphics shader stage");
+@@ -1915,6 +1935,13 @@ anv_graphics_pipeline_init(struct anv_graphics_pipeline *pipeline,
+          pipeline->color_comp_writes[i] = state->cb->attachments[i].write_mask;
+    }
+ 
++   memset(pipeline->rt_to_att, 0xff, sizeof(pipeline->rt_to_att));
++   for (unsigned i = 0; i < state->rp->color_attachment_count; i++) {
++      const unsigned rt = state->cal ? state->cal->color_map[i] : i;
++      if (rt < MAX_RTS)
++         pipeline->rt_to_att[rt] = i;
++   }
++
+    return VK_SUCCESS;
+ }
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_private.h b/src/intel/vulkan_hasvk/anv_private.h
+index 3775b0e..22b02ed 100644
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -2869,6 +2869,9 @@ struct anv_graphics_pipeline {
+ 
+    VkColorComponentFlags                        color_comp_writes[MAX_RTS];
+ 
++   /* The attachment each render target (shader location) is, or UINT8_MAX */
++   uint8_t                                      rt_to_att[MAX_RTS];
++
+    uint32_t                                     view_mask;
+    uint32_t                                     instance_multiplier;
+ 
+diff --git a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+index 44e8e5c..7eb92eb 100644
+--- a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+@@ -281,20 +281,21 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+ 
+       for (uint32_t i = 0; i < MAX_RTS; i++) {
+          /* Disable anything above the current number of color attachments. */
+-         bool write_disabled = i >= cmd_buffer->state.gfx.color_att_count ||
+-                               (color_writes & BITFIELD_BIT(i)) == 0;
++         const uint32_t att = pipeline->rt_to_att[i];
++         bool write_disabled = att >= cmd_buffer->state.gfx.color_att_count ||
++                               (color_writes & BITFIELD_BIT(att)) == 0;
+          struct GENX(BLEND_STATE_ENTRY) entry = {
+             .WriteDisableAlpha = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_A_BIT) == 0,
+             .WriteDisableRed   = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_R_BIT) == 0,
+             .WriteDisableGreen = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_G_BIT) == 0,
+             .WriteDisableBlue  = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_B_BIT) == 0,
+             .LogicOpFunction   = genX(vk_to_intel_logic_op)[dyn->cb.logic_op],
+          };
+diff --git a/src/intel/vulkan_hasvk/gfx8_cmd_buffer.c b/src/intel/vulkan_hasvk/gfx8_cmd_buffer.c
+index 47b0fec..fc5a8cf 100644
+--- a/src/intel/vulkan_hasvk/gfx8_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/gfx8_cmd_buffer.c
+@@ -410,20 +410,21 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+ 
+       for (uint32_t i = 0; i < MAX_RTS; i++) {
+          /* Disable anything above the current number of color attachments. */
+-         bool write_disabled = i >= cmd_buffer->state.gfx.color_att_count ||
+-                               (color_writes & BITFIELD_BIT(i)) == 0;
++         const uint32_t att = pipeline->rt_to_att[i];
++         bool write_disabled = att >= cmd_buffer->state.gfx.color_att_count ||
++                               (color_writes & BITFIELD_BIT(att)) == 0;
+          struct GENX(BLEND_STATE_ENTRY) entry = {
+             .WriteDisableAlpha = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_A_BIT) == 0,
+             .WriteDisableRed   = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_R_BIT) == 0,
+             .WriteDisableGreen = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_G_BIT) == 0,
+             .WriteDisableBlue  = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_B_BIT) == 0,
+             .LogicOpFunction   = genX(vk_to_intel_logic_op)[dyn->cb.logic_op],
+          };
+-- 
+2.56.1
+
