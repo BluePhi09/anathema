@@ -186,7 +186,8 @@ Both drivers can also carry a second chip backend, `../AnathemaWiFi/src/mt76`, f
 | MT7925 | 7925 0717 | `WIFI_MT7925_PATCH_MCU_1_1_hdr.bin`, `WIFI_RAM_CODE_MT7925_1_1.bin` |
 
 The MT7920 is not supported. The MT7925 (the next generation, "connac3") runs the same station code in the same 20 MHz
-legacy-rate mode, without the radio switch; it has not run on any card, real or emulated (host tests only). Add `M27_WIFI_MT76=1` to the stick
+legacy-rate mode, without the radio switch; on a real card (14c3:7925, 17aa:e0ff, macOS 27.3)
+it joins a WPA2 network on 2.4 GHz from System Settings, with DHCP and traffic. Add `M27_WIFI_MT76=1` to the stick
 build. It downloads MediaTek's files from linux-firmware (pinned, hashes checked, `fetch_firmware_mt76.py`), embeds them, and puts
 MediaTek's licence and the notice of two BSD-3-Clause-Clear functions next to the stick. `build.sh` alone takes
 `MT76_FW_DIR=dir` with those files. Without either, the kext has no MediaTek code.

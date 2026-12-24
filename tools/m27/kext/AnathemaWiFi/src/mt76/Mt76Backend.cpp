@@ -240,6 +240,7 @@ public:
 	bool mcuWaiting = false;
 	uint8_t mcuResp[1536];
 	uint32_t mcuRespLen = 0;
+	uint32_t mcuWantLen = 0;    /* an answer shorter than this is a bare acknowledgement: keep waiting for the real one */
 	uint8_t rocToken = 0;
 
 	/* control thread */
@@ -1021,7 +1022,7 @@ int Mt76Backend::mcu(uint32_t cmd, const void *data, uint32_t len, bool wait, vo
 	wr(MT_TX_RING(mcuRing) + 8, mcuCpu);
 
 	if (wait) {
-		if (!(waitEvents(EV_MCU_DONE, ms) & EV_MCU_DONE)) {
+		if (!(waitEvents(EV_MCU_DONE, ms) & EV_MCU_DONE) && !mcuRespLen) {
 			if (!quiet)
 				LOG("firmware command 0x%05x (seq %u) timed out", cmd, mcuSeq);
 			if (!quiet)
@@ -1402,16 +1403,24 @@ int Mt76Backend::checkTxPower()
 		int r = 0, worst = -128;
 		for (int attempt = 0; attempt < 3; attempt++) {
 			dn = sizeof d;
-			r = mcu(MCU_UNI_CMD(MCU_UNI_CMD_TXPOWER), rq, sizeof rq, true, d, &dn);
+			mcuWantLen = rxdLen + 36;       /* what mt7925_txpwr_max reads */
+			r = mcu(MCU_UNI_CMD(MCU_UNI_CMD_TXPOWER), rq, sizeof rq, true, d, &dn, 150);
+			mcuWantLen = 0;
 			worst = r ? -128 : mt7925_txpwr_max(d, dn, g5);
-			if (worst != -128)
+			if (r || worst != -128)
 				break;
 			IOSleep(20);
 		}
 		int8_t cap = mt76_air_limit(g5 ? MT76_AIR_5G : MT76_AIR_2G, cur.r.channel, phyCap.nss ? phyCap.nss : 2);
-		if (worst == -128) {
-			LOG("transmit power: no answer from the firmware (%d, %u bytes)", r, dn);
+		if (r) {
+			LOG("transmit power: no answer from the firmware (%d)", r);
 			return kWiFiErrIO;
+		}
+		if (worst == -128) {
+			/* seen on a real card: the question is acknowledged, but no values come. Every table was acknowledged
+			 * when it was sent (setRegulatory), and Linux never asks, so our limits hold without this look */
+			LOG("transmit power: the firmware names no values (%u bytes, status 0x%x)", dn, dn >= 8 ? le32(d + 4) : 0);
+			return kWiFiOK;
 		}
 		LOG("transmit power on channel %u: limit %d.%d dBm per chain (ours %d.%d)", cur.r.channel, worst / 2,
 		    (worst & 1) * 5, cap / 2, (cap & 1) * 5);
@@ -1910,8 +1919,10 @@ void Mt76Backend::handleEvent(const uint8_t *p, uint32_t len)
 		if (seq && mcuWaiting && seq == mcuWaitSeq) {
 			mcuRespLen = len < sizeof mcuResp ? len : sizeof mcuResp;
 			memcpy(mcuResp, p, mcuRespLen);
-			events |= EV_MCU_DONE;
-			IOLockWakeup(evLock, &events, false);
+			if (len >= mcuWantLen) {
+				events |= EV_MCU_DONE;
+				IOLockWakeup(evLock, &events, false);
+			}
 		}
 		IOLockUnlock(evLock);
 	};
