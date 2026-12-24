@@ -506,6 +506,11 @@ pub fn run(a: &Args) -> Result<()> {
         ev::log(&format!("no Metal layer in the assets (assets/{} and assets/{}): the system gets no Metal", payload::GPU_VULKAN, payload::GPU_METAL));
     }
     let root_params = if metal { format!("{root_params} metal {} {}", fingerprint(&ctx.assets.join(payload::GPU_VULKAN)), fingerprint(&ctx.assets.join(payload::GPU_METAL))) } else { root_params };
+    if metal {
+        if let Err(e) = crate::metal::fits(&ctx.assets) {
+            return fail("assets", format!("the Metal layer in the assets: {e:#}"), "the installer is damaged or put together from two builds; without the layer's two files the system is built without Metal");
+        }
+    }
     let root_params = if metal && payload::has_nvk(&ctx.assets) { format!("{root_params} nvk {}", fingerprint(&ctx.assets.join(payload::GPU_NVK))) } else { root_params };
     let root_params = if ctx.gpu { format!("{root_params} gpu") } else { root_params };
     if ctx.gpu {

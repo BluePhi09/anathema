@@ -24,7 +24,8 @@ one AnathemaPS2 test.cpp
 one shared tests/anx_off_test.cpp
 one AnathemaFB test.cpp
 one AnathemaFB busymarks_test.cpp
-one AnathemaAccel test.cpp
+one AnathemaAccel test.cpp '-DANA_METAL_MARK="0123456789abcdef"'
+bash "$K/../metal/tests/mark.sh"
 one AnathemaAMDGPIO test.cpp
 one AnathemaCPPC test.cpp
 one AnathemaI2CHID test.cpp -Wno-missing-field-initializers

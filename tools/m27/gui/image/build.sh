@@ -88,9 +88,6 @@ nvk=anathema-nvk-macos-x86_64.tar.gz
 for d in "$metal" "$stage/bundle/assets"; do
 	if [ -n "$d" ] && [ -f "$d/$nvk" ]; then cp -a "$d/$nvk" "$assets/"; break; fi
 done
-# a driver of ours that the bundle lacks would only be missed by the user whose card it drives
-"$work/target-core/$t/release/anathema-core" assets --assets "$assets" ||
-	{ echo "build.sh: the bundle lacks kexts of crates/anathema-core/data/kexts.json: make them with tools/m27/kext/build-all.sh" >&2; exit 1; }
 # the Metal layer (crates/anathema-core payload.rs: GPU_VULKAN, GPU_METAL)
 [ -n "$metal" ] || metal=$stage/bundle/assets
 if [ -f "$metal/anathema-vulkan-macos-x86_64.tar.gz" ] && [ -f "$metal/AnathemaMetal.bundle/Contents/Info.plist" ]; then
@@ -103,6 +100,10 @@ else
 	echo "          Build it with tools/m27/metal/assets.sh DIR and pass --metal DIR, or say --no-metal" >&2
 	exit 1
 fi
+# a driver of ours that the bundle lacks would only be missed by the user whose card it drives, and so would a Metal
+# layer that is not whole or not of one build with AnathemaAccel.kext
+"$work/target-core/$t/release/anathema-core" assets --assets "$assets" ${nometal:+--no-metal} ||
+	{ echo "build.sh: not with these parts (the lines above): tools/release/parts.sh builds kexts and Metal layer from one checkout" >&2; exit 1; }
 [ ! -d "$stage/bundle/LICENSES" ] || cp -a "$stage/bundle/LICENSES" "$stage/ours/opt/anathema/"
 # this checkout's programs, the installer too; a bundle can carry an older list
 install -D -m 644 "$repo/THIRD_PARTY_CRATES.txt" "$stage/ours/opt/anathema/LICENSES/THIRD_PARTY_CRATES.txt"

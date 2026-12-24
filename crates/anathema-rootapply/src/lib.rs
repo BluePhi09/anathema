@@ -5,7 +5,7 @@ mod pl;
 pub mod region;
 pub mod tree;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use plist::{Dictionary, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -128,6 +128,15 @@ fn uuid_v4() -> Result<String> {
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02X}")).collect();
     Ok(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
+}
+
+/// The mark of the Metal layer (tools/m27/metal/mark.sh) in the Info.plist of its bundle or of AnathemaAccel.kext. It
+/// becomes part of paths, so nothing but 16 hex digits is taken.
+pub fn metal_mark(info: &Path) -> Result<String> {
+    let v = Value::from_file(info).with_context(|| format!("reading {}", info.display()))?;
+    let m = v.as_dictionary().and_then(|d| d.get("AnathemaMetalMark")).and_then(|m| m.as_string()).unwrap_or_default();
+    ensure!(m.len() == 16 && m.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')), "{} has no mark ({m:?}): built before the marks, or not by its build script", info.display());
+    Ok(m.to_string())
 }
 
 fn files_under(dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
@@ -974,15 +983,16 @@ impl Applier {
         let gpu = pay.join("gpu");
         if gpu.join("vulkan.tar").is_file() {
             say("== metal: the Vulkan package and the Metal layer (AnathemaMetal.bundle)");
-            let n = self.untar_root(&gpu.join("vulkan.tar"))?;
+            let b = gpu.join("AnathemaMetal.bundle");
+            let mark = metal_mark(&b.join("Contents/Info.plist"))?;
+            let n = self.untar_root(&gpu.join("vulkan.tar"), &mark)?;
             say(&format!("metal: {n} entries of the Vulkan package"));
             // NVK, where the collection has NVClean: beside the others, with a manifest of its own
             if gpu.join("nvk.tar").is_file() {
-                let n = self.untar_root(&gpu.join("nvk.tar"))?;
+                let n = self.untar_root(&gpu.join("nvk.tar"), &mark)?;
                 say(&format!("metal: {n} entries of NVIDIA's Vulkan driver (NVK)"));
             }
-            let b = gpu.join("AnathemaMetal.bundle");
-            let dir = "/System/Library/Extensions/AnathemaMetal.bundle";
+            let dir = &format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle");
             let mut files = Vec::new();
             files_under(&b, "", &mut files)?;
             for r in files {
@@ -990,6 +1000,7 @@ impl Applier {
                 self.t.place(&format!("{dir}/{r}"), if exec { 0o755 } else { 0o644 }, 0, Some(0), Content::Copy(b.join(&r)))?;
             }
             self.t.chown_r(dir, 0, 0);
+            self.metal_check(&mark)?;
         }
 
         // firmware the person fetched under its maker's licence (anathema-core firmware): the drivers read it from there
@@ -1013,9 +1024,41 @@ impl Applier {
         Ok(())
     }
 
-    /// A tar (ustar, GNU long names) unpacked at /: files and directories root:wheel with the archive's modes,
+    /// The Metal layer takes a driver only from a place that nobody but root can write, and AnathemaAccel turns Metal
+    /// off when a part is missing: a wrong owner or mode here would be a system that draws in software and says so
+    /// only in its log.
+    fn metal_check(&self, mark: &str) -> Result<()> {
+        let lib = format!("/Library/Anathema/Vulkan-{mark}/lib");
+        let bundle = format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents");
+        let mut files = vec![format!("{bundle}/MacOS/AnathemaMetalGate"), format!("{bundle}/Frameworks/libanametal.dylib")];
+        files.extend(["virtio", "lvp"].map(|d| format!("{lib}/libvulkan_{d}.dylib")));
+        files.extend(self.t.list(&lib).into_iter().filter(|n| n.starts_with("libvulkan_") && n.ends_with(".dylib")).map(|n| format!("{lib}/{n}")));
+        for f in &files {
+            ensure!(self.t.is_file(f), "the Metal layer is not whole: {f} is missing");
+            let mut p = f.as_str();
+            while !p.is_empty() {
+                ensure!(self.t.resolve(p, true) == p, "{p} is a link: the Metal layer would not use {f}");
+                let m = self.t.meta(p);
+                ensure!(m.uid == 0 && m.mode & 0o022 == 0, "{p} (owner {}, mode {:o}) can be written by others than root: the Metal layer would not use {f}", m.uid, m.mode & 0o7777);
+                p = &p[..p.rfind('/').unwrap_or(0)];
+            }
+        }
+        Ok(())
+    }
+
+    /// The Metal layer's drivers, whose packages name their folder without a mark (they are made once and carried from
+    /// release to release): unpacked as untar_at, into the folder with the layer's mark. The folder's name also stands
+    /// in links and in the manifests for Khronos' loader.
+    fn untar_root(&mut self, tar: &Path, mark: &str) -> Result<usize> {
+        const DIR: &str = "/Library/Anathema/Vulkan";
+        let to = format!("{DIR}-{mark}");
+        let marked = |s: &str| if s == DIR { to.clone() } else { s.replace(&format!("{DIR}/"), &format!("{to}/")) };
+        self.untar_at(tar, &marked)
+    }
+
+    /// A tar (ustar, GNU long names) unpacked at /, with `name` applied to every name, link target and .json: files and directories root:wheel with the archive's modes,
     /// symbolic links as they are. The number of entries.
-    fn untar_root(&mut self, tar: &Path) -> Result<usize> {
+    fn untar_at(&mut self, tar: &Path, name_of: &dyn Fn(&str) -> String) -> Result<usize> {
         let d = fs::read(tar).with_context(|| format!("reading {}", tar.display()))?;
         let oct = |b: &[u8]| -> Result<u64> {
             let s = std::str::from_utf8(b)?.trim_matches(|c: char| c == '\0' || c == ' ');
@@ -1033,7 +1076,7 @@ impl Applier {
                 None if &h[257..262] == b"ustar" && h[345] != 0 => format!("{}/{}", cstr(&h[345..500]), cstr(&h[..100])),
                 None => cstr(&h[..100]),
             };
-            let p = format!("/{}", name.trim_start_matches("./").trim_end_matches('/'));
+            let p = name_of(&format!("/{}", name.trim_start_matches("./").trim_end_matches('/')));
             let mode = (oct(&h[100..108])? & 0o7777) as u32;
             match h[156] {
                 b'L' => long = Some(cstr(body)),
@@ -1044,9 +1087,13 @@ impl Applier {
                     self.t.chown(&p, 0, 0);
                 }
                 b'5' => {}
-                b'2' => self.t.symlink(&p, &cstr(&h[157..257]))?,
+                b'2' => self.t.symlink(&p, &name_of(&cstr(&h[157..257])))?,
                 b'0' | 0 => {
-                    self.t.place(&p, mode, 0, Some(0), Content::Bytes(body.to_vec()))?;
+                    let body = match std::str::from_utf8(body) {
+                        Ok(s) if p.ends_with(".json") => name_of(s).into_bytes(),
+                        _ => body.to_vec(),
+                    };
+                    self.t.place(&p, mode, 0, Some(0), Content::Bytes(body))?;
                 }
                 t => bail!("{}: tar entry type {:?} is not unpacked here", tar.display(), t as char),
             }

@@ -24,9 +24,13 @@
 #include <vulkan/vk_icd.h>
 #include <crt_externs.h>
 
-#ifndef ANA_DRIVER_DIR
-#define ANA_DRIVER_DIR "/Library/Anathema/Vulkan/lib"
+// The folder carries the mark of the sources (mark.sh; build-macos.sh gives it), as AnathemaAccel expects it: only the
+// drivers of this very build are used.
+#ifndef ANA_METAL_MARK
+#error "ANA_METAL_MARK is missing: tools/m27/metal/mark.sh prints it"
 #endif
+#define ANA_DRIVER_ROOT "/Library/Anathema/Vulkan-" ANA_METAL_MARK
+#define ANA_DRIVER_DIR ANA_DRIVER_ROOT "/lib"
 #define ANA_MAX_DRIVERS 8
 
 #ifdef __cplusplus
@@ -43,8 +47,8 @@ static inline bool anaRefuse(const char *path, const char *what)
 {
 	if (!anaRefused[0])
 		snprintf(anaRefused, sizeof anaRefused, "%s %s%s", path, what, !strcmp(what, "is missing") ? "" :
-		         "; drivers are only taken from where nobody but root may write (sudo chown -R root:wheel /Library/Anathema/Vulkan; "
-		         "sudo chmod -RN /Library/Anathema/Vulkan; sudo chmod -R go-w /Library/Anathema/Vulkan)");
+		         "; drivers are only taken from where nobody but root may write (sudo chown -R root:wheel " ANA_DRIVER_ROOT "; "
+		         "sudo chmod -RN " ANA_DRIVER_ROOT "; sudo chmod -R go-w " ANA_DRIVER_ROOT ")");
 	return false;
 }
 

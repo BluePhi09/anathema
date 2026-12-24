@@ -20,6 +20,7 @@ mod kc;
 mod kexts;
 mod media;
 mod media_manifest;
+mod metal;
 mod package;
 mod payload;
 mod report;
@@ -44,7 +45,7 @@ const USAGE: &str = "usage: anathema-core <command>
                           installed system whose loader finds it in \\anathema starts with it once, then goes back to its own.
                           XKC is that system's anathema/xkc.bin: its list of system programs is taken over,
                           and a driver set that lacks one of its kexts is refused (--made FILE: only check FILE)
-  assets [--assets DIR]   before an installer image is made: does the bundle have every kext of data/kexts.json?
+  assets [--assets DIR] [--no-metal]   before an installer image is made: does the bundle have every kext of data/kexts.json and the Metal layer?
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
 write-stick makes an image file; anathema-flash puts one on a USB drive";
@@ -80,7 +81,7 @@ pub fn fail<T>(code: &'static str, text: impl Into<String>, hint: impl Into<Stri
 }
 
 /// The options that take no value.
-const FLAGS: [&str; 17] = ["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "gpu", "all"];
+const FLAGS: [&str; 18] = ["no-metal", "accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "gpu", "all"];
 
 pub struct Args {
     opts: HashMap<String, String>,
@@ -148,7 +149,13 @@ fn run(argv: &[String]) -> Result<i32> {
         "firmware" => return firmware::run(&a),
         "build" => build::run(&a)?,
         "write-stick" => stick::run(&a)?,
-        "assets" => kexts::check(&build::assets_dir(&a)?)?,
+        "assets" => {
+            let dir = build::assets_dir(&a)?;
+            kexts::check(&dir)?;
+            if !a.flag("no-metal") {
+                metal::check(&dir)?;
+            }
+        }
         "report" => report::run(&a)?,
         "collection" => kc::try_once(&a)?,
         // maintainers: writes crates/anathema-mediapack/data/macos.txt

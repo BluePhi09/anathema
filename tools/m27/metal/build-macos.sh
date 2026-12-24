@@ -30,7 +30,10 @@ if [ -z "${SPIRV_HEADERS:-}" ]; then
 	SPIRV_LICENSE=$OUT/SPIRV-Headers-$SPV/LICENSE
 fi
 mkdir -p "$OUT/obj"
-T="-target x86_64-apple-macos15 -isysroot $SDK"
+MARK=$(bash "$here/mark.sh")
+T="-target x86_64-apple-macos15 -isysroot $SDK -DANA_METAL_MARK=\"$MARK\"
+# headers with assertions put their own path into the program: no folder of the builder's in what people get
+T="$T -ffile-prefix-map=$here=metal -ffile-prefix-map=$OUT=out -ffile-prefix-map=$VULKAN_HEADERS=vulkan ${LLVM_MACOS:+-ffile-prefix-map=$LLVM_MACOS=llvm}"
 CXXF="$T -O2 -g0 -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wno-unused-variable -Wno-unused-function -Wno-protocol \
  -Wno-objc-protocol-property-synthesis -Wno-deprecated-declarations -I$SPIRV_HEADERS -I$VULKAN_HEADERS -I$OUT"
 glslc --target-env=vulkan1.3 -O -mfmt=num "$here/runtime/fillbytes.comp" -o "$OUT/fill.num"
@@ -59,7 +62,7 @@ wait
 LD="ld64.lld -arch x86_64 -platform_version macos 15.0 27.2 -syslibroot $SDK -adhoc_codesign -dead_strip"
 B=$OUT/AnathemaMetal.bundle/Contents
 rm -rf "$OUT/AnathemaMetal.bundle" && mkdir -p "$B/MacOS" "$B/Frameworks"
-cp "$here/runtime/Info.plist" "$B/"
+sed "s/@MARK@/$MARK/" "$here/runtime/Info.plist" >"$B/Info.plist"
 # what the bundle carries of others (THIRD_PARTY.md): LLVM is linked into libanametal.dylib, SPIRV-Headers compiled in
 mkdir -p "$B/Resources/LICENSES"
 LLVM_LICENSE=${LLVM_LICENSE:-$LLVM_MACOS/LICENSE.TXT}

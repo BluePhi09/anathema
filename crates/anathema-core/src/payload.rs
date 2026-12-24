@@ -585,11 +585,11 @@ mod tests {
         fs::write(assets.join(super::GPU_VULKAN), gz.finish().unwrap()).unwrap();
         assert!(!super::has_metal_layer(&assets), "a bundle without Info.plist counted");
         fs::write(assets.join("AnathemaMetal.bundle/Contents/Info.plist"), b"info").unwrap();
-        fs::write(assets.join("AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal"), b"gate").unwrap();
+        fs::write(assets.join("AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate"), b"gate").unwrap();
         assert!(super::has_metal_layer(&assets));
         super::metal_layer(&out, &assets).unwrap();
         assert_eq!(fs::read(out.join("gpu/vulkan.tar")).unwrap(), b"tar bytes");
-        assert_eq!(fs::read(out.join("gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal")).unwrap(), b"gate");
+        assert_eq!(fs::read(out.join("gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate")).unwrap(), b"gate");
         assert!(!out.join("gpu/iop").exists());
         // NVK without the driver it needs stays out (NVClean in the collection: kexts.rs's tests)
         fs::copy(assets.join(super::GPU_VULKAN), assets.join(super::GPU_NVK)).unwrap();

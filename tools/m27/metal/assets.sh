@@ -4,6 +4,8 @@
 # with tools/m27/gui/image/build.sh --metal DIR.
 #   DIR/anathema-vulkan-macos-x86_64.tar.gz   tools/m27/virtio3d/build-vulkan.sh: Venus, lavapipe, the Khronos loader
 #                                             (/Library/Anathema/Vulkan, manifests in /usr/local/share/vulkan)
+# In both the names are without the mark (mark.sh): anathema-rootapply installs them as AnathemaMetal-MARK.bundle and
+# /Library/Anathema/Vulkan-MARK. AnathemaAccel.kext has to come from the same checkout; `anathema-core assets` checks it.
 #   DIR/AnathemaMetal.bundle                  build-macos.sh, linking the LLVM build-vulkan.sh built
 # Both carry their licence texts (THIRD_PARTY.md); this checks that they do.
 #   usage: assets.sh DIR    (WORK, SDK, JOBS as build-vulkan.sh; VK_OUT default $WORK/vulkan, METAL_OUT $WORK/metal)
@@ -27,10 +29,12 @@ for f in Library/Anathema/Vulkan/lib/libvulkan_virtio.dylib Library/Anathema/Vul
 	Library/Anathema/Vulkan/LICENSES/Vulkan-Loader-LICENSE.txt Library/Anathema/Vulkan/LICENSES/LLVM-LICENSE.TXT; do
 	grep -qx "\./$f" <<<"$list" || { echo "assets.sh: $pkg has no $f" >&2; exit 1; }
 done
-for f in Contents/Info.plist Contents/Frameworks/libanametal.dylib Contents/Resources/LICENSES/LLVM-LICENSE.TXT \
+for f in Contents/Info.plist Contents/MacOS/AnathemaMetalGate Contents/Frameworks/libanametal.dylib Contents/Resources/LICENSES/LLVM-LICENSE.TXT \
 	Contents/Resources/LICENSES/SPIRV-Headers-LICENSE; do
 	[ -s "$bundle/$f" ] || { echo "assets.sh: $bundle has no $f" >&2; exit 1; }
 done
+# the builder's folders and name are nobody else's business
+! grep -rqaF "$HOME" "$bundle" || { echo "assets.sh: $bundle holds paths of this computer:" >&2; grep -rlaF "$HOME" "$bundle" >&2; exit 1; }
 rm -rf "$dir/AnathemaMetal.bundle"
 cp -R "$bundle" "$pkg" "$dir/"
 du -sh "$dir/AnathemaMetal.bundle" "$dir/anathema-vulkan-macos-x86_64.tar.gz"
