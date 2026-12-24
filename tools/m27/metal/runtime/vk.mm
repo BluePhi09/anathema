@@ -406,6 +406,9 @@ bool AnaVk::init(std::string &why)
 		devExts[nde++] = VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME;
 	}
 	if (divisor) devExts[nde++] = VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
+	// the program's own pages, only where the "card" is this process itself: a real card would keep them wired, and no kernel part of
+	// ours counts such pages or watches how long they are used
+	hasHostMemory &= onProcessor();
 	if (hasHostMemory) devExts[nde++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
 	// last, so the retry below can drop it again
 	if (qci.pNext) devExts[nde++] = prioExt;
