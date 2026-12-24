@@ -37,6 +37,7 @@ enum {
     AUX_STATUS_REPLY_SHIFT = 24, AUX_STATUS_REPLY_MASK = 0x1f,
     AUX_DATA_RW = 1u << 0, AUX_DATA_SHIFT = 8, AUX_DATA_INDEX_SHIFT = 16, AUX_DATA_INDEX = 0x1f0000, AUX_DATA_NO_AUTOINC = 1u << 31,
     AUX_ACTION_READ = 0x90, AUX_ACTION_WRITE = 0x80,        /* native AUX request, upper nibble of the first byte */
+    AUX_I2C_WRITE_MOT = 0x40, AUX_I2C_READ_MOT = 0x50, AUX_I2C_READ = 0x10,   /* the same for I2C behind it; MOT: more to come */
 };
 
 enum AuxResult { AUX_OK = 0, AUX_ERR_BUSY = -1, AUX_ERR_TIMEOUT = -2, AUX_ERR_HPD = -3, AUX_ERR_REPLY = -4, AUX_ERR_NACK = -5, AUX_ERR_ARG = -6,
@@ -64,9 +65,10 @@ static inline uint32_t aux_data_load(uint32_t index, uint32_t rw, uint32_t no_au
     return (no_autoinc ? (uint32_t)AUX_DATA_NO_AUTOINC : 0u) | (index << AUX_DATA_INDEX_SHIFT) | (byte << AUX_DATA_SHIFT) | rw;
 }
 
-/* One native AUX transaction of 1..16 bytes at DPCD `address` on channel `inst`. Returns the byte count (a write's
- * `len`) or a negative AuxResult. */
-static inline int aux_transfer(const AuxIo *io, int inst, int write, uint32_t address, uint8_t *data, size_t len) {
+/* One AUX transaction of 1..16 bytes on channel `inst`: `action` is one of the AUX_ACTION_ or AUX_I2C_ values, `address` in
+ * the DPCD or on the I2C bus. Returns the byte count (a write's `len`) or a negative AuxResult. */
+static inline int aux_request(const AuxIo *io, int inst, uint32_t action, uint32_t address, uint8_t *data, size_t len) {
+    const int write = action == AUX_ACTION_WRITE || action == AUX_I2C_WRITE_MOT;
     if (inst < 0 || inst >= AUX_INSTANCES || len < 1 || len > 16 || address > 0xfffff) return AUX_ERR_ARG;
     if (!(aux_rd(io, inst, AUX_REG_CONTROL) & AUX_CONTROL_EN)) return AUX_ERR_OFF;       /* not ours to switch on */
     int r = aux_acquire(io, inst);
@@ -75,7 +77,6 @@ static inline int aux_transfer(const AuxIo *io, int inst, int write, uint32_t ad
     for (int i = 0; i < 100 && (aux_rd(io, inst, AUX_REG_SW_STATUS) & AUX_STATUS_DONE); i++) io->delay_us(io->ctx, 10);
     uint32_t wr = 4 + (write ? (uint32_t)len : 0);         /* command+address 3 bytes, length byte, payload */
     aux_wr(io, inst, AUX_REG_SW_CONTROL, (wr << AUX_SW_WR_BYTES_SHIFT) | (0u << AUX_SW_START_DELAY_SHIFT));
-    uint32_t action = write ? AUX_ACTION_WRITE : AUX_ACTION_READ;
     // first write loads index 0 (auto-increment off for this write), the ones after it append
     aux_wr(io, inst, AUX_REG_SW_DATA, aux_data_load(0, 0, 1, action | ((address & 0xf0000) >> 16)));
     aux_wr(io, inst, AUX_REG_SW_DATA, aux_data_load(0, 0, 0, (address & 0xff00) >> 8));
@@ -106,7 +107,8 @@ static inline int aux_transfer(const AuxIo *io, int inst, int write, uint32_t ad
             aux_wr(io, inst, AUX_REG_SW_DATA, v |= AUX_DATA_NO_AUTOINC);
             aux_wr(io, inst, AUX_REG_SW_DATA, v | AUX_DATA_RW);
             uint32_t reply = (aux_rd(io, inst, AUX_REG_SW_DATA) >> AUX_DATA_SHIFT) & 0xff;
-            if ((reply >> 4) != 0) res = (reply >> 4) == 2 ? AUX_ERR_DEFER : AUX_ERR_NACK;
+            // bits 5:4 are the AUX reply, 7:6 the I2C one: 0 fine, 1 no, 2 not now
+            if ((reply >> 4) != 0) res = (reply & 0xa0) ? AUX_ERR_DEFER : AUX_ERR_NACK;
             else if (write) res = (int)len;
             else {
                 size_t got = n - 1 < len ? n - 1 : len;
@@ -119,12 +121,16 @@ static inline int aux_transfer(const AuxIo *io, int inst, int write, uint32_t ad
     return res;
 }
 
+static inline int aux_transfer(const AuxIo *io, int inst, int write, uint32_t address, uint8_t *data, size_t len) {
+    return aux_request(io, inst, write ? AUX_ACTION_WRITE : AUX_ACTION_READ, address, data, len);
+}
+
 /* a busy sink says DEFER: ask again, up to 7 times, 1 ms apart */
-static inline int aux_patient(const AuxIo *io, int inst, int write, uint32_t address, uint8_t *data, size_t len) {
+static inline int aux_patient(const AuxIo *io, int inst, uint32_t action, uint32_t address, uint8_t *data, size_t len) {
     int r = AUX_ERR_DEFER;
     for (int i = 0; i < 7 && r == AUX_ERR_DEFER; i++) {
         if (i) io->delay_us(io->ctx, 1000);
-        r = aux_transfer(io, inst, write, address, data, len);
+        r = aux_request(io, inst, action, address, data, len);
     }
     return r;
 }
@@ -133,7 +139,7 @@ static inline int aux_dpcd_read(const AuxIo *io, int inst, uint32_t address, uin
     size_t done = 0;
     while (done < len) {
         size_t n = len - done > 16 ? 16 : len - done;
-        int r = aux_patient(io, inst, 0, address + (uint32_t)done, out + done, n);
+        int r = aux_patient(io, inst, AUX_ACTION_READ, address + (uint32_t)done, out + done, n);
         if (r < 0) return r;
         if (r == 0) return AUX_ERR_REPLY;
         done += (size_t)r;
@@ -146,11 +152,30 @@ static inline int aux_dpcd_write(const AuxIo *io, int inst, uint32_t address, co
     while (done < len) {
         size_t n = len - done > 16 ? 16 : len - done;
         for (size_t i = 0; i < n; i++) buf[i] = in[done + i];
-        int r = aux_patient(io, inst, 1, address + (uint32_t)done, buf, n);
+        int r = aux_patient(io, inst, AUX_ACTION_WRITE, address + (uint32_t)done, buf, n);
         if (r < 0) return r;
         done += n;
     }
     return (int)done;
+}
+
+/* The first two blocks of the panel's EDID (the base and one extension), over I2C at 0x50. The bytes read, less if it stopped
+ * answering, or a negative AuxResult. Nothing in the panel is changed. */
+static inline int aux_edid_read(const AuxIo *io, int inst, uint8_t out[256]) {
+    int have = 0;
+    for (int block = 0; block < 2; block++) {
+        uint8_t offset = (uint8_t)(128 * block);
+        int r = aux_patient(io, inst, AUX_I2C_WRITE_MOT, 0x50, &offset, 1);
+        if (r < 0) return have ? have : r;
+        for (int at = 0; at < 128; at += r) {
+            const size_t want = 128 - at < 16 ? 128 - at : 16;      /* a sink may give less than it is asked for */
+            r = aux_patient(io, inst, want == 128u - at ? AUX_I2C_READ : AUX_I2C_READ_MOT, 0x50, out + 128 * block + at, want);
+            if (r <= 0) return have ? have : r ? r : AUX_ERR_REPLY;
+        }
+        have += 128;
+        if (!block && !out[126]) break;
+    }
+    return have;
 }
 
 /* ---- the eDP panel: which channel answers, what it can do, and the level ----
@@ -164,6 +189,8 @@ struct EdpPanel {
     uint8_t edp_cap, adj_cap;   /* DPCD 0x701, 0x702 */
     EdpBacklightCaps caps;
     int luminance;              /* takes its level in nits (DPCD 0x734): the way Linux drives such a panel */
+    uint32_t edid_nits;         /* what its EDID says it can do over the whole screen, 0: nothing */
+    uint32_t max_millinits;     /* the top of the slider */
     uint8_t control, mode;      /* DPCD 0x720, 0x721 when found */
     uint16_t level;             /* DPCD 0x722/0x723 when found */
 };
@@ -180,6 +207,10 @@ static inline int edp_find_panel(const AuxIo *io, EdpPanel *p) {
         edp_caps(e[2], 0, &p->caps);
         uint8_t cap2 = 0;
         p->luminance = aux_dpcd_read(io, inst, DPCD_EDP_CAP2, &cap2, 1) == 1 && (cap2 & EDP_CAP2_LUMINANCE);
+        uint8_t edid[256];
+        const int got = aux_edid_read(io, inst, edid);
+        p->edid_nits = got > 0 ? edid_nits(edid, (size_t)got) : 0;
+        p->max_millinits = edp_max_millinits(p->edid_nits, 0);
         uint8_t c[4] = {0};
         if (aux_dpcd_read(io, inst, DPCD_EDP_DISPLAY_CONTROL, c, 4) == 4) {
             p->control = c[0]; p->mode = c[1]; p->level = (uint16_t)(p->caps.two_bytes ? (c[2] << 8 | c[3]) : c[2]);
@@ -204,7 +235,7 @@ static inline int edp_set_luminance(const AuxIo *io, EdpPanel *p, uint32_t posit
         if ((r = aux_dpcd_write(io, p->inst, DPCD_EDP_BL_MODE_SET, &b, 1)) < 0) return r;
     }
     p->mode = b;
-    const uint32_t m = edp_millinits(position, range);
+    const uint32_t m = edp_millinits(position, range, p->max_millinits);
     const uint8_t level[3] = {(uint8_t)m, (uint8_t)(m >> 8), (uint8_t)(m >> 16)};
     r = aux_dpcd_write(io, p->inst, DPCD_EDP_TARGET_LUMINANCE, level, sizeof(level));
     return r < 0 ? r : (int)(m / 1000);

@@ -12,6 +12,9 @@ struct Chan {
     uint32_t tx_idx = 0, rx_idx = 0, rw = 0;
     bool present = false;
     std::map<uint32_t, uint8_t> dpcd;
+    std::vector<uint8_t> edid;          // behind I2C address 0x50
+    uint8_t edid_at = 0;
+    bool i2c_open = false;              // a transfer that has not seen its last part
     bool dmcu_owns = false;
     int transactions = 0, defers = 0;
 };
@@ -70,6 +73,7 @@ struct Model {
         if (!c.present) { c.status = AUX_STATUS_DONE | 0x80; return; }  // RX timeout: nobody there
         uint32_t wrb = (c.sw_ctl >> AUX_SW_WR_BYTES_SHIFT) & 0x1f;
         uint32_t action = c.tx[0] & 0xf0, addr = (uint32_t)(c.tx[0] & 0xf) << 16 | c.tx[1] << 8 | c.tx[2], len = c.tx[3] + 1u;
+        if (!(action & 0x80)) { i2c(c, action, addr, len, wrb); return; }
         bool write = action == AUX_ACTION_WRITE;
         if ((!write && action != AUX_ACTION_READ) || wrb != 4 + (write ? len : 0)) { bad_sequence++; c.status = AUX_STATUS_DONE | (1u << 20); return; }
         if (c.defers) { c.defers--; c.rx[0] = 0x20; c.status = AUX_STATUS_DONE | (1u << AUX_STATUS_REPLY_SHIFT); return; }
@@ -80,6 +84,19 @@ struct Model {
         if (write) for (uint32_t k = 0; k < len; k++) { c.dpcd[addr + k] = c.tx[4 + k]; log.push_back((addr + k) << 8 | c.tx[4 + k]); }
         else for (uint32_t k = 0; k < len; k++) c.rx[1 + k] = c.dpcd[addr + k];
         c.status = AUX_STATUS_DONE | ((write ? 1u : 1u + len) << AUX_STATUS_REPLY_SHIFT);
+    }
+    // gives at most 9 bytes at a time, as a slow sink may
+    void i2c(Chan &c, uint32_t action, uint32_t addr, uint32_t len, uint32_t wrb) {
+        const bool write = action == AUX_I2C_WRITE_MOT;
+        if (addr != 0x50 || wrb != 4 + (write ? len : 0)) bad_sequence++;
+        memset(c.rx, 0, sizeof(c.rx));
+        if (c.edid.empty()) { c.rx[0] = 0x40; c.status = AUX_STATUS_DONE | (1u << AUX_STATUS_REPLY_SHIFT); return; }        // I2C NACK
+        if (c.defers) { c.defers--; c.rx[0] = 0x80; c.status = AUX_STATUS_DONE | (1u << AUX_STATUS_REPLY_SHIFT); return; }   // I2C DEFER
+        uint32_t n = 0;
+        if (write) c.edid_at = c.tx[4];
+        else for (; n < len && n < 9; n++) c.rx[1 + n] = c.edid[c.edid_at++ % c.edid.size()];
+        c.i2c_open = action != AUX_I2C_READ;
+        c.status = AUX_STATUS_DONE | ((1u + n) << AUX_STATUS_REPLY_SHIFT);
     }
     void panel(int inst, uint8_t adj_cap, uint8_t control = 0, uint8_t mode = 0) {
         Chan &c = ch[inst];
@@ -189,6 +206,7 @@ int main() {
         AuxIo io = m.io();
         EdpPanel p;
         assert(edp_find_panel(&io, &p) == AUX_OK && p.inst == 0 && p.luminance && m.log.empty());
+        assert(!p.edid_nits && p.max_millinits == 270000);             // no EDID came
         uint8_t b;
         assert(aux_transfer(&io, 1, 0, 0, &b, 1) == AUX_ERR_OFF && !m.ch[1].arb && !m.ch[1].transactions);
         m.ch[0].defers = 3;
@@ -196,9 +214,31 @@ int main() {
         assert(m.log[0] == 0x32e00 && m.log[1] == (0x721u << 8 | 0x80) && m.log[2] == (0x734u << 8 | 0xb0));
         assert(m.ch[0].dpcd[0x735] == 0x1e && m.ch[0].dpcd[0x736] == 0x04);
         m.log.clear();
-        assert(edp_set_luminance(&io, &p, 0, 1024) == 1 && m.log.size() == 3 && m.ch[0].dpcd[0x734] == 0xca && m.ch[0].dpcd[0x735] == 7);
+        assert(edp_set_luminance(&io, &p, 0, 1024) == 2 && m.log.size() == 3 && m.ch[0].dpcd[0x734] == 0xd0 && m.ch[0].dpcd[0x735] == 7);
         m.ch[0].defers = 99;
         assert(edp_set_luminance(&io, &p, 5, 1024) == AUX_ERR_DEFER && m.bad_sequence == 0);
+    }
+    // the EDID over I2C, in pieces and with a sink that is busy at first; a channel is left with the transfer ended
+    {
+        Model m; m.panel(1, 0x86);
+        Chan &c = m.ch[1];
+        c.dpcd[0x700] = 6; c.dpcd[0x703] = 0xf4;
+        c.edid.assign(256, 0);
+        const uint8_t cta[] = {0x02, 0x03, 0x0f, 0x00, 0xe3, 0x05, 0x80, 0x00, 0xe6, 0x06, 0x05, 0x01, 0x53, 0x20, 0x00};   // 100 nits
+        uint8_t sum = 0;
+        for (size_t i = 0; i < sizeof(cta); i++) { c.edid[128 + i] = cta[i]; sum = (uint8_t)(sum + cta[i]); }
+        c.edid[126] = 1; c.edid[255] = (uint8_t)-sum;
+        AuxIo io = m.io();
+        uint8_t e[256];
+        c.defers = 2;
+        assert(aux_edid_read(&io, 1, e) == 256 && !memcmp(e, c.edid.data(), 256) && !c.i2c_open);
+        EdpPanel p;
+        assert(edp_find_panel(&io, &p) == AUX_OK && p.edid_nits == 100 && p.max_millinits == 100000 && m.log.empty());
+        assert(edp_set_luminance(&io, &p, 1024, 1024) == 100);
+        c.edid[126] = 0;
+        assert(aux_edid_read(&io, 1, e) == 128 && !c.i2c_open && m.bad_sequence == 0);
+        c.edid.clear();
+        assert(aux_edid_read(&io, 1, e) == AUX_ERR_NACK && aux_edid_read(&io, 3, e) < 0);
     }
     puts("edp_aux: ok");
     return 0;

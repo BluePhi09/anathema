@@ -47,12 +47,16 @@ static inline int rbl_probe(const AuxIo *io, EdpPanel *p, RblLog log) {
     log("AnathemaRadeon: bl: panel on aux%d, DPCD %02x, eDP %02x, caps %02x %02x (AUX set %d, %d byte), control %02x "
         "mode %02x level %u%s\n", p->inst, p->dpcd_rev, p->edp_rev, p->edp_cap, p->adj_cap, p->caps.aux_set,
         p->caps.two_bytes ? 2 : 1, p->control, p->mode, p->level, p->luminance ? ", takes nits" : "");
+    if (p->edid_nits) log("AnathemaRadeon: bl: its edid says %u nits\n", p->edid_nits);
+    else log("AnathemaRadeon: bl: its edid says nothing about its brightness\n");
+    if (p->luminance) log("AnathemaRadeon: bl: the slider goes from %u to %u nits\n", EDP_MIN_MILLINITS / 1000, p->max_millinits / 1000);
     rbl_dump(io, p->inst, 0x000, log);
     rbl_dump(io, p->inst, 0x010, log);  /* the link rates it takes */
     rbl_dump(io, p->inst, 0x060, log);  /* stream compression it can do */
     rbl_dump(io, p->inst, 0x100, log);  /* the link as the firmware set it: rate, lanes, variable refresh (107) */
     rbl_dump(io, p->inst, 0x110, log);
     rbl_dump(io, p->inst, 0x160, log);  /* stream compression in use */
+    rbl_dump(io, p->inst, 0x310, log);  /* AMD's own: an OLED, brightness over AUX (317) */
     rbl_dump(io, p->inst, 0x320, log);
     rbl_dump(io, p->inst, 0x700, log);
     rbl_dump(io, p->inst, 0x710, log);

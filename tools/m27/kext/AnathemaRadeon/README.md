@@ -51,7 +51,12 @@ and runs after the stage has finished. Without `radeonbl=` nothing happens.
 - `radeonbl=<0..1024>`: the same, then sets that slider position once.
 - `radeonbl=follow`: the same, then follows the platform kext's `AnathemaBrightnessSlider`.
 
-A panel that takes its level in nits (DPCD `0x703` bit 4, `0x734`) is driven that way, as Linux does; others over `0x722`.
+- `radeonbl_max=<nits>`: how bright the top of the slider is, for a panel that takes nits.
+
+A panel that takes its level in nits (DPCD `0x703` bit 4, `0x734`) is driven that way, as Linux does; others over `0x722`. The slider
+goes from 2 nits to 270, or to what the panel's EDID gives for the whole screen if that is less. 270 is what AMD's driver in Linux 7.3
+stays under by default, on any panel. `radeonbl_max=` allows more, never more than the EDID says. PWM panels, and those that only take
+AMD's own AUX control (DPCD `0x320`), are left alone.
 Position 0 is the lowest lit level: the backlight is never switched off.
 
 ## 120 Hz (`an120hz=drr`): known issue, off by default

@@ -113,7 +113,13 @@ backlight(IOPCIDevice *pci)
 	}
 	AuxIo io = {(void *)map->getVirtualAddress(), bl_read, bl_write, bl_delay, xkpi_dcn_base};
 	EdpPanel panel;
-	if (rbl_probe(&io, &panel, IOLog) == 0 && what == RBL_SET)
+	const int found = rbl_probe(&io, &panel, IOLog);
+	uint32_t nits = 0;
+	if (found == 0 && panel.luminance && PE_parse_boot_argn("radeonbl_max", &nits, sizeof(nits))) {
+		panel.max_millinits = edp_max_millinits(panel.edid_nits, nits);
+		IOLog("AnathemaRadeon: bl: radeonbl_max=%u: up to %u nits\n", nits, panel.max_millinits / 1000);
+	}
+	if (found == 0 && what == RBL_SET)
 		IOLog("AnathemaRadeon: bl: position %u: %d\n", position, rbl_set(&io, &panel, position));
 	if (what == RBL_FOLLOW && rbl_can(&panel)) {
 		IOLog("AnathemaRadeon: bl: following the brightness slider\n");

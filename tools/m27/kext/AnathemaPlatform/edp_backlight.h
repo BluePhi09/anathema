@@ -62,11 +62,49 @@ static inline uint32_t edp_curve(uint32_t position, uint32_t range) {
     return a + (uint32_t)(((uint64_t)(b - a) * f + 0x8000) >> 16);
 }
 
-/* The level in millinits for a panel that takes nits. shortcut: the range is the one Linux 7.3 uses on a Lenovo 83JN (OLED, read
- * back from DPCD 0x734 at both ends of its slider); reading the panel's own from its EDID once another panel needs it. */
-enum { EDP_MIN_MILLINITS = 1994, EDP_MAX_MILLINITS = 270000 };
-static inline uint32_t edp_millinits(uint32_t position, uint32_t range) {
-    return EDP_MIN_MILLINITS + (uint32_t)((uint64_t)edp_curve(position, range) * (EDP_MAX_MILLINITS - EDP_MIN_MILLINITS) / 65535);
+/* ---- a panel that takes nits: how bright it goes ----
+ * Its EDID says it, as the max frame-average luminance of CTA-861's HDR static metadata: with the whole screen lit, not the higher
+ * peak of a small part. Linux takes the same number. */
+
+/* the HDR block among the CTA data blocks in x[i..end): 50 * 2^(code / 32) nits, 0: none */
+static inline uint32_t edid_cta_nits(const uint8_t *x, size_t i, size_t end) {
+    static const uint8_t part[32] = {50, 51, 52, 53, 55, 56, 57, 58, 59, 61, 62, 63, 65, 66, 68, 69,
+                                     71, 72, 74, 75, 77, 79, 81, 82, 84, 86, 88, 90, 92, 94, 96, 98};
+    for (size_t len; i < end && i + (len = x[i] & 31) < end; i += 1 + len)
+        if (x[i] >> 5 == 7 && len >= 5 && x[i + 1] == 0x06 && x[i + 5]) return (uint32_t)part[x[i + 5] % 32] << (x[i + 5] / 32);
+    return 0;
+}
+/* from the extension blocks of an EDID of n bytes; 0: it does not say */
+static inline uint32_t edid_nits(const uint8_t *e, size_t n) {
+    for (size_t b = 128; b + 128 <= n; b += 128) {
+        const uint8_t *x = e + b;
+        uint8_t sum = 0;
+        uint32_t nits = 0;
+        for (int i = 0; i < 128; i++) sum = (uint8_t)(sum + x[i]);
+        if (sum) continue;
+        if (x[0] == 0x02) {                                 /* CTA-861: data blocks from byte 4 up to the timings */
+            nits = edid_cta_nits(x, 4, x[2] < 127 ? x[2] : 127);
+        } else if (x[0] == 0x70) {                          /* DisplayID: data blocks from byte 5; 0x81 holds CTA ones */
+            const size_t end = 5 + (size_t)x[2] < 127 ? 5 + (size_t)x[2] : 127;
+            for (size_t i = 5, len; !nits && i + 3 <= end && i + 3 + (len = x[i + 2]) <= end && (x[i] || len); i += 3 + len)
+                if (x[i] == 0x81) nits = edid_cta_nits(x, i + 3, i + 3 + len);
+        }
+        if (nits) return nits;
+    }
+    return 0;
+}
+
+/* The slider's range. The bottom is about the lowest level Linux sets, and lit. The top is what the panel says, but not over 270 nits
+ * unless asked for: what AMD's driver in Linux 7.3 (modules/power) never exceeds for a desktop, on any panel; the same goes for a
+ * panel that says nothing. `asked` (nits, 0: not) goes higher, never past what the panel says. */
+enum { EDP_MIN_MILLINITS = 2000, EDP_DEFAULT_MAX_NITS = 270 };
+static inline uint32_t edp_max_millinits(uint32_t panel, uint32_t asked) {
+    uint32_t top = asked && panel ? asked : EDP_DEFAULT_MAX_NITS;
+    if (panel && top > panel) top = panel;
+    return (top < 50 ? 50 : top) * 1000;
+}
+static inline uint32_t edp_millinits(uint32_t position, uint32_t range, uint32_t max) {
+    return EDP_MIN_MILLINITS + (uint32_t)((uint64_t)edp_curve(position, range) * (max - EDP_MIN_MILLINITS) / 65535);
 }
 
 /* Slider position (0..range, IODisplay's "brightness") to the value for DPCD 0x722/0x723. 0 is off for an OLED
