@@ -27,3 +27,12 @@ static inline bool anaProcessorDevice(bool hardware, bool never, const char *me,
 {
 	return !hardware && !never && (anaListed(kOnProcessor, me) || byUser);
 }
+
+// Seconds between two pictures of one layer drawn by the processor. cost: how long the last one took. Untouched, drawing it and
+// putting it on the screen together stay under about half a processor; a slow picture is no reason to stand still, though.
+static inline double anaPictureEvery(bool used, double cost)
+{
+	if (used) return 1 / 30.;
+	const double every = cost * 10;
+	return every < 0.1 ? 0.1 : every > 0.5 ? 0.5 : every;
+}
