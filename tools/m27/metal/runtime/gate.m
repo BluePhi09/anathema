@@ -5,7 +5,8 @@
 //   no anametal (the default, owner decision 2026-12-21): every process, as with anametal=2, but only when the Vulkan
 //     device the layer would draw on is hardware (Venus on a host GPU, NVK, ANV, hasvk; vulkanHardware below). On a CPU
 //     device (the host's lavapipe through Venus) every process is turned away, WindowServer too, which then
-//     composites in software as before.
+//     composites in software as before. Only the programs of kOnProcessor, which don't work without Metal, get the
+//     processor's device then: also on a PC whose card has no Metal of ours, where the layer is only named for programs.
 //   anametal=1 (normal builds, the "UI gate"): only processes that opt in: ANATHEMA_METAL=1 in their environment, or
 //     their name in /Library/Preferences/net.summyt.anathema.metal.plist (array "Processes"); the desktop's own
 //     processes (kNever) never get it, whatever they say.
@@ -29,6 +30,7 @@
 #include <stdlib.h>
 #include "drivers.h"
 #include "fits.h"
+#include "onprocessor.h"
 #include "../../kext/AnathemaAccel/metal_switch.h"
 
 @interface _MTLDevice : NSObject <MTLDevice>
@@ -36,6 +38,7 @@
 
 @interface NSObject (AnaDevice)
 + (NSString *)anaWhyNoDevice; // libanametal's class (device.mm)
++ (void)anaProcessorOnly;     // the same: before the first device, no card's driver is opened
 @end
 
 @interface AnathemaMetalDevice : _MTLDevice
@@ -53,6 +56,25 @@ static const char *const kNever[] = {"loginwindow", "SecurityAgent", "Dock", "Sy
 	"ControlCenter", "NotificationCenter", "Finder", "WallpaperAgent", "coreautha", "universalaccessd",
 	"UserNotificationCenter", "CoreServicesUIAgent", "Spotlight", "TextInputMenuAgent", "screencaptureui",
 	"AXVisualSupportAgent", "talagentd", "chronod", "WindowManager", NULL};
+
+// Does a graphics card's accelerator name the layer? If not, it is only named for programs (kext/AnathemaAccel/MetalApps.cpp), and
+// there is no card worth asking its Vulkan driver.
+static BOOL cardHasMetal(void)
+{
+	BOOL has = NO;
+	io_iterator_t it = 0;
+	if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AnathemaGA"), &it) != KERN_SUCCESS)
+		return NO;
+	for (io_service_t s; (s = IOIteratorNext(it)); IOObjectRelease(s)) {
+		CFTypeRef name = IORegistryEntryCreateCFProperty(s, CFSTR("MetalPluginName"), NULL, 0);
+		CFTypeRef apps = IORegistryEntryCreateCFProperty(s, CFSTR(kAnaMetalAppsKey), NULL, 0);
+		has |= name && !apps;
+		if (name) CFRelease(name);
+		if (apps) CFRelease(apps);
+	}
+	IOObjectRelease(it);
+	return has;
+}
 
 // the value of the boot-arg anametal: -1 when absent (the default mode)
 static int bootMode(void)
@@ -242,7 +264,8 @@ static void drawInSoftware(const char *found)
 	}
 }
 
-static BOOL optedIn(const char **why)
+// processor: it gets the processor's device and no other
+static BOOL optedIn(const char **why, BOOL *processor)
 {
 	const char *me = getprogname();
 	BOOL ws = !strcmp(me, "WindowServer");
@@ -264,22 +287,27 @@ static BOOL optedIn(const char **why)
 		}
 		if (mode == -1) {
 			static char line[sizeof anaRefused + 200];
-			const char *vk = "";
-			BOOL hw = vulkanHardware(&vk);
-			snprintf(line, sizeof line, "default mode, %s%s", vk, hw ? "" : ": turned away (anametal=1 or 2 to use it anyway)");
+			const char *vk = "no graphics card has Metal here";
+			BOOL hw = cardHasMetal() && vulkanHardware(&vk);
+			// the desktop never, whatever the plist says: only programs, and only those that need it
+			NSArray *more = [d[@"Processes"] isKindOfClass:[NSArray class]] ? d[@"Processes"] : nil;
+			int cpus = 0;
+			size_t size = sizeof cpus;
+			if (sysctlbyname("hw.logicalcpu", &cpus, &size, NULL, 0)) cpus = 0;
+			*processor = anaProcessorDevice(hw, ws || anaListed(kNever, me), me, [more containsObject:@(me)], cpus);
+			snprintf(line, sizeof line, "default mode, %s%s (%d processors)", vk, hw ? "" : *processor ? ": drawn by the processor" : ": turned away", cpus);
 			*why = line;
-			return hw;
+			return hw || *processor;
 		}
 		if (!ws) *why = "anametal=2 (no UI gate)"; // WindowServer: gpuDisplayPath's reason
 		return YES;
 	}
 	if (ws)
 		return YES; // the display is composited on the GPU: it needs the device whatever the UI gate says
-	for (int i = 0; kNever[i]; i++)
-		if (!strcmp(me, kNever[i])) {
-			*why = "desktop process";
-			return NO;
-		}
+	if (anaListed(kNever, me)) {
+		*why = "desktop process";
+		return NO;
+	}
 	if (e && !strcmp(e, "1")) {
 		*why = "ANATHEMA_METAL=1";
 		return YES;
@@ -317,7 +345,8 @@ static BOOL optedIn(const char **why)
 	}
 	const char *why = "", *path;
 	const BOOL ws = !strcmp(getprogname(), "WindowServer");
-	if (!optedIn(&why)) {
+	BOOL processor = NO;
+	if (!optedIn(&why, &processor)) {
 		os_log(gateLog(), "no Metal device for %{public}s: %{public}s", getprogname(), why);
 		if (ws && gpuDisplayPath(&path)) drawInSoftware(why); // turned away for whatever reason, but the pipes are there
 		return nil;
@@ -336,6 +365,7 @@ static BOOL optedIn(const char **why)
 		if (ws) drawInSoftware(broken);
 		return nil;
 	}
+	if (processor) [impl anaProcessorOnly];
 	os_log(gateLog(), "Metal device for %{public}s (%{public}s)", getprogname(), why);
 	return [impl allocWithZone:zone];
 }

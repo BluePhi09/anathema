@@ -34,6 +34,8 @@ class AnaVk {
 public:
 	// the process's device; nullptr with a reason when Vulkan or a usable device is missing
 	static AnaVk *get(std::string *why = nullptr);
+	static bool processorOnly; // set before the first get()
+	bool onProcessor() const { return props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU; }
 
 #define ANA_DECL(f) PFN_##f f = nullptr;
 	ANA_VK_INSTANCE_FUNCS(ANA_DECL)

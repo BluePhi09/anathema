@@ -281,6 +281,9 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 	return AnaVk::get(&why) ? nil : @(why.c_str());
 }
 
+// for the gate: this program draws on the processor, the cards' drivers are not even opened. Before the first device.
++ (void)anaProcessorOnly { AnaVk::processorOnly = true; }
+
 - (instancetype)initWithAcceleratorPort:(io_connect_t)port
 {
 	anaIdentityLog(self, "initWithAcceleratorPort:", port);
@@ -298,7 +301,8 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 	anaHookArgumentEncoders();
 	IORegistryEntryGetRegistryEntryID(port, &_registryID);
 	// the driver's name, never the host GPU's (spec 04 §4.2: no vendor names that make clients refuse the device)
-	_name = [NSString stringWithFormat:@"Anathema Metal (Vulkan: %s)", vk->driverName.c_str()];
+	_name = [NSString stringWithFormat:vk->onProcessor() ? @"Processor, no graphics card (Anathema Metal, %s)" : @"Anathema Metal (Vulkan: %s)",
+	                                   vk->driverName.c_str()];
 	anaHookStitchReflection();
 	anaLog("device %s, registry id 0x%llx, Vulkan device %s", _name.UTF8String, _registryID, vk->props.deviceName);
 #ifdef ANA_RECORDER
@@ -363,11 +367,11 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 }
 - (uint64_t)recommendedMaxWorkingSetSize
 {
-	if (_vk->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+	if (_vk->onProcessor()) { // the computer's own memory, which everything else needs too: programs size their caches by this
 		uint64_t mem = 0;
 		size_t len = sizeof mem;
 		sysctlbyname("hw.memsize", &mem, &len, nullptr, 0);
-		return mem / 4 * 3;
+		return mem / 2;
 	}
 	return _vk->heapBytes;
 }
@@ -386,9 +390,9 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 }
 - (BOOL)hasUnifiedMemory
 {
-	return _vk->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU || _vk->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+	return _vk->onProcessor() || _vk->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
 }
-- (BOOL)isLowPower { return NO; }
+- (BOOL)isLowPower { return _vk->onProcessor(); } // the slow one: programs that can draw less then do so
 - (BOOL)isHeadless { return NO; }
 - (BOOL)isRemovable { return NO; }
 // WindowServer and ControlCenter ask; no multiview/amplification in the translator, so only the trivial count

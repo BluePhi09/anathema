@@ -10,6 +10,10 @@
 // run on a queue of their own so they can call back into Metal (R4.6.23).
 #import "runtime.h"
 #import "fntable.h"
+#include "onprocessor.h"
+#include <dlfcn.h>
+#include <mutex>
+#include <objc/message.h>
 #include <thread>
 #include <mach/mach_time.h>
 #include <condition_variable>
@@ -646,6 +650,55 @@ static FrameTimes *frameTimes(AnaVk *vk)
 		return f;
 	}();
 	return ft;
+}
+
+// On the processor a picture that moves by itself (Weather's sky) would take all it can get, and as much again in WindowServer,
+// which puts every frame on the screen in software. So a surface that is drawn again and again (one of a layer's two or three) is
+// held back until it is due (anaPictureEvery). The program waits for its earlier frames, so it draws less too. A surface drawn once
+// never waits (Preview's tiles).
+static __unsafe_unretained id *anaApp(void) // NSApp, in programs with windows
+{
+	static __unsafe_unretained id *app = (__unsafe_unretained id *)dlsym(RTLD_DEFAULT, "NSApp");
+	return app && *app ? app : nullptr;
+}
+static double anaUntouched(double now, double first) // seconds
+{
+	typedef double (*since_fn)(int32_t, uint32_t);
+	static const since_fn since = (since_fn)dlsym(RTLD_DEFAULT, "CGEventSourceSecondsSinceLastEventType");
+	static std::atomic<double> touched{0}; // what is typed and clicked while another program is in front isn't for this one
+	if (since && ((BOOL(*)(id, SEL))objc_msgSend)(*anaApp(), @selector(isActive))) touched = std::max(touched.load(), now - since(0, ~0u));
+	// what it draws while it opens is waited for, also without a touch
+	return std::min(now - touched, now - first < 10 ? 0. : now - first < 30 ? 10. : 1e9);
+}
+static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
+{
+	if (!anaApp()) return; // iconservicesagent and the like draw into files, nothing that moves
+	static std::mutex m;
+	static std::map<uint32_t, double> shown;
+	static const bool alone = anaListed(kMovesAlone, getprogname());
+	static double first, t0;
+	static unsigned count, told;
+	auto clock = [] { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; };
+	double now = clock(), last = 0, untouched;
+	{
+		std::lock_guard<std::mutex> l(m);
+		if (!first) first = t0 = now;
+		for (uint32_t id : ids)
+			if (auto it = shown.find(id); it != shown.end()) last = std::max(last, it->second);
+	}
+	// in small steps: whoever touches the program again must not wait for a picture that was due in seconds
+	while (untouched = anaUntouched(now, first), last && now < last + 3 * anaPictureEvery(untouched, cost, alone)) {
+		usleep((useconds_t)(std::min(0.03, last + 3 * anaPictureEvery(untouched, cost, alone) - now) * 1e6) + 1);
+		now = clock();
+	}
+	std::lock_guard<std::mutex> l(m);
+	if (shown.size() > 200) shown.clear();
+	for (uint32_t id : ids) shown[id] = now;
+	count++;
+	if (told < 12 && now - t0 >= 10) { // the first minutes, for whoever looks why a program is slow
+		anaLog("%u pictures in %.0f s on the processor, the last took %.0f ms, untouched for %.0f s", count, now - t0, cost * 1000, std::min(untouched, 999.));
+		told++, t0 = now, count = 0;
+	}
 }
 
 @implementation AnaCommandBuffer {
@@ -1415,6 +1468,12 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	}
 	for (AnaBuffer *b in _noCopy)
 		AnaVk::readMapped(b.clientBytes, b.mem->a.map, b.length);
+	if (!failed && _writtenSurfaces.count && _vk->onProcessor()) {
+		std::vector<uint32_t> ids;
+		for (AnaTexture *t in _writtenSurfaces)
+			if (t.iosurface) ids.push_back(IOSurfaceGetID(t.iosurface));
+		if (!ids.empty()) anaHoldSurfaces(ids, _gEnd - _gStart);
+	}
 	if (!failed)
 		for (dispatch_block_t blk in _onComplete) // IOSurface write-back before anyone is told (R4.11.3)
 			blk();

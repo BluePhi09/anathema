@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <sys/acl.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <thread>
 #include <unistd.h>
 #include "../air2spv/abi.h"
@@ -43,6 +44,8 @@ void anaLog(const char *fmt, ...)
 		fprintf(stderr, "anametal: %s\n", buf);
 }
 
+bool AnaVk::processorOnly = false;
+
 AnaVk *AnaVk::get(std::string *why)
 {
 	static AnaVk *the;
@@ -63,6 +66,12 @@ AnaVk *AnaVk::get(std::string *why)
 bool AnaVk::init(std::string &why)
 {
 	anaCloseEnvironment();
+	if (processorOnly) { // half of the processors at most, and its threads come after WindowServer's (virtio3d/mesa/0007)
+		int cpus = 2;
+		size_t len = sizeof cpus;
+		sysctlbyname("hw.logicalcpu", &cpus, &len, nullptr, 0);
+		setenv("LP_NUM_THREADS", std::to_string(std::clamp(cpus / 2, 1, 8)).c_str(), 1);
+	}
 	// one cache on disk, ours (loadPipelineCache), not Mesa's own as well
 	setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
 	{
@@ -100,6 +109,8 @@ bool AnaVk::init(std::string &why)
 	};
 #define ANA_LOAD_I(f) f = (PFN_##f)gipa(instance, #f);
 	for (int k = 0; k < drivers; k++) {
+		if (processorOnly && !strstr(paths[k], "libvulkan_lvp"))
+			continue;
 		if (bestScore >= 2 && k == drivers - 1 && strstr(paths[k], "libvulkan_lvp") && !(want && bestScore < 10))
 			break; // there is a GPU: the processor's driver (LLVM, 67 MB) stays on the disk
 		if (!anaDriverFits(paths[k]))
