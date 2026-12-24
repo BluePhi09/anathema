@@ -1,0 +1,25 @@
+#!/bin/sh
+# usage: sudo sh anathema-bluetooth on|off      takes effect at the next start
+D=/Library/Anathema/bluetooth L=/System/Library/LaunchDaemons J=$L/com.anathema.bluetooth.plist
+SKIP="/etc/bluetool/SkipBluetoothAutomaticFirmwareUpdate /etc/bluetool/SkipBluetoothFirmwareBoot"   # BlueTool: Apple's own chips only
+case $1 in
+on)	mkdir -p $D /etc/bluetool || exit 1
+	[ "$(dirname "$0")" -ef $D ] || cp "$(dirname "$0")/anathema-bluetooth-start" $D/ || exit 1
+	[ -f $L/com.apple.bluetoothd.plist ] && mv $L/com.apple.bluetoothd.plist $L/com.apple.bluetoothd.plist.off
+	[ -f $L/com.anathema.btstub.plist ] && mv $L/com.anathema.btstub.plist $L/com.anathema.btstub.plist.off
+	cp $L/com.apple.bluetoothd.plist.off $D/com.apple.bluetoothd.plist && cp $L/com.anathema.btstub.plist.off $D/com.anathema.btstub.plist || exit 1
+	touch $SKIP
+	cat > $J <<'P'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.anathema.bluetooth</string><key>RunAtLoad</key><true/>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>/Library/Anathema/bluetooth/anathema-bluetooth-start</string></array>
+<key>StandardOutPath</key><string>/var/log/anathema-bluetooth.log</string><key>StandardErrorPath</key><string>/var/log/anathema-bluetooth.log</string></dict></plist>
+P
+	chown root:wheel $J $D/*; chmod 644 $J $D/*.plist;;
+off)	rm -f $J $D/com.apple.bluetoothd.plist $D/com.anathema.btstub.plist $SKIP; rmdir /etc/bluetool 2>/dev/null
+	[ -f $L/com.anathema.btstub.plist.off ] && mv $L/com.anathema.btstub.plist.off $L/com.anathema.btstub.plist
+	[ -f $L/com.apple.bluetoothd.plist ] && mv $L/com.apple.bluetoothd.plist $L/com.apple.bluetoothd.plist.off;;
+*)	echo "usage: $0 on|off"; exit 2;;
+esac
+echo "Bluetooth is $1 from the next start"

@@ -8,6 +8,8 @@ repository. Its SHA-256 is pinned here; anything else is refused, so the kext ne
 import hashlib, sys
 
 PINNED = {
+    # linux-firmware 20261124, 448367 bytes, 5 sections: the one that ran on a 0489:e111
+    "39cab322443450a06965dc93010f8df731e0c2ed0ecabb8276ceb7bfc1c42987": "BT_RAM_CODE_MT7925_1_1_hdr.bin",
     # linux-firmware main, fetched 2026-12-19, 448559 bytes, 5 sections (checked by test_btmtk_usb)
     "0216cdfa5661c35497b416e71cf308aadce42fedb66a2acc5a83ac103ec3b6f9": "BT_RAM_CODE_MT7925_1_1_hdr.bin",
 }

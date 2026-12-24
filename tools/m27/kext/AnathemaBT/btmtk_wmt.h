@@ -237,6 +237,11 @@ public:
         uint8_t b[4] = {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)}; uint16_t actual = 0;
         return bus.ctrl(kReqUhwWriteType, kReqUhwWrite, regValue(reg), regIndex(reg), b, 4, actual) && actual == 4;
     }
+    bool uhwRead(uint32_t reg, uint32_t &val) {
+        uint8_t b[4]; uint16_t actual = 0;
+        if (!bus.ctrl(kReqUhwReadType, kReqUhwRead, regValue(reg), regIndex(reg), b, 4, actual) || actual != 4) return false;
+        val = le32(b); return true;
+    }
     void sleepMs(unsigned ms) { bus.sleepMs(ms); }
 private:
     Bus &bus;
@@ -255,6 +260,26 @@ bool readChipId(W &w, ChipId &id) {
     id.dev &= 0xffff;
     id.flavor = (fl & 0x80) != 0;
     return true;
+}
+
+// Restarts the chip's Bluetooth half (the MT7925's way, as btmtk_usb_subsys_reset). After a warm restart of the PC it may still
+// run what the last system left there; then the firmware loads, but never answers FUNC_CTRL (seen on a 0489:e111).
+constexpr uint32_t kRegReset = 0x70028610, kRegMisc = 0x70002510, kRegIntSta = 0x74000024, kRegIntSta1 = 0x74000308;
+template <class W>
+bool resetSubsystem(W &w) {
+    uint32_t v = 0;
+    if (!w.uhwRead(kRegReset, v) || !w.regWrite(kRegReset, v | 1u << 5)) return false;
+    if (!w.uhwRead(kRegReset, v) || !w.regWrite(kRegReset, (v & 0xffff00ff) | 1u << 13)) return false;
+    if (!w.regWrite(kRegEpRstOpt, kEpRstInOutOpt)) return false;
+    if (!w.uhwRead(kRegReset, v) || !w.regWrite(kRegReset, v | 1)) return false;
+    if (!w.regWrite(kRegIntSta, 0xff) || !w.uhwRead(kRegIntSta, v) || !w.regWrite(kRegIntSta1, 0xff) || !w.uhwRead(kRegIntSta1, v))
+        return false;
+    w.sleepMs(100);
+    for (unsigned i = 0; i < 50; ++i) {
+        if (w.uhwRead(kRegMisc, v) && (v & 1u << 8)) return true;
+        w.sleepMs(20);
+    }
+    return false;
 }
 
 // Whole controller setup: identity, patch download, endpoint reset option, BT on.

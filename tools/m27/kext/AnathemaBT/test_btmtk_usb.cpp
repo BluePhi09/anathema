@@ -65,7 +65,7 @@ struct Mt7925Bt {
             memcpy(buf, pendingEvent.data(), pendingEvent.size()); actual = uint16_t(pendingEvent.size());
             pendingEvent.clear(); return true;
         }
-        if (type == kReqRegReadType && req == kRegReadRequest) {
+        if ((type == kReqRegReadType && req == kRegReadRequest) || (type == kReqUhwReadType && req == kReqUhwRead)) {
             assert(len == 4); uint32_t v = regs[reg];
             for (int i = 0; i < 4; ++i) buf[i] = uint8_t(v >> (8 * i));
             actual = 4;
@@ -133,6 +133,11 @@ int main(int argc, char **argv) {
     // corrupt container is refused before the download starts
     { auto bad = syn; bad.resize(bad.size() - 1); Mt7925Bt d; UsbWmt<Mt7925Bt> w(d); ChipId id; unsigned f;
       assert(setup(w, bad.data(), bad.size(), id, f) == SetupStep::Firmware && d.headers == 0); }
+
+    // the restart of the Bluetooth half: the bits Linux sets, then done; or no answer
+    { Mt7925Bt d; d.regs[kRegReset] = 0x0000aa00; d.regs[kRegMisc] = 1u << 8; UsbWmt<Mt7925Bt> w(d);
+      assert(resetSubsystem(w) && d.regs[kRegReset] == 0x2021 && d.regs[kRegIntSta] == 0xff && d.regs[kRegIntSta1] == 0xff);
+      d.regs[kRegMisc] = 0; assert(!resetSubsystem(w)); }
 
     if (argc > 1) {
         FILE *fp = fopen(argv[1], "rb"); assert(fp);

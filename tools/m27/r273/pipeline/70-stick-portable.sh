@@ -395,25 +395,18 @@ if [ "${M27_LAPTOP:-0}" = 1 ]; then
   for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
   LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.platform net.summyt.anathema.i2chid net.summyt.anathema.amdgpio"; LAPTOP_ARGS=" anacpi_events=1"
 fi
-# M27_BT=1 (needs M27_LAPTOP=1; experimental, never run on the chip): kext/AnathemaBT, MT7925 Bluetooth (USB 13d3:3608) set-up. Inert unless
-# the boot-arg anbt=1 (read chip id, device id, firmware version: nothing written) or anbt=2 (download the RAM code, reset option, Bluetooth on)
-# is added by hand. anbt=2 needs the firmware built in: M27_MT7925_BT_FW=/path/BT_RAM_CODE_MT7925_1_1_hdr.bin (linux-firmware; its SHA-256 is
-# pinned in kext/AnathemaBT/fw_blob.py, anything else is refused). Without it the kext carries an empty blob and only anbt=1 does anything.
-# It matches the same USB id as AnathemaMT7925Probe, so leave anmtprobe off when anbt is set. The stick also keeps bluetoothd off (inst.sh).
+# M27_BT=1 (needs M27_LAPTOP=1; experimental): kext/AnathemaBT, Bluetooth of the MT7925 (USB 13d3:3608, 0489:e111), and Apple's
+# IOBluetoothFamily, because bluetoothd waits for a service of it. Inert unless the boot-arg anbt=1 (read chip id, device id, firmware
+# version: nothing written) or anbt=2 (load the firmware, Bluetooth on) is added by hand. anbt=2 needs the firmware built in:
+# M27_MT7925_BT_FW=/path/BT_RAM_CODE_MT7925_1_1_hdr.bin (linux-firmware; its SHA-256 is pinned in kext/AnathemaBT/fw_blob.py, anything
+# else is refused). The installed system keeps bluetoothd off: kext/AnathemaBT/README.md says how to switch it on.
+# It matches the same USB id as AnathemaMT7925Probe, so leave anmtprobe off when anbt is set.
 if [ "${M27_BT:-0}" = 1 ]; then
   [ "${M27_LAPTOP:-0}" = 1 ] || die "M27_BT=1 needs M27_LAPTOP=1"
   [ -z "${M27_MT7925_BT_FW:-}" ] || [ -f "$M27_MT7925_BT_FW" ] || die "M27_MT7925_BT_FW=$M27_MT7925_BT_FW is not a file"
   [ -n "${M27_MT7925_BT_FW:-}" ] || log "M27_BT=1 without M27_MT7925_BT_FW: no firmware inside, only anbt=1 will work"
   log "AnathemaBT ($KEXT_BUILD build)"; M27_MT7925_BT_FW="${M27_MT7925_BT_FW:-}" kext_build AnathemaBT
-  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.bt"
-  # M27_BT_FAMILY=1 (needs M27_BT=1; experimental, never run on the laptop): Apple's IOBluetoothFamily from the 27.3 KDK goes into the
-  # boot collection. It publishes IOBluetoothHCIController (matches IOResources), the service bluetoothd waits for ("Couldn't find
-  # IOBluetoothHCIController service"). It has no USB transport of its own: bluetoothd's user-space USB path (needs anbtboard=1) drives
-  # the chip through IOUSBHost. Off by default so a boot without it stays as before.
-  if [ "${M27_BT_FAMILY:-0}" = 1 ]; then
-    LAPTOP_ROOTS="$LAPTOP_ROOTS com.apple.iokit.IOBluetoothFamily"
-    LAPTOP_ARGS="$LAPTOP_ARGS anbtboard=1"
-  fi
+  LAPTOP_ROOTS="$LAPTOP_ROOTS com.apple.iokit.IOBluetoothFamily net.summyt.anathema.bt"
 fi
 # M27_UCSI=1 (needs M27_LAPTOP=1; experimental, never run on the laptop): kext/AnathemaUCSI, Type-C port status through the ACPI UCSI
 # mailbox (\_SB.UBTC). Inert unless the boot-arg anucsi=1 is added by hand. Read-only: it never asks for a role swap or a mode entry.

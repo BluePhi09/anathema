@@ -78,6 +78,9 @@ The kext `.cpp` files (`AnathemaBT.cpp`, `AnathemaUCSI.cpp`) need the macOS SDK 
 - Sound: three HDA-class functions on bus 196: 1002:1640 (HDMI audio, 196:0:1), 1022:15e3 (HD audio, 196:0:6) and 1022:15e2 (ACP, class 0480, 196:0:5), all with command register 0 (not enabled) and no driver bound. `AnathemaHDA` was not in that stick. `AnathemaI2CHID` found `SPKR` on I2CB at 0x30 and logged "no HID descriptor register": it reads only the first I2C address of the node, and the other three (0x31-0x33) plus 0x3A are not looked at. That confirms I2CB enumerates and its ACPI resources evaluate.
 - Build: `AnathemaBT` and `AnathemaUCSI` build with `portable/build.sh` (clang 22, SDK 27.3 headers, `anathema-kextld`), 480600 and 35032 bytes. Both stay inert without `anbt=` / `anucsi=`. Stick recipe options for them live in the laptop stick recipe, which is not part of this change.
 
+(The three sections on bluetoothd below are how it was found out. What works is in `tools/m27/kext/AnathemaBT/README.md`; `anbtboard`,
+`anbtspoof`, `anbtnative`, `anhcicheck` and `M27_BT_FAMILY` are gone.)
+
 ## Why Settings shows no Bluetooth device (checked in the 26C5056a KDK and image, 2026-12-19)
 - The stick turns `com.apple.bluetoothd` off (m27_apply.rs, "no Bluetooth controller in QEMU"). With it off Settings can never list a controller, whatever AnathemaBT does. New opt-in: `M27_BLUETOOTHD=1` (or `m27-apply --bluetoothd`) keeps it loaded. Not compile-checked here (no crates offline); on a machine with no controller bluetoothd has hung the session, so only use it together with `M27_BT=1` and `anbt=2`.
 - There is no USB HCI transport kext: IOBluetoothFamily has only IOBluetoothHCIController (matches IOResources) and HID. The image's Bluetooth dexts are AppleSunriseBluetooth (matches MediaTek PCIe 14c3:792a/792b/793b and needs AppleSunrise.kext) and the serial dext, neither fits USB 13d3:3608.

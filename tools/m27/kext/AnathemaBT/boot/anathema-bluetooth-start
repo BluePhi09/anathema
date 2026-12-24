@@ -1,0 +1,14 @@
+#!/bin/sh
+# Runs once at boot. bluetoothd decides how it reaches its controller once, when it starts, so it starts after AnathemaBT has the
+# firmware running (3 to 5 s after the kernel). Without the chip the stub answers in its place, as in every install.
+D=/Library/Anathema/bluetooth
+SECONDS=0
+while [ $SECONDS -lt 15 ]; do
+	if ioreg -r -n "Bluetooth USB Host Controller" -d 1 | grep -q IOUSBHostDevice; then
+		launchctl bootstrap system $D/com.apple.bluetoothd.plist && echo "bluetoothd after $SECONDS s" && exit 0
+		break
+	fi
+	sleep 0.5
+done
+echo "no Bluetooth chip after $SECONDS s, the stub answers"
+launchctl bootstrap system $D/com.anathema.btstub.plist
