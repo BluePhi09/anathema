@@ -518,10 +518,12 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
         let (pkg, pay, tree) = (work.join(name).join("pkg"), work.join(name).join("pay"), work.join(name).join("tree"));
         for d in drivers {
             put(&pkg, &format!("Library/Anathema/Vulkan/lib/libvulkan_{d}.dylib"), b"driver");
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(pkg.join(format!("Library/Anathema/Vulkan/lib/libvulkan_{d}.dylib")), fs::Permissions::from_mode(0o755)).unwrap();
         }
         fs::create_dir_all(pay.join("gpu")).unwrap();
         fs::create_dir_all(tree.join("Library")).unwrap();
-        assert!(std::process::Command::new("tar").arg("-C").arg(&pkg).args(["--format=ustar", "--owner=0", "--group=0", "--mode=755", "-cf"]).arg(pay.join("gpu/vulkan.tar")).arg(".").status().unwrap().success());
+        assert!(std::process::Command::new("tar").arg("-C").arg(&pkg).args(["--format=ustar", "--owner=0", "--group=0", "-cf"]).arg(pay.join("gpu/vulkan.tar")).arg(".").status().unwrap().success());
         put(&pay, "gpu/AnathemaMetal.bundle/Contents/Info.plist", format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>AnathemaMetalMark</key><string>{mark}</string></dict></plist>").as_bytes());
         put(&pay, "gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate", b"gate");
         put(&pay, "gpu/AnathemaMetal.bundle/Contents/Frameworks/libanametal.dylib", b"runtime");
