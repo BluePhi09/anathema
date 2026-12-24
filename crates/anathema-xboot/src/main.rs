@@ -2270,6 +2270,14 @@ mod uefi_app {
         let (args, fwcfg_note) = fwcfg::with_scanout_arg(&args, &fwcfg_probe);
         println!("{}", fwcfg_note);
         let args = anathema_xboot::update::with_started_arg(&args, started_from());
+        let nvidia = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0).is_some_and(|(ecam, first, last)| unsafe { rebar::nvidia_display(ecam, first, last) });
+        let args = {
+            let with = rebar::with_card_stacks(&args, nvidia);
+            if with != args {
+                println!("nvidia display card: kernel_stack_pages=8 added to the command line");
+            }
+            with
+        };
         // a graphics card that the firmware put above 4 GiB and that has no room below: macOS may leave it there
         let mut pci64_note = String::from("pci64: no MCFG, not checked");
         let mut too_large_card = false;

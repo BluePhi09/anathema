@@ -8,6 +8,14 @@ struct ThisMacView: View {
     var body: some View {
         Scrolling {
             VStack(alignment: .leading, spacing: 12) {
+                if let notice = model.graphicsNotice {
+                    HazardBox {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(notice).sysText(14, bold: true).fixedSize(horizontal: false, vertical: true)
+                            if model.graphicsRetry != .none { retry }
+                        }
+                    }
+                }
                 Text("Anathema \(model.info.install.map { InstallInfo.shown($0.system) } ?? model.appVersion), \(model.info.header)").voice(23)
                     .accessibilityAddTraits(.isHeader)
                 VStack(alignment: .leading, spacing: 4) {
@@ -22,6 +30,22 @@ struct ThisMacView: View {
                 Text("This list is made on this Mac. Nothing is sent anywhere.").sysText(12, color: Theme.ink3)
             }
             .padding(.trailing, 4).padding(.bottom, 12)
+        }
+    }
+
+    @ViewBuilder private var retry: some View {
+        switch model.graphicsRetry {
+        case .ready:
+            Text(GraphicsRecord.retryReady).sysText(13).fixedSize(horizontal: false, vertical: true)
+        case .needsApproval:
+            Text("Allow Anathema in System Settings, then press Try again.").sysText(13).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                SysButton(title: "Open System Settings") { model.openApprovalSettings() }
+                SysButton(title: "Try again") { Task { await model.retryGraphics() } }
+            }
+        default:
+            Text(model.graphicsRetry == .failed ? GraphicsRecord.retryFailed : GraphicsRecord.retryHint).sysText(13).fixedSize(horizontal: false, vertical: true)
+            SysButton(title: "Try again") { Task { await model.retryGraphics() } }.disabled(model.graphicsRetry == .working)
         }
     }
 
