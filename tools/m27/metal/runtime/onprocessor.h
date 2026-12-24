@@ -25,10 +25,18 @@ static const char *const kOnProcessor[] = {
 	"iconservicesagent", // draws every icon: folders and documents without their body, empty squares in System Settings
 	0};
 
-// hardware: a card draws Metal here, for everybody. never: the desktop's own. byUser: named in the preferences.
-static inline bool anaProcessorDevice(bool hardware, bool never, const char *me, bool byUser)
+// Of these, the ones too heavy for a small PC. Weather's sky lets WindowServer, which composites in software here, use one whole
+// processor for as long as its window is open, untouched and with Weather itself at 0. With four processors or fewer that is worse
+// than the crash everybody has there today.
+static const char *const kNeedsManyProcessors[] = {"Weather", 0};
+enum { kFewProcessors = 4 };
+
+// hardware: a card draws Metal here, for everybody. never: the desktop's own. byUser: named in the preferences, on any PC.
+// processors: hw.logicalcpu; 0, unknown, counts as few.
+static inline bool anaProcessorDevice(bool hardware, bool never, const char *me, bool byUser, int processors)
 {
-	return !hardware && !never && (anaListed(kOnProcessor, me) || byUser);
+	if (hardware || never) return false;
+	return byUser || (anaListed(kOnProcessor, me) && (processors > kFewProcessors || !anaListed(kNeedsManyProcessors, me)));
 }
 
 // Programs that move by themselves all the time, whether anybody looks or not.

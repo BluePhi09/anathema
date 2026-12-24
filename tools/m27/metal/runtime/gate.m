@@ -286,8 +286,11 @@ static BOOL optedIn(const char **why, BOOL *processor)
 			BOOL hw = cardHasMetal() && vulkanHardware(&vk);
 			// the desktop never, whatever the plist says: only programs, and only those that need it
 			NSArray *more = [d[@"Processes"] isKindOfClass:[NSArray class]] ? d[@"Processes"] : nil;
-			*processor = anaProcessorDevice(hw, ws || anaListed(kNever, me), me, [more containsObject:@(me)]);
-			snprintf(line, sizeof line, "default mode, %s%s", vk, hw ? "" : *processor ? ": drawn by the processor" : ": turned away");
+			int cpus = 0;
+			size_t size = sizeof cpus;
+			if (sysctlbyname("hw.logicalcpu", &cpus, &size, NULL, 0)) cpus = 0;
+			*processor = anaProcessorDevice(hw, ws || anaListed(kNever, me), me, [more containsObject:@(me)], cpus);
+			snprintf(line, sizeof line, "default mode, %s%s (%d processors)", vk, hw ? "" : *processor ? ": drawn by the processor" : ": turned away", cpus);
 			*why = line;
 			return hw || *processor;
 		}
