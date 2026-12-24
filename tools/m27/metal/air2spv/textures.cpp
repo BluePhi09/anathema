@@ -745,6 +745,10 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 	if (i != nargs)
 		throw Unsupported("unexpected operand layout of " + name);
 
+	bool levelMode = false;
+	if (lodModeV)
+		levelMode = constInt(lodModeV) != 0; // 0: bias (implicit LOD in fragments), 1: level
+	bool explicitLod = tn.grad ? false : (levelMode || stage != Stage::Fragment);
 	// pixel coordinates of a constexpr sampler: divide by the level-0 size, sample normalized (03 §11.3)
 	auto normalizedCoord = [&](Id img, Id c) {
 		if (!cs || !cs->pixelCoordinates)
@@ -754,14 +758,24 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 		Id sz = b.op(spv::OpImageQuerySizeLod, n == 1 ? tU32 : b.tVec(tU32, n + (tn.arrayed ? 1 : 0)), {img, b.cU32(0)});
 		if (tn.arrayed)
 			sz = n == 1 ? b.op(spv::OpCompositeExtract, tU32, {sz, 0}) : b.op(spv::OpVectorShuffle, b.tVec(tU32, n), {sz, sz, 0, 1});
-		Id fsz = b.op(spv::OpConvertUToF, n == 1 ? f32 : b.tVec(f32, n), {sz});
-		return fop(spv::OpFDiv, n == 1 ? f32 : b.tVec(f32, n), {c, fsz});
+		const Id tc = n == 1 ? f32 : b.tVec(f32, n);
+		Id fsz = b.op(spv::OpConvertUToF, tc, {sz});
+		// Where one texel (nearest) or one 2x2 footprint (gather) gives way to the next, the quotient's rounding would decide: y / 6
+		// comes back from the sampler as a little less than y, and whoever samples at whole numbers, as MPS's convolutions do, gets
+		// the row above. So the texel is chosen here and its middle, the footprint's for a gather, goes to the sampler. Not where the
+		// coordinates' derivatives choose a level
+		auto all = [&](float v) {
+			Id x = floatConst(Type::getFloatTy(ci->getContext()), APFloat(v));
+			return n == 1 ? x : b.op(spv::OpCompositeConstruct, tc, std::vector<uint32_t>(n, x));
+		};
+		auto floorOf = [&](Id x) { return b.op(spv::OpExtInst, tc, {b.glsl450(), 8 /* Floor */, x}); };
+		if (gather)
+			c = fop(spv::OpFAdd, tc, {floorOf(fop(spv::OpFSub, tc, {c, all(0.5f)})), all(1.0f)});
+		else if (!cs->magFilter && !cs->minFilter && (!cs->mipFilter || explicitLod || tn.grad))
+			c = fop(spv::OpFAdd, tc, {floorOf(c), all(0.5f)});
+		return fop(spv::OpFDiv, tc, {c, fsz});
 	};
 
-	bool levelMode = false;
-	if (lodModeV)
-		levelMode = constInt(lodModeV) != 0; // 0: bias (implicit LOD in fragments), 1: level
-	bool explicitLod = tn.grad ? false : (levelMode || stage != Stage::Fragment);
 	uint32_t variant = compare ? ANA_SAMPLER_COMPARE : k != 'f' ? ANA_SAMPLER_INTEGER : ANA_SAMPLER_PLAIN;
 	Id it = imageType(k, compare ? 1 : 0, false, tn.dim, tn.arrayed);
 	Id img = loadImage(tex, false, it, keyOf(it), nu);

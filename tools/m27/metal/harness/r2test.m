@@ -9,6 +9,7 @@
 //                                     allocperf (newBuffer/release time by size and storage mode),
 //                                     queuespi (setCompletionQueue:/setSubmissionQueue:/setGPUPriority:, SPI CoreDisplay uses),
 //                                     msaa (four samples resolved by store actions, by an empty pass, by shaders),
+//                                     pixel-coords (samplers with pixel coordinates where one texel gives way to the next), uniform-promise,
 //                                     cdlib (CoreDisplay's own metallib, what its MetalDevice builds: gpu-cleanroom spec 01/03)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -121,6 +122,28 @@ static NSString *const kRsSource = @"#include <metal_stdlib>\nusing namespace me
 	"fragment float4 rs_all(RsOut in [[stage_in]], texture2d_ms<float> t [[texture(0)]], constant RsParams &o [[buffer(0)]]) {\n"
 	"  uint2 p = uint2(in.uv * float2(t.get_width(), t.get_height())); uint n = t.get_num_samples(); float4 c = 0; for (uint i = 0; i < n; i++) c += t.read(p, i);\n"
 	"  c /= float(n); if (o.gray) c = float4(c.rrr, c.a); return c; }\n";
+
+// samplers with pixel coordinates at the places where one texel gives way to the next: the whole numbers (MPS's convolutions
+// sample there; a card whose sampler gets y / height rounded down answers with the row above) and just before the next one
+static NSString *const kPcSource = @"#include <metal_stdlib>\nusing namespace metal;\n"
+	"constexpr sampler near(coord::pixel, filter::nearest, address::clamp_to_edge), lin(coord::pixel, filter::linear, address::clamp_to_edge);\n"
+	"static float at(texture2d<float> t, int2 p) { return t.read(uint2(clamp(p, int2(0), int2(t.get_width(), t.get_height()) - 1))).x; }\n"
+	"static bool4 foot(texture2d<float> t, int2 p, float4 g) { return bool4(g.w != at(t, p), g.z != at(t, p + int2(1, 0)), g.x != at(t, p + int2(0, 1)), g.y != at(t, p + 1)); }\n"
+	"kernel void pc_kernel(texture2d<float> t [[texture(0)]], texture2d_array<float> a [[texture(1)]], texture2d<uint> u [[texture(2)]], device atomic_uint *bad [[buffer(0)]],\n"
+	"                      uint2 g [[thread_position_in_grid]]) {\n"
+	"  int2 i = int2(g); float2 c = float2(g); float v = at(t, i);\n"
+	"  bool wrong[8] = {t.sample(near, c).x != v, t.sample(near, c + 0.5).x != v, t.sample(near, c + 0.99).x != v, t.sample(near, c - 1.0, int2(1, 1)).x != v && g.x && g.y,\n"
+	"    any(foot(t, i - 1, t.gather(near, c))), any(foot(t, i, t.gather(near, c + 0.75))), a.sample(near, c, 1).x != v, u.sample(near, c).x != uint(v)};\n"
+	"  for (int k = 0; k < 8; k++) if (wrong[k]) atomic_fetch_add_explicit(bad + k, 1, memory_order_relaxed);\n"
+	"  if (any(foot(t, i - 1, t.gather(lin, c)))) atomic_fetch_add_explicit(bad + 8, 1, memory_order_relaxed);\n"
+	"  if (t.sample(near, c - float2(0.25, 0)).x != at(t, i - int2(1, 0))) atomic_fetch_add_explicit(bad + 9, 1, memory_order_relaxed); }\n"
+	"struct PcOut { float4 pos [[position]]; };\n"
+	"vertex PcOut pc_vs(uint vid [[vertex_id]]) { PcOut o; o.pos = float4(float2((vid << 1) & 2, vid & 2) * 2.0 - 1.0, 0.0, 1.0); return o; }\n"
+	"fragment float4 pc_fs(PcOut in [[stage_in]], texture2d<float> t [[texture(0)]]) { uint2 p = uint2(in.pos.xy); return t.sample(near, float2(p)).x == t.read(p).x ? float4(0, 1, 0, 1) : float4(1, 0, 0, 1); }\n";
+// uniform<T>: a promise about a value, which must not change it (MPS's convolutions make it)
+static NSString *const kUniSource = @"#include <metal_stdlib>\nusing namespace metal;\n"
+	"kernel void uni(device uint *out [[buffer(0)]], constant uint2 &o [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+	"  uniform<uint> u = make_uniform(o.x); uint2 v = make_uniform(o); out[i] = u * 1000 + v.y * 10 + i; }\n";
 
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
@@ -2786,6 +2809,90 @@ int main(int argc, char **argv)
 			for (NSUInteger i = 0; i < W * H; i++) bad += px[i] != 0xff00ffff;
 			lib = keep;
 			result([NSString stringWithFormat:@"msaa-shader-resolve-%@-%@", c[0], fs].UTF8String, !bad, @"%d of %d pixels wrong, the middle one %08x (want ff00ffff)", bad, (int)(W * H), px[W * H / 2 + W / 2]);
+		}
+
+		if (want(only, @"pixel-coords")) {
+			id<MTLLibrary> keep = lib;
+			NSError *le = nil;
+			lib = [dev newLibraryWithSource:kPcSource options:nil error:&le];
+			id<MTLComputePipelineState> k = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pc_kernel"] error:&le] : nil;
+			if (!k) result("pixel-coords", NO, @"%@", le);
+			static const NSUInteger sizes[][2] = {{5, 6}, {7, 3}, {16, 16}, {48, 64}, {49, 63}, {100, 41}, {333, 1000}, {1920, 1080}};
+			for (size_t n = 0; k && n < sizeof sizes / sizeof *sizes; n++) @autoreleasepool {
+				const NSUInteger W = sizes[n][0], H = sizes[n][1];
+				float *v = malloc(W * H * 4);
+				uint32_t *vu = malloc(W * H * 4);
+				for (NSUInteger i = 0; i < W * H; i++) v[i] = (float)(vu[i] = (uint32_t)i + 1);
+				MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:W height:H mipmapped:NO];
+				td.usage = MTLTextureUsageShaderRead;
+				id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+				[t replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:v bytesPerRow:W * 4];
+				td.pixelFormat = MTLPixelFormatR32Uint;
+				id<MTLTexture> u = [dev newTextureWithDescriptor:td];
+				[u replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:vu bytesPerRow:W * 4];
+				td.pixelFormat = MTLPixelFormatR32Float;
+				td.textureType = MTLTextureType2DArray;
+				td.arrayLength = 2;
+				id<MTLTexture> a = [dev newTextureWithDescriptor:td];
+				[a replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 slice:1 withBytes:v bytesPerRow:W * 4 bytesPerImage:W * H * 4];
+				free(v);
+				free(vu);
+				td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:W height:H mipmapped:NO];
+				td.usage = MTLTextureUsageRenderTarget;
+				td.storageMode = MTLStorageModeShared;
+				id<MTLTexture> out = [dev newTextureWithDescriptor:td];
+				id<MTLBuffer> bad = [dev newBufferWithLength:40 options:MTLResourceStorageModeShared];
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+				[e setComputePipelineState:k];
+				[e setTexture:t atIndex:0];
+				[e setTexture:a atIndex:1];
+				[e setTexture:u atIndex:2];
+				[e setBuffer:bad offset:0 atIndex:0];
+				[e dispatchThreads:MTLSizeMake(W, H, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+				[e endEncoding];
+				MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+				rp.colorAttachments[0].texture = out;
+				rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+				rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+				id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
+				[r setRenderPipelineState:pipeline(@"pc_vs", @"pc_fs", MTLPixelFormatRGBA8Unorm, nil, 1, MTLPixelFormatInvalid)];
+				[r setFragmentTexture:t atIndex:0];
+				[r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+				[r endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+				uint32_t *px = malloc(W * H * 4), drawn = 0, sum = 0;
+				[out getBytes:px bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+				for (NSUInteger i = 0; i < W * H; i++) drawn += px[i] != 0xff00ff00;
+				free(px);
+				const uint32_t *b = bad.contents;
+				for (int i = 0; i < 10; i++) sum += b[i];
+				result([NSString stringWithFormat:@"pixel-coords-%lux%lu", (unsigned long)W, (unsigned long)H].UTF8String, !sum && !drawn && cb.status == MTLCommandBufferStatusCompleted,
+				       @"wrong texels: whole numbers %u, middles %u, ends %u, with an offset %u, array %u, integers %u, left of the texel %u, drawn %u; gather %u %u %u", b[0], b[1], b[2], b[3], b[6],
+				       b[7], b[9], drawn, b[4], b[5], b[8]);
+			}
+			lib = keep;
+		}
+		if (want(only, @"uniform-promise")) {
+			NSError *le = nil;
+			id<MTLLibrary> l = [dev newLibraryWithSource:kUniSource options:nil error:&le];
+			id<MTLComputePipelineState> k = l ? [dev newComputePipelineStateWithFunction:[l newFunctionWithName:@"uni"] error:&le] : nil;
+			id<MTLBuffer> out = [dev newBufferWithLength:64 * 4 options:MTLResourceStorageModeShared];
+			uint32_t o[2] = {7, 3}, wrong = 0;
+			if (k) {
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+				[e setComputePipelineState:k];
+				[e setBuffer:out offset:0 atIndex:0];
+				[e setBytes:o length:sizeof o atIndex:1];
+				[e dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+				[e endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+				for (uint32_t i = 0; i < 64; i++) wrong += ((uint32_t *)out.contents)[i] != 7030 + i;
+			}
+			result("uniform-promise", k && !wrong, @"%u of 64 wrong%@", wrong, k ? @"" : [@", no pipeline: " stringByAppendingString:le.description]);
 		}
 
 		if (want(only, @"perf")) { // per pass: clear + one triangle, 64x64, many passes in one command buffer; compare with vkdraw -n
