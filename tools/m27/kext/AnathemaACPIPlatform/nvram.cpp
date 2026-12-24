@@ -125,14 +125,19 @@ static void chrpHeader(uint8_t *h, uint8_t sig, uint32_t len, const char *name) 
     h[1] = (uint8_t)sum;
 }
 
-// an empty v1 image: the "nvram" bank header (adler32 from the generation field to the end), then the system and
-// common partitions with no variables (a zero byte where the first name would start)
-static OSData *emptyImage(void) {
+// What a Mac's NVRAM holds about its own Bluetooth controller, 14 bytes: here all zero (0xff n stands for n zero bytes).
+// bluetoothd looks for a USB dongle only where the variable exists, and nobody without its entitlement can set it later.
+static const char kBluetooth[] = "bluetoothInternalControllerInfo=\xff\x0e";
+
+// a v1 image: the "nvram" bank header (adler32 from the generation field to the end), then the system partition with no
+// variables (a zero byte where the first name would start) and the common one with the variable above
+static OSData *firstImage(void) {
     uint8_t *img = (uint8_t *)IOMallocZeroData(kBankSize);
     if (!img) return NULL;
     chrpHeader(img, 0x5a, kHeaderLen, "nvram");
     chrpHeader(img + kHeaderLen, 0x70, kSystemLen, "system");
     chrpHeader(img + kHeaderLen + kSystemLen, 0x70, kBankSize - kHeaderLen - kSystemLen, "common");
+    memcpy(img + kHeaderLen + kSystemLen + 16, kBluetooth, sizeof kBluetooth);
     uint32_t generation = 1;
     memcpy(img + 20, &generation, 4);
     uint32_t adler = adler32(img + 20, kBankSize - 20);
@@ -157,7 +162,7 @@ void AnathemaPlatform::startNVRAM(void) {
     }
     IORegistryEntry *options = IORegistryEntry::fromPath("/options", gIODTPlane);
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
-    OSData *image = emptyImage();
+    OSData *image = firstImage();
     if (!options || !chosen || !image) {
         IOLog("AnathemaACPI: nvram: no /options, /chosen or memory; IONVRAM stays unpublished\n");
         if (options) options->release();
