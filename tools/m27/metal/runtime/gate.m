@@ -311,7 +311,15 @@ static void turnOffOnCPU(const char *found)
 	IOObjectRelease(s);
 	if (kr == KERN_SUCCESS) {
 		uint32_t n = 1;
-		kr = card ? IOConnectCallScalarMethod(c, AGPU_METAL_OFF, &why, 1, &now, &n)
+		uint64_t ask = AGPU_PARAM_ABI_VERSION, abi = 0;
+		if (card) {
+			kr = IOConnectCallScalarMethod(c, AGPU_GETPARAM, &ask, 1, &abi, &n);
+			if (kr == KERN_SUCCESS && (abi >> 16 != AGPU_ABI_MAJOR || (abi & 0xffff) < 5)) // 1.5: AGPU_METAL_OFF
+				kr = kIOReturnUnsupported;
+			n = 1;
+		}
+		if (kr == KERN_SUCCESS)
+			kr = card ? IOConnectCallScalarMethod(c, AGPU_METAL_OFF, &why, 1, &now, &n)
 		          : IOConnectCallScalarMethod(c, 22 /* ANVGPU_METAL_CPU */, NULL, 0, &now, &n);
 		IOServiceClose(c);
 	}
