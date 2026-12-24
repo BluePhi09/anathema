@@ -14,6 +14,10 @@
 /Library/Preferences/FeatureFlags/Domain/MenuBar.plist	MenuBarQFA	bring
 /Library/Preferences/FeatureFlags/Domain/MenuBar.plist	LiveActivitiesQFA	bring
 /Library/Preferences/com.apple.screensaver.plist	loginWindowIdleTime	bring
+/Library/Preferences/FeatureFlags/Domain/GenerativeLearningPlatform.plist	MailIndexing	bring
+/Library/Preferences/FeatureFlags/Domain/GenerativeLearningPlatform.plist	ObservationIndexing	bring
+/Library/Preferences/FeatureFlags/Domain/GenerativeLearningPlatform.plist	PlatformDaemons	bring
+/private/var/root/Library/Preferences/com.apple.duetactivityscheduler.plist	pluggedInPredictionInterval	bring
 /Library/Preferences/com.apple.CoreDisplay.plist	useIOP	there
 /Library/Preferences/com.apple.CoreDisplay.plist	useIOP_onIG	there
 /Library/Preferences/com.apple.SoftwareUpdate.plist	*	there
