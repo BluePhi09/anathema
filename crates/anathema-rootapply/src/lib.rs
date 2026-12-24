@@ -985,6 +985,13 @@ impl Applier {
             say("== metal: the Vulkan package and the Metal layer (AnathemaMetal.bundle)");
             let b = gpu.join("AnathemaMetal.bundle");
             let mark = metal_mark(&b.join("Contents/Info.plist"))?;
+            // never into a folder that is already there: its files would become root's, and so trusted, whoever made them
+            for d in [format!("/Library/Anathema/Vulkan-{mark}"), format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle")] {
+                ensure!(!self.t.lexists(&d), "{d} is already there");
+            }
+            self.t.mkdir_p("/Library/Anathema")?;
+            self.t.chmod("/Library/Anathema", 0o755);
+            self.t.chown("/Library/Anathema", 0, 0);
             let n = self.untar_root(&gpu.join("vulkan.tar"), &mark)?;
             say(&format!("metal: {n} entries of the Vulkan package"));
             // NVK, where the collection has NVClean: beside the others, with a manifest of its own

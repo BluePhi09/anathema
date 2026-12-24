@@ -29,6 +29,12 @@
 #ifndef ANA_METAL_MARK
 #error "ANA_METAL_MARK is missing: tools/m27/metal/mark.sh prints it"
 #endif
+#ifdef __cplusplus
+static_assert(sizeof ANA_METAL_MARK == 17, "the mark is 16 hex digits");
+#else
+_Static_assert(sizeof ANA_METAL_MARK == 17, "the mark is 16 hex digits");
+#endif
+// This name is all there is: no search for other folders, no way back to one without the mark or with an older one.
 #define ANA_DRIVER_ROOT "/Library/Anathema/Vulkan-" ANA_METAL_MARK
 #define ANA_DRIVER_DIR ANA_DRIVER_ROOT "/lib"
 #define ANA_MAX_DRIVERS 8
@@ -47,8 +53,7 @@ static inline bool anaRefuse(const char *path, const char *what)
 {
 	if (!anaRefused[0])
 		snprintf(anaRefused, sizeof anaRefused, "%s %s%s", path, what, !strcmp(what, "is missing") ? "" :
-		         "; drivers are only taken from where nobody but root may write (sudo chown -R root:wheel " ANA_DRIVER_ROOT "; "
-		         "sudo chmod -RN " ANA_DRIVER_ROOT "; sudo chmod -R go-w " ANA_DRIVER_ROOT ")");
+		         "; drivers are only taken from where nobody but root may write: install Anathema's graphics files again");
 	return false;
 }
 
@@ -64,6 +69,8 @@ static inline bool anaOnlyRootWritesOne(const char *path)
 	if (st.st_mode & (S_IWGRP | S_IWOTH))
 		return anaRefuse(path, "may be written by others than root");
 	acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
+	if (!acl && errno != ENOENT) // ENOENT: there is none
+		return anaRefuse(path, "has an access list that can't be read");
 	bool ok = true;
 	acl_entry_t e; // macOS puts "everyone may not delete it" on some folders; only a permission counts here
 	for (int i = ACL_FIRST_ENTRY; acl && ok && !acl_get_entry(acl, i, &e); i = ACL_NEXT_ENTRY) {

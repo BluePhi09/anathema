@@ -477,6 +477,9 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
         put(&pay, "creds/user", b"alice\n");
         put(&pay, "creds/shd.b64", b"AQID\nBA==\n");
         put(&pay, "Index.plist", b"idx");
+        if name == "planted" {
+            put(&tree, &format!("Library/Anathema/Vulkan-{mark}/lib/libvulkan_evil.dylib"), b"not ours");
+        }
         let b = work.join(name).join("base.jsonl");
         fs::write(&b, base).unwrap();
         let args = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", work.join(name).join("out.jsonl").to_str().unwrap(), "--base-manifest", b.to_str().unwrap()].map(str::to_string);
@@ -488,5 +491,6 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
     assert!(run("no-lvp", &["virtio"], GOOD, M).unwrap_err().contains("libvulkan_lvp.dylib is missing"));
     assert!(run("writable", &["virtio", "lvp"], &GOOD.replace("493", "509"), M).unwrap_err().contains("/Library (owner 0, mode 775) can be written"));
     assert!(run("owner", &["virtio", "lvp"], &GOOD.replace("\"uid\":0", "\"uid\":501"), M).unwrap_err().contains("owner 501"));
+    assert!(run("planted", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("is already there"));
     assert!(run("mark", &["virtio", "lvp"], GOOD, "../../../tmp/evil").unwrap_err().contains("has no mark"));
 }

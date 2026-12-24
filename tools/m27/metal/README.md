@@ -48,12 +48,13 @@ looks for it when the first display-pipe client opens and, without it, takes bot
 
 Processes that get the device load the implementation (`Contents/Frameworks/libanametal.dylib`: translator, LLVM's
 bitcode reader, the Vulkan runtime); the rest stay as light as before. The layer opens its Vulkan drivers itself:
-every `libvulkan_NAME.dylib` in `/Library/Anathema/Vulkan/lib` (the package `tools/m27/virtio3d/build-vulkan.sh` makes),
+every `libvulkan_NAME.dylib` in `/Library/Anathema/Vulkan-MARK/lib` (the package `tools/m27/virtio3d/build-vulkan.sh` makes),
 lavapipe (`libvulkan_lvp.dylib`) last. It asks neither Khronos' loader nor manifests: those are for programs that use Vulkan
 themselves. The files and every folder above them must belong to root and be writable by nobody else, without symbolic links:
 
-    sudo chown -R root:wheel /Library/Anathema/Vulkan; sudo chmod -RN /Library/Anathema/Vulkan
-    sudo chmod -R go-w /Library/Anathema/Vulkan
+MARK is 16 hex digits over the sources (`mark.sh`), also in the bundle's name (`AnathemaMetal-MARK.bundle`): AnathemaAccel and the
+layer use only what was built with them. The builds leave the mark out of the names in their packages; anathema-rootapply
+puts it in when it installs. By hand: copy into a fresh folder as root, never take over one that others could write to.
 
 A driver that isn't is left out, and the log says which and why (`log show --predicate 'subsystem == "net.summyt.anathema"'`);
 with none left the desktop is drawn in software. `ANATHEMA_METAL_VK=llvmpipe` picks lavapipe where both are there. Variables
