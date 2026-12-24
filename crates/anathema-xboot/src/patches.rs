@@ -408,6 +408,29 @@ pub const KEXTD_BUSY_PATCHES: &[Patch] = &[Patch {
     why: "StartIOKitMatching: do not hold the registry root busy waiting for the kext daemon",
 }];
 
+// always applied: the nmi and debug entries load cr3 from cpu_shadowtask_cr3 in the per-cpu shadow page. only a switch
+// to another address space sets it, so until a cpu has run its first process it is 0 and an nmi there ends in a triple
+// fault. the kernel sends nmis to cpus that do not answer (tlb flush and spinlock timeouts), so such a panic early in
+// the boot was a reset without a word. pmap_cpu_init now starts it with the kernel's cr3, like cpu_kernel_cr3 beside it.
+// the room comes from the lookup of cpu_data_ptr[cpu_number], which is the pointer already in rax.
+pub const EARLY_NMI_PATCHES: &[Patch] = &[
+    Patch {
+        // movslq 0x20(%rax), %rdx; movq (%r14,%rdx,8), %rdx; movq 0x140(%rdx), %rdx; movq %rcx, 0xf0(%rdx)
+        // becomes movq 0x140(%rax), %rdx; movq %rcx, 0xf0(%rdx); movq %rcx, 0x100(%rdx); nop
+        va: 0xffff_ff80_003d_773e,
+        expect: &[0x48, 0x63, 0x50, 0x20, 0x49, 0x8b, 0x14, 0xd6, 0x48, 0x8b, 0x92, 0x40, 0x01, 0x00, 0x00, 0x48, 0x89, 0x8a, 0xf0, 0x00, 0x00, 0x00],
+        replace: &[0x48, 0x8b, 0x90, 0x40, 0x01, 0x00, 0x00, 0x48, 0x89, 0x8a, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x89, 0x8a, 0x00, 0x01, 0x00, 0x00, 0x90],
+        why: "pmap_bootstrap: give the nmi entry a cr3 before the first process, an nmi early in the boot was a triple fault",
+    },
+    Patch {
+        // the same for the other cpus, with leaq cpu_data_ptr(%rip), %rsi in front of the lookup
+        va: 0xffff_ff80_003d_6cd8,
+        expect: &[0x48, 0x63, 0x50, 0x20, 0x48, 0x8d, 0x35, 0x7d, 0x43, 0xaa, 0x00, 0x48, 0x8b, 0x14, 0xd6, 0x48, 0x8b, 0x92, 0x40, 0x01, 0x00, 0x00, 0x48, 0x89, 0x8a, 0xf0, 0x00, 0x00, 0x00],
+        replace: &[0x48, 0x8b, 0x90, 0x40, 0x01, 0x00, 0x00, 0x48, 0x89, 0x8a, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x89, 0x8a, 0x00, 0x01, 0x00, 0x00, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+        why: "pmap_cpu_init: the same for the other cpus",
+    },
+];
+
 // always applied: work_interval_ctl() asks priv_check_cred(PRIV_WORK_INTERVAL) before creating a work
 // interval. the privilege is normally granted by a MAC policy from the caller's entitlements; with the amfi
 // stand-in nothing grants it, the call returns EPERM, and WindowServer (which does not check) passes the null

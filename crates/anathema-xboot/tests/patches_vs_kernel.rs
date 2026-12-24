@@ -15,7 +15,7 @@ use anathema_xboot::macho::{find_symbols, parse_kernel, rd32, rd64, KBASE};
 use anathema_xboot::patches::{
     amd_topology, amd_topology_patches, apply_dyn_patch_in_buf, apply_patch_in_buf, patch_tsc_ratio_site, Patch, PatchOutcome, AMD_CAVE_PA, AMD_PATCHES, AMFI_STANDIN_PATCHES,
     CP2_PA, CP_INIT_PA, CP_PA, CP_TEXT_INIT_PA, CSR_INTERNAL_PATCHES, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA,
-    EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
+    EARLY_NMI_PATCHES, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
     LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
     WORK_INTERVAL_PATCHES, AMD_BACK_PA, AMD_SITE_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA,
     PLATFORM_UUID_DONE_PA, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
@@ -46,6 +46,8 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0x3a4c00, "_vm_protect", 0x0),
     (0x3b5800, "_strlen", 0x0),
     (0x3d6810, "_pmap_create_options", 0x0),
+    (0x3d6cd8, "_pmap_cpu_init", 0x28),
+    (0x3d773e, "_pmap_bootstrap", 0x27e),
     (0x3d8f20, "_x86_64_protect_data_const", 0x0),
     (0x3e59c4, "_cpu_syscall_init", 0x14),
     (0x3e59fe, "_cpu_syscall_init", 0x4e),
@@ -153,7 +155,7 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
 /// the addresses in use: patch tables, hook constants, the AMFI stand-in's functions and the literals in tools/xcp
 fn addresses_in_use() -> Vec<u64> {
     let mut va: Vec<u64> = [
-        EARLY_VM_PATCHES, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES, KEXTD_BUSY_PATCHES, WORK_INTERVAL_PATCHES, AMD_PATCHES,
+        EARLY_VM_PATCHES, EARLY_NMI_PATCHES, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES, KEXTD_BUSY_PATCHES, WORK_INTERVAL_PATCHES, AMD_PATCHES,
         NOKEXT_PATCHES, VM_LOCK_PANIC_PATCHES,
     ]
     .iter()
@@ -274,6 +276,7 @@ fn every_patch_applies_in_loader_order() {
         &mut img,
         &[
             EARLY_VM_PATCHES,
+            EARLY_NMI_PATCHES,
             AMFI_STANDIN_PATCHES,
             CSR_INTERNAL_PATCHES,
             KEXTD_BUSY_PATCHES,
