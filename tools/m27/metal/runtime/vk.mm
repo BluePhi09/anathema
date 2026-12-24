@@ -535,7 +535,8 @@ bool AnaVk::init(std::string &why)
 		VkDescriptorSetLayoutBindingFlagsCreateInfo ffi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
 		ffi.bindingCount = 8;
 		ffi.pBindingFlags = ff;
-		VkDescriptorSetLayoutCreateInfo fli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &ffi};
+		// partially bound is descriptor indexing's; without it (fixed bindings) the bindings a shader doesn't use needn't be set
+		VkDescriptorSetLayoutCreateInfo fli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, setLayout ? &ffi : nullptr};
 		fli.bindingCount = 8;
 		fli.pBindings = fb;
 		if (vkCreateDescriptorSetLayout(dev, &fli, nullptr, &fetchLayout) == VK_SUCCESS) {
