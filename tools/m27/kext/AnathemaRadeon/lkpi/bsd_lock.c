@@ -87,8 +87,11 @@ mtx_get(struct mtx *m, int try)
 		if (atomic_fcmpset_acq_ptr(&m->mtx_lock, &v, tid))
 			return (1);
 		if ((v & ~MTX_FLAGMASK) == tid) {
-			if (!(m->lock_object.lo_flags & LO_RECURSABLE))
+			if (!(m->lock_object.lo_flags & LO_RECURSABLE)) {
+				if (try)
+					return (0);
 				panic("xkpi: recursed on non-recursive mutex %s", m->lock_object.lo_name);
+			}
 			m->mtx_recurse++;
 			atomic_set_ptr(&m->mtx_lock, MTX_RECURSED);
 			return (1);
@@ -202,8 +205,11 @@ rww_xlock(volatile uintptr_t *w, struct lock_object *lo, int try)
 		if (atomic_fcmpset_acq_ptr(w, &v, tid))
 			return (1);
 		if (!(v & RWW_SHARED) && SX_OWNER(v) == tid) {
-			if (!(lo->lo_flags & LO_RECURSABLE))
+			if (!(lo->lo_flags & LO_RECURSABLE)) {
+				if (try)	/* as FreeBSD: amdgpu_vm_handle_moved tries a reservation its caller holds */
+					return (0);
 				panic("xkpi: recursed on non-recursive lock %s", lo->lo_name);
+			}
 			lo->lo_data++;
 			atomic_set_ptr(w, SX_LOCK_RECURSED);
 			return (1);

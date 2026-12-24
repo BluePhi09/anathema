@@ -84,6 +84,16 @@ test_locks(void)
 	mtx_unlock(&m);
 	mtx_destroy(&m);
 
+	/* trying what this thread holds already fails, it is no error */
+	mtx_init(&m, "st try", NULL, MTX_DEF);
+	mtx_lock(&m);
+	ST(!mtx_trylock(&m) && mtx_owned(&m) && !mtx_recursed(&m));
+	mtx_unlock(&m);
+	mtx_destroy(&m);
+	sx_xlock(&sx);
+	ST(!sx_try_xlock(&sx) && sx_xlocked(&sx));
+	sx_xunlock(&sx);
+
 	sx_slock(&sx);
 	ST(!sx_try_xlock(&sx));
 	ST(sx_try_upgrade(&sx));
