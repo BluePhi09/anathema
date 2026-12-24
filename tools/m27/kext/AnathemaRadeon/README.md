@@ -78,6 +78,10 @@ Who may connect with `radeonapps=1`: root, WindowServer's account (`_windowserve
 with the entitlement `net.summyt.anathema.radeon`. Everyone else gets `kIOReturnNotPrivileged`. `radeonapps=2` lets every local
 process in; there is no IOMMU behind these ioctls, so that is for test boots only.
 
+A program whose work hangs the GPU loses that work, not the desktop (`xkpi_recover.c`): amdgpu ends the job's waves, else resets the
+one queue; the whole GPU is never reset. A page fault gives the job one second, anything else five; afterwards
+the program's Vulkan device is lost. `hangtest fault|loop` (`tools/m27/metal/harness`) tries it.
+
 The client side is `user/andrm.c`, which stands for `/dev/dri` under libdrm; `user/build-radv.sh` cross-builds libdrm and RADV
 with the two patches in `user/patches/`. It needs a whole macOS SDK. It builds (LLVM 22, macOS 27.3 SDK) and has never run. `tests/andrm_test.c` runs the
 shim against a fake kernel on the host.

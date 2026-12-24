@@ -39,7 +39,8 @@ RENAMES = {
     'amdgpu_device.c': {'amdgpu_device_rreg': 'xkpi_real_rreg', 'amdgpu_device_wreg': 'xkpi_real_wreg',
                         **{n: 'xkpi_s_' + n for n in ('amdgpu_ib_pool_init', 'amdgpu_ucode_create_bo',
                                                       'amdgpu_fence_driver_hw_init')}},
-    'gmc_v11_0.c': {n: 'xkpi_s_' + n for n in ('amdgpu_bo_init', 'amdgpu_gart_table_vram_alloc')},
+    'amdgpu_job.c': {'amdgpu_gpu_recovery': 'xkpi_ring_recovery'},  # one queue, not the whole GPU (xkpi_recover.c)
+    'gmc_v11_0.c': {n: 'xkpi_s_' + n for n in ('amdgpu_bo_init', 'amdgpu_gart_table_vram_alloc', 'amdgpu_vm_update_fault_cache')},
     'amdgpu_ttm.c': {n: 'xkpi_s_' + n for n in ('amdgpu_vram_mgr_init', 'amdgpu_gtt_mgr_init',
                                                 'amdgpu_doorbell_create_kernel_doorbells')},
 }
@@ -129,7 +130,7 @@ def drmkmod_jobs(drm, sysdir, obj_root):
                 extra += [f'-D{a}={b}' for a, b in RENAMES.get(os.path.basename(s), {}).items()]
             jobs.append((mod, src, os.path.join(obj, s[:-2] + '.o'), fl + extra))
         # ours, built like the module they look into
-        for src in {'drm': ['tests/selftest_drm.c'], 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_present.c']}.get(mod, []):
+        for src in {'drm': ['tests/selftest_drm.c'], 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_present.c', 'xkpi_recover.c']}.get(mod, []):
             jobs.append((mod, os.path.join(HERE, src), os.path.join(obj, 'x_' + os.path.basename(src)[:-2] + '.o'), fl))
     return jobs
 

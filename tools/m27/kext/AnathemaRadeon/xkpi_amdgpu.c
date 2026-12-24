@@ -235,7 +235,8 @@ xkpi_main(void *dev, const char *mode)
 	amdgpu_dc = 0;
 	amdgpu_runtime_pm = 0;
 	amdgpu_aspm = 0;
-	amdgpu_gpu_recovery = 0;
+	amdgpu_gpu_recovery = 0;	/* of the whole GPU; single queues: xkpi_recover.c */
+	strlcpy(amdgpu_lockup_timeout, "5000", sizeof(amdgpu_lockup_timeout));	/* ms; a job that hangs holds the desktop up as long */
 	amdgpu_pp_feature_mask &= ~PP_GFXOFF_MASK;
 	amdgpu_ip_block_mask = s->ip_block_mask;
 	if (!s->stop_after_discovery && (r = xkpi_steps_start(before_park)) != 0)
