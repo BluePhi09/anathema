@@ -662,7 +662,7 @@ static double anaPresentDelay(id<MTLDrawable> d)
 	if (!layer) return 0;
 	typedef double (*since_fn)(int32_t, uint32_t);
 	static const since_fn since = (since_fn)dlsym(RTLD_DEFAULT, "CGEventSourceSecondsSinceLastEventType");
-	static id *app = (id *)dlsym(RTLD_DEFAULT, "NSApp");
+	static __unsafe_unretained id *app = (__unsafe_unretained id *)dlsym(RTLD_DEFAULT, "NSApp");
 	static std::mutex m;
 	static NSMapTable *shown = [NSMapTable weakToStrongObjectsMapTable];
 	static double t0;

@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <sys/acl.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <thread>
 #include <unistd.h>
 #include "../air2spv/abi.h"
