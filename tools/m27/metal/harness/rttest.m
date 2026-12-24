@@ -130,12 +130,15 @@ static void calibrate(void)
 	(void)pso(@"busy"); // the pipeline is made before the timing
 	uint32_t it = 1 << 16;
 	for (;;) {
-		id<MTLCommandBuffer> cb = [queue commandBuffer];
-		encodeBusy(cb, o, it);
-		CFTimeInterval t0 = CACurrentMediaTime();
-		[cb commit];
-		[cb waitUntilCompleted];
-		double t = CACurrentMediaTime() - t0;
+		double t = 1e9;
+		for (int k = 0; k < 3; k++) { // the shortest: lavapipe compiles in the first run, and a busy machine makes one long (cases 38 and 41 then got far too little work)
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			encodeBusy(cb, o, it);
+			CFTimeInterval t0 = CACurrentMediaTime();
+			[cb commit];
+			[cb waitUntilCompleted];
+			t = MIN(t, CACurrentMediaTime() - t0);
+		}
 		if (t > 0.02 || it >= (1u << 30)) { // times 4 once more is 0: without an end on a card that does nothing
 			busyIters = (uint32_t)(it * (0.05 / t));
 			printf("busy kernel: %u iterations for ~50 ms\n", busyIters);
