@@ -22,6 +22,7 @@ cmp "$K/AnathemaAccel/AnaScanout.h" "$K/AnathemaFB/AnaScanout.h"
 one AnathemaPS2 test.cpp
 one AnathemaFB test.cpp
 one AnathemaFB busymarks_test.cpp
+one AnathemaFB guest_account_test.cpp
 one AnathemaAccel test.cpp
 one AnathemaAMDGPIO test.cpp
 one AnathemaCPPC test.cpp

@@ -149,7 +149,7 @@ static void memoryTests(void)
 		CHECK(kr || anvgpu_resource_destroy(a, o.handle) == 0, "memory: the IOSurface released, then the blob destroyed");
 	} else CHECK(0, "memory: IOSurfaceCreate");
 	CFRelease(nw); CFRelease(nh); CFRelease(nb); CFRelease(nf); CFRelease(d);
-	// the caps: 64 MiB a blob; 1 GiB wired per connection (the same 64 MiB, wired 16 times, reaches it)
+	// the caps: 64 MiB a blob, and a program's share (the same 64 MiB, wired again and again, reaches it)
 	uint64_t big = 64ull << 20;
 	uint8_t *m64 = mmap(NULL, big + pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
 	memset(m64, 2, big + pg);
@@ -162,18 +162,18 @@ static void memoryTests(void)
 		if (kr) break;
 		hs[made++] = o.handle;
 	}
-	// wired: at most 1 GiB a connection and a quarter of physical memory for the device, whichever is less
+	// wired: a program may have half of the device's quarter of physical memory, at most 1 GiB (guest_account.h)
 	uint64_t memsize = 0;
 	size_t msl = sizeof memsize;
 	sysctlbyname("hw.memsize", &memsize, &msl, NULL, 0);
-	uint64_t limit = memsize / 4 < (1ull << 30) ? memsize / 4 : (1ull << 30);
+	uint64_t limit = memsize / 8 < (1ull << 30) ? memsize / 8 : (1ull << 30);
 	int want = (int)(limit / big);
-	CHECK(made == want && kr == kIOReturnNoResources, "memory: wired per connection / device: %d blobs of 64 MiB (want %d), "
+	CHECK(made == want && kr == kIOReturnNoResources, "memory: wired per program: %d blobs of 64 MiB (want %d), "
 	      "then 0x%x", made, want, kr);
-	// another connection: room for one page unless the device's cap (a quarter of physical memory) is reached
+	// another connection of the same program: no room either once its share is used up
 	kr = anvgpu_create_blob_from_memory(b, (uint64_t)(uintptr_t)buf, pg, &o);
-	int full = (uint64_t)made * big + pg > memsize / 4;
-	CHECK(kr == (full ? kIOReturnNoResources : 0), "memory: another connection under the device's cap (a quarter of %llu MiB, "
+	int full = (uint64_t)made * big + pg > limit;
+	CHECK(kr == (full ? kIOReturnNoResources : 0), "memory: another connection, the same program's share (of %llu MiB, "
 	      "%s): 0x%x", (unsigned long long)(memsize >> 20), full ? "full" : "room left", kr);
 	if (!kr) anvgpu_resource_destroy(b, o.handle);
 	for (int i = 0; i < made; i++) anvgpu_resource_destroy(a, hs[i]);
