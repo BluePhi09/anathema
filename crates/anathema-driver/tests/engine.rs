@@ -3,7 +3,7 @@
 #[path = "../../anathema-kc/tests/support/mod.rs"]
 mod support;
 
-use anathema_driver::engine::{line, Engine, Peer, Proof, World};
+use anathema_driver::engine::{line, Device, Engine, Peer, Proof, World};
 use anathema_driver::files::{from_folder, Files, No};
 use anathema_driver::{boot::Boot, unpack};
 use anathema_kc::{parts, Config};
@@ -62,6 +62,9 @@ struct Fake {
     accepts: AtomicBool,
     asked: AtomicU32,
     window: AtomicBool,
+    /// drivers of ours for the same device, and who runs devices
+    shared: Mutex<Vec<String>>,
+    used: Mutex<Vec<String>>,
 }
 
 impl World for Fake {
@@ -84,11 +87,13 @@ impl World for Fake {
         self.asked.fetch_add(1, SeqCst);
         if self.accepts.load(SeqCst) && matches!(proof, Proof::Password { .. }) { Ok(()) } else { Err("password") }
     }
-    fn device(&self, _: &Path) -> (&'static str, Option<String>) {
-        ("unknown", None)
+    fn device(&self, _: &Path, ours: &[(String, PathBuf)]) -> Device {
+        let shared: Vec<String> = self.shared.lock().unwrap().clone();
+        assert!(shared.iter().all(|s| ours.iter().any(|(id, p)| id == s && p.is_dir())));
+        Device { fits: "unknown", name: None, shared }
     }
     fn in_use(&self) -> Option<Vec<String>> {
-        Some(vec!["net.summyt.anathema.re".into()])
+        Some(self.used.lock().unwrap().clone())
     }
     fn login_window(&self, on: bool) {
         self.window.store(on, SeqCst);
@@ -162,7 +167,7 @@ fn system(tag: &str) -> Sys {
     fatfs::FileSystem::new(f, fatfs::FsOptions::new()).unwrap().root_dir().create_dir("anathema").unwrap();
     put_file(&img, USUAL, &xkc);
     let power = Arc::new(AtomicI64::new(i64::MAX));
-    let world = Fake { esp: Image(img, power.clone()), session: AtomicU32::new(1), args: Mutex::new(String::new()), accepts: AtomicBool::new(true), asked: AtomicU32::new(0), window: AtomicBool::new(false) };
+    let world = Fake { esp: Image(img, power.clone()), session: AtomicU32::new(1), args: Mutex::new(String::new()), accepts: AtomicBool::new(true), asked: AtomicU32::new(0), window: AtomicBool::new(false), shared: Mutex::default(), used: Mutex::new(vec!["net.summyt.anathema.re".into()]) };
     let e = Engine { dir: d.join("Drivers"), update_pending: d.join("none"), world, work: Mutex::new(()) };
     e.new_start().unwrap();
     Sys { d, e, power }
@@ -366,6 +371,24 @@ fn in_place_of_the_built_in_one() {
     let st = s.state();
     let b = st["builtin"].as_array().unwrap().iter().find(|b| b["name"] == "AnathemaRE").unwrap();
     assert_eq!((b["replaced_by"].clone(), b["in_use"].clone(), st["drivers"][0]["replaces_builtin"].clone()), (json!("net.summyt.anathema.re"), json!(false), json!(true)));
+}
+
+#[test]
+fn who_has_the_device() {
+    let s = system("device");
+    *s.e.world.shared.lock().unwrap() = vec!["net.summyt.anathema.re".into()];
+    let k = s.mine("1.0");
+    assert_eq!(s.check(&k)["instead_of"], json!([{"id": "net.summyt.anathema.re", "name": "AnathemaRE", "version": "1.2"}]));
+    let t = s.try_it(&k);
+    // before the restart ours has it, but that says nothing about the new one
+    assert_eq!((t["state"]["drivers"][0]["instead_of"].clone(), t["state"]["drivers"][0]["device_has"].clone()), (json!(["net.summyt.anathema.re"]), json!(null)));
+    s.restart(false);
+    let d = || s.state()["drivers"][0].clone();
+    assert_eq!((d()["in_use"].clone(), d()["device_has"].clone()), (json!(false), json!({"id": "net.summyt.anathema.re", "name": "AnathemaRE"})));
+    assert!(anathema_driver::words::unused(&d()).contains("AnathemaRE runs it"));
+    *s.e.world.used.lock().unwrap() = vec!["org.example.mine".into()];
+    assert_eq!((d()["in_use"].clone(), d()["device_has"]["name"].clone()), (json!(true), json!("My Driver")));
+    assert_eq!(anathema_driver::words::unused(&d()), "");
 }
 
 #[test]

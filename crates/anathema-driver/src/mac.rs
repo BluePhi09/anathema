@@ -1,10 +1,10 @@
 //! The running PC: who asks, the password, the devices, launchd.
 
 use crate::cli::SOCKET;
-use crate::engine::{private, Engine, Peer, Proof, World};
+use crate::engine::{private, Device, Engine, Peer, Proof, World};
 use crate::files::{Files, No};
 use crate::{serve, words};
-use anathema_kc::drvcov::{inventory::{PciDev, UsbDev}, matching};
+use anathema_kc::drvcov::{catalog::Personality, inventory::{PciDev, UsbDev}, matching};
 use anathema_update::esp::{Discovering, EspOpener};
 use anathema_update::mac::{chosen_boot_uuid, MacDisks};
 use anathema_update::updater::sysctl_text;
@@ -206,10 +206,13 @@ fn number(v: &str) -> Option<u32> {
     }
 }
 
-fn device(kext: &Path) -> (&'static str, Option<String>) {
+fn device(kext: &Path, ours: &[(String, PathBuf)]) -> Device {
     let ps = anathema_kc::add::personalities(kext);
+    let yes = |name: String, same: &dyn Fn(&Personality) -> bool| Device {
+        fits: "yes", name: Some(name), shared: ours.iter().filter(|(_, p)| anathema_kc::add::personalities(p).iter().any(same)).map(|(id, _)| id.clone()).collect(),
+    };
     let ask = |class| ioreg(&["-r", "-d", "1", "-c", class]);
-    let (Some(pci), Some(usb)) = (ask("IOPCIDevice"), ask("IOUSBHostDevice")) else { return ("unknown", None) };
+    let (Some(pci), Some(usb)) = (ask("IOPCIDevice"), ask("IOUSBHostDevice")) else { return Device { fits: "unknown", ..Default::default() } };
     for o in objects(&pci) {
         let get = |k: &str| o.iter().find(|(n, _)| *n == k).and_then(|(_, v)| number(v));
         let (Some(vendor), Some(id), Some(class)) = (get("vendor-id"), get("device-id"), get("class-code")) else { continue };
@@ -217,8 +220,9 @@ fn device(kext: &Path) -> (&'static str, Option<String>) {
             vendor: vendor as u16, device: id as u16, class, prog_if_known: true, revision: get("revision-id").unwrap_or(0) as u8,
             subsystem: get("subsystem-vendor-id").zip(get("subsystem-id")).map(|(v, d)| (v as u16, d as u16)), ..Default::default()
         };
-        if ps.iter().any(|p| matching::match_pci(0, p, &d).is_some()) {
-            return ("yes", Some(format!("PCI {:04x}:{:04x}", d.vendor, d.device)));
+        let same = |p: &Personality| matching::match_pci(0, p, &d).is_some();
+        if ps.iter().any(same) {
+            return yes(format!("PCI {:04x}:{:04x}", d.vendor, d.device), &same);
         }
     }
     for o in objects(&usb) {
@@ -228,13 +232,14 @@ fn device(kext: &Path) -> (&'static str, Option<String>) {
             vendor: vendor as u16, product: product as u16, bcd_device: get("bcdDevice").map(|b| b as u16), class: get("bDeviceClass").unwrap_or(0) as u8,
             subclass: get("bDeviceSubClass").unwrap_or(0) as u8, protocol: get("bDeviceProtocol").unwrap_or(0) as u8, ..Default::default()
         };
-        if ps.iter().any(|p| matching::match_usb(0, p, &d, None).is_some()) {
-            return ("yes", Some(format!("USB {:04x}:{:04x}", d.vendor, d.product)));
+        let same = |p: &Personality| matching::match_usb(0, p, &d, None).is_some();
+        if ps.iter().any(same) {
+            return yes(format!("USB {:04x}:{:04x}", d.vendor, d.product), &same);
         }
     }
     // anything else (parts of the board, interfaces of a USB device) can't be told from here
     let sure = !ps.is_empty() && ps.iter().all(|p| p.provider == "IOPCIDevice" || p.provider == "IOUSBHostDevice");
-    (if sure { "no" } else { "unknown" }, None)
+    Device { fits: if sure { "no" } else { "unknown" }, ..Default::default() }
 }
 
 fn in_use() -> Option<Vec<String>> {
@@ -294,8 +299,8 @@ impl World for Pc {
     fn password(&self, peer: &Peer, proof: &Proof, why: &str) -> Result<(), &'static str> {
         password(peer, proof, why)
     }
-    fn device(&self, kext: &Path) -> (&'static str, Option<String>) {
-        device(kext)
+    fn device(&self, kext: &Path, ours: &[(String, PathBuf)]) -> Device {
+        device(kext, ours)
     }
     fn in_use(&self) -> Option<Vec<String>> {
         let mut u = self.used.lock().unwrap_or_else(|e| e.into_inner());

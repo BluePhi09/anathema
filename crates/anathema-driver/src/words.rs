@@ -57,8 +57,12 @@ pub fn fault(v: &Value) -> String {
 }
 
 /// Said behind the state of a driver that runs. Without it people would call a driver good that did nothing.
-pub fn unused(d: &Value) -> &'static str {
-    if d["running"] == true && d["in_use"] == false { " (but no device of this PC uses it)" } else { "" }
+pub fn unused(d: &Value) -> String {
+    match d["device_has"]["name"].as_str() {
+        _ if d["running"] != true || d["in_use"] != false => String::new(),
+        Some(ours) => format!(" (but it didn't take its device: Anathema's own {ours} runs it)"),
+        None => " (but no device of this PC uses it)".into(),
+    }
 }
 
 /// One line for a driver of the list.
@@ -81,7 +85,7 @@ pub fn state(d: &Value) -> &'static str {
 
 /// What to say after `try`.
 pub fn after_try(name: &str) -> String {
-    format!("{name} is ready. Restart now to try it.\n\nAfter the restart: if it works, open Terminal and type\n    anathema-driver keep {}\nIf you do nothing, the next restart is without it. If the PC doesn't start, switch it off and on again: it then starts without it.", quoted(name))
+    format!("{name} is ready. Restart now to try it.\n\nAfter the restart: if it works, open Terminal and type\n    anathema-driver keep {}\nIf you do nothing, the next restart is without it. If the PC hangs or doesn't start, hold the power button until it is off, then switch it on again: it then starts without it.", quoted(name))
 }
 
 pub fn quoted(name: &str) -> String {
@@ -93,7 +97,12 @@ pub fn window(state: &Value) -> Option<(String, String)> {
     let all = state["drivers"].as_array()?;
     if let Some(d) = all.iter().find(|d| d["state"] == "on-trial") {
         let n = d["name"].as_str().unwrap_or("");
-        return Some((format!("You are trying the driver {n}"), format!("{}Does it work? Then open Terminal and type:\n\nanathema-driver keep {}\n\nIf you do nothing, the next restart is without it.", if d["in_use"] == false { "No device of this PC uses it so far.\n\n" } else { "" }, quoted(n))));
+        let so_far = match d["device_has"]["name"].as_str() {
+            _ if d["in_use"] != false => String::new(),
+            Some(ours) => format!("It didn't take its device so far: Anathema's own {ours} runs it.\n\n"),
+            None => "No device of this PC uses it so far.\n\n".into(),
+        };
+        return Some((format!("You are trying the driver {n}"), format!("{so_far}Does it work? Then open Terminal and type:\n\nanathema-driver keep {}\n\nIf you do nothing, the next restart is without it.", quoted(n))));
     }
     let n = &state["notice"];
     let name = n["name"].as_str().filter(|_| state["notice_new"] == true)?;

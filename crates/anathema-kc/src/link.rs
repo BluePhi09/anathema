@@ -50,6 +50,9 @@ pub struct Config {
     pub prefer_last: Vec<String>,
     /// bundle ids whose personalities lose IOMatchDefer
     pub undefer: Vec<String>,
+    /// (bundle id, how much): added to the probe score of each of its personalities. macOS offers a device to the highest
+    /// score first, and to the next one if that driver refuses it or doesn't start.
+    pub score: Vec<(String, i64)>,
     /// fail on imports outside the kext's KPI sets and libraries instead of only listing them
     pub kpi_error: bool,
 }
@@ -129,6 +132,9 @@ fn py_str_list(items: &[&String]) -> String {
     let parts: Vec<String> = items.iter().map(|s| if s.contains('\'') { format!("\"{s}\"") } else { format!("'{s}'") }).collect();
     format!("[{}]", parts.join(", "))
 }
+
+/// More than twice any score a driver gives itself (ours: 100000 at most).
+pub const SCORE_STEP: i64 = 1_000_000;
 
 fn dict_mut(v: &mut Value) -> Result<&mut Vec<(String, Value)>> {
     match v {
@@ -594,6 +600,18 @@ pub fn link(cfg: &Config) -> Result<Output> {
                         if let Some((_, p)) = ps.iter_mut().find(|(k, _)| k == pn) {
                             let p = dict_mut(p).with_context(|| format!("{pn} in {key} of {}", e.bid))?;
                             dict_set(p, pk, Value::Str(pv.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        for (_, more) in cfg.score.iter().filter(|(b, _)| *b == e.bid) {
+            for key in ["IOKitPersonalities", "IOKitPersonalities_x86_64"] {
+                if let Some((_, Value::Dict(ps))) = d.iter_mut().find(|(k, _)| k == key) {
+                    for (_, p) in ps.iter_mut() {
+                        if let Value::Dict(p) = p {
+                            let own = p.iter().find(|(k, _)| k == "IOProbeScore").and_then(|(_, v)| v.as_int()).unwrap_or(0);
+                            dict_set(p, "IOProbeScore", Value::Int(own.clamp(-SCORE_STEP / 2, SCORE_STEP / 2 - 1) + more));
                         }
                     }
                 }

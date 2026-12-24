@@ -2,7 +2,7 @@
 //! tell a harmful driver from a good one or a working one from a broken one: it says whether the driver fits.
 
 use crate::bundles::{find_bundles, Bundle};
-use crate::link::{link, program, Config, Output, PLIST_FULL};
+use crate::link::{link, program, Config, Output, PLIST_FULL, SCORE_STEP};
 use crate::macho::{kernel_symbols, x86_64_slice, Macho};
 use anathema_media::plist::Value;
 use anyhow::{ensure, Context, Result};
@@ -230,10 +230,16 @@ pub fn check(parts: &Path, kept: &[PathBuf], kext: &Path) -> Result<Result<Fits,
     let builtin: HashSet<String> = have.iter().map(|(k, _)| k.clone()).collect();
     let mine = kexts_of(kext);
     let Some(main) = mine.first().filter(|(_, b)| b.path == kext) else { return Ok(Err(Refused::new("not-a-driver", []))) };
-    for path in kept {
+    for (i, path) in kept.iter().enumerate() {
         for (id, b) in kexts_of(path) {
             // the same driver again: the new one takes its place, with everything that was in it
             if kexts_of(path)[0].0 != main.0 && !mine.iter().any(|(k, _)| *k == id) {
+                // An added driver goes before the system's own ones for the same device, and the latest added before the
+                // others: nobody can try a driver that never gets its device. A new version of a driver of the system
+                // stands where the old one stood.
+                if !builtin.contains(&id) {
+                    cfg.score.push((id.clone(), (i as i64 + 1) * SCORE_STEP));
+                }
                 put(&mut cfg, &mut have, id, b);
             }
         }
@@ -315,6 +321,9 @@ pub fn check(parts: &Path, kept: &[PathBuf], kext: &Path) -> Result<Result<Fits,
     // (27.3's own drivers lack three functions anyway)
     let before: Option<BTreeSet<String>> = if replaces.is_empty() { None } else { Some(link(&cfg)?.missing.into_keys().collect()) };
     for (id, b) in &mine {
+        if !builtin.contains(id) {
+            cfg.score.push((id.clone(), (kept.len() as i64 + 1) * SCORE_STEP));
+        }
         put(&mut cfg, &mut have, id.clone(), b.clone());
     }
     // Nothing the system starts with may go: a new version that names fewer libraries would take them along. Without

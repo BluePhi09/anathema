@@ -27,6 +27,8 @@ pub struct Driver {
     pub copyright: Option<String>,
     /// ids of the drivers of the system it takes the place of
     pub replaces: Vec<String>,
+    /// ids of the drivers of the system for the same device: they stay, and get the device if this one doesn't take it
+    pub instead_of: Vec<String>,
     pub state: String,
     pub reason: Option<String>,
     pub since: String,

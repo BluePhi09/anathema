@@ -166,6 +166,30 @@ fn several_drivers_and_kexts_inside_one() {
     fs::remove_dir_all(&d).unwrap();
 }
 
+/// The probe score of the only personality of `id` in the collection.
+fn score(f: &anathema_kc::link::Output, id: &str) -> Option<i64> {
+    let u = |at: usize| u64::from_le_bytes(f.xkc[at..at + 8].try_into().unwrap()) as usize;
+    let text = std::str::from_utf8(&f.xkc[64 + u(24)..][..u(32)]).unwrap().trim_end_matches('\0');
+    let all = anathema_media::plist::parse(text).unwrap();
+    let mine = all.get("_PrelinkInfoDictionary").unwrap().as_array().unwrap().iter().find(|k| k.get("CFBundleIdentifier").unwrap().as_str() == Some(id)).unwrap();
+    mine.get("IOKitPersonalities").unwrap().as_dict().unwrap()[0].1.get("IOProbeScore").and_then(|v| v.as_int())
+}
+
+/// Who gets a device two drivers are for: the added one before ours, the latest added before the others.
+#[test]
+fn an_added_driver_goes_first() {
+    let d = system("add-score");
+    let on = |s: &str| format!("<key>IOKitPersonalities</key><dict><key>Card</key><dict><key>IOProviderClass</key><string>IOPCIDevice</string>{s}</dict></dict>");
+    let a = K { name: "A", id: "org.example.a", exports: vec![], extra: on("<key>IOProbeScore</key><integer>-20</integer>"), ..Default::default() }.write(&d);
+    let b = K { name: "B", id: "org.example.b", exports: vec![], extra: on(""), ..Default::default() }.write(&d);
+    let two = check(&d.join("un"), &[a], &b).unwrap().unwrap().linked;
+    assert_eq!((score(&two, "org.example.a"), score(&two, "org.example.b")), (Some(999_980), Some(2_000_000)));
+    // a new version of one of ours stands where the old one stood
+    let ours = K { name: "Ours", id: "net.summyt.anathema.re", version: "1.3", exports: vec![("_ours", 0x1010), ("__ZN4Ours10gMetaClassE", 0x4100)], extra: on("<key>IOProbeScore</key><integer>5000</integer>") + "<key>OSBundleCompatibleVersion</key><string>1.0</string>", ..Default::default() }.write(&d.join("new"));
+    assert_eq!(score(&ask(&d, &ours).unwrap().linked, "net.summyt.anathema.re"), Some(5000));
+    fs::remove_dir_all(&d).unwrap();
+}
+
 /// Whatever a file holds, the answer is an answer: every byte of the load commands, tables and names changed once.
 #[test]
 fn damaged_files_get_an_answer() {

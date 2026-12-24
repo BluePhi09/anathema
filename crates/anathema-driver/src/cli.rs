@@ -160,7 +160,12 @@ fn show_check(v: &Value) {
         return;
     }
     match v["fits_this_pc"].as_str() {
-        Some("yes") => println!("This PC:  has a device for it ({})", v["device"].as_str().unwrap_or("?")),
+        Some("yes") => {
+            println!("This PC:  has a device for it ({})", v["device"].as_str().unwrap_or("?"));
+            for r in v["instead_of"].as_array().into_iter().flatten() {
+                println!("          Anathema's own {} runs it now. The new driver goes first; if it doesn't take the device, {0} does.", r["name"].as_str().unwrap_or("?"));
+            }
+        }
         Some("no") => println!("This PC:  no device for this driver was found"),
         _ => {}
     }
@@ -287,7 +292,7 @@ pub fn run(args: Vec<String>) -> i32 {
                     println!("You have added no drivers.");
                 }
                 for d in &all {
-                    println!("{} {}: {}", d["name"].as_str().unwrap_or("?"), d["version"].as_str().unwrap_or(""), words::state(d).to_string() + words::unused(d));
+                    println!("{} {}: {}", d["name"].as_str().unwrap_or("?"), d["version"].as_str().unwrap_or(""), words::state(d).to_string() + &words::unused(d));
                 }
                 if let Some(w) = v["state"]["why_not"].as_str() {
                     println!("{}", words::fault(&json!({"code": w})));

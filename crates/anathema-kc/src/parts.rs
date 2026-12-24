@@ -94,6 +94,7 @@ pub fn config(dir: &Path) -> Result<Config> {
         codeless: strs(&j["codeless"]),
         prefer_last: strs(&j["prefer_last"]),
         undefer: strs(&j["undefer"]),
+        score: Vec::new(),
         kpi_error: false,
     })
 }

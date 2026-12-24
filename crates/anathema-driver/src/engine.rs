@@ -4,7 +4,7 @@
 use crate::boot::{Boot, Fault, USUAL};
 use crate::files::{Files, No};
 use crate::store::{self, Driver, Start, Store};
-use anathema_kc::{add, parts};
+use anathema_kc::{add, bundles::Bundle, parts};
 use anathema_media::{hash::sha256, plist::Value as Plist, trustcache};
 use anathema_update::esp::EspOpener;
 use anathema_update::state::{now_rfc3339, write_atomic};
@@ -44,12 +44,20 @@ pub trait World: Send + Sync {
     fn unpack(&self, uid: u32, name: &str, sent: Files) -> Result<(String, Files), No>;
     /// Asks for the password, with `why` for people. Ok only if it was given for this very request.
     fn password(&self, peer: &Peer, proof: &Proof, why: &str) -> Result<(), &'static str>;
-    /// "yes", "no" or "unknown", and the device
-    fn device(&self, kext: &Path) -> (&'static str, Option<String>);
+    /// What `kext` finds in this PC, and which of `ours` (id, .kext) are for the same device.
+    fn device(&self, kext: &Path, ours: &[(String, PathBuf)]) -> Device;
     /// ids of the drivers (anybody's) that run something in this start
     fn in_use(&self) -> Option<Vec<String>>;
     /// Runs the window after login (or not any more).
     fn login_window(&self, on: bool);
+}
+
+#[derive(Debug, Default)]
+pub struct Device {
+    /// "yes", "no" or "unknown"
+    pub fits: &'static str,
+    pub name: Option<String>,
+    pub shared: Vec<String>,
 }
 
 /// An answer that is an error: its code and what goes with it.
@@ -154,10 +162,13 @@ impl<W: World> Engine<W> {
         }
     }
 
+    fn builtin_names(&self) -> Vec<Value> {
+        fs::read(self.dir.join("builtin.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
     fn builtin(&self, s: &Store) -> Vec<Value> {
-        let read = || fs::read(self.dir.join("builtin.json")).ok().and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok());
         let used = self.world.in_use();
-        let mut all = read().unwrap_or_default();
+        let mut all = self.builtin_names();
         for b in all.iter_mut() {
             let id = b["id"].as_str().unwrap_or("").to_string();
             let by = s.drivers.iter().find(|d| d.running && (d.id == id || d.replaces.contains(&id)));
@@ -172,10 +183,16 @@ impl<W: World> Engine<W> {
         let used = self.world.in_use();
         // in the collection is not at work: with two drivers for a device macOS takes one of them
         let in_use = |d: &Driver| used.as_ref().map(|u| d.running && u.contains(&d.id));
+        // who has the device: the added driver, or one of ours it was to stand in for
+        let names = self.builtin_names();
+        let name = |id: &String| names.iter().find(|b| b["id"] == id.as_str()).and_then(|b| b["name"].as_str()).unwrap_or(id).to_string();
+        let ours = |d: &Driver| d.instead_of.iter().find(|o| d.running && used.as_ref().is_some_and(|u| u.contains(o))).map(|o| json!({"id": o, "name": name(o)}));
+        let has = |d: &Driver| if in_use(d) == Some(true) { Some(json!({"id": d.id, "name": d.name})) } else { ours(d) };
         let drivers: Vec<Value> = s.drivers.iter().map(|d| json!({
             "id": d.id, "name": d.name, "version": d.version, "file": d.file, "sha256": d.sha256,
             "maker": {"anathema": d.anathema, "signer": d.signer, "copyright": d.copyright, "verified": false},
             "replaces_builtin": !d.replaces.is_empty(), "state": d.state, "reason": d.reason, "running": d.running, "in_use": in_use(d), "since": d.since,
+            "instead_of": d.instead_of, "device_has": has(d),
         })).collect();
         let trial = s.drivers.iter().any(|d| d.state == store::ON_TRIAL);
         // what is on trial is gone or kept with the next start: neither is a change that needs one
@@ -224,16 +241,24 @@ impl<W: World> Engine<W> {
         Ok(p)
     }
 
-    /// The drivers that come with Anathema, for the app's list: written once per collection.
-    fn list_builtin(&self, unpacked: &Path) {
-        let Ok(cfg) = parts::config(unpacked) else { return };
-        let mut all: Vec<Value> = Vec::new();
+    /// The drivers that come with Anathema.
+    fn ours(unpacked: &Path) -> Vec<(add::Kext, PathBuf)> {
+        let Ok(cfg) = parts::config(unpacked) else { return Vec::new() };
+        let mut all: Vec<(add::Kext, PathBuf)> = Vec::new();
         let folders = cfg.overrides.iter().map(|(_, p)| p.clone()).chain(cfg.ext.iter().cloned());
         for (id, b) in folders.flat_map(|p| add::kexts_of(&p)) {
-            if id.starts_with("net.summyt.anathema.") && !all.iter().any(|a| a["id"] == id.as_str()) {
-                let k = add::describe(&id, &b);
-                all.push(json!({"id": k.id, "name": k.name, "version": k.version}));
+            if id.starts_with("net.summyt.anathema.") && !all.iter().any(|(k, _)| k.id == id) {
+                all.push((add::describe(&id, &b), b.path));
             }
+        }
+        all
+    }
+
+    /// The same for the app's list: written once per collection.
+    fn list_builtin(&self, unpacked: &Path) {
+        let mut all: Vec<Value> = Self::ours(unpacked).iter().map(|(k, _)| json!({"id": k.id, "name": k.name, "version": k.version})).collect();
+        if all.is_empty() {
+            return;
         }
         all.sort_by_key(|a| a["name"].as_str().unwrap_or("").to_lowercase());
         let _ = write_atomic(&self.dir.join("builtin.json"), &serde_json::to_vec(&all).unwrap_or_default(), 0o644);
@@ -287,7 +312,7 @@ impl<W: World> Engine<W> {
         let role = |i: usize| if i == 0 { "main" } else { "plugin" };
         let drivers: Vec<Value> = kexts.iter().enumerate().map(|(i, (id, b))| { let k = add::describe(id, b); json!({"id": k.id, "name": k.name, "version": k.version, "role": role(i)}) }).collect();
         let mut out = json!({
-            "sha256": sha, "size": files.size(), "drivers": drivers, "refused": null, "replaces": [], "warnings": ["not-from-anathema"],
+            "sha256": sha, "size": files.size(), "drivers": drivers, "refused": null, "replaces": [], "instead_of": [], "warnings": ["not-from-anathema"],
             "maker": {"anathema": false, "signer": signer, "copyright": copyright, "verified": false},
         });
         match add::check(&p.dir, &self.kept_kexts(&s, None)?, &kext).map_err(|e| internal(format!("{e:#}")))? {
@@ -299,12 +324,21 @@ impl<W: World> Engine<W> {
                 out["warnings"] = json!(warn);
                 out["replaces"] = f.replaces.iter().map(|r| json!({"id": r.kext.id, "name": r.kext.name, "version": r.kext.version, "builtin": true})).collect();
                 out["trial_uses_mb"] = (f.linked.xkc.len().div_ceil(1 << 20)).into();
-                let (fits, device) = self.world.device(&kext);
-                out["fits_this_pc"] = fits.into();
-                out["device"] = device.into();
+                let (on, shared) = self.device(&p.dir, &kext, &kexts);
+                out["fits_this_pc"] = on.fits.into();
+                out["device"] = on.name.into();
+                out["instead_of"] = shared.iter().map(|k| json!({"id": k.id, "name": k.name, "version": k.version})).collect();
             }
         }
         Ok(out)
+    }
+
+    /// What the driver finds in this PC, and the drivers of ours that stay, but come second for that device.
+    fn device(&self, unpacked: &Path, kext: &Path, kexts: &[(String, Bundle)]) -> (Device, Vec<add::Kext>) {
+        let ours: Vec<(add::Kext, PathBuf)> = Self::ours(unpacked).into_iter().filter(|(k, _)| !kexts.iter().any(|(id, _)| *id == k.id)).collect();
+        let on = self.world.device(kext, &ours.iter().map(|(k, p)| (k.id.clone(), p.clone())).collect::<Vec<_>>());
+        let shared = ours.into_iter().map(|(k, _)| k).filter(|k| on.shared.contains(&k.id)).collect();
+        (on, shared)
     }
 
     fn staged(&self, uid: u32, sha: &str) -> PathBuf {
@@ -362,6 +396,7 @@ impl<W: World> Engine<W> {
         };
         let base = sha256(&p.installed);
         let replaces: Vec<String> = fits.replaces.iter().map(|r| r.kext.id.clone()).collect();
+        let instead_of = self.device(&p.dir, &kext, &kexts).1.into_iter().map(|k| k.id).collect();
         let xkc = Self::collection(fits.linked, &p.installed)?;
         drop(p);
         self.boot().room_for(xkc.len() as u64).map_err(boot_fault)?;
@@ -392,7 +427,7 @@ impl<W: World> Engine<W> {
         let info = kexts[0].1.info.get("NSHumanReadableCopyright").and_then(Plist::as_str).map(short);
         s.drivers.push(Driver {
             id: main.id, name: main.name, version: main.version, file: fs::read_to_string(to.join("file")).unwrap_or_default(), sha256: sha.into(), anathema: false,
-            signer: signer_of(&files), copyright: info, replaces, state: store::WAITING.into(), reason: None, since: now_rfc3339(), running: false,
+            signer: signer_of(&files), copyright: info, replaces, instead_of, state: store::WAITING.into(), reason: None, since: now_rfc3339(), running: false,
         });
         s.trial = Some(sha256(&xkc));
         // first the memory, then the record: with the record alone a start would have a driver nobody can name
@@ -529,7 +564,7 @@ impl<W: World> Engine<W> {
             t += &format!("{k}: {}\n", state[k]);
         }
         for d in state["drivers"].as_array().into_iter().flatten() {
-            t += &format!("driver: {} {} {} state {} reason {} running {} in use {} sha256 {}\n", d["name"], d["id"], d["version"], d["state"], d["reason"], d["running"], d["in_use"], d["sha256"]);
+            t += &format!("driver: {} {} {} state {} reason {} running {} in use {} instead of {} device has {} sha256 {}\n", d["name"], d["id"], d["version"], d["state"], d["reason"], d["running"], d["in_use"], d["instead_of"], d["device_has"], d["sha256"]);
         }
         for d in state["builtin"].as_array().into_iter().flatten() {
             t += &format!("built in: {} {} in use {} replaced by {}\n", d["name"], d["version"], d["in_use"], d["replaced_by"]);
