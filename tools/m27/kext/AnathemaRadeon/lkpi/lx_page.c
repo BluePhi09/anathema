@@ -114,6 +114,16 @@ pfn_find(vm_paddr_t pfn, struct palloc **owner)
 	return (v.m);
 }
 
+/* a page allocated here with struct pages (TTM's), not one PHYS_TO_VM_PAGE made up */
+int xkpi_page_ours(vm_paddr_t pa);
+int
+xkpi_page_ours(vm_paddr_t pa)
+{
+	struct palloc *owner;
+
+	return (pfn_find(atop(pa), &owner) != NULL && owner != NULL);
+}
+
 /* allocates size bytes of pages; with pages != 0 also their vm_page array */
 static struct palloc *
 palloc_new(size_t size, int contig, vm_paddr_t max, int zero, int pages)

@@ -7,7 +7,8 @@
 
 /* XKG_ZERO: the 32 bits at that offset must be 0. XKG_WAIT: an absolute deadline (uptime ns) at that offset, cut to now + slice.
  * XKG_CTX: operations up to XKG_CTX_LAST_OP at that offset. Any other command is refused: what is left out needs file
- * descriptors (PRIME, sync files, eventfd), other people's memory (USERPTR), or a master (SCHED, modesetting) */
+ * descriptors (PRIME, sync files, eventfd) or a master (SCHED, modesetting). USERPTR never reaches amdgpu, which would follow the
+ * program's page tables: AnathemaRadeon.cpp answers it with pages that stay wired (xkpi_gate_import) */
 enum { XKG_NO, XKG_YES, XKG_WAIT, XKG_ZERO, XKG_CTX };
 
 #define XKG_CTX_LAST_OP 5	/* AMDGPU_CTX_OP_GET_STABLE_PSTATE */
@@ -28,7 +29,7 @@ static const struct xkg_rule xkg_rules[] = {
 	{ 0x47, XKG_WAIT, 8 },	/* AMDGPU_GEM_WAIT_IDLE */
 	{ 0x48, XKG_YES, 0 },	/* AMDGPU_GEM_VA */
 	{ 0x49, XKG_WAIT, 8 },	/* AMDGPU_WAIT_CS */
-	{ 0x50, XKG_ZERO, 4 },	/* AMDGPU_GEM_OP: only GET_GEM_CREATE_INFO; memory a program maps cannot be placed elsewhere */
+	{ 0x50, XKG_ZERO, 4 },	/* AMDGPU_GEM_OP: only GET_GEM_CREATE_INFO; memory a program maps or lent cannot be placed elsewhere */
 	{ 0x52, XKG_WAIT, 16 },	/* AMDGPU_WAIT_FENCES */
 	{ 0x53, XKG_YES, 0 },	/* AMDGPU_VM */
 	{ 0x54, XKG_ZERO, 24 },	/* AMDGPU_FENCE_TO_HANDLE: only to a sync object, not to a file descriptor */

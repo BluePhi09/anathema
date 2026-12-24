@@ -26,6 +26,7 @@
 #define AMDGPU_GEM_CREATE_NO_CPU_ACCESS 2
 #define AMDGPU_GEM_CREATE_CPU_GTT_USWC 4
 typedef uint32_t u32;
+typedef uint64_t vm_paddr_t;
 typedef struct { int64_t v; } atomic64_t;
 static int64_t atomic64_add_return(int64_t n, atomic64_t *a) { return a->v += n; }
 static void atomic64_sub(int64_t n, atomic64_t *a) { a->v -= n; }
@@ -53,9 +54,12 @@ struct amdgpu_bo { struct ttm_buffer_object tbo; struct ttm_tt tt; struct dma_re
 struct amdgpu_bo_user { struct amdgpu_bo bo; };
 struct amdgpu_bo_param { unsigned long size; u32 domain, preferred_domain; uint64_t flags; enum ttm_bo_type type; struct dma_resv *resv; };
 struct amdgpu_device { struct { uint64_t aper_base, aper_size; } gmc; };
+struct drm_device { struct amdgpu_device adev; };
+struct drm_file { int fail; struct drm_gem_object *last; };
+#define drm_to_adev(d) (&(d)->adev)
 #define gem_to_amdgpu_bo(g) container_of(g, struct amdgpu_bo, tbo.base)
 
-static int bad, create_fails, bind_fails;
+static int bad, create_fails, bind_fails, refs_extra;
 #define T(c) do { if (!(c)) { printf("FAILED %s:%d %s\n", __FILE__, __LINE__, #c); bad++; } } while (0)
 
 static int
@@ -89,8 +93,18 @@ amdgpu_gem_object_create(struct amdgpu_device *adev, unsigned long size, int ali
 	return r;
 }
 static void drm_gem_object_release(struct drm_gem_object *o) { }
+static int
+drm_gem_handle_create(struct drm_file *f, struct drm_gem_object *o, uint32_t *handle)
+{
+	if (f->fail)
+		return -ENOMEM;
+	f->last = o;
+	*handle = 1;
+	return 0;
+}
 void xkpi_s_drm_gem_object_release(struct drm_gem_object *obj);
 static void bo_destroy(struct drm_gem_object *o) { xkpi_s_drm_gem_object_release(o); free(gem_to_amdgpu_bo(o)); }
+static void drm_gem_object_put(struct drm_gem_object *o) { if (refs_extra) refs_extra = 0; else bo_destroy(o); }
 static void amdgpu_bo_unref(struct amdgpu_bo **bo) { bo_destroy(&(*bo)->tbo.base); *bo = NULL; }
 static int amdgpu_bo_reserve(struct amdgpu_bo *bo, _Bool x) { T(!bo->tbo.base.resv->held); bo->tbo.base.resv->held = 1; return 0; }
 static void amdgpu_bo_unreserve(struct amdgpu_bo *bo) { bo->tbo.base.resv->held = 0; }
@@ -109,6 +123,8 @@ static int ttm_bo_kmap(struct ttm_buffer_object *b, unsigned long s, unsigned lo
 #include "../xkpi_memory.c"
 
 extern int xb_host_memories;
+static uint64_t ours;	/* a "page of TTM's" */
+int xkpi_page_ours(vm_paddr_t pa) { return pa == ours; }
 
 static struct amdgpu_device dev;
 static struct amdgpu_bo *
@@ -126,10 +142,13 @@ main(void)
 {
 	const u32 any[] = { AMDGPU_GEM_DOMAIN_CPU, AMDGPU_GEM_DOMAIN_GTT, AMDGPU_GEM_DOMAIN_VRAM, AMDGPU_GEM_DOMAIN_VRAM | AMDGPU_GEM_DOMAIN_GTT };
 	struct ttm_bo_kmap_obj k;
+	struct drm_device dd = { 0 };
+	struct drm_file f = { 0 };
 	struct amdgpu_bo *bo;
-	uint64_t addr, sum;
+	uint64_t addr, sum, runs[2];
+	uint32_t handle;
 	unsigned int i, j;
-	void *map;
+	void *map, *mem;
 	int status;
 
 	/* whatever a program may map is memory of its own kind, whatever it asked for */
@@ -201,6 +220,24 @@ main(void)
 	bind_fails = 0;
 	T(made_bytes.v == 0 && xb_host_memories == 0);
 
+	/* a program's own memory: taken over once, or left with the caller; the driver's pages are refused */
+	mem = xb_memory_alloc(4 * PAGE_SIZE);
+	xb_memory_runs(mem, PAGE_SIZE, runs);
+	ours = runs[0] + 3 * PAGE_SIZE;
+	T(xkpi_memory_import(&dd, &f, mem, 4 * PAGE_SIZE, &handle) == EPERM);
+	ours = 0;
+	dd.adev.gmc.aper_base = runs[0] + PAGE_SIZE;
+	dd.adev.gmc.aper_size = PAGE_SIZE;
+	T(xkpi_memory_import(&dd, &f, mem, 4 * PAGE_SIZE, &handle) == EPERM);
+	dd.adev.gmc.aper_base = dd.adev.gmc.aper_size = 0;
+	f.fail = 1;
+	T(xkpi_memory_import(&dd, &f, mem, 4 * PAGE_SIZE, &handle) == ENOMEM && xb_host_memories == 1 && lent_bytes.v == 0);
+	f.fail = 0;
+	refs_extra = 1;		/* the handle's */
+	T(xkpi_memory_import(&dd, &f, mem, 4 * PAGE_SIZE, &handle) == 0 && lent_bytes.v == 4 * PAGE_SIZE);
+	T(xkpi_memory_of(gem_to_amdgpu_bo(f.last)) == NULL);	/* not mapped through us */
+	bo_destroy(f.last);
+	T(xb_host_memories == 0 && lent_bytes.v == 0);
 	printf("memory: %s\n", bad ? "FAILED" : "ok");
 	return bad != 0;
 }

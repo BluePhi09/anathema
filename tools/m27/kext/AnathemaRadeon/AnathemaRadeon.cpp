@@ -28,6 +28,7 @@ void xkpi_gate_close(void *cookie);
 int xkpi_gate_ioctl(void *cookie, unsigned int cmd, void *data);
 int xkpi_gate_mmap(void *cookie, void *task, uint64_t offset, uint64_t size, uint64_t fixed, uint64_t *addr);
 int xkpi_gate_munmap(void *cookie, uint64_t addr);
+int xkpi_gate_import(void *cookie, void *memory, uint64_t size, uint32_t *handle);
 // xkpi_present.c: 0 or a positive errno
 int xkpi_present_bind(const uint64_t *phys, uint32_t n, void **out);
 void xkpi_present_unbind(void *cookie);
@@ -275,11 +276,11 @@ OSDefineMetaClassAndStructors(AnathemaRadeonClient, IOUserClient)
 static volatile bool gateDead;
 
 struct gate_call {
-	enum { OPEN, CLOSE, IOCTL, MMAP, MUNMAP, BIND, UNBIND, COPY } what;
+	enum { OPEN, CLOSE, IOCTL, MMAP, MUNMAP, IMPORT, BIND, UNBIND, COPY } what;
 	void *cookie, *data, *task;
 	unsigned int cmd;
 	uint64_t offset, size, addr;
-	uint32_t row, w, h;
+	uint32_t row, w, h, handle;
 };
 
 static int
@@ -293,6 +294,7 @@ gate_body(void *p)
 	case gate_call::IOCTL: return xkpi_gate_ioctl(c->cookie, c->cmd, c->data);
 	case gate_call::MMAP: return xkpi_gate_mmap(c->cookie, c->task, c->offset, c->size, c->addr, &c->addr);
 	case gate_call::MUNMAP: return xkpi_gate_munmap(c->cookie, c->addr);
+	case gate_call::IMPORT: return xkpi_gate_import(c->cookie, c->data, c->size, &c->handle);
 	case gate_call::BIND: return xkpi_present_bind((const uint64_t *)c->data, (uint32_t)c->size, &c->cookie);
 	case gate_call::UNBIND: xkpi_present_unbind(c->cookie); return 0;
 	case gate_call::COPY: return xkpi_present_copy(c->cookie, c->offset, c->row, c->w, c->h);
@@ -315,6 +317,41 @@ gate_enter(gate_call *c)
 		return EIO;	// the thread's records stay: something may still point to them
 	}
 	xkpi_thread_release();
+	return r;
+}
+
+// AMDGPU_GEM_USERPTR (amdgpu_drm.h): pages of the calling program itself, wired with read and write access as the program has them
+// (prepare refuses anything else), as a buffer of its connection. The buffer owns the descriptor, which holds the pages whatever the
+// program does with its addresses.
+struct userptr_args {
+	uint64_t addr, size;
+	uint32_t flags, handle;
+};
+#define ANRADEON_USERPTR _IOWR('d', 0x51, struct userptr_args)
+
+static int
+import_memory(void *cookie, task_t task, userptr_args *a)
+{
+	if (a->size == 0 || ((a->addr | a->size) & (PAGE_SIZE - 1)) != 0 || a->size > (1ull << 30))
+		return EINVAL;
+	IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(a->addr, a->size, kIODirectionInOut, task);
+	if (md == NULL)
+		return ENOMEM;
+	if (md->prepare(kIODirectionInOut) != kIOReturnSuccess) {
+		md->release();
+		return EFAULT;
+	}
+	gate_call c = {};
+	c.what = gate_call::IMPORT;
+	c.cookie = cookie;
+	c.data = md;
+	c.size = a->size;
+	const int r = gate_enter(&c);
+	a->handle = c.handle;
+	if (r != 0 && !gateDead) {	// after a contained panic the GPU may have the pages: they stay wired
+		md->complete(kIODirectionInOut);
+		md->release();
+	}
 	return r;
 }
 
@@ -602,7 +639,8 @@ AnathemaRadeonClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 	if (r == 0) {
 		IORWLockRead(gate);
 		c.cookie = cookie;
-		r = c.cookie != NULL ? gate_enter(&c) : ENXIO;
+		r = c.cookie == NULL ? ENXIO : c.what == gate_call::IOCTL && c.cmd == ANRADEON_USERPTR ?
+		    import_memory(c.cookie, task, (userptr_args *)c.data) : gate_enter(&c);
 		IORWLockUnlock(gate);
 		// also after an error, as drm_ioctl does: some commands say in the argument what went wrong
 		if (c.what == gate_call::IOCTL && (c.cmd & IOC_OUT) && len != 0 &&

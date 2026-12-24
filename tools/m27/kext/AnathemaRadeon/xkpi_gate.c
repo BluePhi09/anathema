@@ -5,6 +5,7 @@
  * Linux:
  *  - the argument is a kernel copy, reached through linuxkpi's ioctl buffer (bsd_ioctl_data), so what the rules checked
  *    (xkpi_gate.h) is what amdgpu reads; pointers inside it go through copyin/copyout to the calling task;
+ *  - a program's own memory becomes a buffer by xkpi_memory_import, not by amdgpu's USERPTR;
  *  - what a program can map is never amdgpu's own memory (xkpi_memory.c). */
 #include "amdgpu.h"
 #include "amdgpu_object.h"
@@ -57,6 +58,7 @@ static struct drm_device *gate_dev;
 
 /* xkpi_memory.c */
 void *xkpi_memory_of(struct amdgpu_bo *bo);
+int xkpi_memory_import(struct drm_device *ddev, struct drm_file *file, void *memory, uint64_t size, uint32_t *handle);
 
 void xkpi_thread_release(void);
 
@@ -191,6 +193,16 @@ xkpi_gate_ioctl(void *cookie, unsigned int cmd, void *data)
 	if (r < 0 && r != -ETIME && first_time(cmd, r))	/* each way of failing once: repeats must not hide a new one */
 		printf("AnathemaRadeon: gate: ioctl %#x failed: %ld\n", cmd, r);
 	return (r < 0 ? (int)-r : 0);
+}
+
+/* memory: wired pages of the calling program. Takes it over when it returns 0, else a positive errno. */
+int xkpi_gate_import(void *cookie, void *memory, uint64_t size, uint32_t *handle);
+int
+xkpi_gate_import(void *cookie, void *memory, uint64_t size, uint32_t *handle)
+{
+	struct client *c = cookie;
+
+	return (xkpi_memory_import(c->ddev, c->filp.private_data, memory, size, handle));
 }
 
 static struct amdgpu_bo *
