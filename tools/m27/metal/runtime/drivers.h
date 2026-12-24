@@ -37,13 +37,14 @@ int csops(pid_t pid, unsigned int ops, void *data, size_t size);
 
 // why the first driver (or the folder) was left out, for the log: a developer's install made without sudo must not look like
 // "no graphics card"
-static char anaRefused[PATH_MAX + 200];
+static char anaRefused[PATH_MAX + 300];
 
 static inline bool anaRefuse(const char *path, const char *what)
 {
 	if (!anaRefused[0])
-		snprintf(anaRefused, sizeof anaRefused, "%s %s; drivers are only taken from where nobody but root may write (sudo chown -R root:wheel %s; sudo chmod -R go-w %s)",
-		         path, what, "/Library/Anathema/Vulkan", "/Library/Anathema/Vulkan");
+		snprintf(anaRefused, sizeof anaRefused, "%s %s%s", path, what, !strcmp(what, "is missing") ? "" :
+		         "; drivers are only taken from where nobody but root may write (sudo chown -R root:wheel /Library/Anathema/Vulkan; "
+		         "sudo chmod -RN /Library/Anathema/Vulkan; sudo chmod -R go-w /Library/Anathema/Vulkan)");
 	return false;
 }
 

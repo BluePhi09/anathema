@@ -46,7 +46,8 @@ every `libvulkan_NAME.dylib` in `/Library/Anathema/Vulkan/lib` (the package `too
 lavapipe (`libvulkan_lvp.dylib`) last. It asks neither Khronos' loader nor manifests: those are for programs that use Vulkan
 themselves. The files and every folder above them must belong to root and be writable by nobody else, without symbolic links:
 
-    sudo chown -R root:wheel /Library/Anathema/Vulkan; sudo chmod -R go-w /Library/Anathema/Vulkan
+    sudo chown -R root:wheel /Library/Anathema/Vulkan; sudo chmod -RN /Library/Anathema/Vulkan
+    sudo chmod -R go-w /Library/Anathema/Vulkan
 
 A driver that isn't is left out, and the log says which and why (`log show --predicate 'subsystem == "net.summyt.anathema"'`);
 with none left the desktop is drawn in software. `ANATHEMA_METAL_VK=llvmpipe` picks lavapipe where both are there. Variables
