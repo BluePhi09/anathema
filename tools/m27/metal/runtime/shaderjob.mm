@@ -151,7 +151,9 @@ struct Maker {
 			const std::string &hash = it->second.first, &path = it->second.second;
 			std::vector<char> data;
 			uint8_t h[32];
-			if ((path.compare(0, 8, "/System/") && path.compare(0, 5, "/usr/")) || path.find("/../") != std::string::npos || !readRoots(path.c_str(), kMaxLibrary, data))
+			// a framework's Resources is a link into Versions: what counts is where it leads, and what is in it
+			char real[PATH_MAX];
+			if (!realpath(path.c_str(), real) || (strncmp(real, "/System/", 8) && strncmp(real, "/usr/", 5)) || !readRoots(real, kMaxLibrary, data))
 				say("%s: not there, or not root's", path.c_str());
 			else if (sha(data.data(), data.size(), h), hexOf(h, 32) != hash)
 				say("%s: another version than the list's, left out", path.c_str());
@@ -384,6 +386,12 @@ int main(int argc, char **argv)
 			say("no device of ours: nothing to do");
 			return 0;
 		}
+#ifndef ANA_SHARED_TEST
+		if ([dev.name containsString:@"llvmpipe"]) {
+			say("no graphics card: nothing to do, the processor's driver compiles at the first draw");
+			return 0;
+		}
+#endif
 		id ours = dev;
 		if ([ours anaDriver].length != 24 + sizeof(AnaDriverId)) return 1;
 		AnaSharedHeader h;
@@ -433,6 +441,7 @@ int main(int argc, char **argv)
 			}
 		}, sinceP);
 		std::map<std::string, Entry> *into = &entries;
+		std::string now, *line = &now; // which line of the list is in work, for -v
 		std::atomic<uint64_t> bytes{0}, *bytesP = &bytes;
 		[ours anaCollect:^(const uint8_t *key, const void *data, size_t size, uint64_t ns) {
 			static std::mutex m;
@@ -446,6 +455,7 @@ int main(int argc, char **argv)
 			e.data.assign((const char *)data, (const char *)data + size);
 			sha(data, size, e.e.sha);
 			*bytesP += size;
+			if (verbose) printf("made %s %.1f ms %zu bytes\n", line->c_str(), ns / 1e6, size);
 			(*into)[k] = std::move(e);
 		}];
 		Maker maker{dev, list};
@@ -453,6 +463,7 @@ int main(int argc, char **argv)
 		for (const Line &l : list.lines) {
 			@autoreleasepool {
 				since = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+				now = std::to_string(at);
 				if (!maker.make(l) && bad++ < 20) say("line left out: %s", l.recipe.substr(0, 300).c_str());
 				since = 0;
 			}
