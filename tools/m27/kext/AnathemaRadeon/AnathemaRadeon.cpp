@@ -57,28 +57,33 @@ bl_delay(void *, unsigned us)
 	IODelay(us);
 }
 
-// the platform kext's slider position (AnathemaBacklight); false while there is none
-static bool
-bl_slider(uint32_t *position)
+// the platform kext's AnathemaBacklight, which has the slider position; retained, null while there is none
+static IORegistryEntry *
+bl_service(void)
 {
-	bool found = false;
+	IORegistryEntry *found = NULL;
 	IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
 
-	if (!it)
-		return false;
-	while (IORegistryEntry *e = it->getNextObject()) {
-		if (!e->metaCast("AnathemaBacklight"))
-			continue;
-		OSObject *o = e->copyProperty("AnathemaBrightnessSlider");
-		if (OSNumber *n = OSDynamicCast(OSNumber, o)) {
-			*position = n->unsigned32BitValue();
-			found = true;
+	while (IORegistryEntry *e = it && !found ? it->getNextObject() : NULL) {
+		if (e->metaCast("AnathemaBacklight")) {
+			e->retain();
+			found = e;
 		}
-		OSSafeReleaseNULL(o);
-		break;
 	}
-	it->release();
+	OSSafeReleaseNULL(it);
 	return found;
+}
+
+static bool
+bl_slider(IORegistryEntry *e, uint32_t *position)
+{
+	OSObject *o = e ? e->copyProperty("AnathemaBrightnessSlider") : NULL;
+	OSNumber *n = OSDynamicCast(OSNumber, o);
+
+	if (n)
+		*position = n->unsigned32BitValue();
+	OSSafeReleaseNULL(o);
+	return n != NULL;
 }
 
 static void
@@ -110,12 +115,15 @@ backlight(IOPCIDevice *pci)
 	EdpPanel panel;
 	if (rbl_probe(&io, &panel, IOLog) == 0 && what == RBL_SET)
 		IOLog("AnathemaRadeon: bl: position %u: %d\n", position, rbl_set(&io, &panel, position));
-	if (what == RBL_FOLLOW && panel.inst >= 0 && panel.caps.aux_set) {
+	if (what == RBL_FOLLOW && rbl_can(&panel)) {
 		IOLog("AnathemaRadeon: bl: following the brightness slider\n");
 		uint32_t last = ~0u;
 		unsigned logged = 0;
+		IORegistryEntry *slider = NULL;
 		for (;;) {		// the kext never unloads
-			if (bl_slider(&position) && position != last) {
+			if (!slider)
+				slider = bl_service();
+			if (bl_slider(slider, &position) && position != last) {
 				int r = rbl_set(&io, &panel, position);
 				if (r >= 0)
 					last = position;
@@ -124,7 +132,7 @@ backlight(IOPCIDevice *pci)
 					IOLog("AnathemaRadeon: bl: slider %u: %d\n", position, r);
 				}
 			}
-			IOSleep(100);
+			IOSleep(slider ? 50 : 1000);
 		}
 	}
 	map->release();

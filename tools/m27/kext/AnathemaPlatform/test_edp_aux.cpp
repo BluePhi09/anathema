@@ -7,13 +7,13 @@
 #include <vector>
 
 struct Chan {
-    uint32_t arb = 0, ctl = 0, status = 0, intctl = 0, sw_ctl = 0;
+    uint32_t arb = 0, ctl = AUX_CONTROL_EN, status = 0, intctl = 0, sw_ctl = 0;
     uint8_t tx[32] = {}, rx[32] = {};
     uint32_t tx_idx = 0, rx_idx = 0, rw = 0;
     bool present = false;
     std::map<uint32_t, uint8_t> dpcd;
     bool dmcu_owns = false;
-    int transactions = 0;
+    int transactions = 0, defers = 0;
 };
 struct Model {
     Chan ch[AUX_INSTANCES];
@@ -36,6 +36,7 @@ struct Model {
         if (!locate(dword, &i, &r)) { bad_sequence++; return 0; }
         Chan &c = ch[i];
         switch (r) {
+        case AUX_REG_CONTROL: return c.ctl;
         case AUX_REG_ARB_CONTROL: return c.arb;
         case AUX_REG_SW_STATUS: return c.status;
         case AUX_REG_SW_CONTROL: return c.sw_ctl;
@@ -71,6 +72,7 @@ struct Model {
         uint32_t action = c.tx[0] & 0xf0, addr = (uint32_t)(c.tx[0] & 0xf) << 16 | c.tx[1] << 8 | c.tx[2], len = c.tx[3] + 1u;
         bool write = action == AUX_ACTION_WRITE;
         if ((!write && action != AUX_ACTION_READ) || wrb != 4 + (write ? len : 0)) { bad_sequence++; c.status = AUX_STATUS_DONE | (1u << 20); return; }
+        if (c.defers) { c.defers--; c.rx[0] = 0x20; c.status = AUX_STATUS_DONE | (1u << AUX_STATUS_REPLY_SHIFT); return; }
         bool ok = true;
         for (uint32_t k = 0; k < len; k++) if (!c.dpcd.count(addr + k)) ok = false;
         memset(c.rx, 0, sizeof(c.rx));
@@ -84,7 +86,7 @@ struct Model {
         c.present = true;
         for (uint32_t a = 0; a < 0x20; a++) c.dpcd[a] = 0;
         c.dpcd[0] = 0x14;
-        for (uint32_t a = 0x700; a < 0x730; a++) c.dpcd[a] = 0;
+        for (uint32_t a = 0x700; a < 0x740; a++) c.dpcd[a] = 0;
         c.dpcd[0x700] = 3; c.dpcd[0x701] = 0xf0; c.dpcd[0x702] = adj_cap;
         c.dpcd[0x720] = control; c.dpcd[0x721] = mode;
     }
@@ -177,6 +179,26 @@ int main() {
         assert(aux_dpcd_read(&io, 3, 0x900, buf, 1) == AUX_ERR_NACK);
         assert(aux_transfer(&io, 5, 0, 0, buf, 1) == AUX_ERR_ARG && aux_transfer(&io, 0, 0, 0, buf, 17) == AUX_ERR_ARG);
         assert(m.bad_sequence == 0);
+    }
+    // a panel that takes nits, with the registers of a Lenovo 83JN's OLED: the luminance control on once, then only levels;
+    // position 0 is lit; a channel that is off is not touched; a busy sink is asked again
+    {
+        Model m; m.panel(0, 0x86);
+        m.ch[0].dpcd[0x700] = 6; m.ch[0].dpcd[0x703] = 0xf4; m.ch[0].dpcd[0x32e] = 1;
+        m.ch[1].ctl = 0;
+        AuxIo io = m.io();
+        EdpPanel p;
+        assert(edp_find_panel(&io, &p) == AUX_OK && p.inst == 0 && p.luminance && m.log.empty());
+        uint8_t b;
+        assert(aux_transfer(&io, 1, 0, 0, &b, 1) == AUX_ERR_OFF && !m.ch[1].arb && !m.ch[1].transactions);
+        m.ch[0].defers = 3;
+        assert(edp_set_luminance(&io, &p, 1024, 1024) == 270 && m.log.size() == 5);
+        assert(m.log[0] == 0x32e00 && m.log[1] == (0x721u << 8 | 0x80) && m.log[2] == (0x734u << 8 | 0xb0));
+        assert(m.ch[0].dpcd[0x735] == 0x1e && m.ch[0].dpcd[0x736] == 0x04);
+        m.log.clear();
+        assert(edp_set_luminance(&io, &p, 0, 1024) == 1 && m.log.size() == 3 && m.ch[0].dpcd[0x734] == 0xca && m.ch[0].dpcd[0x735] == 7);
+        m.ch[0].defers = 99;
+        assert(edp_set_luminance(&io, &p, 5, 1024) == AUX_ERR_DEFER && m.bad_sequence == 0);
     }
     puts("edp_aux: ok");
     return 0;

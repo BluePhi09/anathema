@@ -35,11 +35,12 @@ enum {
     AUX_STATUS_DONE = 1u << 0, AUX_STATUS_TIMEOUT = 0xf0 /* RX_TIMEOUT_STATE 7:4 and RX_TIMEOUT bit 7 */, AUX_STATUS_HPD_DISCON = 1u << 9,
     AUX_STATUS_INVALID = (1u << 14) | (1u << 20) | (1u << 22) | (1u << 23),  /* INVALID_STOP, RECV_NO_DET, RECV_INVALID_H/L */
     AUX_STATUS_REPLY_SHIFT = 24, AUX_STATUS_REPLY_MASK = 0x1f,
-    AUX_DATA_RW = 1u << 0, AUX_DATA_SHIFT = 8, AUX_DATA_INDEX_SHIFT = 16, AUX_DATA_NO_AUTOINC = 1u << 31,
+    AUX_DATA_RW = 1u << 0, AUX_DATA_SHIFT = 8, AUX_DATA_INDEX_SHIFT = 16, AUX_DATA_INDEX = 0x1f0000, AUX_DATA_NO_AUTOINC = 1u << 31,
     AUX_ACTION_READ = 0x90, AUX_ACTION_WRITE = 0x80,        /* native AUX request, upper nibble of the first byte */
 };
 
-enum AuxResult { AUX_OK = 0, AUX_ERR_BUSY = -1, AUX_ERR_TIMEOUT = -2, AUX_ERR_HPD = -3, AUX_ERR_REPLY = -4, AUX_ERR_NACK = -5, AUX_ERR_ARG = -6 };
+enum AuxResult { AUX_OK = 0, AUX_ERR_BUSY = -1, AUX_ERR_TIMEOUT = -2, AUX_ERR_HPD = -3, AUX_ERR_REPLY = -4, AUX_ERR_NACK = -5, AUX_ERR_ARG = -6,
+                 AUX_ERR_DEFER = -7, AUX_ERR_OFF = -8 };
 
 static inline uint32_t aux_reg(int inst, uint32_t reg0) { return reg0 + (uint32_t)inst * AUX_STRIDE; }
 static inline uint32_t aux_rd(const AuxIo *io, int inst, uint32_t reg0) { return io->read(io->ctx, io->base + aux_reg(inst, reg0)); }
@@ -67,6 +68,7 @@ static inline uint32_t aux_data_load(uint32_t index, uint32_t rw, uint32_t no_au
  * `len`) or a negative AuxResult. */
 static inline int aux_transfer(const AuxIo *io, int inst, int write, uint32_t address, uint8_t *data, size_t len) {
     if (inst < 0 || inst >= AUX_INSTANCES || len < 1 || len > 16 || address > 0xfffff) return AUX_ERR_ARG;
+    if (!(aux_rd(io, inst, AUX_REG_CONTROL) & AUX_CONTROL_EN)) return AUX_ERR_OFF;       /* not ours to switch on */
     int r = aux_acquire(io, inst);
     if (r) return r;
     aux_wr(io, inst, AUX_REG_INTERRUPT_CONTROL, AUX_INT_SW_DONE_ACK);
@@ -97,10 +99,14 @@ static inline int aux_transfer(const AuxIo *io, int inst, int write, uint32_t ad
         uint32_t n = (st >> AUX_STATUS_REPLY_SHIFT) & AUX_STATUS_REPLY_MASK;      /* with the reply command byte */
         if (!n) res = AUX_ERR_REPLY;
         else {
-            // read the reply from index 0: load the index with auto-increment off and the read flag, then every read of the register moves on
-            aux_wr(io, inst, AUX_REG_SW_DATA, aux_data_load(0, 1, 1, 0));
+            // read the reply from index 0: the index, auto-increment off and the read flag, one after the other as dce_aux.c
+            // does it; then every read of the register moves on
+            uint32_t v = aux_rd(io, inst, AUX_REG_SW_DATA) & ~(uint32_t)AUX_DATA_INDEX;
+            aux_wr(io, inst, AUX_REG_SW_DATA, v);
+            aux_wr(io, inst, AUX_REG_SW_DATA, v |= AUX_DATA_NO_AUTOINC);
+            aux_wr(io, inst, AUX_REG_SW_DATA, v | AUX_DATA_RW);
             uint32_t reply = (aux_rd(io, inst, AUX_REG_SW_DATA) >> AUX_DATA_SHIFT) & 0xff;
-            if ((reply >> 4) != 0) res = AUX_ERR_NACK;                              /* NACK or DEFER */
+            if ((reply >> 4) != 0) res = (reply >> 4) == 2 ? AUX_ERR_DEFER : AUX_ERR_NACK;
             else if (write) res = (int)len;
             else {
                 size_t got = n - 1 < len ? n - 1 : len;
@@ -113,11 +119,21 @@ static inline int aux_transfer(const AuxIo *io, int inst, int write, uint32_t ad
     return res;
 }
 
+/* a busy sink says DEFER: ask again, up to 7 times, 1 ms apart */
+static inline int aux_patient(const AuxIo *io, int inst, int write, uint32_t address, uint8_t *data, size_t len) {
+    int r = AUX_ERR_DEFER;
+    for (int i = 0; i < 7 && r == AUX_ERR_DEFER; i++) {
+        if (i) io->delay_us(io->ctx, 1000);
+        r = aux_transfer(io, inst, write, address, data, len);
+    }
+    return r;
+}
+
 static inline int aux_dpcd_read(const AuxIo *io, int inst, uint32_t address, uint8_t *out, size_t len) {
     size_t done = 0;
     while (done < len) {
         size_t n = len - done > 16 ? 16 : len - done;
-        int r = aux_transfer(io, inst, 0, address + (uint32_t)done, out + done, n);
+        int r = aux_patient(io, inst, 0, address + (uint32_t)done, out + done, n);
         if (r < 0) return r;
         if (r == 0) return AUX_ERR_REPLY;
         done += (size_t)r;
@@ -130,7 +146,7 @@ static inline int aux_dpcd_write(const AuxIo *io, int inst, uint32_t address, co
     while (done < len) {
         size_t n = len - done > 16 ? 16 : len - done;
         for (size_t i = 0; i < n; i++) buf[i] = in[done + i];
-        int r = aux_transfer(io, inst, 1, address + (uint32_t)done, buf, n);
+        int r = aux_patient(io, inst, 1, address + (uint32_t)done, buf, n);
         if (r < 0) return r;
         done += n;
     }
@@ -144,9 +160,10 @@ static inline int aux_dpcd_write(const AuxIo *io, int inst, uint32_t address, co
 struct EdpPanel {
     int inst;                   /* the AUX channel, -1: none answered as an eDP sink */
     uint8_t dpcd_rev;           /* DPCD 0x000 */
-    uint8_t edp_rev;            /* DPCD 0x700: 0 1.1, 1 1.2, 2 1.3, 3 1.4, 4 1.4a, 5 1.4b */
+    uint8_t edp_rev;            /* DPCD 0x700: 0 1.1, 1 1.2, 2 1.3, 3 1.4, 4 1.4a, 5 1.4b, 6 1.5 */
     uint8_t edp_cap, adj_cap;   /* DPCD 0x701, 0x702 */
     EdpBacklightCaps caps;
+    int luminance;              /* takes its level in nits (DPCD 0x734): the way Linux drives such a panel */
     uint8_t control, mode;      /* DPCD 0x720, 0x721 when found */
     uint16_t level;             /* DPCD 0x722/0x723 when found */
 };
@@ -158,9 +175,11 @@ static inline int edp_find_panel(const AuxIo *io, EdpPanel *p) {
     for (int inst = 0; inst < AUX_INSTANCES; inst++) {
         uint8_t id[1] = {0}, e[3] = {0};
         if (aux_dpcd_read(io, inst, 0x000, id, 1) != 1 || (id[0] >> 4) != 1) continue;
-        if (aux_dpcd_read(io, inst, DPCD_EDP_CAP - 1, e, 3) != 3 || e[0] > 5) continue;
+        if (aux_dpcd_read(io, inst, DPCD_EDP_CAP - 1, e, 3) != 3 || e[0] > 6) continue;
         p->inst = inst; p->dpcd_rev = id[0]; p->edp_rev = e[0]; p->edp_cap = e[1]; p->adj_cap = e[2];
         edp_caps(e[2], 0, &p->caps);
+        uint8_t cap2 = 0;
+        p->luminance = aux_dpcd_read(io, inst, DPCD_EDP_CAP2, &cap2, 1) == 1 && (cap2 & EDP_CAP2_LUMINANCE);
         uint8_t c[4] = {0};
         if (aux_dpcd_read(io, inst, DPCD_EDP_DISPLAY_CONTROL, c, 4) == 4) {
             p->control = c[0]; p->mode = c[1]; p->level = (uint16_t)(p->caps.two_bytes ? (c[2] << 8 | c[3]) : c[2]);
@@ -168,6 +187,27 @@ static inline int edp_find_panel(const AuxIo *io, EdpPanel *p) {
         return AUX_OK;
     }
     return AUX_ERR_REPLY;
+}
+
+/* slider position onto a panel that takes nits, in the order of Linux's link_edp_panel_control.c: AMD's own control off, the
+ * luminance control on, then the level in one transfer. Never dark: position 0 is the lowest level Linux sets. Returns nits. */
+static inline int edp_set_luminance(const AuxIo *io, EdpPanel *p, uint32_t position, uint32_t range) {
+    uint8_t b = 0;
+    if (aux_dpcd_read(io, p->inst, DPCD_SOURCE_BL_CONTROL, &b, 1) == 1 && b) {
+        b = 0;
+        aux_dpcd_write(io, p->inst, DPCD_SOURCE_BL_CONTROL, &b, 1);
+    }
+    int r = aux_dpcd_read(io, p->inst, DPCD_EDP_BL_MODE_SET, &b, 1);
+    if (r < 0) return r;
+    if (!(b & EDP_BL_LUMINANCE_ENABLE)) {
+        b |= EDP_BL_LUMINANCE_ENABLE;
+        if ((r = aux_dpcd_write(io, p->inst, DPCD_EDP_BL_MODE_SET, &b, 1)) < 0) return r;
+    }
+    p->mode = b;
+    const uint32_t m = edp_millinits(position, range);
+    const uint8_t level[3] = {(uint8_t)m, (uint8_t)(m >> 8), (uint8_t)(m >> 16)};
+    r = aux_dpcd_write(io, p->inst, DPCD_EDP_TARGET_LUMINANCE, level, sizeof(level));
+    return r < 0 ? r : (int)(m / 1000);
 }
 
 /* slider position 0..range onto the panel; the first time (panel off or not in DPCD mode) the whole enable plan. 0: the

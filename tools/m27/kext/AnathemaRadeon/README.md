@@ -51,7 +51,8 @@ and runs after the stage has finished. Without `radeonbl=` nothing happens.
 - `radeonbl=<0..1024>`: the same, then sets that slider position once.
 - `radeonbl=follow`: the same, then follows the platform kext's `AnathemaBrightnessSlider`.
 
-Position 0 is the lowest lit level: the backlight is never switched off. Not booted yet.
+A panel that takes its level in nits (DPCD `0x703` bit 4, `0x734`) is driven that way, as Linux does; others over `0x722`.
+Position 0 is the lowest lit level: the backlight is never switched off.
 
 ## 120 Hz (`an120hz=drr`): known issue, off by default
 

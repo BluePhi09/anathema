@@ -45,8 +45,8 @@ static inline int rbl_probe(const AuxIo *io, EdpPanel *p, RblLog log) {
         return -1;
     }
     log("AnathemaRadeon: bl: panel on aux%d, DPCD %02x, eDP %02x, caps %02x %02x (AUX set %d, %d byte), control %02x "
-        "mode %02x level %u\n", p->inst, p->dpcd_rev, p->edp_rev, p->edp_cap, p->adj_cap, p->caps.aux_set,
-        p->caps.two_bytes ? 2 : 1, p->control, p->mode, p->level);
+        "mode %02x level %u%s\n", p->inst, p->dpcd_rev, p->edp_rev, p->edp_cap, p->adj_cap, p->caps.aux_set,
+        p->caps.two_bytes ? 2 : 1, p->control, p->mode, p->level, p->luminance ? ", takes nits" : "");
     rbl_dump(io, p->inst, 0x000, log);
     rbl_dump(io, p->inst, 0x010, log);  /* the link rates it takes */
     rbl_dump(io, p->inst, 0x060, log);  /* stream compression it can do */
@@ -57,12 +57,17 @@ static inline int rbl_probe(const AuxIo *io, EdpPanel *p, RblLog log) {
     rbl_dump(io, p->inst, 0x700, log);
     rbl_dump(io, p->inst, 0x710, log);
     rbl_dump(io, p->inst, 0x720, log);
+    rbl_dump(io, p->inst, 0x730, log);  /* the level in millinits (734) */
     return 0;
 }
+
+/* whether radeon_bl can move this panel: over AUX, in nits or in steps */
+static inline int rbl_can(const EdpPanel *p) { return p->inst >= 0 && (p->luminance || p->caps.aux_set); }
 
 /* a slider position onto the panel; returns the value written or a negative AuxResult */
 static inline int rbl_set(const AuxIo *io, EdpPanel *p, uint32_t position) {
     const uint16_t floor = (uint16_t)(p->caps.max / 256 ? p->caps.max / 256 : 1);
+    if (p->inst >= 0 && p->luminance) return edp_set_luminance(io, p, position, RBL_RANGE);
     if (!position) position = 1;
     return edp_set_level(io, p, position > RBL_RANGE ? RBL_RANGE : position, RBL_RANGE, floor);
 }

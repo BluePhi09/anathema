@@ -18,6 +18,9 @@ enum {
     DPCD_EDP_BL_MODE_SET = 0x721,       /* bits 0-1 mode (0 PWM pin, 1 preset, 2 DPCD set, 3 product), bit 2 AUX enable */
     DPCD_EDP_BL_BRIGHTNESS_MSB = 0x722,
     DPCD_EDP_BL_BRIGHTNESS_LSB = 0x723,
+    DPCD_EDP_CAP2 = 0x703,              /* bit 4: the level can be given in nits */
+    DPCD_EDP_TARGET_LUMINANCE = 0x734,  /* millinits, 3 bytes */
+    DPCD_SOURCE_BL_CONTROL = 0x32e,     /* AMD's own brightness control, not zero: on */
 };
 enum {
     EDP_BL_ENABLE = 1u << 0,
@@ -25,6 +28,8 @@ enum {
     EDP_BL_AUX_ENABLE = 1u << 2,
     EDP_BL_CAP_AUX_SET = 1u << 1,
     EDP_BL_CAP_2_BYTES = 1u << 2,
+    EDP_BL_LUMINANCE_ENABLE = 1u << 7,
+    EDP_CAP2_LUMINANCE = 1u << 4,
 };
 
 struct EdpBacklightCaps {
@@ -55,6 +60,13 @@ static inline uint32_t edp_curve(uint32_t position, uint32_t range) {
     uint32_t i = (uint32_t)(x >> 16), f = (uint32_t)(x & 0xffff);
     uint32_t a = edp_gamma_lut[i], b = edp_gamma_lut[i + 1];
     return a + (uint32_t)(((uint64_t)(b - a) * f + 0x8000) >> 16);
+}
+
+/* The level in millinits for a panel that takes nits. shortcut: the range is the one Linux 7.3 uses on a Lenovo 83JN (OLED, read
+ * back from DPCD 0x734 at both ends of its slider); reading the panel's own from its EDID once another panel needs it. */
+enum { EDP_MIN_MILLINITS = 1994, EDP_MAX_MILLINITS = 270000 };
+static inline uint32_t edp_millinits(uint32_t position, uint32_t range) {
+    return EDP_MIN_MILLINITS + (uint32_t)((uint64_t)edp_curve(position, range) * (EDP_MAX_MILLINITS - EDP_MIN_MILLINITS) / 65535);
 }
 
 /* Slider position (0..range, IODisplay's "brightness") to the value for DPCD 0x722/0x723. 0 is off for an OLED
