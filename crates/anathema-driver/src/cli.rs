@@ -97,6 +97,14 @@ fn user() -> String {
     }
 }
 
+/// Whether it is worth asking for a password: the service decides for itself.
+fn administrator() -> bool {
+    let mut groups = [0; 256];
+    // SAFETY: room for as many groups as the call may write; root may always ask
+    let n = unsafe { if libc::getuid() == 0 { return true } else { libc::getgroups(256, groups.as_mut_ptr()) } };
+    groups[..n.clamp(0, 256) as usize].contains(&80)
+}
+
 /// Reads a line from the terminal itself without showing it. None: there is no terminal, or nothing was typed.
 fn hidden(prompt: &str) -> Option<String> {
     use std::os::fd::AsRawFd;
@@ -180,10 +188,21 @@ pub fn run(args: Vec<String>) -> i32 {
     };
     let locked = |mut head: Value| -> Result<Value, i32> {
         let user = user();
-        let Some(p) = hidden(&format!("Password of {user}: ")) else { return end(Ok(json!({"v": 1, "ok": false, "code": "cancelled"}))) };
-        head["user"] = user.into();
-        head["password"] = p.into();
-        end(talk(socket, &head, None, !as_json))
+        if !administrator() {
+            return end(Ok(json!({"v": 1, "ok": false, "code": "not-admin"})));
+        }
+        for left in (0..3).rev() {
+            let Some(p) = hidden(&format!("Password of {user}: ")) else { break };
+            head["user"] = user.clone().into();
+            head["password"] = p.into();
+            let r = talk(socket, &head, None, !as_json);
+            if left > 0 && r.as_ref().is_ok_and(|v| v["code"] == "password") {
+                eprintln!("That password wasn't accepted. Try again, or press Enter to stop.");
+                continue;
+            }
+            return end(r);
+        }
+        end(Ok(json!({"v": 1, "ok": false, "code": "cancelled"})))
     };
     let load = |arg: &str| -> Result<(String, Files), i32> {
         let p = path_of(arg);
