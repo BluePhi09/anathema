@@ -62,7 +62,9 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 pub const SYSTEM_VERSION: &str = "0.1.3";
 /// The first version whose kext collection has the list of system programs (#269). It stays when SYSTEM_VERSION goes on.
 /// Loaders from then on refuse a collection without the list, so updates with boot files are not for older
-/// installations: tools/release/system-update.sh takes its floor for --min-from from here.
+/// installations: tools/release/system-update.sh takes its floor for --min-from from here. It is also the first version
+/// whose volume is made for AnathemaSandbox and Apple's Quarantine.kext (libsecinit unpatched, siriactionsd on); an older
+/// volume was made for the stand-ins in xcp3.bin, which newer boot files no longer bring.
 pub const FIRST_WITH_LIST: &str = "0.1.3";
 const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
 
@@ -917,9 +919,8 @@ impl Applier {
         say(&format!("KeyboardSetupAssistant: {}", self.t.list(&cs).into_iter().filter(|x| x.starts_with("KeyboardSetupAssistant.app")).collect::<Vec<_>>().join(" ")));
 
         // off for every account, not only uid 501: see guest/apply.sh
-        say("== fix273sa, fix273dd: user services that can't work here, off for every account");
+        say("== fix273dd: user services that can't work here, off for every account");
         for j in [
-            "com.apple.siriactionsd",
             "com.apple.identityservicesd",
             "com.apple.imagent",
             "com.apple.findmy.findmylocateagent",

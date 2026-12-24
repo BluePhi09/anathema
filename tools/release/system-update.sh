@@ -7,9 +7,9 @@
 #
 # --macos-version and --macos-build (together, for example 27.3 and 26C62) say which macOS build the files are for.
 # Machines on another build are not given them as an ordinary update.
-# --min-from is 0.1.3 when it is left out and a loader, kernel or kext collection is among the files, and no less is
+# --min-from is 0.1.3 when it is left out and a loader, kernel, kext collection or xcp3.bin is among the files, and no less is
 # taken then: installs before 0.1.3 have no list of system programs for the new collection, and the loader would not
-# start it. The same goes for every update without a collection from 0.1.3 on: an older install would call itself 0.1.3
+# start it; their volume is also made for the sandbox stand-in that xcp3.bin no longer brings. The same goes for every update without a collection from 0.1.3 on: an older install would call itself 0.1.3
 # after it and still have no list. 0.1.3 also covers the loader's place: systems before 0.1.1 have an update helper that writes
 # EFI/BOOT/BOOTX64.EFI, which brings back the file an installation beside another system keeps away from that path.
 # target is esp:EFI/BOOT/BOOTX64.EFI or esp:anathema/<name>; component is
@@ -94,7 +94,7 @@ for spec in "${specs[@]}"; do
     [[ $name =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "bad asset name $name"
     for n in ${names[@]+"${names[@]}"}; do [ "$n" != "$name" ] || die "two files are named $name"; done
     names+=("$name")
-    case $(printf %s "$rest" | tr A-Z a-z) in esp:efi/boot/bootx64.efi|esp:anathema/xkc.bin|esp:anathema/xkernel) boot_files=1 ;; esac
+    case $(printf %s "$rest" | tr A-Z a-z) in esp:efi/boot/bootx64.efi|esp:anathema/xkc.bin|esp:anathema/xkernel|esp:anathema/xcp3.bin) boot_files=1 ;; esac
     cp "$path" "$out/$name"
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$rest" "$(sha "$path")" "$(wc -c < "$path" | tr -d ' ')" "$component" >> "$rows"
 done

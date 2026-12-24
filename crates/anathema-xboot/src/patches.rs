@@ -709,18 +709,19 @@ pub const COMMPAGE_ENTER_PLACEHOLDER: u64 = 0x1122_3344_5566_7788;
 /// The placeholder in `xcp3.bin` that becomes the sandbox stand-in's table address.
 pub const LOADKEXTS_PLACEHOLDER: u64 = 0xaabb_ccdd_eeff_1122;
 
-/// The mailbox between `xcp3.bin` and AnathemaAMFI in the sandbox stand-in's tables (tools/xcp/loadkexts.c, QTN_MAILBOX):
-/// an i32, how many ms launchd may still wait for the kext's policies. The kext stores 0 once they are registered. It
-/// finds the mailbox through [`QTN_NOTE_OFF`].
+/// The mailbox between `xcp3.bin` and AnathemaAMFI, in the page of the older sandbox stand-in's tables (an `xcp3.bin`
+/// from before AnathemaSandbox knows it by this offset, tools/xcp/loadkexts.c of 0.1.3's first builds; the present one and the kext
+/// go by [`QTN_NOTE_OFF`]): an i32, how many ms launchd may still wait for the kext's policy. The kext stores 0 once it
+/// is registered.
 pub const QTN_MAILBOX_OFF: usize = 0x1880;
 /// Where the loader's AMFI interface table page (`write_amfi_standin`) names that mailbox: magic, then its address.
 pub const QTN_NOTE_OFF: usize = 0xff0;
 pub const QTN_NOTE_MAGIC: [u8; 8] = *b"ANXQTNMB";
-/// AnathemaAMFI's log line when it writes to the mailbox (tools/m27/kext/AnathemaAMFI/quarantine.c). A collection
+/// AnathemaAMFI's log line when it writes to the mailbox (tools/m27/kext/AnathemaAMFI/launchd_wait.c). A collection
 /// without it never would: then nothing waits.
 pub const QTN_SIGNAL_TEXT: &[u8] = b"AnathemaAMFI: launchd may start: policies are in";
-/// How long launchd waits at most, in seconds (boot argument anx_qtn_wait, 0 = not at all, 120 at most). After that macOS
-/// starts without permission questions: the stand-in in `xcp3.bin` refuses them.
+/// How long launchd waits at most, in seconds (boot argument anx_qtn_wait, 0 = not at all, 120 at most). After that
+/// programs start without AnathemaAMFI's policy: no Developer ID check, and framebuffers are guarded another way (screen.cpp).
 pub const QTN_WAIT_SECS: u32 = 30;
 
 /// How many ms `xcp3.bin` may wait for this collection's AnathemaAMFI.

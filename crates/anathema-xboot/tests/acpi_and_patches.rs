@@ -343,14 +343,13 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     let xcp3_real = include_bytes!("../../anathema-setup/assets/xcp3.bin");
     assert!(commpage_enter_blob_fits(xcp2_real.len(), 1));
     assert!(loadkexts_blob_fits(xcp3_real.len(), 1));
-    // xcp3 names its table base in two places (policy registration, finding the process table); one left
-    // unrelocated would write through 0xaabbccddeeff1122
+    // xcp3 no longer carries the sandbox stand-in (AnathemaSandbox replaced it), so it names no table base: the
+    // loader's relocation finds nothing to change
     let ph = LOADKEXTS_PLACEHOLDER.to_le_bytes();
-    assert_eq!(xcp3_real.windows(8).filter(|w| *w == ph).count(), 2);
+    assert_eq!(xcp3_real.windows(8).filter(|w| *w == ph).count(), 0);
     let mut real = xcp3_real.to_vec();
     relocate_placeholder(&mut real, LOADKEXTS_PLACEHOLDER, KBASE + 0x207_e000);
-    assert!(!real.windows(8).any(|w| w == ph));
-    assert_eq!(real.windows(8).filter(|w| *w == (KBASE + 0x207_e000).to_le_bytes()).count(), 2);
+    assert_eq!(&real[..], &xcp3_real[..]);
 
     // launchd waits for AnathemaAMFI's policies only if the collection's kext says when they are in
     let mut kc = vec![0u8; 0x400];
@@ -360,9 +359,12 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
         assert_eq!(qtn_wait_ms(&kc, args), ms, "{args}");
     }
     // the same text, offset and magic on the other two sides
-    let kext = include_str!("../../../tools/m27/kext/AnathemaAMFI/quarantine.c");
+    let kext = include_str!("../../../tools/m27/kext/AnathemaAMFI/launchd_wait.c");
     assert!(kext.contains(core::str::from_utf8(QTN_SIGNAL_TEXT).unwrap()) && kext.contains("\"ANXQTNMB\"") && kext.contains("#define ANX_NOTE_OFF 0xff0"));
-    assert!(include_str!("../../../tools/xcp/loadkexts.c").contains("#define QTN_MAILBOX 0x1880"));
+    let stub = include_str!("../../../tools/xcp/loadkexts.c");
+    assert!(stub.contains("#define NOTE_OFF 0xff0") && stub.contains(&format!("#define NOTE_MAGIC {:#x}ul", u64::from_le_bytes(*b"ANXQTNMB"))));
+    // the shipped stub looks for the note
+    assert!(xcp3_real.windows(8).any(|w| w == b"ANXQTNMB"));
     let (mut tables, mut page) = (vec![0u8; 0x2000], vec![0u8; 0x1000]);
     write_qtn_mailbox(&mut tables, KBASE + 0x207_e000, &mut page, 30_000);
     assert_eq!(tables[0x1880..0x1884], 30_000i32.to_le_bytes());
