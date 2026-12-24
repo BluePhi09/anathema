@@ -1085,17 +1085,34 @@ void AnaVk::givePool(VkCommandPool p)
 {
 	vkResetCommandPool(dev, p, 0);
 	std::lock_guard<std::mutex> g(poolLock);
+	poolBuffers[p].used = 0;
 	pools.push_back(p);
+}
+
+VkCommandBuffer AnaVk::takeCommandBuffer(VkCommandPool p)
+{
+	{
+		std::lock_guard<std::mutex> g(poolLock);
+		PoolBuffers &b = poolBuffers[p];
+		if (b.used < b.all.size()) return b.all[b.used++];
+	}
+	VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+	ai.commandPool = p;
+	ai.commandBufferCount = 1;
+	VkCommandBuffer cb = VK_NULL_HANDLE;
+	if (vkAllocateCommandBuffers(dev, &ai, &cb) == VK_SUCCESS) {
+		std::lock_guard<std::mutex> g(poolLock);
+		PoolBuffers &b = poolBuffers[p];
+		b.all.push_back(cb);
+		b.used = b.all.size();
+	}
+	return cb;
 }
 
 bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
 {
 	VkCommandPool pool = takePool();
-	VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-	ai.commandPool = pool;
-	ai.commandBufferCount = 1;
-	VkCommandBuffer cb;
-	vkAllocateCommandBuffers(dev, &ai, &cb);
+	VkCommandBuffer cb = takeCommandBuffer(pool);
 	VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer(cb, &bi);

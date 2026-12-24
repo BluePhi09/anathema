@@ -157,6 +157,8 @@ public:
 	// command buffers come from pools that are recycled whole after their work completed
 	VkCommandPool takePool();
 	void givePool(VkCommandPool p);
+	// a command buffer of a taken pool. A reset pool keeps its command buffers: they are used again, not allocated anew
+	VkCommandBuffer takeCommandBuffer(VkCommandPool p);
 	// runs `rec` in a command buffer and waits for it (zeroing Private memory, small copies)
 	bool immediate(const std::function<void(VkCommandBuffer)> &rec);
 
@@ -167,6 +169,8 @@ private:
 	uint64_t timelineNext = 0;
 	std::mutex poolLock;
 	std::vector<VkCommandPool> pools;
+	struct PoolBuffers { std::vector<VkCommandBuffer> all; size_t used = 0; };
+	std::map<VkCommandPool, PoolBuffers> poolBuffers; // under poolLock
 	std::mutex slotLock;
 	std::vector<uint32_t> slotFree[5];
 	uint32_t slotNext[5] = {0, 0, 0, 0, 0};
