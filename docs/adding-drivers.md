@@ -15,4 +15,6 @@ Later: `anathema-driver remove NAME`, then restart.
 **If the PC doesn't come up, stands still, or keyboard, mouse or network are dead:** hold the power button until the PC is off, then switch it on again. That's all: the driver is off by itself. If the PC restarts on its own during the start, just let it.
 With a driver you have already kept it can take two such starts, the third one is without it.
 
+**Not solved in this version:** a driver for a built-in keyboard or touchpad (PS/2, for example VoodooPS2) runs at the same time as Anathema's own instead of in its place. Keys may come twice or not at all. Have a USB keyboard ready, or leave such drivers out for now.
+
 **Tell us:** type `anathema-driver report ~/Desktop/driver-report.txt` and send us that file, with the name of the driver, where you got it, which device it is for, and what happened. The file holds no names, serial numbers or addresses; have a look at it before you send it.
