@@ -35,11 +35,13 @@ without the plugin:
   `useIOP`/`useIOP_onIG` are not set to NO). Otherwise it gets no Metal device of ours and composites in software.
 
 When WindowServer has display pipes but the layer can't draw (no driver may be used or none works, only a CPU device in the
-default mode, the layer itself is broken, or WindowServer ended three times in a row within 20 seconds of taking a device), its
-gate has AnathemaGA take the plugin and the pipes off for the boot (`kext/AnathemaAccel/metal_switch.h`; one switch,
-whatever the display's driver is) and ends. CoreDisplay opens the pipes before it asks for a Metal device, so only the next
+default mode, or the layer itself is broken), its gate has AnathemaGA take the plugin and the pipes off for the boot (`kext/AnathemaAccel/metal_switch.h`; one switch,
+whatever the display's driver is) and ends. AnathemaGA also does it by itself when WindowServers with pipes end one after the other (a driver that
+crashes them, a layer from an older build). CoreDisplay opens the pipes before it asks for a Metal device, so only the next
 WindowServer finds neither and composites in software, as with `anametal=0`. The kernel's log has the reason and, for wrong
 file rights, the commands that repair them (`dmesg | grep "drawn in software"`, also `AnathemaMetalOffWhy` on AnathemaGA in ioreg).
+This bundle and `AnathemaAccel.kext` belong to one build. A new bundle on an older kext can't use the switch: it then sets
+CoreDisplay's preference `useIOP` to NO, marked `AnathemaOldKext`, and takes that back once the kext fits.
 Where this bundle is not installed at all (the installer's systems, pipeline builds without it), no gate runs: AnathemaGA
 looks for it when the first display-pipe client opens and, without it, takes both off itself (no restart).
 

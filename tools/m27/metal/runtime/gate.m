@@ -75,6 +75,8 @@ static int bootMode(void)
 //   - IOPresentment: CoreDisplay's preferences useIOP and useIOP_onIG are on unless set to NO (gpu-cleanroom spec 02, 05;
 //     fix39 sets both to NO). The file is read directly, like ours: cfprefsd may not answer this early.
 // Not seen here: a shared cache with fix40's patch, which turns IOPresentment off in code; such images carry fix39 too.
+static void oldKextOver(io_service_t ga, NSDictionary *coreDisplay);
+#define kCoreDisplay "/Library/Preferences/com.apple.CoreDisplay.plist"
 static BOOL gpuDisplayPath(const char **why)
 {
 	static BOOL on;
@@ -90,13 +92,15 @@ static BOOL gpuDisplayPath(const char **why)
 				pipes = [sup respondsToSelector:@selector(boolValue)] && [sup boolValue];
 				CFRelease(c);
 			}
+			if (!strcmp(getprogname(), "WindowServer"))
+				oldKextOver(ga, [NSDictionary dictionaryWithContentsOfFile:@kCoreDisplay]);
 			IOObjectRelease(ga);
 		}
 		if (!pipes) {
 			reason = ga ? "GPU display path off: AnathemaGA has no display pipes" : "GPU display path off: no AnathemaGA";
 			return;
 		}
-		NSDictionary *cd = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/com.apple.CoreDisplay.plist"];
+		NSDictionary *cd = [NSDictionary dictionaryWithContentsOfFile:@kCoreDisplay];
 		for (NSString *k in @[@"useIOP", @"useIOP_onIG"]) {
 			id v = cd[k];
 			if (v && [v respondsToSelector:@selector(boolValue)] && ![v boolValue]) {
@@ -191,24 +195,69 @@ static BOOL vulkanHardware(const char **why, BOOL *cpu)
 	return hw;
 }
 
-static bool setOnAccelerators(NSDictionary *what)
+static bool switchOff(const char *why)
 {
-	bool all = false;
+	bool off = false;
 	io_iterator_t it = 0;
 	if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AnathemaGA"), &it) != KERN_SUCCESS)
 		return false;
-	for (io_service_t s; (s = IOIteratorNext(it)); IOObjectRelease(s)) {
-		kern_return_t kr = IORegistryEntrySetCFProperties(s, (__bridge CFTypeRef)what);
-		all = kr == KERN_SUCCESS;
-		if (kr != KERN_SUCCESS)
-			os_log_error(gateLog(), "AnathemaGA refused %{public}s: 0x%x", ((NSString *)what.allKeys.firstObject).UTF8String, kr);
-		if (!all) {
-			IOObjectRelease(s);
-			break;
-		}
-	}
+	for (io_service_t s; (s = IOIteratorNext(it)); IOObjectRelease(s))
+		off |= IORegistryEntrySetCFProperties(s, (__bridge CFTypeRef)@{@kAnaMetalOffWhyKey: @(why), @kAnaMetalOffKey: @YES}) == KERN_SUCCESS;
 	IOObjectRelease(it);
-	return all;
+	return off;
+}
+
+// An AnathemaAccel from before the switch (this bundle was updated, the kernel collection not): AnathemaVirtGPU takes the same
+// wish where virtio-gpu has a 3D side. Elsewhere only CoreDisplay's own preference keeps WindowServer off the pipes (the one
+// `anathema-core` sets for software drawing); it outlasts the boot, so it is marked as ours and taken back by oldKextOver below.
+#define kOurMark @"AnathemaOldKext"
+static bool writeCoreDisplay(NSMutableDictionary *d)
+{
+	NSData *x = [NSPropertyListSerialization dataWithPropertyList:d format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+	const uid_t was = geteuid(); // WindowServer: real user root, effective user _windowserver
+	seteuid(0);
+	bool ok = x && [x writeToFile:@kCoreDisplay options:NSDataWritingAtomic error:nil] && !chmod(kCoreDisplay, 0644);
+	seteuid(was);
+	return ok;
+}
+static bool switchOffOldKext(void)
+{
+	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaVirtGPU"));
+	io_connect_t c = 0;
+	if (s) {
+		uint64_t now = 0;
+		uint32_t n = 1;
+		kern_return_t kr = IOServiceOpen(s, mach_task_self(), 0, &c);
+		if (kr == KERN_SUCCESS) {
+			kr = IOConnectCallScalarMethod(c, 22 /* ANVGPU_METAL_CPU */, NULL, 0, &now, &n);
+			IOServiceClose(c);
+		}
+		IOObjectRelease(s);
+		if (kr == KERN_SUCCESS)
+			return true;
+	}
+	NSMutableDictionary *d = [NSMutableDictionary dictionaryWithContentsOfFile:@kCoreDisplay] ?: [NSMutableDictionary dictionary];
+	d[@"useIOP"] = @NO;
+	d[kOurMark] = @YES;
+	if (!writeCoreDisplay(d))
+		return false;
+	os_log_error(gateLog(), "AnathemaAccel is older than this Metal layer: the screen stays in software until both come from the same build "
+	                        "(or: sudo defaults delete " kCoreDisplay " useIOP)");
+	return true;
+}
+// the kernel's side has the switch now: the preference goes, from the next start on the GPU draws again
+static void oldKextOver(io_service_t ga, NSDictionary *coreDisplay)
+{
+	if (!coreDisplay[kOurMark])
+		return;
+	CFTypeRef c = IORegistryEntryCreateCFProperty(ga, CFSTR(kAnaMetalSwitchKey), NULL, 0);
+	if (!c)
+		return;
+	CFRelease(c);
+	NSMutableDictionary *d = [coreDisplay mutableCopy];
+	[d removeObjectsForKeys:@[@"useIOP", kOurMark]];
+	if (writeCoreDisplay(d))
+		os_log(gateLog(), "AnathemaAccel and the Metal layer fit again: the GPU display path is on from the next start");
 }
 
 // Where the layer can't draw (no driver may be used, none works, only the processor's) the kernel's default (Metal and display
@@ -222,35 +271,14 @@ static void drawInSoftware(const char *found)
 {
 	if (geteuid() != 0 && geteuid() != 88)
 		return;
-	bool off = setOnAccelerators(@{@kAnaMetalOffWhyKey: @(found), @kAnaMetalOffKey: @YES});
+	const BOOL ws = !strcmp(getprogname(), "WindowServer");
+	bool off = switchOff(found) || (ws && switchOffOldKext());
 	os_log_error(gateLog(), "%{public}s: %{public}s", found, off ? "the screen is drawn in software until the next start"
 	                                                             : "and AnathemaGA could not be told to draw in software");
-	if (off && !strcmp(getprogname(), "WindowServer")) {
+	if (off && ws) {
 		os_log(gateLog(), "WindowServer restarts without display pipes (it opened them before the Metal device)");
 		_exit(75); // EX_TEMPFAIL; launchd keeps WindowServer alive
 	}
-}
-
-// A driver that takes WindowServer down with it would do so again after every restart. The kernel keeps the number of tries;
-// one that lives for 20 seconds with its device sets it back.
-static void countTry(void)
-{
-	uint32_t n = 0;
-	io_service_t ga = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGA"));
-	if (ga) {
-		CFTypeRef c = IORegistryEntryCreateCFProperty(ga, CFSTR(kAnaMetalTriesKey), NULL, 0);
-		if (c && CFGetTypeID(c) == CFNumberGetTypeID())
-			n = [(__bridge NSNumber *)c unsignedIntValue];
-		if (c) CFRelease(c);
-		IOObjectRelease(ga);
-	}
-	if (anaMetalGivenUp(n))
-		drawInSoftware("WindowServer ended soon after it started to draw with the graphics driver, three times in a row (its crash reports are in "
-		               "/Library/Logs/DiagnosticReports; reinstall the drivers in " ANA_DRIVER_DIR ")");
-	setOnAccelerators(@{@kAnaMetalTriesKey: @(n + 1)});
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-		setOnAccelerators(@{@kAnaMetalTriesKey: @0});
-	});
 }
 
 static BOOL optedIn(const char **why)
@@ -259,10 +287,6 @@ static BOOL optedIn(const char **why)
 	BOOL ws = !strcmp(me, "WindowServer");
 	if (ws && !gpuDisplayPath(why))
 		return NO;
-	if (ws) { // before the first driver is opened, and only once in this process
-		static dispatch_once_t once;
-		dispatch_once(&once, ^{ countTry(); });
-	}
 	const char *e = getenv("ANATHEMA_METAL");
 	NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
 	const int mode = bootMode();
