@@ -30,6 +30,9 @@ CTASSERT(NR(DRM_IOCTL_AMDGPU_WAIT_CS) == 0x49 && offsetof(union drm_amdgpu_wait_
 CTASSERT(NR(DRM_IOCTL_AMDGPU_WAIT_FENCES) == 0x52 && offsetof(union drm_amdgpu_wait_fences, in.timeout_ns) == 16);
 CTASSERT(NR(DRM_IOCTL_AMDGPU_FENCE_TO_HANDLE) == 0x54 && offsetof(union drm_amdgpu_fence_to_handle, in.what) == 24);
 CTASSERT(AMDGPU_FENCE_TO_HANDLE_GET_SYNCOBJ == 0);
+CTASSERT(AMDGPU_GEM_OP_GET_GEM_CREATE_INFO == 0 && offsetof(struct drm_amdgpu_gem_op, op) == 4);
+CTASSERT(NR(DRM_IOCTL_AMDGPU_CTX) == 0x42 && offsetof(union drm_amdgpu_ctx, in.op) == 0);
+CTASSERT(AMDGPU_CTX_OP_GET_STABLE_PSTATE == XKG_CTX_LAST_OP && AMDGPU_CTX_OP_SET_STABLE_PSTATE == XKG_CTX_LAST_OP + 1);
 CTASSERT(NR(DRM_IOCTL_SYNCOBJ_WAIT) == 0xc3 && offsetof(struct drm_syncobj_wait, timeout_nsec) == 8);
 CTASSERT(NR(DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT) == 0xca && offsetof(struct drm_syncobj_timeline_wait, timeout_nsec) == 16);
 CTASSERT(NR(DRM_IOCTL_GET_CAP) == 0x0c && NR(DRM_IOCTL_GEM_CLOSE) == 0x09);

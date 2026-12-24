@@ -42,6 +42,17 @@ main(void)
 	d[3] = 1;	/* what = GET_SYNCOBJ_FD */
 	T(!xkg_check(CMD(0x54), d, 32, now, slice));
 	T(!xkg_check(CMD(0x54), d, 24, now, slice));
+	memset(d, 0, sizeof(d));
+	((unsigned int *)d)[0] = 7;	/* a handle */
+	T(xkg_check(CMD(0x50), d, 16, now, slice));
+	((unsigned int *)d)[1] = 1;	/* SET_PLACEMENT */
+	T(!xkg_check(CMD(0x50), d, 16, now, slice));
+	/* contexts: allocating and asking, not the clock of the whole GPU */
+	for (nr = 1; nr <= 6; nr++) {
+		d[0] = nr;
+		T(xkg_check(CMD(0x42), d, 16, now, slice) == (nr != 6));
+	}
+	T(!xkg_check(CMD(0x42), d, 2, now, slice));
 	printf("gate rules: %s\n", bad ? "FAILED" : "ok");
 	return (bad != 0);
 }

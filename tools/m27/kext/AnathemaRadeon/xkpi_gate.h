@@ -5,9 +5,12 @@
 #ifndef XKPI_GATE_H
 #define XKPI_GATE_H
 
-/* XKG_WAIT: an absolute deadline (uptime ns) at that offset, cut to now + slice. Any other command is refused: what is left out
- * needs file descriptors (PRIME, sync files, eventfd), other people's memory (USERPTR), or a master (SCHED, modesetting) */
-enum { XKG_NO, XKG_YES, XKG_WAIT, XKG_FENCE };
+/* XKG_ZERO: the 32 bits at that offset must be 0. XKG_WAIT: an absolute deadline (uptime ns) at that offset, cut to now + slice.
+ * XKG_CTX: operations up to XKG_CTX_LAST_OP at that offset. Any other command is refused: what is left out needs file
+ * descriptors (PRIME, sync files, eventfd), other people's memory (USERPTR), or a master (SCHED, modesetting) */
+enum { XKG_NO, XKG_YES, XKG_WAIT, XKG_ZERO, XKG_CTX };
+
+#define XKG_CTX_LAST_OP 5	/* AMDGPU_CTX_OP_GET_STABLE_PSTATE */
 
 struct xkg_rule { unsigned char nr, kind, off; };
 
@@ -17,7 +20,7 @@ static const struct xkg_rule xkg_rules[] = {
 	{ 0x0c, XKG_YES, 0 },	/* GET_CAP */
 	{ 0x40, XKG_YES, 0 },	/* AMDGPU_GEM_CREATE */
 	{ 0x41, XKG_YES, 0 },	/* AMDGPU_GEM_MMAP */
-	{ 0x42, XKG_YES, 0 },	/* AMDGPU_CTX */
+	{ 0x42, XKG_CTX, 0 },	/* AMDGPU_CTX: all but SET_STABLE_PSTATE, which holds the whole GPU at its peak clock */
 	{ 0x43, XKG_YES, 0 },	/* AMDGPU_BO_LIST */
 	{ 0x44, XKG_YES, 0 },	/* AMDGPU_CS */
 	{ 0x45, XKG_YES, 0 },	/* AMDGPU_INFO */
@@ -25,10 +28,10 @@ static const struct xkg_rule xkg_rules[] = {
 	{ 0x47, XKG_WAIT, 8 },	/* AMDGPU_GEM_WAIT_IDLE */
 	{ 0x48, XKG_YES, 0 },	/* AMDGPU_GEM_VA */
 	{ 0x49, XKG_WAIT, 8 },	/* AMDGPU_WAIT_CS */
-	{ 0x50, XKG_YES, 0 },	/* AMDGPU_GEM_OP */
+	{ 0x50, XKG_ZERO, 4 },	/* AMDGPU_GEM_OP: only GET_GEM_CREATE_INFO; memory a program maps cannot be placed elsewhere */
 	{ 0x52, XKG_WAIT, 16 },	/* AMDGPU_WAIT_FENCES */
 	{ 0x53, XKG_YES, 0 },	/* AMDGPU_VM */
-	{ 0x54, XKG_FENCE, 24 },	/* AMDGPU_FENCE_TO_HANDLE: only to a sync object, not to a file descriptor */
+	{ 0x54, XKG_ZERO, 24 },	/* AMDGPU_FENCE_TO_HANDLE: only to a sync object, not to a file descriptor */
 	{ 0xbf, XKG_YES, 0 },	/* SYNCOBJ_CREATE */
 	{ 0xc0, XKG_YES, 0 },	/* SYNCOBJ_DESTROY */
 	{ 0xc3, XKG_WAIT, 8 },	/* SYNCOBJ_WAIT */
@@ -63,11 +66,17 @@ xkg_check(unsigned int cmd, void *data, unsigned int size, unsigned long long no
 			t = now + slice;
 			__builtin_memcpy((char *)data + r->off, &t, sizeof(t));
 		}
-	} else if (r->kind == XKG_FENCE) {
+	} else if (r->kind == XKG_ZERO) {
 		if (size < r->off + sizeof(what))
 			return (0);
 		__builtin_memcpy(&what, (char *)data + r->off, sizeof(what));
 		if (what != 0)
+			return (0);
+	} else if (r->kind == XKG_CTX) {
+		if (size < r->off + sizeof(what))
+			return (0);
+		__builtin_memcpy(&what, (char *)data + r->off, sizeof(what));
+		if (what > XKG_CTX_LAST_OP)
 			return (0);
 	}
 	return (1);
