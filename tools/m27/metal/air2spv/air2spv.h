@@ -84,6 +84,7 @@ struct KernelInfo {
 	std::vector<IfaceVar> renderTargets; // fragment: [[color(n)]] outputs
 	bool returnsVoid = false;            // vertex function without outputs: no rasterization
 	bool writesDepth = false, writesPointSize = false, usesDiscard = false, writesStencil = false;
+	bool stencilByBits = false;          // fragment: writes its stencil value bit by bit (Options::stencilBits)
 	uint32_t fetchedTargets = 0;         // fragment: [[color(n)]] read by the function (bit n): set 1 input attachments
 	std::vector<BufferArg> buffers;
 	std::vector<ThreadgroupArg> threadgroupArgs;
@@ -120,6 +121,10 @@ struct Options {
 	// graphics: geometryShader (SPIR-V's condition for a fragment's primitive id), shaderOutputLayer, shaderOutputViewportIndex,
 	// shaderClipDistance, VK_EXT_shader_stencil_export; the pipeline's sample count (get_sample_position)
 	bool geometry = false, layerOutput = false, viewportOutput = false, clipDistance = false, stencilExport = false;
+	// without stencil export (NVIDIA's cards have none) a fragment function's stencil value is written by up to ten draws (render.mm,
+	// stencilBits): the low bits of its argument block's address say which bit this draw is for (bit + 1; 0: the draw as it is),
+	// and fragments whose value lacks the bit are dropped
+	bool stencilBits = false;
 	bool barycentric = false, fragmentSubgroups = false; // VK_KHR_fragment_shader_barycentric; subgroups in fragment shaders
 	uint32_t samples = 1;
 	uint32_t alphaTargets = 0;         // fragment: [[color(n)]] (bit n) whose attachment keeps only alpha in its red channel        // shaderSignedZeroInfNanPreserveFloat32/16 (VK_KHR_shader_float_controls)

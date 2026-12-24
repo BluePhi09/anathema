@@ -419,6 +419,9 @@ void Translator::run(std::vector<uint32_t> &out)
 	info.stage = stage;
 	if (stage != Stage::Kernel)
 		parseOutputs(cast<MDNode>(entry->getOperand(1)));
+	if (stage == Stage::Fragment && !opt.stencilExport && opt.stencilBits)
+		for (auto &o : outputs)
+			if (o.r.role == "air.stencil") info.stencilByBits = info.writesStencil = true;
 	for (unsigned i = 3; i < entry->getNumOperands(); i++) {
 		auto *attr = dyn_cast<MDNode>(entry->getOperand(i));
 		std::string k = attr ? mdString(attr->getOperand(0)) : mdString(entry->getOperand(i));
@@ -594,6 +597,10 @@ void Translator::emitBuiltins()
 {
 	Id pcp = b.op(spv::OpAccessChain, b.tPtr(spv::StorageClassPushConstant, tU64), {pushVar, b.cU32(stage == Stage::Fragment ? 1 : 0)});
 	argsAddr = b.op(spv::OpLoad, tU64, {pcp});
+	if (info.stencilByBits) {
+		stencilBit = b.op(spv::OpUConvert, tU32, {b.op(spv::OpBitwiseAnd, tU64, {argsAddr, b.cU64(ANA_STENCIL_BIT_MASK)})});
+		argsAddr = b.op(spv::OpBitwiseAnd, tU64, {argsAddr, b.cU64(~(uint64_t)ANA_STENCIL_BIT_MASK)});
+	}
 	zerosAddr = b.op(spv::OpIAdd, tU64, {argsAddr, b.cU64(ANA_ARGS_OFF_ZEROS)});
 	if (stage != Stage::Kernel) {
 		constData();

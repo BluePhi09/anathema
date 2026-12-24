@@ -434,6 +434,8 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 			return fail([NSString stringWithFormat:@"colour attachment %u: pixel format %lu is not blendable", i, (unsigned long)t.format]);
 		VkPipelineColorBlendAttachmentState &b = t.blend;
 		b.blendEnable = c.blendingEnabled && f->kind == 'f';
+		if (b.blendEnable && _fsInfo.stencilByBits) // stencilBits: draws the colours several times
+			return fail([NSString stringWithFormat:@"colour attachment %u: blending beside a stencil value from the fragment function, on this card", i]);
 		b.srcColorBlendFactor = blendFactor(c.sourceRGBBlendFactor);
 		b.dstColorBlendFactor = blendFactor(c.destinationRGBBlendFactor);
 		b.colorBlendOp = (VkBlendOp)c.rgbBlendOperation;
@@ -557,6 +559,7 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 	return d;
 }
 - (const std::vector<uint32_t> &)sampledIndices:(int)stage { return _sampledIdx[stage]; }
+- (bool)stencilByBits { return _fsInfo.stencilByBits; }
 - (uint32_t)fetchedTargets { return _fsInfo.fetchedTargets; }
 - (BOOL)dynamicStrides { return _dynStrides; }
 - (uint32_t)staticStrideOf:(uint32_t)binding // UINT32_MAX: dynamic
@@ -1515,12 +1518,47 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 	return YES;
 }
 
+// A fragment function that writes stencil values, on a card without stencil export. The draw itself has done everything else and left the
+// encoder's reference value; now the same fragments again: once all bits to 0, then for each bit the fragments that have it (air2spv.h, stencilBits).
+// Colours are written again, with the same values. Right for what such functions are for (copying and resolving a stencil texture: compare
+// always, replace); a stencil test against the function's own value, or a depth test that its own writes change, can't be done like this.
+- (void)stencilBits:(void (^)(void))draw
+{
+	const AnaDynamicState d = _b->dynamic;
+	if (!d.stencilTest) return;
+	bool fits = !(d.depthTest && d.depthWrite && d.depthCompare != VK_COMPARE_OP_ALWAYS);
+	for (auto &f : d.stencil)
+		fits = fits && (!f.writeMask || (f.compare == VK_COMPARE_OP_ALWAYS && f.depthFail == VK_STENCIL_OP_KEEP && (f.pass == VK_STENCIL_OP_REPLACE || f.pass == VK_STENCIL_OP_KEEP)));
+	if (!fits) {
+		static std::once_flag once;
+		std::call_once(once, [&] { anaLog("pipeline %s: its stencil value under this stencil or depth test is not supported on this card", _pipe.label.UTF8String ?: ""); });
+		return;
+	}
+	const uint64_t args = _b->pushed[1];
+	_vk->vkCmdSetDepthWriteEnable(_vkcb, VK_FALSE);
+	for (uint32_t bit = 0; bit <= 8; bit++) { // 0: all to zero
+		const uint32_t mask = bit ? 1u << (bit - 1) : 0xff;
+		if (!((d.stencil[0].writeMask | d.stencil[1].writeMask) & mask)) continue;
+		_vk->vkCmdSetStencilWriteMask(_vkcb, VK_STENCIL_FACE_FRONT_BIT, d.stencil[0].writeMask & mask);
+		_vk->vkCmdSetStencilWriteMask(_vkcb, VK_STENCIL_FACE_BACK_BIT, d.stencil[1].writeMask & mask);
+		_vk->vkCmdSetStencilReference(_vkcb, VK_STENCIL_FACE_FRONT_AND_BACK, bit ? 0xff : 0);
+		const uint64_t a = args | bit;
+		static_assert(ANA_STENCIL_BIT_MASK >= 8, "eight bits and none");
+		_vk->vkCmdPushConstants(_vkcb, _vk->layout, VK_SHADER_STAGE_ALL, 8, 8, &a);
+		draw();
+	}
+	_b->pushed[1] = 0;
+	_b->haveDynamic = false;
+	_dirty = YES;
+}
+
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n instanceCount:(NSUInteger)ic baseInstance:(NSUInteger)bi
 {
 	if (gTraceRes) anaTraceRes("draw %s type %lu start %lu count %lu inst %lu base %lu", _pipe.label.UTF8String ?: "", (unsigned long)t,
 	                           (unsigned long)s, (unsigned long)n, (unsigned long)ic, (unsigned long)bi);
 	if (!n || !ic || ![self prepareDraw:t]) return;
 	_vk->vkCmdDraw(_vkcb, (uint32_t)n, (uint32_t)ic, (uint32_t)s, (uint32_t)bi);
+	if (_pipe.stencilByBits) [self stencilBits:^{ _vk->vkCmdDraw(_vkcb, (uint32_t)n, (uint32_t)ic, (uint32_t)s, (uint32_t)bi); }];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n instanceCount:(NSUInteger)ic
 {
@@ -1550,6 +1588,7 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 	const bool whole = off % size == 0 && off / size <= INT32_MAX;
 	[self bindIndex:b.mem->a.buf offset:whole ? 0 : off type:it];
 	_vk->vkCmdDrawIndexed(_vkcb, (uint32_t)n, (uint32_t)ic, whole ? (uint32_t)(off / size) : 0, (int32_t)bv, (uint32_t)bi);
+	if (_pipe.stencilByBits) [self stencilBits:^{ _vk->vkCmdDrawIndexed(_vkcb, (uint32_t)n, (uint32_t)ic, whole ? (uint32_t)(off / size) : 0, (int32_t)bv, (uint32_t)bi); }];
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)ib
             indexBufferOffset:(NSUInteger)off instanceCount:(NSUInteger)ic
@@ -1568,6 +1607,7 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 	AnaBuffer *b = (AnaBuffer *)buf;
 	[_cb keepBuffer:b];
 	_vk->vkCmdDrawIndirect(_vkcb, b.mem->a.buf, off, 1, 16); // same field order as Metal's arguments (R4.7.40)
+	if (_pipe.stencilByBits) [self stencilBits:^{ _vk->vkCmdDrawIndirect(_vkcb, b.mem->a.buf, off, 1, 16); }];
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)ib indexBufferOffset:(NSUInteger)off
                indirectBuffer:(id<MTLBuffer>)buf indirectBufferOffset:(NSUInteger)ioff
@@ -1578,6 +1618,7 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 	[_cb keepBuffer:x];
 	[self bindIndex:x.mem->a.buf offset:off type:it];
 	_vk->vkCmdDrawIndexedIndirect(_vkcb, b.mem->a.buf, ioff, 1, 20);
+	if (_pipe.stencilByBits) [self stencilBits:^{ _vk->vkCmdDrawIndexedIndirect(_vkcb, b.mem->a.buf, ioff, 1, 20); }];
 }
 
 // ---- synchronization and the rest ----

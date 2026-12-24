@@ -47,6 +47,7 @@ air2spv::Options anaTranslatorOptions(AnaVk *vk)
 	opt.viewportOutput = vk->viewportOutput && vk->features.multiViewport;
 	opt.clipDistance = vk->features.shaderClipDistance;
 	opt.stencilExport = vk->stencilExport;
+	opt.stencilBits = !vk->stencilExport;
 	opt.barycentric = vk->barycentric;
 	opt.fragmentSubgroups = (vk->subgroup.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) && (vk->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT);
 	// debug (plist TranslatorOff = array of "float16", "int8", "int16", "float64"): translate as if the device lacked

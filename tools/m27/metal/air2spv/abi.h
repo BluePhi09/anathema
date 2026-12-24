@@ -53,6 +53,7 @@ struct ana_args {
 #define ANA_ARGS_OFF_TGBASE 416
 #define ANA_ARGS_OFF_CONST 432
 #define ANA_ARGS_OFF_ZEROS 448
+#define ANA_STENCIL_BIT_MASK 15 // in the pushed address of a fragment function's block, which begins at 256 bytes: Options::stencilBits
 #define ANA_ARGS_OFF_SINK 512
 #define ANA_ARGS_OFF_TEXTURE 576
 #define ANA_ARGS_OFF_TEXSTORAGE 1088

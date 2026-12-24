@@ -432,6 +432,8 @@ void Translator::emitStageInputs()
 			builtinOut(spv::BuiltInFragDepth, b.tFloat(32));
 			info.writesDepth = true;
 		} else if (stage == Stage::Fragment && role == "air.stencil") {
+			if (info.stencilByBits)
+				continue; // emitReturn drops fragments instead
 			if (!opt.stencilExport)
 				throw Unsupported("fragment output 'air.stencil' on this device");
 			b.capability(spv::CapabilityStencilExportEXT);
@@ -460,6 +462,23 @@ void Translator::emitReturn(Value *rv)
 		Id v = isStruct ? b.op(spv::OpCompositeExtract, mapType(o.t), {whole, k}) : whole;
 		const std::string &role = o.r.role;
 		Id outV;
+		if (role == "air.stencil" && info.stencilByBits) {
+			b.extension("SPV_EXT_demote_to_helper_invocation");
+			b.capability(spv::CapabilityDemoteToHelperInvocation);
+			Id s = convertInt(v, o.t, Type::getInt32Ty(F.getContext()), false);
+			Id bit = b.op(spv::OpShiftRightLogical, tU32, {b.op(spv::OpShiftLeftLogical, tU32, {b.cU32(1), stencilBit}), b.cU32(1)}); // none: 0
+			Id drop = b.op(spv::OpLogicalAnd, tBool, {b.op(spv::OpINotEqual, tBool, {bit, b.cU32(0)}),
+			                                          b.op(spv::OpIEqual, tBool, {b.op(spv::OpBitwiseAnd, tU32, {s, bit}), b.cU32(0)})});
+			Id doIt = b.newId(), after = b.newId();
+			b.opNoResult(spv::OpSelectionMerge, {after, spv::SelectionControlMaskNone});
+			b.opNoResult(spv::OpBranchConditional, {drop, doIt, after});
+			b.label(doIt);
+			b.opNoResult(spv::OpDemoteToHelperInvocation, {});
+			b.opNoResult(spv::OpBranch, {after});
+			b.label(after);
+			curLabel = after;
+			continue;
+		}
 		if (role == "air.position" || role == "air.point_size" || role == "air.depth") {
 			outV = o.t->getScalarType()->isHalfTy() ? b.op(spv::OpFConvert, o.varType, {v}) : v;
 		} else if (role == "air.stencil" || role == "air.render_target_array_index" || role == "air.viewport_array_index") {
@@ -501,8 +520,9 @@ void Translator::stageModes()
 		if (earlyTests)
 			b.executionMode(fnId, spv::ExecutionModeEarlyFragmentTests);
 		for (auto &o : outputs)
-			if (o.r.role == "air.stencil")
-				b.executionMode(fnId, spv::ExecutionModeStencilRefReplacingEXT);
+			if (o.r.role == "air.stencil") {
+				if (!info.stencilByBits) b.executionMode(fnId, spv::ExecutionModeStencilRefReplacingEXT);
+			}
 			else if (o.r.role == "air.depth") {
 				b.executionMode(fnId, spv::ExecutionModeDepthReplacing);
 				if (o.r.has("air.depth_qualifier")) {

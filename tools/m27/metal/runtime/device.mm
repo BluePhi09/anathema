@@ -7,6 +7,7 @@
 #import "runtime.h"
 #import "texture.h"
 #include "calltimes.h"
+#include "anglecard.h"
 #import <IOKit/IOKitLib.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -27,11 +28,28 @@ static void anaTraceInherited(Class cls);
 static void anaPatchGOTs(void);
 static BOOL gTraceIdentity;
 
+// the card's PCI vendor, looked up as ANGLE does (anglecard.h); 0: none
+static uint32_t anaCardVendor(io_service_t accel)
+{
+	uint32_t v = 0;
+	io_registry_entry_t card = IO_OBJECT_NULL;
+	if (IORegistryEntryGetParentEntry(accel, kIOServicePlane, &card) != KERN_SUCCESS) return 0;
+	CFTypeRef d = IORegistryEntrySearchCFProperty(card, kIOServicePlane, CFSTR("vendor-id"), kCFAllocatorDefault,
+	                                              kIORegistryIterateRecursively | kIORegistryIterateParents);
+	IOObjectRelease(card);
+	if (d && CFGetTypeID(d) == CFDataGetTypeID() && CFDataGetLength((CFDataRef)d) >= (CFIndex)sizeof v)
+		memcpy(&v, CFDataGetBytePtr((CFDataRef)d), sizeof v);
+	if (d) CFRelease(d);
+	return v;
+}
+
 @implementation AnaDevice {
 	AnaVk *_vk;
 	io_connect_t _port;
 	id _accelService;
 	uint64_t _registryID;
+	uint32_t _cardVendor;
+	bool _hideFromAngle;
 	NSString *_name;
 }
 
@@ -300,6 +318,12 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 	_port = port;
 	anaHookArgumentEncoders();
 	IORegistryEntryGetRegistryEntryID(port, &_registryID);
+	_cardVendor = anaCardVendor(port);
+	static const bool webgl = [] { // the switch: plist WebGLOnNvidia = false leaves ANGLE its refusal
+		NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
+		return !([pl[@"WebGLOnNvidia"] isKindOfClass:[NSNumber class]] && ![pl[@"WebGLOnNvidia"] boolValue]);
+	}();
+	_hideFromAngle = _cardVendor == 0x10de && webgl;
 	// the driver's name, never the host GPU's (spec 04 §4.2: no vendor names that make clients refuse the device)
 	_name = [NSString stringWithFormat:vk->onProcessor() ? @"Processor, no graphics card (Anathema Metal, %s)" : @"Anathema Metal (Vulkan: %s)",
 	                                   vk->driverName.c_str()];
@@ -345,6 +369,19 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 - (uint64_t)registryID
 {
 	anaIdentityLog(self, "registryID", _registryID);
+	if (_hideFromAngle) {
+		const void *from = __builtin_return_address(0);
+		Dl_info di;
+		static std::atomic<const void *> other{nullptr}; // the usual caller asks again and again: looked up once
+		if (from != other.load(std::memory_order_relaxed)) {
+			if (dladdr(from, &di) && anaAngleAsksForVendor(_cardVendor, di.dli_fname, di.dli_sname)) {
+				static std::once_flag once;
+				std::call_once(once, [] { anaLog("ANGLE asked whose card this is: not answered, it makes no WebGL on NVIDIA's"); });
+				return 0;
+			}
+			other.store(from, std::memory_order_relaxed);
+		}
+	}
 	return _registryID;
 }
 - (NSString *)name { return _name; }
