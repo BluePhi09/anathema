@@ -67,6 +67,7 @@ struct AnaSegment {
 - (void)keepBuffer:(AnaBuffer *)b;  // the GPU may write it
 - (void)keepRead:(AnaBuffer *)b;    // it only reads it, or wroteBuffer: follows
 - (void)wroteBuffer:(AnaBuffer *)b;
+- (void)recordFailed;                // something could not be encoded: nothing of this command buffer runs, it ends with an error
 - (void)useIndirect:(id<MTLResource>)r usage:(MTLResourceUsage)u; // useResource: of an encoder
 - (void)keepObject:(id)o;
 - (void)encoderEnded;

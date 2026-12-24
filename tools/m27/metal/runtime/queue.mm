@@ -182,7 +182,8 @@ struct AnaSlot {
 	                           (unsigned long)tg.depth);
 	VkPipeline p = [_pipe variantForSize:tg tgmem:_tgmem error:&err];
 	if (!p) {
-		anaLog("dispatch of %s skipped: %s", _pipe.info.name.c_str(), err.UTF8String);
+		anaLog("dispatch of %s can't run: %s; its command buffer ends with an error", _pipe.info.name.c_str(), err.UTF8String);
+		[_cb recordFailed]; // without it the program would go on with wrong numbers
 		return NO;
 	}
 	for (const air2spv::BufferArg &x : _pipe.bufferArgs)
@@ -1047,6 +1048,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	if (o && _retained && ![self keptLately:(__bridge void *)o]) [_objects addObject:o];
 }
 - (void)encoderEnded { _encoderOpen = NO; }
+- (void)recordFailed { _recordFailed = YES; }
 
 - (void)fenceUpdated:(AnaFence *)f
 {
@@ -1462,7 +1464,9 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	// again once it is through (before, one 10 s stall in WindowServer cost the display for good). A frame for an
 	// IOSurface gets longer: until it is there the client keeps showing the last one, which beats an empty one.
 	uint64_t limit = _vk->watchdogNs;
-	if ((_deferScheduled || !_busySids.empty()) && limit < UINT64_MAX / 6)
+	// So does the processor: its first run of a big shader compiles it, and it keeps no other program's work waiting (llama.cpp
+	// on a busy machine)
+	if ((_deferScheduled || !_busySids.empty() || _vk->onProcessor()) && limit < UINT64_MAX / 6)
 		limit *= 6;
 	for (auto &s : _segs) {
 		if (failed || !s.value)
