@@ -15,7 +15,7 @@ Re-signing (the x86_64 kernel rejects the Rosetta caches' 16 KiB pages): tools/m
 code directory over the patched file; the new superblob is written at codeSignatureOffset (overwriting, the file grows
 if it is bigger, exactly like the fix passes' `dd conv=notrunc`) and its size at header offset 0x30.
 """
-import mmap, os, shutil, struct, subprocess, sys, uuid
+import mmap, os, re, shutil, struct, subprocess, sys, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESIGN = os.path.normpath(os.path.join(HERE, '..', '..', 'resign_cache.py'))
@@ -31,6 +31,7 @@ CACHES = SPLIT + [
     'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64.symbols',
 ]
 
+OPENCL = '/System/Library/Frameworks/OpenCL.framework/Versions/A/OpenCL'
 CD = '/System/Library/Frameworks/CoreDisplay.framework/Versions/A/CoreDisplay'
 QC = '/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore'
 SL = '/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight'
@@ -48,7 +49,7 @@ ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateE
 
 # (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
 # old covers the patched instruction, for short patches also a neighbour, so a changed function can't match by chance.
-# unwind273 is not in this list: it is data, located by cie_site().
+# unwind273 and opencl273 are not in this list: they are data, located by cie_site() and opencl_site().
 PATCHES = [
     (CD, '__ZN11CoreDisplay16UseIOPresentmentEv', 0x0, '803d16', '31c0c3', 'fix40 CoreDisplay UseIOPresentment() -> false'),
     (CD, '_CoreDisplay_CreateDisplayForCGXDisplayDevice', 0xb1d, '80b84c01000001740a', '80b84c010000019090', 'fix42 MetalDevice assert'),
@@ -178,6 +179,29 @@ def cie_site(cache):
     return at, '9b04000000', new.hex(), what
 
 
+# OpenCL's path to its CPU engine, whole, with the NUL before and after it
+ENGINE = b'\0/System/Library/Frameworks/OpenCL.framework/Libraries/libcldcpuengine.dylib\0'
+
+
+def opencl_site(cache):
+    """opencl273: OpenCL finds no CPU engine, so it offers no CPU device, as on an arm64 Mac.
+
+    Without Metal, Core Image draws with that device: Apple's CVMServer compiles each filter into a library. It writes
+    section __compact_unwind of segment __LD into __TEXT and marks the file as made for SDK 27.3; dyld refuses that from
+    SDK 27.0 on. Before that the library's signature is refused, because nothing here registers it. So Preview's
+    pictures stayed blank on a PC without Metal. Without the device Core Image takes its own software renderer. With
+    Metal it asks for neither. One letter of the path is changed; OpenCL handles an engine it can't load itself.
+    Found by its text in OpenCL's strings, not by an address: another text or a second copy stops the build."""
+    what = "opencl273 OpenCL finds no CPU engine -> Core Image's software renderer without Metal"
+    va, size = cache.section(OPENCL, b'__cstring')
+    text = cache.read(va, size)
+    new = ENGINE.replace(b'libcld', b'libxld')
+    hits = [m.start() for m in re.finditer(b'(?=%s|%s)' % (re.escape(ENGINE), re.escape(new)), text)]
+    if len(hits) != 1:
+        sys.exit(f'{OPENCL}: its path to the CPU engine is there {len(hits)} times, not once ({what})')
+    return va + hits[0], ENGINE.hex(), new.hex(), what
+
+
 def main():
     out = sys.argv[1]
     root = sys.argv[2] if len(sys.argv) > 2 else '/System/Volumes/Preboot/Cryptexes/Rosetta'
@@ -187,7 +211,7 @@ def main():
         sys.exit(f'{root}: dyld cache {found}, not {CACHE_UUID}: this is not the 26C62 cache')
     sites = [(cache.symbol(image, func) + off, old, new, what) for image, func, off, old, new, what in PATCHES]
     todo = {}
-    for va, old, new, what in sites + [cie_site(cache)]:
+    for va, old, new, what in sites + [cie_site(cache), opencl_site(cache)]:
         rel, off, _m = cache.loc(va)
         todo.setdefault(rel, []).append((off, old, new, what))
     for rel in CACHES:

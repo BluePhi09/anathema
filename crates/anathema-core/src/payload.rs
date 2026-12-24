@@ -14,13 +14,17 @@ const MAIN: &str = "System/Library/dyld/dyld_shared_cache_x86_64";
 const DRIVERKIT: &str = "System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64";
 
 struct Patch {
-    /// suffix on the main cache ("" or ".02")
+    /// suffix on the main cache ("", ".01", ".02" or ".04")
     file: &'static str,
+    /// where `old` is, or [`FIND`]
     at: u64,
     old: &'static [u8],
     new: &'static [u8],
     what: &'static str,
 }
+
+/// Not at a known offset: `old` is a text that is in its file exactly once, and is looked for.
+const FIND: u64 = u64::MAX;
 
 macro_rules! patch {
     ($file:expr, $at:expr, $old:expr, $new:expr, $what:expr) => {
@@ -30,7 +34,7 @@ macro_rules! patch {
 
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
-const PATCHES: [Patch; 16] = [
+const PATCHES: [Patch; 17] = [
     patch!("", 127225696, [0x80, 0x3d, 0x16], [0x31, 0xc0, 0xc3], "fix40 CoreDisplay UseIOPresentment() -> false"),
     patch!("", 127452752, [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x74, 0x0a], [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x90, 0x90], "fix42 MetalDevice assert"),
     patch!("", 96375315, [0xe8, 0xc0, 0x30, 0xfa, 0xff, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], [0x0f, 0x1f, 0x44, 0x00, 0x00, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], "fix43 SkyLight display-state header decode"),
@@ -53,7 +57,30 @@ const PATCHES: [Patch; 16] = [
     // is replaced by tools/m27/r273/pipeline/cpuname.c. The expected bytes are only the beginning of what it replaces.
     Patch { file: ".01", at: 381049128, old: &[0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18, 0x41, 0x89, 0xfd, 0x48, 0x8b, 0x05, 0x9d], new: include_bytes!("../../../tools/m27/r273/pipeline/cpuname.26C62.bin"), what: "fix273cn AppleSystemInfo processor name from the processor" },
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
+    // no CPU device in OpenCL, as on an arm64 Mac: without Metal, Core Image then draws with its own software renderer
+    // instead of libraries that dyld refuses (Preview's pictures were blank). gen_cache.py's opencl_site says it all.
+    patch!(".04", FIND, *b"\0/System/Library/Frameworks/OpenCL.framework/Libraries/libcldcpuengine.dylib\0", *b"\0/System/Library/Frameworks/OpenCL.framework/Libraries/libxldcpuengine.dylib\0", "opencl273 OpenCL finds no CPU engine"),
 ];
+
+/// Where `p` belongs in the file of `len` bytes. A patch with [`FIND`] is searched, in its old or its new form; anything
+/// but one hit is an error, so another cache is never patched in a wrong place.
+fn place(p: &Patch, rel: &str, len: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>) -> Result<u64> {
+    if p.at != FIND {
+        return Ok(p.at);
+    }
+    const STEP: usize = 1 << 22;
+    let (n, mut hits, mut at) = (p.old.len(), Vec::new(), 0u64);
+    let mut buf = vec![0u8; STEP + n - 1];
+    while at < len {
+        // each piece overlaps the next by one byte less than the text, so a hit is seen once and none is cut in two
+        let have = buf.len().min((len - at) as usize);
+        read(at, &mut buf[..have])?;
+        hits.extend(buf[..have].windows(n).enumerate().filter(|(_, w)| *w == p.old || *w == p.new).map(|(i, _)| at + i as u64));
+        at += STEP as u64;
+    }
+    ensure!(hits.len() == 1, "{rel}: {} is there {} times, not once; this is not the 27.3 {} cache", p.what, hits.len(), crate::fetch::BUILD);
+    Ok(hits[0])
+}
 
 /// The patches of the cache file `rel`. `gpu` (`--gpu`): fix40 stays out and CoreDisplay's vendor byte goes in.
 fn patches(rel: &str, gpu: bool) -> Vec<&'static Patch> {
@@ -83,13 +110,18 @@ fn cache(src: &crate::inputs::Loc, dst: &Path, rel: &str, patches: &[&Patch]) ->
     for p in patches {
         // new may be longer than old, which then says how the replaced function begins
         let mut have = vec![0u8; p.new.len()];
-        f.seek(SeekFrom::Start(p.at))?;
+        let len = f.metadata()?.len();
+        let at = place(p, rel, len, &mut |at, buf| {
+            f.seek(SeekFrom::Start(at))?;
+            Ok(f.read_exact(buf)?)
+        })?;
+        f.seek(SeekFrom::Start(at))?;
         f.read_exact(&mut have)?;
         if have == p.new {
             continue;
         }
-        ensure!(have.starts_with(p.old), "{rel}+{}: unexpected bytes ({}); this is not the 27.3 {} cache", p.at, p.what, crate::fetch::BUILD);
-        f.seek(SeekFrom::Start(p.at))?;
+        ensure!(have.starts_with(p.old), "{rel}+{at}: unexpected bytes ({}); this is not the 27.3 {} cache", p.what, crate::fetch::BUILD);
+        f.seek(SeekFrom::Start(at))?;
         f.write_all(p.new)?;
     }
     let len = f.metadata()?.len();
@@ -116,12 +148,13 @@ fn cache_described(src: &crate::inputs::Loc, dst: &Path, rel: &str, patches: &[&
     let mut p = Patched { base: src.path.clone(), base_off: src.off, base_len, len: base_len, edits: Vec::new() };
     for x in patches {
         let mut have = vec![0u8; x.new.len()];
-        p.read_at(&f, x.at, &mut have)?;
+        let at = place(x, rel, base_len, &mut |at, buf| p.read_at(&f, at, buf))?;
+        p.read_at(&f, at, &mut have)?;
         if have == x.new {
             continue;
         }
-        ensure!(have.starts_with(x.old), "{rel}+{}: unexpected bytes ({}); this is not the 27.3 {} cache", x.at, x.what, crate::fetch::BUILD);
-        p.edits.push((x.at, x.new.to_vec()));
+        ensure!(have.starts_with(x.old), "{rel}+{at}: unexpected bytes ({}); this is not the 27.3 {} cache", x.what, crate::fetch::BUILD);
+        p.edits.push((at, x.new.to_vec()));
     }
     p.edits.sort();
     let (sig_off, sig, header) = {
@@ -658,9 +691,13 @@ mod tests {
         let mut theirs: Vec<(String, String, String)> = (2..quoted.len()).filter(|&i| quoted[i].starts_with("fix")).map(|i| (name(quoted[i]), quoted[i - 2].into(), quoted[i - 1].into())).collect();
         assert!(theirs.len() >= 14 && py.contains("what = 'unwind273 "), "gen_cache.py is written differently now");
         let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-        // gen_cache.py works unwind273's bytes out from the cache
-        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| name(p.what) != "unwind273").map(|p| (name(p.what), hex(p.old), hex(p.new))).collect();
-        assert_eq!(ours.len() + 1, PATCHES.len());
+        // gen_cache.py works unwind273's bytes out from the cache, and has opencl273's text outside the list
+        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| !["unwind273", "opencl273"].contains(&&*name(p.what))).map(|p| (name(p.what), hex(p.old), hex(p.new))).collect();
+        assert_eq!(ours.len() + 2, PATCHES.len());
+        let cl = PATCHES.iter().find(|p| name(p.what) == "opencl273").unwrap();
+        let text = |b: &[u8]| std::str::from_utf8(b).unwrap().trim_matches('\0').to_string();
+        assert!(py.contains(&format!("ENGINE = b'\\0{}\\0'", text(cl.old))) && py.contains("new = ENGINE.replace(b'libcld', b'libxld')"));
+        assert_eq!(text(cl.new), text(cl.old).replace("libcld", "libxld"));
         theirs.sort();
         ours.sort();
         assert_eq!(ours, theirs);
@@ -916,6 +953,36 @@ mod tests {
         std::fs::write(path, f).unwrap();
     }
 
+    /// the engine's path is looked for, wherever it is, and nothing is patched when it isn't there exactly once
+    #[test]
+    fn opencl_engine_path_is_found_by_its_text() {
+        let p = super::PATCHES.iter().find(|p| p.at == super::FIND).unwrap();
+        assert_eq!((p.old.len(), p.old[0], p.old[p.old.len() - 1]), (p.new.len(), 0, 0));
+        let changed: Vec<_> = p.old.iter().zip(p.new).filter(|(o, n)| o != n).collect();
+        assert_eq!(changed, [(&b'c', &b'x')]);
+        let find = |data: &[u8]| super::place(p, "test", data.len() as u64, &mut |at, b| Ok(b.copy_from_slice(&data[at as usize..at as usize + b.len()])));
+        let step = 1usize << 22;
+        // at the start, across the border of two pieces at every offset that matters, at the very end
+        for at in [0, 1, step - p.old.len(), step - 40, step - 1, step, 2 * step - 3] {
+            let mut d = vec![0x41u8; (at + p.old.len()).max(step + 9)];
+            d[at..at + p.old.len()].copy_from_slice(p.old);
+            assert_eq!(find(&d).unwrap(), at as u64);
+            d[at..at + p.old.len()].copy_from_slice(p.new); // patched before
+            assert_eq!(find(&d).unwrap(), at as u64);
+        }
+        let mut d = vec![0u8; step + 5000];
+        assert!(find(&d).is_err(), "not there");
+        d[100..100 + p.old.len()].copy_from_slice(p.old);
+        d[step + 100..step + 100 + p.old.len()].copy_from_slice(p.old);
+        assert!(find(&d).is_err(), "there twice");
+        // the paths with Versions/A in them (the cache's list of images) are not it
+        let other = b"\0/System/Library/Frameworks/OpenCL.framework/Versions/A/Libraries/libcldcpuengine.dylib\0";
+        let mut d = vec![0u8; 500];
+        d[9..9 + other.len()].copy_from_slice(other);
+        assert!(find(&d).is_err(), "another path");
+        assert!(find(&[]).is_err());
+    }
+
     #[test]
     fn described_cache_reads_as_the_copied_one() {
         let d = std::env::temp_dir().join(format!("anathema-dcache-{}", std::process::id()));
@@ -937,6 +1004,24 @@ mod tests {
         assert_ne!(copied, std::fs::read(&stock).unwrap(), "the signature was replaced");
         assert_eq!(made, copied);
         assert_eq!(copied[4999..5003], [104, 1, 2, 125]);
+        // a text looked for ends up in the same place both ways
+        let found = super::Patch { file: "", at: super::FIND, old: &[111, 118, 125, 132, 139, 146], new: &[1, 118, 125, 132, 139, 146], what: "test" };
+        let once = super::Patch { at: super::FIND, old: b"ANATHEMA-DCACHE", new: b"XNATHEMA-DCACHE", ..found };
+        let mut bytes = std::fs::read(&stock).unwrap();
+        bytes[7000..7015].copy_from_slice(once.old);
+        let marked = d.join("marked");
+        std::fs::write(&marked, bytes).unwrap();
+        let src2 = crate::inputs::Loc::whole(marked);
+        super::cache(&src2, &d.join("copied2"), rel, &[&once]).unwrap();
+        super::cache_described(&src2, &d.join("described2"), rel, &[&once]).unwrap();
+        let desc2 = std::fs::read(d.join(format!("described2{}", anathema_rootapply::tree::Patched::SUFFIX))).unwrap();
+        let p2 = std::sync::Arc::new(anathema_rootapply::tree::Patched::decode(&desc2).unwrap());
+        let copied2 = std::fs::read(d.join("copied2")).unwrap();
+        assert_eq!(anathema_rootapply::Data::Patched(p2).read().unwrap(), copied2);
+        assert_eq!(&copied2[7000..7015], once.new);
+        // fake_cache repeats itself: that text is there many times
+        assert!(super::cache(&src, &d.join("wrong"), rel, &[&found]).is_err());
+        assert!(super::cache_described(&src, &d.join("wrong"), rel, &[&found]).is_err());
         // bytes that are not the expected ones are refused either way
         let wrong = super::Patch { file: "", at: 5000, old: &[0, 0], new: &[1, 2], what: "test" };
         assert!(super::cache(&src, &d.join("wrong"), rel, &[&wrong]).is_err());
