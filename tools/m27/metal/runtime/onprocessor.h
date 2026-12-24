@@ -31,12 +31,18 @@ static inline bool anaProcessorDevice(bool hardware, bool never, const char *me,
 	return !hardware && !never && (anaListed(kOnProcessor, me) || byUser);
 }
 
+// Programs that move by themselves all the time, whether anybody looks or not.
+static const char *const kMovesAlone[] = {"Weather", "Games", 0};
+
 // Seconds between two pictures of one layer drawn by the processor. untouched: seconds since anybody used the program; cost: how
-// long the last picture took. One of Weather's sky takes about half a second of processor time: after half a minute the pictures
-// get so rare that drawing them and putting them on the screen stay under about half a processor.
-static inline double anaPictureEvery(double untouched, double cost)
+// long the last picture took. In use 30 a second, then by cost: a slide show in Preview has to go on. What moves by itself nearly
+// stands still after half a minute: Weather's sky costs about a quarter of a second of processor time a picture, but WindowServer
+// needs up to a second to put it on the screen in software, for each of its four skies. At one picture in 5 s that was still more
+// than one processor, for a window nobody uses.
+static inline double anaPictureEvery(double untouched, double cost, bool movesAlone)
 {
 	if (untouched < 5) return 1 / 30.;
-	const double every = cost * 10, most = untouched < 30 ? 0.5 : 5;
+	const bool still = movesAlone && untouched >= 30;
+	const double every = cost * (still ? 120 : 10), most = still ? 30 : 0.5;
 	return every < 0.1 ? 0.1 : every > most ? most : every;
 }

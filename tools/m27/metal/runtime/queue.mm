@@ -665,15 +665,17 @@ static double anaUntouched(double now, double first) // seconds
 {
 	typedef double (*since_fn)(int32_t, uint32_t);
 	static const since_fn since = (since_fn)dlsym(RTLD_DEFAULT, "CGEventSourceSecondsSinceLastEventType");
-	const bool front = ((BOOL(*)(id, SEL))objc_msgSend)(*anaApp(), @selector(isActive));
+	static std::atomic<double> touched{0}; // what is typed and clicked while another program is in front isn't for this one
+	if (since && ((BOOL(*)(id, SEL))objc_msgSend)(*anaApp(), @selector(isActive))) touched = std::max(touched.load(), now - since(0, ~0u));
 	// what it draws while it opens is waited for, also without a touch
-	return std::min(front && since ? since(0, ~0u) : 1e9, now - first < 10 ? 0. : now - first < 30 ? 10. : 1e9);
+	return std::min(now - touched, now - first < 10 ? 0. : now - first < 30 ? 10. : 1e9);
 }
 static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 {
 	if (!anaApp()) return; // iconservicesagent and the like draw into files, nothing that moves
 	static std::mutex m;
 	static std::map<uint32_t, double> shown;
+	static const bool alone = anaListed(kMovesAlone, getprogname());
 	static double first, t0;
 	static unsigned count, told;
 	auto clock = [] { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; };
@@ -685,8 +687,8 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 			if (auto it = shown.find(id); it != shown.end()) last = std::max(last, it->second);
 	}
 	// in small steps: whoever touches the program again must not wait for a picture that was due in seconds
-	while (untouched = anaUntouched(now, first), last && now < last + 3 * anaPictureEvery(untouched, cost)) {
-		usleep((useconds_t)(std::min(0.03, last + 3 * anaPictureEvery(untouched, cost) - now) * 1e6) + 1);
+	while (untouched = anaUntouched(now, first), last && now < last + 3 * anaPictureEvery(untouched, cost, alone)) {
+		usleep((useconds_t)(std::min(0.03, last + 3 * anaPictureEvery(untouched, cost, alone) - now) * 1e6) + 1);
 		now = clock();
 	}
 	std::lock_guard<std::mutex> l(m);
