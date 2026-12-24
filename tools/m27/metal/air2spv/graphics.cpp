@@ -125,8 +125,8 @@ Id Translator::stageInArg(const ArgRole &r, Type *t, Id gpos)
 		if (slot >= ANA_MAX_BUFFERS) throw Unsupported("stage-in from buffer " + std::to_string(slot));
 		Id a = argsU64(ANA_ARGS_OFF_ADDR + 8 * slot);
 		if (opt.boundsChecks && !slotBaseLen.count(slot))
-			slotBaseLen[slot] = {a, b.op(spv::OpUConvert, tU64, {argsU32(ANA_ARGS_OFF_LEN + 4 * slot)})};
-		return slotBaseLen.count(slot) ? slotBaseLen[slot].first : a;
+			slotBaseLen[slot] = baseLen(a, slot);
+		return slotBaseLen.count(slot) ? slotBaseLen[slot].base : a;
 	};
 	auto plus = [&](Id a, Id n32, uint32_t mul, uint32_t add) {
 		return b.op(spv::OpIAdd, tU64, {a, b.op(spv::OpIAdd, tU64, {b.op(spv::OpIMul, tU64, {b.op(spv::OpUConvert, tU64, {n32}), b.cU64(mul)}), b.cU64(add)})});
