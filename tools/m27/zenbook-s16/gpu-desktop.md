@@ -3,6 +3,10 @@
 For the ASUS Zenbook S16 (UM5606WA, Radeon 880M). `build-gpu-desktop.sh` builds the two kexts. The desktop also needs the Radeon
 driver, the Metal bundle and the boot job in `../gpu-desktop`.
 
+WindowServer doesn't tell loginwindow about display sleep on this desktop, so the screen comes back unlocked.
+`../gpu-desktop/displaylock.c` locks it. Build it with the line in its header, install it as
+`/Library/Anathema/anathema-displaylock` and put `org.anathema.displaylock.plist` in `/Library/LaunchAgents`.
+
 | Argument | Used in the test image | What it does |
 |---|---|---|
 | `anfb=1 anfbgop=1` | yes | `AnathemaFB` takes over the screen the firmware set up |
