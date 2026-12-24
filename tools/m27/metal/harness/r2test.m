@@ -823,8 +823,8 @@ static void textureCases(void)
 		BOOL l1OK = near4(o, 10 / 255.f, 20 / 255.f, 30 / 255.f, 40 / 255.f, 1e-6f);
 		*(float *)lb.contents = 0;
 		ok = runKernel(k, MTLSizeMake(4, 1, 1), @[t], @[clamped], @[out, ub, lb]) && ok;
-		BOOL cOK = near4(o + 4, 1, 0, 0, 1, 1e-6f); // lodMinClamp 1 does not apply to level(0)
-		result("tex-sample", ok && nOK && lOK && l1OK && cOK, @"nearest %d linear %d level(1) %d explicit level ignores lodMinClamp %d (centre linear %.4f %.4f %.4f)", nOK,
+		BOOL cOK = near4(o + 4, 10 / 255.f, 20 / 255.f, 30 / 255.f, 40 / 255.f, 1e-6f); // lodMinClamp 1 applies to level(0) (seen on an M5)
+		result("tex-sample", ok && nOK && lOK && l1OK && cOK, @"nearest %d linear %d level(1) %d explicit level obeys lodMinClamp %d (centre linear %.4f %.4f %.4f)", nOK,
 		       lOK, l1OK, cOK, o[8], o[9], o[10]);
 	}
 	// constexpr samplers: linear clamp, pixel coordinates, repeat (02 §7.7, 03 §11.2-11.3)
@@ -2042,6 +2042,166 @@ int main(int argc, char **argv)
 			} else
 				result("T2-G1", NO, @"surface %d texture %d pipeline %d", s != NULL, t != nil, p != nil);
 			if (s) CFRelease(s);
+		}
+
+		if (want(only, @"newtex")) { // a texture made while the GPU is busy: nobody waits for the GPU, and it still reads as zero
+			setenv("ANATHEMA_METAL_TEST_STALL", "newtex-stall:0.5", 1); // (only our layer knows it: the queue stands for half a second)
+			id<MTLCommandBuffer> busy = [queue commandBuffer];
+			busy.label = @"newtex-stall";
+			[[busy blitCommandEncoder] endEncoding];
+			[busy commit];
+			[busy waitUntilScheduled];
+			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
+			CFTimeInterval t0 = CACurrentMediaTime();
+			id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+			CFTimeInterval made = CACurrentMediaTime() - t0;
+			[busy waitUntilCompleted];
+			CFTimeInterval all = CACurrentMediaTime() - t0;
+			static uint8_t px[64 * 64 * 4];
+			memset(px, 0xa5, sizeof px);
+			[t getBytes:px bytesPerRow:256 fromRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0];
+			int lit = 0;
+			for (size_t i = 0; i < sizeof px; i++) lit += px[i] != 0;
+			result("newtex", t && !lit && made < 0.1, @"made in %.1f ms while the GPU was busy for %.0f ms; %d bytes not zero", made * 1e3, all * 1e3, lit);
+		}
+
+		if (want(only, @"reuse")) { // memory of textures and surfaces' images that is used again: nothing of the last life shows, every change does
+			setenv("ANATHEMA_METAL_TEST_STALL", "newtex-stall:0.5", 1); // read once, at the first command buffer
+			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:96 height:64 mipmapped:NO];
+			td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+			static uint8_t px[96 * 64 * 4], back[96 * 64 * 4];
+			memset(px, 0x5a, sizeof px);
+			int dirty = 0;
+			for (int k = 0; k < 4; k++) @autoreleasepool {
+				id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+				[t getBytes:back bytesPerRow:384 fromRegion:MTLRegionMake2D(0, 0, 96, 64) mipmapLevel:0];
+				for (size_t i = 0; i < sizeof back; i++) dirty += back[i] != 0;
+				[t replaceRegion:MTLRegionMake2D(0, 0, 96, 64) mipmapLevel:0 withBytes:px bytesPerRow:384];
+				[t getBytes:back bytesPerRow:384 fromRegion:MTLRegionMake2D(0, 0, 96, 64) mipmapLevel:0];
+				if (memcmp(back, px, sizeof px)) dirty += 1000000;
+			}
+			// a surface wrapped anew for every use, changed by the processor (k 1, 2) and by the GPU (k 4) in between
+			IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{ (id)kIOSurfaceWidth : @96, (id)kIOSurfaceHeight : @64, (id)kIOSurfaceBytesPerElement : @4,
+			                                                             (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA') });
+			int wrong = 0;
+			uint8_t now = 0;
+			for (int k = 0; k < 7; k++) @autoreleasepool {
+				if (k == 1 || k == 2) {
+					now = (uint8_t)(0x30 + k);
+					IOSurfaceLock(s, 0, NULL);
+					memset(IOSurfaceGetBaseAddress(s), now, IOSurfaceGetBytesPerRow(s) * 64);
+					IOSurfaceUnlock(s, 0, NULL);
+				}
+				if (k == 6) td.pixelFormat = MTLPixelFormatRGBA8Unorm; // another kind of image over the same pages
+				id<MTLTexture> t = [dev newTextureWithDescriptor:td iosurface:s plane:0];
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				if (k == 4) {
+					now = 0x80;
+					MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+					rp.colorAttachments[0].texture = t;
+					rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+					rp.colorAttachments[0].clearColor = MTLClearColorMake(128 / 255., 128 / 255., 128 / 255., 128 / 255.);
+					rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+					[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
+				}
+				id<MTLBuffer> b = [dev newBufferWithLength:sizeof px options:0];
+				id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+				[bl copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(96, 64, 1) toBuffer:b destinationOffset:0
+				    destinationBytesPerRow:384 destinationBytesPerImage:sizeof px];
+				[bl endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+				for (size_t i = 0; i < sizeof px; i++) wrong += ((const uint8_t *)b.contents)[i] != now;
+			}
+			CFRelease(s);
+			// bytes into a texture while the GPU is busy: nobody waits for it, and what is read back afterwards is right
+			id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+			id<MTLCommandBuffer> busy = [queue commandBuffer];
+			busy.label = @"newtex-stall";
+			[[busy blitCommandEncoder] endEncoding];
+			[busy commit];
+			[busy waitUntilScheduled];
+			CFTimeInterval t0 = CACurrentMediaTime();
+			[t replaceRegion:MTLRegionMake2D(0, 0, 96, 64) mipmapLevel:0 withBytes:px bytesPerRow:384];
+			CFTimeInterval took = CACurrentMediaTime() - t0;
+			[t getBytes:back bytesPerRow:384 fromRegion:MTLRegionMake2D(0, 0, 96, 64) mipmapLevel:0];
+			result("reuse", !dirty && !wrong && took < 0.1 && !memcmp(back, px, sizeof px), @"new textures: %d bytes not zero; surface: %d bytes wrong; bytes into a texture took %.1f ms while the GPU was busy",
+			       dirty, wrong, took * 1e3);
+		}
+
+		if (want(only, @"writeback")) { // a surface used again while its last picture is still on the way into its pages: nobody waits, and no picture is lost
+			const int W = 2048, H = 2048;
+			IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{ (id)kIOSurfaceWidth : @(W), (id)kIOSurfaceHeight : @(H), (id)kIOSurfaceBytesPerElement : @4,
+			                                                             (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA') });
+			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+			td.usage = MTLTextureUsageRenderTarget;
+			id<MTLTexture> t = [dev newTextureWithDescriptor:td iosurface:s plane:0];
+			CFTimeInterval longest = 0, whole = 0, at = 0;
+			int round = 0;
+			int wrong = 0, uses = 0, seen = -1;
+			for (int k = 1; k <= 6; k++) @autoreleasepool {
+				MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+				rp.colorAttachments[0].texture = t;
+				rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+				rp.colorAttachments[0].clearColor = MTLClearColorMake(k * 20 / 255., k * 20 / 255., k * 20 / 255., 1);
+				rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
+				CFTimeInterval c0 = CACurrentMediaTime();
+				[cb commit];
+				MTLRenderPassDescriptor *load = [MTLRenderPassDescriptor renderPassDescriptor];
+				load.colorAttachments[0].texture = t;
+				load.colorAttachments[0].loadAction = MTLLoadActionLoad;
+				load.colorAttachments[0].storeAction = MTLStoreActionStore;
+				while (cb.status < MTLCommandBufferStatusCompleted) @autoreleasepool { // recorded only, never committed
+					id<MTLCommandBuffer> c2 = [queue commandBuffer];
+					CFTimeInterval t0 = CACurrentMediaTime();
+					[[c2 renderCommandEncoderWithDescriptor:load] endEncoding];
+					if (CACurrentMediaTime() - t0 > longest) longest = CACurrentMediaTime() - t0, at = t0 - c0, round = k;
+					uses++;
+					usleep(200);
+				}
+				whole = MAX(whole, CACurrentMediaTime() - c0);
+				if (cb.error) NSLog(@"writeback: %@", cb.error);
+				IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL);
+				const uint8_t *q = IOSurfaceGetBaseAddress(s);
+				for (int y = 0; y < H; y += 511) if (q[y * IOSurfaceGetBytesPerRow(s) + 4 * (y % W)] != k * 20) wrong++, seen = q[y * IOSurfaceGetBytesPerRow(s) + 4 * (y % W)] * 1000 + k;
+				IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+			}
+			CFRelease(s);
+			result("writeback", t && uses > 6 && !wrong && longest < whole / 8, @"the longest of %d uses meanwhile took %.2f ms, %.0f ms into round %d (the picture itself up to %.0f ms); %d of 54 places wrong (the last: %d in round %d)", uses, longest * 1e3, at * 1e3, round, whole * 1e3, wrong, seen / 1000, seen % 1000);
+		}
+
+		if (want(only, @"clearload")) { // a surface cleared for the first time and loaded by the next command buffer before the first is done
+			int wrong = 0;
+			for (int k = 1; k <= 8; k++) @autoreleasepool {
+				const int W = 1024, H = 1024;
+				IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{ (id)kIOSurfaceWidth : @(W), (id)kIOSurfaceHeight : @(H), (id)kIOSurfaceBytesPerElement : @4,
+				                                                             (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA') });
+				IOSurfaceLock(s, 0, NULL);
+				memset(IOSurfaceGetBaseAddress(s), 0x11, IOSurfaceGetBytesPerRow(s) * H);
+				IOSurfaceUnlock(s, 0, NULL);
+				MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+				td.usage = MTLTextureUsageRenderTarget;
+				id<MTLTexture> t = [dev newTextureWithDescriptor:td iosurface:s plane:0];
+				id<MTLCommandBuffer> cb = nil;
+				for (int j = 0; j < 2; j++) {
+					MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+					rp.colorAttachments[0].texture = t;
+					rp.colorAttachments[0].loadAction = j ? MTLLoadActionLoad : MTLLoadActionClear;
+					rp.colorAttachments[0].clearColor = MTLClearColorMake(200 / 255., 200 / 255., 200 / 255., 1);
+					rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+					cb = [queue commandBuffer];
+					[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
+					[cb commit];
+				}
+				[cb waitUntilCompleted];
+				IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL);
+				for (int y = 0; y < H; y += 127) wrong += ((const uint8_t *)IOSurfaceGetBaseAddress(s))[y * IOSurfaceGetBytesPerRow(s) + 4 * y] != 200;
+				IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+				CFRelease(s);
+			}
+			result("clearload", !wrong, @"%d of 72 places show the old picture", wrong);
 		}
 
 		if (want(only, @"stagein")) { // vertex descriptor fetch + a constant buffer
