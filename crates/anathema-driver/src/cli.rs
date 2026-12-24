@@ -37,7 +37,20 @@ pub fn path_of(arg: &str) -> PathBuf {
 }
 
 fn talk(socket: &Path, head: &Value, sent: Option<(&str, &Files)>, show: bool) -> Result<Value, String> {
-    let s = UnixStream::connect(socket).map_err(|_| "The driver service of Anathema doesn't answer. This needs Anathema 0.1.3 or newer.".to_string())?;
+    // right after a start launchd may not have come to the service yet
+    let there = Path::new("/Library/LaunchDaemons/net.summyt.anathema.driver.plist").exists();
+    let mut tries = if there { 60 } else { 0 };
+    let s = loop {
+        match UnixStream::connect(socket) {
+            Ok(s) => break s,
+            Err(_) if tries > 0 => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            Err(_) if there => return Err("The driver service of Anathema doesn't answer. Restart the PC and try again.".into()),
+            Err(_) => return Err("This installation can't add drivers yet. Update Anathema to 0.1.3 or newer first.".into()),
+        }
+    };
     let mut out = s.try_clone().map_err(|e| e.to_string())?;
     match sent {
         Some((name, f)) => {

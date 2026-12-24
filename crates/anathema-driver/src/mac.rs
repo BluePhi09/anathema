@@ -333,6 +333,31 @@ fn listener() -> Option<UnixListener> {
     }
 }
 
+/// How long a start with added drivers has to last to be a good one however it ends.
+const LONG_ENOUGH: Duration = Duration::from_secs(15 * 60);
+
+/// launchd's SIGTERM is how a start with added drivers learns that the PC is shut down in order.
+fn watch_the_end(e: &Arc<Engine<Pc>>) {
+    // SAFETY: a set of our own; every thread made after this has SIGTERM blocked, and only the new one takes it
+    let term = unsafe {
+        let mut t: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut t);
+        libc::sigaddset(&mut t, libc::SIGTERM);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &t, std::ptr::null_mut());
+        t
+    };
+    let e = e.clone();
+    std::thread::spawn(move || {
+        let mut sig = 0;
+        // SAFETY: a set with SIGTERM alone
+        while unsafe { libc::sigwait(&term, &mut sig) } != 0 {}
+        e.end(true);
+        // whatever is being written ends whole
+        drop(e.work.lock());
+        std::process::exit(0);
+    });
+}
+
 fn window_server() -> Option<String> {
     let o = Command::new("/usr/bin/pgrep").args(["-x", "WindowServer"]).output().ok()?;
     let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -378,19 +403,24 @@ pub fn service() -> i32 {
         world: Pc { esp, used: Mutex::new(None) },
         work: Mutex::new(()),
     });
-    let busy = Arc::new(AtomicUsize::new(0));
+    watch_the_end(&e);
+    let (busy, stay) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(1)));
     {
         // beside the requests: the update helper can hold the boot partition for a while after a start
-        let (e, busy) = (e.clone(), busy.clone());
-        busy.fetch_add(1, Ordering::SeqCst);
+        let (e, stay) = (e.clone(), stay.clone());
         std::thread::spawn(move || {
             for n in 1.. {
                 match e.new_start() {
                     Ok(true) => {
+                        e.end(false);
+                        let since = Instant::now();
                         wait_until_up();
                         if let Err(b) = e.good_start() {
                             eprintln!("this start was not noted as a good one: {b:?}");
                         }
+                        // this process stays that long, to be told of a shutdown
+                        std::thread::sleep(LONG_ENOUGH.saturating_sub(since.elapsed()));
+                        e.end(true);
                         break;
                     }
                     Ok(false) => break,
@@ -401,7 +431,7 @@ pub fn service() -> i32 {
                     Err(_) => std::thread::sleep(Duration::from_secs(3)),
                 }
             }
-            busy.fetch_sub(1, Ordering::SeqCst);
+            stay.store(0, Ordering::SeqCst);
         });
     }
     loop {
@@ -411,13 +441,13 @@ pub fn service() -> i32 {
             libc::poll(&mut p, 1, 20_000)
         };
         if ready <= 0 {
-            if busy.load(Ordering::SeqCst) == 0 {
+            if busy.load(Ordering::SeqCst) + stay.load(Ordering::SeqCst) == 0 {
                 return 0;
             }
             continue;
         }
         let Ok((s, _)) = l.accept() else { continue };
-        if busy.load(Ordering::SeqCst) >= 5 {
+        if busy.load(Ordering::SeqCst) >= 4 {
             let mut s = s;
             let _ = std::io::Write::write_all(&mut s, b"{\"v\":1,\"ok\":false,\"code\":\"busy\"}\n");
             continue;

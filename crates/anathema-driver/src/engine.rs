@@ -179,6 +179,7 @@ impl<W: World> Engine<W> {
         let restart = s.drivers.iter().any(|d| match d.state.as_str() {
             store::WAITING | store::REMOVING => true,
             store::KEPT => !d.running,
+            store::OFF_BAD => d.running,
             _ => false,
         });
         json!({
@@ -546,7 +547,7 @@ impl<W: World> Engine<W> {
         let args = self.world.boot_args();
         let with = added::started_with(&args);
         if s.session == session && !session.is_empty() {
-            return Ok(with.is_some() && !s.trial_good);
+            return Ok(with.is_some());
         }
         let _ = fs::remove_dir_all(self.work_dir("staged"));
         let boot = self.boot();
@@ -554,7 +555,7 @@ impl<W: World> Engine<W> {
         let base = sha256(&installed);
         let now = now_rfc3339();
         let todo = s.new_start(&Start {
-            session: &session, now: &now, with, base: &base,
+            session: &session, now: &now, with, base: &base, ended_well: self.ended_well(&s.session.clone()),
             trial: boot.record(TRIAL).map_err(no_esp)?, kept: boot.record(KEPT).map_err(no_esp)?,
         });
         if todo != Default::default() {
@@ -610,13 +611,27 @@ impl<W: World> Engine<W> {
         Ok(())
     }
 
+    /// The start `session` was ended in order (launchd told the service), or lasted long enough.
+    fn ended_well(&self, session: &str) -> bool {
+        fs::read_to_string(self.dir.join("ended")).is_ok_and(|e| e == session)
+    }
+
+    /// `well`: this start ends in order now, or has lasted long. Else it goes on, and nobody knows yet.
+    pub fn end(&self, well: bool) {
+        let at = self.dir.join("ended");
+        let r = if well { write_atomic(&at, self.world.session().as_bytes(), 0o600) } else { Ok(drop(fs::remove_file(&at))) };
+        if let Err(e) = r {
+            eprintln!("the end of this start was not noted: {e}");
+        }
+    }
+
     /// macOS is up and stays up.
     pub fn good_start(&self) -> Result<(), Bad> {
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = self.load();
         let _held = self.world.hold_boot().ok_or(Bad("busy", json!({})))?;
         self.boot().good_start().map_err(no_esp)?;
-        s.trial_good = true;
+        s.good = true;
         self.save(&s)
     }
 

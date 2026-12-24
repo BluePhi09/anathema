@@ -201,6 +201,12 @@ impl Sys {
     /// A restart: the real loader's choice, then the service, unless the start `dies` before it.
     fn restart(&self, dies: bool) -> Option<added::Kind> {
         self.power.store(i64::MAX, SeqCst);
+        self.e.end(true);
+        self.fall(dies)
+    }
+    /// The same after the PC went down by itself.
+    fn fall(&self, dies: bool) -> Option<added::Kind> {
+        self.power.store(i64::MAX, SeqCst);
         let mut log = String::new();
         let a = added::choose(&mut LoaderEsp(self.img()), |x| matches!(tc::embedded(x), Ok(Some(_))), &mut log);
         // whatever happened before: the usual collection is whole, or there is one with added drivers that is
@@ -209,6 +215,7 @@ impl Sys {
         *self.e.world.args.lock().unwrap() = added::with_arg("-v", a.as_ref());
         if !dies {
             self.e.new_start().unwrap();
+            self.e.end(false);
         }
         a.map(|a| a.kind)
     }
@@ -291,6 +298,33 @@ fn kept_drivers_that_break_the_start_are_left_out() {
     assert_eq!(s.restart(true), Some(added::Kind::Kept));
     assert_eq!(s.restart(false), None);
     assert_eq!((s.states(), s.state()["notice"]["code"].clone()), (vec!["1.0 off-bad-starts false".to_string()], json!("off-bad-starts")));
+}
+
+/// The start is a good one, and minutes later the PC goes down.
+#[test]
+fn drivers_that_bring_the_pc_down_later() {
+    let s = system("late");
+    s.try_it(&s.mine("1.0"));
+    s.restart(false);
+    s.e.good_start().unwrap();
+    assert_eq!(s.fall(false), None);
+    assert_eq!((s.states(), s.state()["notice"]["code"].clone()), (vec!["1.0 trial-failed false".to_string()], json!("trial-failed")));
+    // kept: twice suddenly, once in order, then three times in a row
+    s.try_it(&s.mine("1.0"));
+    s.restart(false);
+    s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
+    s.restart(false);
+    for end in [false, false, true, false, false] {
+        s.e.good_start().unwrap();
+        assert_eq!(if end { s.restart(false) } else { s.fall(false) }, Some(added::Kind::Kept));
+        assert_eq!(s.states(), ["1.0 kept true"]);
+    }
+    s.e.good_start().unwrap();
+    s.fall(false);
+    let st = s.state();
+    assert_eq!((s.states(), st["drivers"][0]["reason"].clone(), st["notice"]["code"].clone(), st["restart_needed"].clone()), (vec!["1.0 off-bad-starts true".to_string()], json!("ended-suddenly"), json!("off-bad-starts"), json!(true)));
+    assert_eq!(s.fall(false), None);
+    assert_eq!(s.states(), ["1.0 off-bad-starts false"]);
 }
 
 #[test]
@@ -414,7 +448,7 @@ fn a_power_cut_at_every_write() {
             let _ = step(&s);
             cuts += 1;
             eprintln!("{what}: cut after {n} of {all} writes");
-            s.restart(false);
+            s.fall(false);
             let args = s.e.world.args.lock().unwrap().clone();
             let st = s.state();
             let runs: Vec<&Value> = st["drivers"].as_array().unwrap().iter().filter(|d| d["running"] == true).collect();

@@ -61,10 +61,12 @@ pub fn state(d: &Value) -> &'static str {
         "waiting-for-restart" => "will be tried after the next restart",
         "on-trial" => "being tried now; without \"keep\" the next restart is without it",
         "trial-over" => "was tried, not kept; not in use",
-        "trial-failed" => "the start with it didn't work; not in use",
+        "trial-failed" => "the start with it didn't work or ended suddenly; not in use",
         "kept" if d["running"] == true => "in use",
         "kept" => "in use after the next restart",
         "off-after-update" => "switched off by an update; add it again from its file",
+        "off-bad-starts" if d["running"] == true => "the PC went down suddenly three times with it; off after the next restart",
+        "off-bad-starts" if d["reason"] == "ended-suddenly" => "switched off: the PC went down suddenly three times with it",
         "off-bad-starts" => "switched off: the PC failed to start with it twice",
         "removing" => "removed; gone after the next restart",
         _ => "unknown",
@@ -90,9 +92,10 @@ pub fn window(state: &Value) -> Option<(String, String)> {
     let n = &state["notice"];
     let name = n["name"].as_str().filter(|_| state["notice_new"] == true)?;
     let text = match n["code"].as_str()? {
-        "trial-failed" => "The start with this driver didn't work, so it is switched off again. Nothing else was changed.",
+        "trial-failed" => "The start with this driver didn't work or ended suddenly, so the driver is off again. Nothing else was changed.",
         "trial-over" => "You tried this driver and didn't keep it. It is not in use any more. To use it, add it again from its file.",
         "off-after-update" => "It doesn't fit the updated system and was switched off. Look for a newer version of it.",
+        "off-bad-starts" if all.iter().any(|d| d["id"] == n["id"] && d["reason"] == "ended-suddenly") => "The PC went down suddenly three times in a row while it was in use. It is off after the next restart.",
         "off-bad-starts" => "The PC failed to start with it twice, so it was switched off.",
         "rejoined" => "Your added drivers were fitted to the updated system. They are in use after the next restart.",
         _ => return None,

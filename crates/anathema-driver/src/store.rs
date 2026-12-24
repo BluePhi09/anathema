@@ -58,14 +58,22 @@ pub struct Store {
     /// sha256 of the collection of the trial and of the one with the kept drivers
     pub trial: Option<String>,
     pub kept: Option<String>,
-    /// the trial start stayed up long enough to be called a good one
-    pub trial_good: bool,
+    /// this start got to macOS, and the boot partition knows
+    pub good: bool,
+    /// starts in a row, with kept drivers, that ended suddenly
+    pub sudden: u32,
 }
+
+/// Starts with kept drivers that may end suddenly, one after the other. A driver can bring the PC down minutes after the
+/// login: the loader counts such a start as a good one.
+pub const MOST_SUDDEN: u32 = 3;
 
 /// What this start shows.
 pub struct Start<'a> {
     pub session: &'a str,
     pub now: &'a str,
+    /// the start before was ended in order, or lasted long
+    pub ended_well: bool,
     pub with: Option<(Kind, &'a str)>,
     /// the two records of the boot partition, None: off, gone or unreadable
     pub trial: Option<Record>,
@@ -102,6 +110,8 @@ impl Store {
     /// partition: its records are what the PC goes by.
     pub fn new_start(&mut self, s: &Start) -> Todo {
         let mut todo = Todo::default();
+        let had_kept = self.drivers.iter().any(|d| d.state == KEPT && d.running);
+        self.sudden = if s.ended_well || !had_kept { 0 } else { self.sudden + 1 };
         self.session = s.session.into();
         let with = |kind: Kind, sum: &Option<String>| matches!((&s.with, sum), (Some((k, short)), Some(sum)) if *k == kind && sum.starts_with(short) && short.len() == 16);
         let (trial_runs, mut kept_runs) = (with(Kind::Trial, &self.trial), with(Kind::Kept, &self.kept));
@@ -137,8 +147,7 @@ impl Store {
                     Some(_) => return true,
                 },
                 ON_TRIAL if trial_runs => return true,
-                // nobody saw the end of a start that never became a good one
-                ON_TRIAL if !self.trial_good => TRIAL_FAILED,
+                ON_TRIAL if !s.ended_well => TRIAL_FAILED,
                 ON_TRIAL => TRIAL_OVER,
                 _ => return true,
             };
@@ -154,8 +163,12 @@ impl Store {
         if !waits && !trial_runs {
             self.trial = None;
         }
-        self.trial_good = false;
+        self.good = false;
 
+        if self.sudden >= MOST_SUDDEN {
+            news.extend(self.kept_become(OFF_BAD, Some("ended-suddenly"), s.now));
+            self.sudden = 0;
+        }
         let has_kept = self.drivers.iter().any(|d| d.state == KEPT);
         if has_kept && !kept_runs && !trial_runs {
             match &s.kept {
@@ -173,7 +186,9 @@ impl Store {
         // a new version of a kept driver takes its place while it is on trial
         let tried = self.drivers.iter().find(|d| d.state == ON_TRIAL).map(|d| d.id.clone());
         for d in self.drivers.iter_mut() {
-            d.running = d.state == ON_TRIAL || (d.state == KEPT && (kept_runs || trial_runs) && Some(&d.id) != tried.as_ref());
+            // the loader took them for this start before anybody could say no
+            let just_off = d.state == OFF_BAD && d.reason.as_deref() == Some("ended-suddenly") && d.since == s.now;
+            d.running = d.state == ON_TRIAL || ((d.state == KEPT || just_off) && (kept_runs || trial_runs) && Some(&d.id) != tried.as_ref());
         }
         if todo.kept_off {
             self.kept = None;
