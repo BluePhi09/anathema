@@ -1206,6 +1206,8 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 			if (x1 <= x0 || y1 <= y0)
 				vs[i].extent = {0, 0};
 		}
+		if (gTraceRes) anaTraceRes("viewport %g,%g %gx%g z %g..%g, scissor %d,%d %ux%u of %ux%u", vv[0].x, vv[0].y, vv[0].width, vv[0].height, vv[0].minDepth,
+		                           vv[0].maxDepth, vs[0].offset.x, vs[0].offset.y, vs[0].extent.width, vs[0].extent.height, _rtW, _rtH);
 		if (_b->views != nv || memcmp(_b->view, vv, nv * sizeof *vv)) {
 			_vk->vkCmdSetViewportWithCount(cb, nv, vv);
 			memcpy(_b->view, vv, nv * sizeof *vv);
