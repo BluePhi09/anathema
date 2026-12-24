@@ -356,6 +356,7 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	_vsName = vf.name.UTF8String;
 	if (air.empty() || !air2spv::translate(air.data(), air.size(), _vsName, opt, spv, _vsInfo, err))
 		return fail([NSString stringWithFormat:@"%@: %s", vf.name, air.empty() ? "no AIR" : err.c_str()]);
+	anaDumpShader(_vsName, air, spv);
 	anaNameless(spv);
 	_vs = makeModule(vk, spv);
 	_modules[0] = anaHash(spv.data(), spv.size() * 4);
