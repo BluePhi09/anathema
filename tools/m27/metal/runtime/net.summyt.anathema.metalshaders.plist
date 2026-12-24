@@ -12,7 +12,5 @@
 	<true/>
 	<key>ProcessType</key>
 	<string>Standard</string>
-	<key>Nice</key>
-	<integer>10</integer>
 </dict>
 </plist>
