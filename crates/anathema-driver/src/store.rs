@@ -170,8 +170,10 @@ impl Store {
         } else if !has_kept && s.kept.is_some() {
             todo.kept_off = true;
         }
+        // a new version of a kept driver takes its place while it is on trial
+        let tried = self.drivers.iter().find(|d| d.state == ON_TRIAL).map(|d| d.id.clone());
         for d in self.drivers.iter_mut() {
-            d.running = (d.state == KEPT && (kept_runs || trial_runs)) || d.state == ON_TRIAL;
+            d.running = d.state == ON_TRIAL || (d.state == KEPT && (kept_runs || trial_runs) && Some(&d.id) != tried.as_ref());
         }
         if todo.kept_off {
             self.kept = None;

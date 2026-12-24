@@ -326,7 +326,7 @@ fn in_place_of_the_built_in_one() {
     let s = system("builtin");
     let k = kext(&s.d.join("t"), "AnathemaRE", "net.summyt.anathema.re", "1.1", "__ZN4Ours10gMetaClassE", vec![1; 0x200], "_kernel_fn");
     let c = s.check(&k);
-    assert_eq!((c["replaces"][0]["version"].clone(), c["warnings"].clone()), (json!("1.2"), json!(["not-from-anathema", "older-than-builtin", "replaces-builtin"])));
+    assert_eq!((c["replaces"][0]["version"].clone(), c["warnings"].clone()), (json!("1.2"), json!(["not-from-anathema", "older-than-builtin", "replaces-builtin", "private-functions"])));
     s.try_it(&k);
     s.restart(false);
     let st = s.state();
@@ -375,7 +375,7 @@ fn a_full_boot_partition() {
     assert_eq!(s.restart(false), None);
 }
 
-/// After every single write of try, keep, remove and cancel the power goes: the next start works, the list says what
+/// After every write of the first and the last ones, and some between, of try, keep, remove and cancel the power goes: the next start works, the list says what
 /// really runs, and the same thing can be done again.
 #[test]
 fn a_power_cut_at_every_write() {
@@ -399,15 +399,21 @@ fn a_power_cut_at_every_write() {
         copy(&dir, &saved);
         fs::copy(&img, s.d.join("esp.saved")).unwrap();
         let (session, before) = (s.e.world.session.load(SeqCst), s.e.world.args.lock().unwrap().clone());
-        let mut n = 0;
-        loop {
+        // once whole, to know how many writes there are. Most of them are the collection's own sectors, all alike.
+        assert!(step(&s), "{what}");
+        let all = i64::MAX - s.power.load(SeqCst);
+        let back = || {
+            copy(&saved, &dir);
+            fs::copy(s.d.join("esp.saved"), &img).unwrap();
+            s.e.world.session.store(session, SeqCst);
+            *s.e.world.args.lock().unwrap() = before.clone();
+        };
+        back();
+        for n in (0..all).filter(|n| *n < 45 || *n >= all - 45 || n % (all / 25 + 1) == 0) {
             s.power.store(n, SeqCst);
-            let whole = step(&s);
-            if whole {
-                break;
-            }
+            let _ = step(&s);
             cuts += 1;
-            eprintln!("{what}: cut after {n} writes");
+            eprintln!("{what}: cut after {n} of {all} writes");
             s.restart(false);
             let args = s.e.world.args.lock().unwrap().clone();
             let st = s.state();
@@ -424,18 +430,15 @@ fn a_power_cut_at_every_write() {
             }
             let r = s.try_it(&k1);
             assert!(r["ok"] == true || r["code"] == "refused" || r["code"] == "trial-running", "{what}, cut after {n}: {r}");
-            copy(&saved, &dir);
-            fs::copy(s.d.join("esp.saved"), &img).unwrap();
-            s.e.world.session.store(session, SeqCst);
-            *s.e.world.args.lock().unwrap() = before.clone();
-            n += 1;
+            back();
         }
         s.power.store(i64::MAX, SeqCst);
+        assert!(step(&s), "{what}");
         if what == "try" {
             s.restart(false);
         }
     }
-    assert!(cuts > 100, "{cuts}");
+    assert!(cuts > 200, "{cuts}");
 }
 #[test]
 fn archives() {

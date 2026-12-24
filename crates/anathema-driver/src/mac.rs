@@ -379,20 +379,30 @@ pub fn service() -> i32 {
         work: Mutex::new(()),
     });
     let busy = Arc::new(AtomicUsize::new(0));
-    match e.new_start() {
-        Ok(true) => {
-            let (e, busy) = (e.clone(), busy.clone());
-            busy.fetch_add(1, Ordering::SeqCst);
-            std::thread::spawn(move || {
-                wait_until_up();
-                if let Err(b) = e.good_start() {
-                    eprintln!("this start was not noted as a good one: {b:?}");
+    {
+        // beside the requests: the update helper can hold the boot partition for a while after a start
+        let (e, busy) = (e.clone(), busy.clone());
+        busy.fetch_add(1, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            for n in 1.. {
+                match e.new_start() {
+                    Ok(true) => {
+                        wait_until_up();
+                        if let Err(b) = e.good_start() {
+                            eprintln!("this start was not noted as a good one: {b:?}");
+                        }
+                        break;
+                    }
+                    Ok(false) => break,
+                    Err(b) if n >= 10 => {
+                        eprintln!("the state of the added drivers was not brought up to date: {b:?}");
+                        break;
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_secs(3)),
                 }
-                busy.fetch_sub(1, Ordering::SeqCst);
-            });
-        }
-        Ok(false) => {}
-        Err(b) => eprintln!("the state of the added drivers was not brought up to date: {b:?}"),
+            }
+            busy.fetch_sub(1, Ordering::SeqCst);
+        });
     }
     loop {
         // SAFETY: one descriptor, for 20 s

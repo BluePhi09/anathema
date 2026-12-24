@@ -270,6 +270,7 @@ impl<W: World> Engine<W> {
         let sha = files.digest();
         let dir = self.staged(peer.uid, &sha);
         let _ = fs::remove_dir_all(&dir);
+        self.few_staged(peer.uid);
         private(&dir).map_err(internal)?;
         let kext = dir.join(&name);
         files.write(&kext).map_err(|e| if e.kind() == std::io::ErrorKind::StorageFull { Bad("disk-full", json!({})) } else { internal(e) })?;
@@ -306,6 +307,18 @@ impl<W: World> Engine<W> {
         self.work_dir("staged").join(format!("{uid}-{sha}"))
     }
 
+    /// Anybody may ask for a check: only the last few wait for their `try`, so nobody can fill the drive with them.
+    fn few_staged(&self, uid: u32) {
+        let age = |p: &Path| fs::metadata(p.join("file")).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        let all = fs::read_dir(self.work_dir("staged")).into_iter().flatten().flatten().map(|e| e.path());
+        let (mut mine, others): (Vec<PathBuf>, Vec<PathBuf>) = all.partition(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("{uid}-"))));
+        mine.sort_by_key(|p| std::cmp::Reverse(age(p)));
+        let old = others.into_iter().filter(|p| age(p).elapsed().is_ok_and(|a| a > CHECK_LASTS));
+        for p in mine.into_iter().skip(3).chain(old) {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+
     fn admin(&self, peer: &Peer) -> Result<(), Bad> {
         if peer.uid == 0 || peer.admin { Ok(()) } else { bad("not-admin") }
     }
@@ -320,6 +333,8 @@ impl<W: World> Engine<W> {
 
     pub fn try_it(&self, peer: &Peer, sha: &str, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {
         self.admin(peer)?;
+        // the first request can be faster than the look at this start
+        self.new_start()?;
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = self.load();
         if s.drivers.iter().any(|d| d.state == store::ON_TRIAL) {
@@ -378,9 +393,13 @@ impl<W: World> Engine<W> {
         // first the memory, then the record: with the record alone a start would have a driver nobody can name
         self.save(&s)?;
         if let Err(e) = self.boot().put(TRIAL, &xkc, &base, &names) {
-            s.drivers.retain(|d| d.state != store::WAITING);
-            s.trial = None;
-            self.save(&s)?;
+            // the record may be there in spite of the error: the driver is forgotten only when it surely isn't, else the
+            // next start tells (Store::new_start)
+            if self.boot().off(TRIAL).is_ok() {
+                s.drivers.retain(|d| d.state != store::WAITING);
+                s.trial = None;
+                self.save(&s)?;
+            }
             return Err(boot_fault(e));
         }
         self.sweep(&s);
@@ -389,6 +408,8 @@ impl<W: World> Engine<W> {
 
     pub fn keep(&self, peer: &Peer, name: &str, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {
         self.admin(peer)?;
+        // the first request can be faster than the look at this start
+        self.new_start()?;
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = self.load();
         let Some(i) = s.find(name, &[store::ON_TRIAL]) else {
@@ -411,6 +432,8 @@ impl<W: World> Engine<W> {
 
     pub fn cancel(&self, peer: &Peer) -> Answer {
         self.admin(peer)?;
+        // the first request can be faster than the look at this start
+        self.new_start()?;
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = self.load();
         if !s.drivers.iter().any(|d| d.state == store::WAITING) {
@@ -428,6 +451,7 @@ impl<W: World> Engine<W> {
 
     pub fn remove(&self, peer: &Peer, name: &str, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {
         self.admin(peer)?;
+        self.new_start()?;
         if self.load().find(name, &[store::WAITING]).is_some() {
             return self.cancel(peer);
         }
