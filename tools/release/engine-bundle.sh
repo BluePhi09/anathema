@@ -22,6 +22,7 @@ esac
 t=x86_64-unknown-linux-musl
 [ -z "$(git -C "$repo" status --porcelain)" ] || { echo "engine-bundle.sh: the checkout has changes" >&2; exit 1; }
 commit=$(git -C "$repo" rev-parse HEAD)
+branch=$(git -C "$repo" branch --show-current)
 rm -rf "$out/old" "$out/new"
 mkdir -p "$out/old" "$out/new"
 tar -xzf "$old" -C "$out/old" --no-same-owner
@@ -77,8 +78,8 @@ PY
 
 sums=$(cd "$b" && { echo anathema-core; find assets -type f | sort; } | xargs sha256sum)
 {
-    echo "Anathema beta1 core bundle, $name, cut from release/0.1.1 $commit (from $(basename "$old"): anathema-core and the boot loader built again). Not yet published."
-    echo "Built with path remapping, $(rustc -V). Files that differ are listed in CHANGED.txt; all others are the old bundle's, byte for byte."
+    echo "Anathema beta1 core bundle, $name, cut from ${branch:-detached} $commit (from $(basename "$old"): anathema-core and the boot loader built again${parts:+, kexts and Metal layer from tools/release/parts.sh}). Not yet published."
+    echo "Built with path remapping, $(cd "$repo" && rustc -V). Files that differ are listed in CHANGED.txt; all others are the old bundle's, byte for byte."
     echo
     echo "$sums"
 } > "$out/BUILD-INFO.txt"

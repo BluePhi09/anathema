@@ -29,6 +29,7 @@
 #include <sys/sysctl.h>
 #include <stdlib.h>
 #include "drivers.h"
+#include "fits.h"
 #include "onprocessor.h"
 #include "../../kext/AnathemaAccel/metal_switch.h"
 
@@ -163,6 +164,8 @@ static BOOL vulkanHardware(const char **why)
 		if (anaRefused[0])
 			os_log_error(gateLog(), "Vulkan driver left out: %{public}s", anaRefused);
 		for (int k = 0; k < drivers; k++) {
+			if (!anaDriverFits(paths[k]))
+				continue;
 			PFN_vkGetInstanceProcAddr gipa = anaOpenDriver(paths[k]);
 			PFN_vkCreateInstance create = gipa ? (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance") : NULL;
 			VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};

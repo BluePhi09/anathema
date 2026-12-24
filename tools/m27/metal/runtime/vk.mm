@@ -3,6 +3,8 @@
 #include "calltimes.h"
 #include "vk.h"
 #include "drivers.h"
+#include "fits.h"
+#include "shared.h"
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <chrono>
@@ -93,17 +95,28 @@ bool AnaVk::init(std::string &why)
 		if (v) CFRelease(v);
 	}
 	static char paths[ANA_MAX_DRIVERS][PATH_MAX];
-	int drivers = anaDrivers(paths, true), bestScore = -1;
+	int drivers = anaDrivers(paths, true), bestScore = -1, chosen = 0;
 	if (anaRefused[0])
 		anaLog("Vulkan driver left out: %s", anaRefused);
 	PFN_vkGetInstanceProcAddr gipa = nullptr;
+	std::string took; // what each step cost, for the log: WebKit gives its GPU process 3 s for all of this
+	auto since = std::chrono::steady_clock::now();
+	auto step = [&](const char *what) {
+		auto now = std::chrono::steady_clock::now();
+		took += (took.empty() ? "" : ", ") + std::string(what) + " " +
+		        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - since).count());
+		since = now;
+	};
 #define ANA_LOAD_I(f) f = (PFN_##f)gipa(instance, #f);
 	for (int k = 0; k < drivers; k++) {
 		if (processorOnly && !strstr(paths[k], "libvulkan_lvp"))
 			continue;
 		if (bestScore >= 2 && k == drivers - 1 && strstr(paths[k], "libvulkan_lvp") && !(want && bestScore < 10))
 			break; // there is a GPU: the processor's driver (LLVM, 67 MB) stays on the disk
+		if (!anaDriverFits(paths[k]))
+			continue;
 		PFN_vkGetInstanceProcAddr g = anaOpenDriver(paths[k]);
+		step(strrchr(paths[k], '/') + 1);
 		auto create = g ? (PFN_vkCreateInstance)g(nullptr, "vkCreateInstance") : nullptr;
 		VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
 		app.pApplicationName = "Anathema Metal";
@@ -135,16 +148,19 @@ bool AnaVk::init(std::string &why)
 			if (score > bestScore) {
 				if (!taken && instance)
 					((PFN_vkDestroyInstance)gipa(instance, "vkDestroyInstance"))(instance, nullptr);
-				bestScore = score, phys = pds[i], instance = inst, gipa = g, taken = true;
+				bestScore = score, phys = pds[i], instance = inst, gipa = g, taken = true, chosen = k;
 			}
 		}
 		if (!taken)
 			((PFN_vkDestroyInstance)g(inst, "vkDestroyInstance"))(inst, nullptr);
+		step("card");
 	}
 	if (bestScore < 0) {
 		why = drivers ? "no Vulkan 1.3 device" : anaRefused[0] ? std::string("no Vulkan driver: ") + anaRefused : "no Vulkan driver in " ANA_DRIVER_DIR;
 		return false;
 	}
+	driverPath = paths[chosen];
+	anaDriverId(paths[chosen], (const void *)gipa, driverId);
 	ANA_VK_INSTANCE_FUNCS(ANA_LOAD_I)
 #undef ANA_LOAD_I
 	vkGetPhysicalDeviceProperties(phys, &props);
@@ -229,6 +245,7 @@ bool AnaVk::init(std::string &why)
 	simd32 = (minSubgroup == 32 && maxSubgroup == 32) || (subgroupSizeControl && stage32 && minSubgroup <= 32 && maxSubgroup >= 32);
 	e13.computeFullSubgroups = fullSubgroups = f13.computeFullSubgroups;
 	e13.maintenance4 = f13.maintenance4;
+	e13.pipelineCreationCacheControl = cacheControl = f13.pipelineCreationCacheControl;
 	e13.synchronization2 = f13.synchronization2;
 	// T2: one dynamic rendering per render encoder, demote for discard_fragment (spec 04 §4.13)
 	e13.dynamicRendering = rendering = f13.dynamicRendering;
@@ -377,6 +394,7 @@ bool AnaVk::init(std::string &why)
 		r = vkCreateDevice(phys, &dci, nullptr, &dev);
 	}
 	if (r == VK_SUCCESS && qci.pNext) globalPriority = gp.globalPriority;
+	step("device");
 	anaLog("memory budget query: %s", memoryBudget ? "VK_EXT_memory_budget" : "none (heap size only)");
 	std::string enabled;
 	for (uint32_t i = 0; i < dci.enabledExtensionCount; i++) enabled += std::string(i ? " " : "") + devExts[i];
@@ -518,8 +536,9 @@ bool AnaVk::init(std::string &why)
 	st.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
 	VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &st};
 	vkCreateSemaphore(dev, &sci, nullptr, &timeline);
-	anaLog("Vulkan device: %s (%s), subgroups %u..%u, shared memory type %d, private %d", props.deviceName,
-	       driverName.c_str(), minSubgroup, maxSubgroup, memShared, memPrivate);
+	step("objects");
+	anaLog("Vulkan device: %s (%s), subgroups %u..%u, shared memory type %d, private %d; ms: %s", props.deviceName,
+	       driverName.c_str(), minSubgroup, maxSubgroup, memShared, memPrivate, took.c_str());
 	return true;
 }
 
@@ -549,7 +568,9 @@ static std::string pipelineCacheName(AnaVk *vk)
 
 // Only WindowServer (its user, 88, runs nothing else) and root's programs keep a cache on disk. All others compile again at
 // each start: Maps, which makes the most pipelines of its own of the apps measured, 160 ms instead of 44.
-static bool keepsCache() { return geteuid() == 88 || geteuid() == 0; }
+// What Apple's programs make is in the shared file of compiled pipelines (shared.mm). The job that makes that file must not take
+// anything from here.
+static bool keepsCache() { return (geteuid() == 88 || geteuid() == 0) && strcmp(getprogname(), ANA_SHADERJOB); }
 
 static bool hasAcl(int fd)
 {
@@ -593,6 +614,7 @@ static int cacheDir(std::string &path)
 
 void AnaVk::loadPipelineCache()
 {
+	if (!keepsCache()) return; // no cache object either: it would keep the driver's intermediate code of every shader for as long as the program runs
 	std::vector<char> data;
 	std::string path, name = pipelineCacheName(this);
 	int dir = cacheDir(path);
@@ -643,7 +665,7 @@ void AnaVk::loadPipelineCache()
 void AnaVk::savePipelineCache()
 {
 	size_t n = 0;
-	if (!pipelineCache || lost ||
+	if (!keepsCache() || !pipelineCache || lost ||
 	    vkGetPipelineCacheData(dev, pipelineCache, &n, nullptr) != VK_SUCCESS || !n)
 		return;
 	std::vector<char> data(n);

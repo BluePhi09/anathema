@@ -11,6 +11,7 @@
 #                  against its SHA-256; MIT)
 #   VULKAN_HEADERS Vulkan-Headers include dir (build-vulkan.sh's: <its OUT>/build/hdr/include)
 #   LLVM_LICENSE   LLVM's LICENSE.TXT, shipped in the bundle (default $LLVM_MACOS/LICENSE.TXT, which build-vulkan.sh puts there)
+#   RECORD=1       a layer that writes down the pipelines programs make (runtime/recorder.mm); never for users
 #   OUT            output folder (default ./out-macos); ONLY=compile stops after compiling (no LLVM needed)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -33,6 +34,7 @@ mkdir -p "$OUT/obj"
 MARK=$(bash "$here/mark.sh")
 T="-target x86_64-apple-macos15 -isysroot $SDK -DANA_METAL_MARK=\"$MARK\""
 # headers with assertions put their own path into the program: no folder of the builder's in what people get
+[ -z "${RECORD:-}" ] || T="$T -DANA_RECORDER" # writes down every pipeline (runtime/recorder.mm); never for users
 T="$T -ffile-prefix-map=$here=metal -ffile-prefix-map=$OUT=out -ffile-prefix-map=$VULKAN_HEADERS=vulkan ${LLVM_MACOS:+-ffile-prefix-map=$LLVM_MACOS=llvm}"
 CXXF="$T -O2 -g0 -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wno-unused-variable -Wno-unused-function -Wno-protocol \
  -Wno-objc-protocol-property-synthesis -Wno-deprecated-declarations -I$SPIRV_HEADERS -I$VULKAN_HEADERS -I$OUT"
@@ -51,12 +53,13 @@ for s in spvbuilder translate passes cfg insts intrinsics air_intrinsics simd gr
 	objs+=("$OUT/obj/$s.o")
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n
 done
-for s in calltimes twin warm vk object device buffer argenc pipeline queue sync reflection stitchrefl formats astc texture fntable render; do
+for s in calltimes twin warm recorder shared vk object device buffer argenc pipeline queue sync reflection stitchrefl formats astc texture fntable render; do
 	clang++ -x objective-c++ -fobjc-arc $CXXF -c "$here/runtime/$s.mm" -o "$OUT/obj/$s.o" &
 	objs+=("$OUT/obj/$s.o")
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n
 done
 clang $T -O2 -fobjc-arc -Wall -I$VULKAN_HEADERS -c "$here/runtime/gate.m" -o "$OUT/obj/gate.o"
+clang++ -x objective-c++ -fobjc-arc $CXXF -c "$here/runtime/shaderjob.mm" -o "$OUT/obj/shaderjob.o"
 wait
 [ -n "${ONLY:-}" ] && { echo "compiled"; exit 0; }
 LD="ld64.lld -arch x86_64 -platform_version macos 15.0 27.2 -syslibroot $SDK -adhoc_codesign -dead_strip"
@@ -72,6 +75,11 @@ SPIRV_LICENSE=${SPIRV_LICENSE:-$SPIRV_HEADERS/../LICENSE}
 [ -f "$SPIRV_LICENSE" ] || { echo "no SPIRV-Headers licence at $SPIRV_LICENSE (SPIRV_LICENSE=...)" >&2; exit 1; }
 cp "$SPIRV_LICENSE" "$B/Resources/LICENSES/SPIRV-Headers-LICENSE"
 $LD -bundle -o "$B/MacOS/AnathemaMetalGate" "$OUT/obj/gate.o" -framework Foundation -framework Metal -framework IOKit -lobjc -lSystem
+# root's job that has macOS's own pipelines compiled ahead, its list and launchd's file; the installer puts them into /Library/Anathema/Metal-MARK
+mkdir -p "$B/Resources/Metal"
+$LD -o "$B/Resources/Metal/metalshaders" "$OUT/obj/shaderjob.o" -framework Foundation -framework Metal -lobjc -lc++ -lSystem
+cp "$here/runtime/pipelines.txt" "$B/Resources/Metal/"
+sed "s/@MARK@/$MARK/" "$here/runtime/net.summyt.anathema.metalshaders.plist" >"$B/Resources/Metal/net.summyt.anathema.metalshaders.plist"
 LLVMLIBS=$("$LLVM_MACOS/bin/llvm-config" --link-static --libs bitreader core linker passes transformutils scalaropts ipo analysis support)
 LLVMSYS=$("$LLVM_MACOS/bin/llvm-config" --link-static --system-libs | sed 's/-lz//; s/-lzstd//; s/-lxml2//')
 : >"$OUT/exports.txt" # nothing exported: the ObjC classes register through their metadata; LLVM stays private

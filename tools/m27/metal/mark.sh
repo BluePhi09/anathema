@@ -16,7 +16,7 @@ for d in "${dirs[@]}"; do [ -e "$d" ] || { echo "mark.sh: no $d" >&2; exit 1; };
 [ "${1:-}" != --dirs ] || { printf '%s\n' "${dirs[@]}"; exit 0; }
 # only kinds of files that are sources: AnathemaAccel is built in its own folder. No git: helpers get the files without it.
 list=$(find "${dirs[@]}" -name '*.kext' -prune -o -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.m' -o -name '*.mm' -o -name '*.h' \
-	-o -name '*.comp' -o -name '*.vert' -o -name '*.frag' -o -name '*.patch' -o -name '*.sh' -o -name '*.lock' -o -name Info.plist \) \
+	-o -name '*.comp' -o -name '*.vert' -o -name '*.frag' -o -name '*.patch' -o -name '*.sh' -o -name '*.lock' -o -name Info.plist -o -name 'net.summyt.*.plist' -o -name pipelines.txt \) \
 	! -path tools/m27/kext/AnathemaAccel/test.cpp -print | sort)
 [ "${1:-}" != --list ] || { printf '%s\n' "$list"; exit 0; }
 sum() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }

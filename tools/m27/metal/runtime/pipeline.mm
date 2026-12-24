@@ -3,6 +3,8 @@
 // (PROBE.md §2); air2spv translates it once per pipeline state; Vulkan pipelines are made per threadgroup size and
 // threadgroup memory lengths (specialization constants, air2spv/abi.h) and cached.
 #import "runtime.h"
+#import "recorder.h"
+#include "shared.h"
 #import "fntable.h"
 #import "texture.h"
 #include <atomic>
@@ -106,6 +108,7 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 	air2spv::KernelInfo _info;
 	AnaMemRef _const;
 	VkShaderModule _module;
+	AnaHash _moduleHash;
 	std::string _entry;
 	NSUInteger _maxThreads;
 	std::mutex _lock;
@@ -113,6 +116,9 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 	NSArray *_samplers; // constexpr samplers
 	std::vector<uint32_t> _samplerSlots;
 	std::vector<std::string> _linked; // the functions its tables may hold, in the translator's order
+#ifdef ANA_RECORDER
+	std::string _recipe;
+#endif
 }
 
 - (instancetype)initWithDevice:(AnaDevice *)d function:(id<MTLFunction>)fn descriptor:(MTLComputePipelineDescriptor *)desc
@@ -146,12 +152,16 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 	std::string err;
 	_entry = fn.name.UTF8String;
 	NSDate *t0 = [NSDate date];
+#ifdef ANA_RECORDER
+	_recipe = anaFunctionRecipe(fn) + (opt.linked.empty() ? "" : " linked") + (opt.stageIn.empty() ? "" : " stagein");
+#endif
 	if (!air2spv::translate(air.data(), air.size(), _entry, opt, spv, _info, err)) {
 		// Metal's normal failure path, naming what is unsupported (spec 03 §1.3)
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorUnsupported, @"%@: %s", fn.name, err.c_str());
 		return nil;
 	}
 	anaDumpShader(_entry, air, spv);
+	anaNameless(spv);
 	if (!(_samplers = anaConstSamplers(d, _info, _samplerSlots))) {
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorInternal, @"%@: constexpr samplers", fn.name);
 		return nil;
@@ -159,6 +169,7 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 	VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
 	smi.codeSize = spv.size() * 4;
 	smi.pCode = spv.data();
+	_moduleHash = anaHash(spv.data(), spv.size() * 4);
 	if (vk->vkCreateShaderModule(vk->dev, &smi, nullptr, &_module) != VK_SUCCESS) {
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorInternal, @"%@: vkCreateShaderModule failed", fn.name);
 		return nil;
@@ -206,6 +217,15 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 - (BOOL)supportIndirectCommandBuffers { return NO; }
 - (BOOL)shaderValidationEnabled { return NO; }
 - (MTLShaderValidation)shaderValidation { return MTLShaderValidationDefault; }
+
+// shaderjob.mm: the lengths in the order of the kernel's threadgroup arguments, as recorder.mm writes them (at most 31)
+- (void)anaMakeSize:(MTLSize)tg tgmem:(const uint32_t *)lengths
+{
+	uint32_t byIndex[31] = {};
+	for (size_t i = 0; i < _info.threadgroupArgs.size() && i < 31; i++)
+		if (_info.threadgroupArgs[i].index < 31) byIndex[_info.threadgroupArgs[i].index] = lengths[i];
+	[self variantForSize:tg tgmem:byIndex error:nil];
+}
 
 - (VkPipeline)variantForSize:(MTLSize)tg tgmem:(const uint32_t *)lengths error:(NSString **)err
 {
@@ -273,7 +293,7 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 	ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 	ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
 	ci.stage.module = _module;
-	ci.stage.pName = _entry.c_str();
+	ci.stage.pName = "main";
 	ci.stage.pSpecializationInfo = &spec;
 	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo lanes{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
 	lanes.requiredSubgroupSize = 32;
@@ -281,7 +301,15 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 		ci.stage.pNext = &lanes;
 	ci.layout = vk->layout;
 	VkPipeline p = VK_NULL_HANDLE;
-	VkResult r = vk->compile([&] { return vk->vkCreateComputePipelines(vk->dev, vk->pipelineCache, 1, &ci, nullptr, &p); }, _entry.c_str());
+#ifdef ANA_RECORDER
+	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#endif
+	VkResult r = anaMakePipeline(vk, nullptr, &ci, &_moduleHash, &p, _entry.c_str());
+#ifdef ANA_RECORDER
+	std::string what;
+	for (uint32_t k : key) what += std::to_string(k) + " ";
+	anaRecord("c", clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0, what + "| " + _recipe);
+#endif
 	if (r != VK_SUCCESS) {
 		if (err) *err = [NSString stringWithFormat:@"vkCreateComputePipelines: %d", r];
 		return VK_NULL_HANDLE;
