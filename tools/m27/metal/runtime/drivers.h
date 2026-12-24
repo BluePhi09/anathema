@@ -156,7 +156,8 @@ static inline int anaDrivers(char out[ANA_MAX_DRIVERS][PATH_MAX], bool processor
 	qsort(out, (size_t)n, PATH_MAX, anaByName);
 	if (processor) {
 		snprintf(out[n], PATH_MAX, "%s/libvulkan_lvp.dylib", ANA_DRIVER_DIR);
-		n += anaOnlyRootWrites(out[n]);
+		if (!n || !access(out[n], F_OK)) // beside a card's driver it need not be installed: nothing to report
+			n += anaOnlyRootWrites(out[n]);
 	}
 	return n;
 }
