@@ -20,4 +20,5 @@ list=$(find "${dirs[@]}" -name '*.kext' -prune -o -type f \( -name '*.c' -o -nam
 	! -path tools/m27/kext/AnathemaAccel/test.cpp -print | sort)
 [ "${1:-}" != --list ] || { printf '%s\n' "$list"; exit 0; }
 sum() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
-while IFS= read -r f; do printf '%s %s\n' "$(sum <"$f")" "$f"; done <<<"$list" | sum | cut -c1-16
+# a build for tests or for recording (build-macos.sh) is another build: nobody's kext or list fits it by accident
+{ while IFS= read -r f; do printf '%s %s\n' "$(sum <"$f")" "$f"; done <<<"$list"; printf '%s' "${SHARED_TEST:+SHARED_TEST}${RECORD:+RECORD}"; } | sum | cut -c1-16
