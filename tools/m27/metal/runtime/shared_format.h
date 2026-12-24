@@ -31,6 +31,7 @@ struct AnaSharedHeader {
 	uint32_t count; // entries; may be 0 while root's job is at work
 	uint32_t next, complete; // lines of the list that are done; 1: all of them. Until then programs look for a newer file now and then
 	uint32_t again; // starts of root's job that lost a line to something outside (a helper killed for memory); "next" is then that line
+	uint32_t rest, zero; // 1: the first stage is over, what is left is done while nobody uses the PC. 0: macOS ended in the middle of it
 	uint8_t indexSha[32]; // of this header, with zeros here, and the index
 };
 

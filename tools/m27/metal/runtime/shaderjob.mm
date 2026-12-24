@@ -46,6 +46,7 @@
 #define LIST "/Library/Anathema/Metal-" ANA_METAL_MARK "/pipelines.txt"
 static const size_t kMaxList = 16u << 20, kMaxLine = 16384, kMaxLibrary = 256u << 20;
 static const uint64_t kMaxPipeline = 300, kMaxWait = 1200; // seconds for one, of processor time and by the clock; none takes twenty
+static const int kFull = 9; // the helper's exit code when macOS has no more open files or memory to give
 static const uint32_t kMaxAgain = 3; // starts that may leave lines, lost to something outside, to a later one
 #ifdef ANA_SHARED_TEST
 static const uint64_t kFirst = 5, kFirstAtMost = 60, kIdle = 3; // seconds: the first stage, processor time and by the clock; without a key or the mouse before the rest goes on
@@ -86,9 +87,10 @@ static std::string hexOf(const uint8_t *p, size_t n)
 }
 static void sha(const void *p, size_t n, uint8_t out[32]) { CC_SHA256(p, (CC_LONG)n, out); }
 
-// a file that only root can have written, read once: what is checked is what is used
+// a file that only root can have written, read once: what is checked is what is used. false: errno may say why
 static bool readRoots(const char *path, size_t most, std::vector<char> &out)
 {
+	errno = 0;
 	if (!anaOnlyRootWrites(path)) return false;
 	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 	struct stat st;
@@ -99,7 +101,9 @@ static bool readRoots(const char *path, size_t most, std::vector<char> &out)
 		if (n <= 0) ok = false;
 		else at += (size_t)n;
 	}
+	const int e = errno;
 	if (fd >= 0) close(fd);
+	errno = e;
 	return ok;
 }
 
@@ -179,12 +183,18 @@ struct Maker {
 			uint8_t h[32];
 			// a framework's Resources is a link into Versions: what counts is where it leads, and what is in it
 			char real[PATH_MAX];
+			errno = 0;
+			bool full = false;
 #ifdef ANA_SHARED_TEST
-			if (!access("/private/var/tmp/ana-no-library", F_OK)) return later = true, nil;
+			full = !access("/private/var/tmp/ana-no-library", F_OK), errno = full ? ENFILE : 0;
 #endif
-			if (!realpath(path.c_str(), real) || (strncmp(real, "/System/", 8) && strncmp(real, "/usr/", 5)) || !readRoots(real, kMaxLibrary, data))
-				return say("%s: could not be read, or is not root's", path.c_str()), later = true, nil; // any user can fill the table of open files
-			else if (sha(data.data(), data.size(), h), hexOf(h, 32) != hash)
+			if (full || !realpath(path.c_str(), real) || (strncmp(real, "/System/", 8) && strncmp(real, "/usr/", 5)) || !readRoots(real, kMaxLibrary, data)) {
+				// any user can fill the table of open files: then no line has a chance, and none is to blame
+				if (errno == ENFILE || errno == EMFILE || errno == ENOMEM) _exit(kFull);
+				say("%s: could not be read, or is not root's", path.c_str());
+				later = true;
+				return nil;
+			} else if (sha(data.data(), data.size(), h), hexOf(h, 32) != hash)
 				say("%s: another version than the list's, left out", path.c_str());
 			else {
 				NSError *e = nil;
@@ -345,7 +355,7 @@ static bool writeFile(int dir, const std::string &name, AnaSharedHeader h, std::
 }
 
 // 2: nothing to do; 1: only the driver file's dates are others, its bytes are the same (entries is filled); 0: to be made
-static int judge(const std::string &path, const AnaSharedHeader &want, std::map<std::string, Entry> &entries, uint32_t &next, uint32_t &again)
+static int judge(const std::string &path, const AnaSharedHeader &want, std::map<std::string, Entry> &entries, uint32_t &next, AnaSharedHeader &got)
 {
 	std::vector<char> b;
 	struct stat st;
@@ -370,7 +380,7 @@ static int judge(const std::string &path, const AnaSharedHeader &want, std::map<
 		if (memcmp(s, e.e.sha, 32)) return 0;
 		entries[std::string((const char *)e.e.key, 32)] = std::move(e);
 	}
-	next = h.next, again = h.again;
+	next = h.next, got.again = h.again, got.rest = h.rest;
 	return memcmp(&h.driver, &want.driver, sizeof h.driver) ? 1 : 2;
 }
 
@@ -661,8 +671,8 @@ int main(int argc, char **argv)
 		snprintf(name, sizeof name, "%04x-%04x-%s.anapc", h.vendor, h.device, hexOf(h.cacheUuid, 16).c_str());
 		const std::string tries = std::string(name) + ".tries";
 		std::map<std::string, Entry> entries;
-		const int have = judge(std::string(ANA_SHARED_DIR "/") + name, h, entries, next, h.again);
-		if (!have) entries.clear(), next = 0, h.again = 0;
+		const int have = judge(std::string(ANA_SHARED_DIR "/") + name, h, entries, next, h);
+		if (!have) entries.clear(), next = 0, h.again = h.rest = 0;
 		h.next = next, h.complete = next >= total;
 		if (have == 1 && !writeFile(dir, name, h, entries)) return helper.stop(true), 1;
 		if (h.complete) {
@@ -671,8 +681,8 @@ int main(int argc, char **argv)
 			return 0;
 		}
 		const std::string what = hexOf(h.driverSha, 16) + hexOf(h.listSha, 16) + h.macos;
-		// The first stage is for once: from then on there is a file, even if this PC was too slow for one pipeline
-		bool first = !have, fresh = first, saved = true;
+		// The first stage is for once, even if this PC was too slow for one pipeline. If macOS ended in the middle of it, it goes on
+		bool first = !h.rest, fresh = !have, saved = true;
 		if (!first) helper.stop(true); // the rest is for one that runs in the background
 		uint64_t began = now(), written = began, worked = 0;
 		uint32_t skipped = 0;
@@ -681,7 +691,7 @@ int main(int argc, char **argv)
 		uint32_t lost = UINT32_MAX; // the first line that was lost that way: a later start goes on from there
 		const uint64_t t0 = began;
 		auto save = [&] {
-			h.next = std::min(next, lost), h.complete = next >= total;
+			h.next = std::min(next, lost), h.complete = next >= total, h.rest = !first || next >= total;
 			written = now(), saved = writeFile(dir, name, h, entries);
 			return saved;
 		};
@@ -767,6 +777,10 @@ int main(int argc, char **argv)
 			struct rusage gone;
 			if (!getrusage(RUSAGE_CHILDREN, &gone)) spent = (gone.ru_utime.tv_sec + gone.ru_stime.tv_sec) * 1000000000ull + (gone.ru_utime.tv_usec + gone.ru_stime.tv_usec) * 1000ull;
 			worked += now() - from;
+			if (!stopped && code == kFull) {
+				say("macOS has no more open files or memory to give: left to the next start");
+				break;
+			}
 			if (!stopped && code == 128 + SIGKILL) { // not its own doing
 				say("recipe %u: the helper was killed from outside", next);
 				if (++killed >= 10) { lose(); break; }
@@ -778,7 +792,7 @@ int main(int argc, char **argv)
 				if (!skip && ++unborn >= 3) break;
 			}
 			if (skip) next++, skipped++, saved = false;
-			if (first && (stopped || next >= total)) {
+			if (first && ((stopped && !ending) || next >= total)) {
 				first = false;
 				say("first stage: %u of %u recipes, %zu pipelines, %.1f s", next, total, entries.size(), (now() - t0) / 1e9);
 			}
