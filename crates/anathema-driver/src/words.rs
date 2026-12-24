@@ -23,6 +23,7 @@ pub fn refused(v: &Value) -> String {
         "apple" => "Apple's own drivers come only with macOS 27.3.".into(),
         "protected" => "This driver protects macOS and only comes with Anathema.".into(),
         "patcher" => "It changes macOS while it runs (Lilu and its plug-ins). Anathema doesn't support that.".into(),
+        "missing-functions" if v["count"] == 1 => format!("It doesn't fit macOS 27.3: a function is missing ({n})."),
         "missing-functions" => format!("It doesn't fit macOS 27.3: {} functions are missing ({n}).", v["count"]),
         "needs-other" => format!("It needs another driver that isn't here: {n}."),
         "class-clash" => format!("It uses a name that another driver already has: {n}."),
@@ -53,6 +54,11 @@ pub fn fault(v: &Value) -> String {
         "too-big" => refused(v),
         c => format!("Something went wrong ({c} {}). Nothing was changed.", v["detail"].as_str().unwrap_or("")),
     }
+}
+
+/// Said behind the state of a driver that runs. Without it people would call a driver good that did nothing.
+pub fn unused(d: &Value) -> &'static str {
+    if d["running"] == true && d["in_use"] == false { " (but no device of this PC uses it)" } else { "" }
 }
 
 /// One line for a driver of the list.
@@ -87,7 +93,7 @@ pub fn window(state: &Value) -> Option<(String, String)> {
     let all = state["drivers"].as_array()?;
     if let Some(d) = all.iter().find(|d| d["state"] == "on-trial") {
         let n = d["name"].as_str().unwrap_or("");
-        return Some((format!("You are trying the driver {n}"), format!("Does it work? Then open Terminal and type:\n\nanathema-driver keep {}\n\nIf you do nothing, the next restart is without it.", quoted(n))));
+        return Some((format!("You are trying the driver {n}"), format!("{}Does it work? Then open Terminal and type:\n\nanathema-driver keep {}\n\nIf you do nothing, the next restart is without it.", if d["in_use"] == false { "No device of this PC uses it so far.\n\n" } else { "" }, quoted(n))));
     }
     let n = &state["notice"];
     let name = n["name"].as_str().filter(|_| state["notice_new"] == true)?;

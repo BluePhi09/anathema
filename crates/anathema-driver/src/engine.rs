@@ -46,7 +46,7 @@ pub trait World: Send + Sync {
     fn password(&self, peer: &Peer, proof: &Proof, why: &str) -> Result<(), &'static str>;
     /// "yes", "no" or "unknown", and the device
     fn device(&self, kext: &Path) -> (&'static str, Option<String>);
-    /// ids of the drivers that run something in this start
+    /// ids of the drivers (anybody's) that run something in this start
     fn in_use(&self) -> Option<Vec<String>>;
     /// Runs the window after login (or not any more).
     fn login_window(&self, on: bool);
@@ -169,10 +169,13 @@ impl<W: World> Engine<W> {
 
     pub fn state_of(&self, s: &Store) -> Value {
         let why = self.why_not();
+        let used = self.world.in_use();
+        // in the collection is not at work: with two drivers for a device macOS takes one of them
+        let in_use = |d: &Driver| used.as_ref().map(|u| d.running && u.contains(&d.id));
         let drivers: Vec<Value> = s.drivers.iter().map(|d| json!({
             "id": d.id, "name": d.name, "version": d.version, "file": d.file, "sha256": d.sha256,
             "maker": {"anathema": d.anathema, "signer": d.signer, "copyright": d.copyright, "verified": false},
-            "replaces_builtin": !d.replaces.is_empty(), "state": d.state, "reason": d.reason, "running": d.running, "since": d.since,
+            "replaces_builtin": !d.replaces.is_empty(), "state": d.state, "reason": d.reason, "running": d.running, "in_use": in_use(d), "since": d.since,
         })).collect();
         let trial = s.drivers.iter().any(|d| d.state == store::ON_TRIAL);
         // what is on trial is gone or kept with the next start: neither is a change that needs one
@@ -361,6 +364,7 @@ impl<W: World> Engine<W> {
         let replaces: Vec<String> = fits.replaces.iter().map(|r| r.kext.id.clone()).collect();
         let xkc = Self::collection(fits.linked, &p.installed)?;
         drop(p);
+        self.boot().room_for(xkc.len() as u64).map_err(boot_fault)?;
         tell("password");
         self.world.password(peer, proof, &format!("Anathema wants to add the driver \"{}\" (checksum {}...) for one start on trial.", main.name, &sha[..12])).map_err(|c| Bad(c, json!({})))?;
         tell("writing");
@@ -475,7 +479,11 @@ impl<W: World> Engine<W> {
             tell("building");
             let p = self.unpacked()?;
             match add::join(&p.dir, &rest).map_err(|e| internal(format!("{e:#}")))? {
-                Ok(l) => new = Some((Self::collection(l, &p.installed)?, sha256(&p.installed))),
+                Ok(l) => {
+                    let xkc = Self::collection(l, &p.installed)?;
+                    self.boot().room_for(xkc.len() as u64).map_err(boot_fault)?;
+                    new = Some((xkc, sha256(&p.installed)));
+                }
                 Err((_, r)) => return Err(refused(r.code, r.count, &r.names)),
             }
         }
@@ -521,7 +529,7 @@ impl<W: World> Engine<W> {
             t += &format!("{k}: {}\n", state[k]);
         }
         for d in state["drivers"].as_array().into_iter().flatten() {
-            t += &format!("driver: {} {} {} state {} reason {} running {} sha256 {}\n", d["name"], d["id"], d["version"], d["state"], d["reason"], d["running"], d["sha256"]);
+            t += &format!("driver: {} {} {} state {} reason {} running {} in use {} sha256 {}\n", d["name"], d["id"], d["version"], d["state"], d["reason"], d["running"], d["in_use"], d["sha256"]);
         }
         for d in state["builtin"].as_array().into_iter().flatten() {
             t += &format!("built in: {} {} in use {} replaced by {}\n", d["name"], d["version"], d["in_use"], d["replaced_by"]);

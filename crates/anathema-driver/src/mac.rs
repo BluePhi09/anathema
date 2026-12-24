@@ -240,8 +240,8 @@ fn device(kext: &Path) -> (&'static str, Option<String>) {
 fn in_use() -> Option<Vec<String>> {
     let mut all: Vec<String> = Vec::new();
     for l in ioreg(&[])?.lines() {
-        if let Some((_, id)) = l.split_once("\"CFBundleIdentifier\" = \"net.summyt.anathema.") {
-            all.push(format!("net.summyt.anathema.{}", id.trim_end_matches('"')));
+        if let Some((_, id)) = l.split_once("\"CFBundleIdentifier\" = \"") {
+            all.push(id.trim_end_matches('"').into());
         }
     }
     all.sort();
@@ -253,7 +253,8 @@ fn in_use() -> Option<Vec<String>> {
 
 struct Pc {
     esp: Box<dyn EspOpener + Send + Sync>,
-    used: Mutex<Option<Vec<String>>>,
+    /// what ioreg said last, and when: devices come and go
+    used: Mutex<Option<(Instant, Option<Vec<String>>)>>,
 }
 
 struct Missing(String);
@@ -298,10 +299,14 @@ impl World for Pc {
     }
     fn in_use(&self) -> Option<Vec<String>> {
         let mut u = self.used.lock().unwrap_or_else(|e| e.into_inner());
-        if u.is_none() {
-            *u = in_use();
+        match &*u {
+            Some((at, all)) if at.elapsed() < Duration::from_secs(5) => all.clone(),
+            _ => {
+                let all = in_use();
+                *u = Some((Instant::now(), all.clone()));
+                all
+            }
         }
-        u.clone()
     }
     fn login_window(&self, on: bool) {
         if on {

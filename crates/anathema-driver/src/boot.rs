@@ -3,6 +3,7 @@
 //! collection is written and read back before the record names it, and a record is one sector written over in place.
 
 use anathema_media::hash::sha256;
+use anathema_update::blockdev::Dev;
 use anathema_update::esp::EspOpener;
 use anathema_update::updater::{open_fs, remove_if, whole};
 use anathema_xboot::added::{self, Record, KEPT, PLACES, RECORD_LEN, TRIAL};
@@ -21,6 +22,34 @@ pub enum Fault {
 impl From<String> for Fault {
     fn from(s: String) -> Self {
         Fault::Other(s)
+    }
+}
+
+/// Reading the free space makes the FAT library write it down: not on a partition nobody allowed us to change yet.
+struct Untouched<'a>(&'a dyn EspOpener);
+struct Unwritten(Box<dyn Dev>);
+impl EspOpener for Untouched<'_> {
+    fn open(&self) -> Result<Box<dyn Dev>, String> {
+        Ok(Box::new(Unwritten(self.0.open()?)))
+    }
+}
+impl std::io::Read for Unwritten {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(b)
+    }
+}
+impl Seek for Unwritten {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+impl Write for Unwritten {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.seek(SeekFrom::Current(b.len() as i64))?;
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -83,6 +112,15 @@ impl Boot<'_> {
     fn free_place(&self) -> Result<&'static str, String> {
         let kept = self.record(KEPT)?.map(|r| r.file);
         Ok(if kept.as_deref() == Some(PLACES[0]) { PLACES[1] } else { PLACES[0] })
+    }
+
+    /// Whether a collection of this size will find room in the free place, before anybody is asked for a password.
+    pub fn room_for(&self, len: u64) -> Result<(), Fault> {
+        let old = self.read(self.free_place()?)?.map_or(0, |d| d.len() as u64);
+        let fs = open_fs(&Untouched(self.0))?;
+        let s = fs.stats().map_err(text)?;
+        let free = s.free_clusters() as u64 * s.cluster_size() as u64 + old;
+        if free < len + SPARE { Err(Fault::NoRoom { needed: len + SPARE, free }) } else { Ok(()) }
     }
 
     /// Puts `xkc` into the free place and names it in `path`, with no start counted yet.

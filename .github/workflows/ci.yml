@@ -144,7 +144,7 @@ jobs:
       - run: cargo test --locked -p anathema-bootlog
       - name: Updater (signed ESP updates)
         if: runner.os != 'Windows'
-        run: cargo test --locked -p anathema-update
+        run: cargo test --locked -p anathema-update -p anathema-driver
       - name: Check diagnostic image and interrupted saves
         if: runner.os == 'Linux'
         run: |

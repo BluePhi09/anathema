@@ -406,6 +406,7 @@ fn a_full_boot_partition() {
     let r = s.try_it(&k);
     assert!(r["code"] == "no-room" && r["needed_mb"].as_u64().unwrap() > r["free_mb"].as_u64().unwrap(), "{r}");
     assert!(s.states().is_empty());
+    assert_eq!(s.e.world.asked.load(SeqCst), 0, "somebody typed the password for nothing");
     assert_eq!(s.restart(false), None);
 }
 
