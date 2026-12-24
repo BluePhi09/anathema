@@ -2241,7 +2241,7 @@ static void cbFailCases(void)
 	id<MTLCommandQueue> first = queue;
 	@autoreleasepool {
 		id<MTLCommandBuffer> busy = [queue commandBuffer]; // the GPU stands for half a second
-		busy.label = @"newtex-stall";
+		busy.label = @"cbfail-stall";
 		[[busy blitCommandEncoder] endEncoding];
 		[busy commit];
 		[busy waitUntilScheduled];
@@ -2268,7 +2268,7 @@ int main(int argc, char **argv)
 {
 	@autoreleasepool {
 		setenv("ANATHEMA_METAL_TEST_FAIL", "cbfail", 1); // both are read once, at the first command buffer
-		setenv("ANATHEMA_METAL_TEST_STALL", "newtex-stall:0.5", 1);
+		setenv("ANATHEMA_METAL_TEST_STALL", "cbfail-stall:0.5", 1);
 		int frames = 300;
 		NSMutableSet *only = [NSMutableSet set];
 		for (int i = 1; i < argc; i++) {
