@@ -209,7 +209,7 @@ fn main() {
                 let text = format!("The made-up firmware licence for {card}.\nIt has a second line.");
                 let sha: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
                 left += !accepted.contains(&sha.as_str()) as u32;
-                emit(&serde_json::json!({"event": "firmware-licence", "name": card, "sha256": sha, "text": text, "files": [], "bytes": bytes, "cards": [card]}).to_string());
+                emit(&serde_json::json!({"event": "firmware-licence", "name": card, "sha256": sha, "text": text, "files": [], "bytes": bytes, "from": if card.starts_with("10de") { "download.nvidia.com" } else { "gitlab.com" }, "cards": [card]}).to_string());
             }
             emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("firmware: {} accepted", accepted.len())}).to_string());
             std::process::exit(if left > 0 { 3 } else { 0 });
