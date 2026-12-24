@@ -27,7 +27,7 @@
 #include <objc/message.h>
 #include <sys/sysctl.h>
 #include <stdlib.h>
-#include <vulkan/vulkan.h>
+#include "drivers.h"
 
 @interface _MTLDevice : NSObject <MTLDevice>
 @end
@@ -108,8 +108,8 @@ static BOOL gpuDisplayPath(const char **why)
 }
 
 // The Vulkan device the layer would draw on, picked as runtime/vk.mm picks it (ANATHEMA_METAL_VK or the plist's
-// VulkanDevice by name, else a Vulkan 1.3 GPU before a CPU device; guest-side lavapipe is not in the loader's path, so
-// only what Venus forwards counts). Once per process, and only where the default mode would hand out the device.
+// VulkanDevice by name, else a Vulkan 1.3 GPU before a CPU device; guest-side lavapipe is not asked, so only what
+// Venus forwards counts). Once per process, and only where the default mode would hand out the device.
 // Returns YES for a hardware device; why says what was found.
 static BOOL vulkanHardware(const char **why)
 {
@@ -117,35 +117,7 @@ static BOOL vulkanHardware(const char **why)
 	static char reason[200];
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
-		static const char *const loaders[] = {"/Library/Anathema/Vulkan/lib/libvulkan.1.dylib", "/usr/local/lib/libvulkan.1.dylib",
-		                                      "libvulkan.1.dylib"};
-		void *loader = NULL;
-		for (int i = 0; i < 3 && !loader; i++)
-			loader = dlopen(loaders[i], RTLD_NOW | RTLD_LOCAL);
-		if (!loader) {
-			snprintf(reason, sizeof reason, "no Vulkan loader");
-			return;
-		}
-		PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
-		PFN_vkCreateInstance create = gipa ? (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance") : NULL;
-		if (!create) {
-			snprintf(reason, sizeof reason, "the Vulkan loader lacks vkCreateInstance");
-			return;
-		}
-		VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
-		app.pApplicationName = "Anathema Metal gate";
-		app.apiVersion = VK_API_VERSION_1_3;
-		VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-		ici.pApplicationInfo = &app;
-		VkInstance inst = VK_NULL_HANDLE;
-		VkResult r = create(&ici, NULL, &inst);
-		if (r != VK_SUCCESS) {
-			snprintf(reason, sizeof reason, "vkCreateInstance failed (%d)", r);
-			return;
-		}
-		PFN_vkEnumeratePhysicalDevices enumerate = (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
-		PFN_vkGetPhysicalDeviceProperties props = (PFN_vkGetPhysicalDeviceProperties)gipa(inst, "vkGetPhysicalDeviceProperties");
-		PFN_vkDestroyInstance destroy = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
+		anaCloseEnvironment();
 		const char *want = getenv("ANATHEMA_METAL_VK");
 		NSString *plistWant = nil;
 		if (!want) {
@@ -153,34 +125,49 @@ static BOOL vulkanHardware(const char **why)
 			plistWant = [d[@"VulkanDevice"] isKindOfClass:[NSString class]] ? d[@"VulkanDevice"] : nil;
 			want = plistWant.UTF8String;
 		}
-		uint32_t np = 0;
-		VkPhysicalDevice pds[16];
-		if (enumerate && props) {
-			enumerate(inst, &np, NULL);
-			if (np > 16) np = 16;
-			enumerate(inst, &np, pds);
-		}
 		int bestScore = -1;
 		VkPhysicalDeviceProperties best = {0};
-		uint32_t newest = 0;
-		for (uint32_t i = 0; i < np; i++) {
-			VkPhysicalDeviceProperties p;
-			props(pds[i], &p);
-			if (p.apiVersion > newest) newest = p.apiVersion;
-			if (p.apiVersion < VK_API_VERSION_1_3)
+		uint32_t newest = 0, np = 0;
+		static char paths[ANA_MAX_DRIVERS][PATH_MAX];
+		int drivers = anaDrivers(paths, false);
+		for (int k = 0; k < drivers; k++) {
+			PFN_vkGetInstanceProcAddr gipa = anaOpenDriver(paths[k]);
+			PFN_vkCreateInstance create = gipa ? (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance") : NULL;
+			VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+			app.pApplicationName = "Anathema Metal gate";
+			app.apiVersion = VK_API_VERSION_1_3;
+			VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+			ici.pApplicationInfo = &app;
+			VkInstance inst = VK_NULL_HANDLE;
+			if (!create || create(&ici, NULL, &inst) != VK_SUCCESS)
 				continue;
-			int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 1 : 2;
-			if (want && strstr(p.deviceName, want))
-				score = 10;
-			if (score > bestScore) {
-				bestScore = score;
-				best = p;
+			PFN_vkEnumeratePhysicalDevices enumerate = (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
+			PFN_vkGetPhysicalDeviceProperties props = (PFN_vkGetPhysicalDeviceProperties)gipa(inst, "vkGetPhysicalDeviceProperties");
+			PFN_vkDestroyInstance destroy = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
+			uint32_t n = 16;
+			VkPhysicalDevice pds[16];
+			if (!enumerate || !props || enumerate(inst, &n, pds) < 0)
+				n = 0;
+			np += n;
+			for (uint32_t i = 0; i < n; i++) {
+				VkPhysicalDeviceProperties p;
+				props(pds[i], &p);
+				if (p.apiVersion > newest) newest = p.apiVersion;
+				if (p.apiVersion < VK_API_VERSION_1_3)
+					continue;
+				int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 1 : 2;
+				if (want && strstr(p.deviceName, want))
+					score = 10;
+				if (score > bestScore) {
+					bestScore = score;
+					best = p;
+				}
 			}
+			if (destroy) destroy(inst, NULL);
 		}
-		if (destroy) destroy(inst, NULL);
 		if (bestScore < 0) {
 			// (a GPU with only Vulkan 1.2, such as Haswell's hasvk, is hardware but the layer needs 1.3)
-			snprintf(reason, sizeof reason, "no Vulkan 1.3 device (%u devices, newest Vulkan %u.%u)", np, VK_API_VERSION_MAJOR(newest),
+			snprintf(reason, sizeof reason, "no Vulkan 1.3 device (%d drivers, %u devices, newest Vulkan %u.%u)", drivers, np, VK_API_VERSION_MAJOR(newest),
 			         VK_API_VERSION_MINOR(newest));
 			return;
 		}

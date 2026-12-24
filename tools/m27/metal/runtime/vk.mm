@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "calltimes.h"
 #include "vk.h"
+#include "drivers.h"
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <chrono>
@@ -37,9 +38,6 @@ void anaLog(const char *fmt, ...)
 		fprintf(stderr, "anametal: %s\n", buf);
 }
 
-static const char *kLoaders[] = {"/Library/Anathema/Vulkan/lib/libvulkan.1.dylib", "/usr/local/lib/libvulkan.1.dylib", "libvulkan.1.dylib"};
-static const char *kLavapipe = "/Library/Anathema/Vulkan/lib/libvulkan_lvp.dylib";
-
 AnaVk *AnaVk::get(std::string *why)
 {
 	static AnaVk *the;
@@ -59,6 +57,7 @@ AnaVk *AnaVk::get(std::string *why)
 
 bool AnaVk::init(std::string &why)
 {
+	anaCloseEnvironment();
 	{
 		// Metal's own GPU watchdog is a few seconds; 10 s leaves long kernels room (spec 06 RT-1-41: <= 10 s).
 		// ANATHEMA_METAL_WATCHDOG_MS=0 turns it off
@@ -66,70 +65,7 @@ bool AnaVk::init(std::string &why)
 		uint64_t ms = w ? strtoull(w, nullptr, 10) : 10000;
 		watchdogNs = ms ? ms * 1000000ull : UINT64_MAX;
 	}
-	for (const char *p : kLoaders)
-		if ((loader = dlopen(p, RTLD_NOW | RTLD_LOCAL)))
-			break;
-	if (!loader) {
-		why = "no Vulkan loader";
-		return false;
-	}
-	auto gipa = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
-	auto createInstance = (PFN_vkCreateInstance)gipa(nullptr, "vkCreateInstance");
-	auto enumExt = (PFN_vkEnumerateInstanceExtensionProperties)gipa(nullptr, "vkEnumerateInstanceExtensionProperties");
-	if (!createInstance || !enumExt) {
-		why = "the Vulkan loader lacks vkCreateInstance";
-		return false;
-	}
-	std::vector<const char *> exts;
-	uint32_t n = 0;
-	enumExt(nullptr, &n, nullptr);
-	std::vector<VkExtensionProperties> ep(n);
-	enumExt(nullptr, &n, ep.data());
-	bool haveDirect = false, havePortEnum = false;
-	for (auto &e : ep) {
-		if (!strcmp(e.extensionName, VK_LUNARG_DIRECT_DRIVER_LOADING_EXTENSION_NAME)) haveDirect = true;
-		if (!strcmp(e.extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) havePortEnum = true;
-	}
-	// lavapipe is not in the loader's search path (it must not be the system's Vulkan for other apps); add it
-	// to this instance only, next to whatever the loader finds (Venus)
-	VkDirectDriverLoadingInfoLUNARG lvp{VK_STRUCTURE_TYPE_DIRECT_DRIVER_LOADING_INFO_LUNARG};
-	VkDirectDriverLoadingListLUNARG list{VK_STRUCTURE_TYPE_DIRECT_DRIVER_LOADING_LIST_LUNARG};
-	void *lvpLib = haveDirect ? dlopen(kLavapipe, RTLD_NOW | RTLD_LOCAL) : nullptr;
-	if (lvpLib) {
-		lvp.pfnGetInstanceProcAddr = (PFN_vkGetInstanceProcAddrLUNARG)dlsym(lvpLib, "vk_icdGetInstanceProcAddr");
-		if (lvp.pfnGetInstanceProcAddr) {
-			list.mode = VK_DIRECT_DRIVER_LOADING_MODE_INCLUSIVE_LUNARG;
-			list.driverCount = 1;
-			list.pDrivers = &lvp;
-			exts.push_back(VK_LUNARG_DIRECT_DRIVER_LOADING_EXTENSION_NAME);
-		}
-	}
-	if (havePortEnum)
-		exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
-	VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-	app.pApplicationName = "Anathema Metal";
-	app.apiVersion = VK_API_VERSION_1_3;
-	VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-	ici.pNext = list.driverCount ? &list : nullptr;
-	ici.pApplicationInfo = &app;
-	ici.enabledExtensionCount = (uint32_t)exts.size();
-	ici.ppEnabledExtensionNames = exts.data();
-	if (havePortEnum)
-		ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-	VkResult r = createInstance(&ici, nullptr, &instance);
-	if (r != VK_SUCCESS) {
-		why = "vkCreateInstance failed (" + std::to_string(r) + ")";
-		return false;
-	}
-#define ANA_LOAD_I(f) f = (PFN_##f)gipa(instance, #f);
-	ANA_VK_INSTANCE_FUNCS(ANA_LOAD_I)
-#undef ANA_LOAD_I
-
 	// device choice: ANATHEMA_METAL_VK names one by substring; else a real GPU (Venus) before the CPU (lavapipe)
-	uint32_t np = 0;
-	vkEnumeratePhysicalDevices(instance, &np, nullptr);
-	std::vector<VkPhysicalDevice> pds(np);
-	vkEnumeratePhysicalDevices(instance, &np, pds.data());
 	const char *want = getenv("ANATHEMA_METAL_VK");
 	static std::string plistWant; // or the plist's VulkanDevice (system processes such as WindowServer have no env of ours)
 	if (!want) {
@@ -142,25 +78,57 @@ bool AnaVk::init(std::string &why)
 		}
 		if (v) CFRelease(v);
 	}
-	int best = -1, bestScore = -1;
-	for (uint32_t i = 0; i < np; i++) {
-		VkPhysicalDeviceProperties p;
-		vkGetPhysicalDeviceProperties(pds[i], &p);
-		if (p.apiVersion < VK_API_VERSION_1_3)
+	static char paths[ANA_MAX_DRIVERS][PATH_MAX];
+	int drivers = anaDrivers(paths, true), bestScore = -1;
+	PFN_vkGetInstanceProcAddr gipa = nullptr;
+#define ANA_LOAD_I(f) f = (PFN_##f)gipa(instance, #f);
+	for (int k = 0; k < drivers; k++) {
+		if (bestScore >= 2 && k == drivers - 1 && strstr(paths[k], "libvulkan_lvp") && !(want && bestScore < 10))
+			break; // there is a GPU: the processor's driver (LLVM, 67 MB) stays on the disk
+		PFN_vkGetInstanceProcAddr g = anaOpenDriver(paths[k]);
+		auto create = g ? (PFN_vkCreateInstance)g(nullptr, "vkCreateInstance") : nullptr;
+		VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+		app.pApplicationName = "Anathema Metal";
+		app.apiVersion = VK_API_VERSION_1_3;
+		VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+		ici.pApplicationInfo = &app;
+		VkInstance inst = VK_NULL_HANDLE;
+		VkResult r = create ? create(&ici, nullptr, &inst) : VK_ERROR_INCOMPATIBLE_DRIVER;
+		if (r != VK_SUCCESS) {
+			anaLog("%s: no instance (%d)", paths[k], r);
 			continue;
-		int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 1 : 2;
-		if (want && strstr(p.deviceName, want))
-			score = 10;
-		if (score > bestScore) {
-			best = (int)i;
-			bestScore = score;
 		}
+		auto enumerate = (PFN_vkEnumeratePhysicalDevices)g(inst, "vkEnumeratePhysicalDevices");
+		auto properties = (PFN_vkGetPhysicalDeviceProperties)g(inst, "vkGetPhysicalDeviceProperties");
+		uint32_t np = 0;
+		enumerate(inst, &np, nullptr);
+		std::vector<VkPhysicalDevice> pds(np);
+		if (np && enumerate(inst, &np, pds.data()) < 0)
+			np = 0;
+		bool taken = false;
+		for (uint32_t i = 0; i < np; i++) {
+			VkPhysicalDeviceProperties p;
+			properties(pds[i], &p);
+			if (p.apiVersion < VK_API_VERSION_1_3)
+				continue;
+			int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 1 : 2;
+			if (want && strstr(p.deviceName, want))
+				score = 10;
+			if (score > bestScore) {
+				if (!taken && instance)
+					((PFN_vkDestroyInstance)gipa(instance, "vkDestroyInstance"))(instance, nullptr);
+				bestScore = score, phys = pds[i], instance = inst, gipa = g, taken = true;
+			}
+		}
+		if (!taken)
+			((PFN_vkDestroyInstance)g(inst, "vkDestroyInstance"))(inst, nullptr);
 	}
-	if (best < 0) {
-		why = "no Vulkan 1.3 device";
+	if (bestScore < 0) {
+		why = drivers ? "no Vulkan 1.3 device" : "no Vulkan driver in " ANA_DRIVER_DIR " that only root can write";
 		return false;
 	}
-	phys = pds[best];
+	ANA_VK_INSTANCE_FUNCS(ANA_LOAD_I)
+#undef ANA_LOAD_I
 	vkGetPhysicalDeviceProperties(phys, &props);
 	vkGetPhysicalDeviceMemoryProperties(phys, &memProps);
 
@@ -358,7 +326,7 @@ bool AnaVk::init(std::string &why)
 	if (qci.pNext) devExts[nde++] = prioExt;
 	dci.queueCreateInfoCount = 1;
 	dci.pQueueCreateInfos = &qci;
-	r = vkCreateDevice(phys, &dci, nullptr, &dev);
+	VkResult r = vkCreateDevice(phys, &dci, nullptr, &dev);
 	if (qci.pNext && (r == VK_ERROR_NOT_PERMITTED_KHR || r == VK_ERROR_INITIALIZATION_FAILED)) {
 		// a host that refuses the priority (it may need privileges there): the default queue rather than none
 		anaLog("queue priority %d refused by the driver (%d): default priority", (int)gp.globalPriority, (int)r);
@@ -524,6 +492,10 @@ static const char kCacheMagic[8] = {'a', 'n', 'a', 'v', 'k', 'p', 'c', '1'};
 
 static std::string pipelineCachePath(AnaVk *vk)
 {
+	// the driver believes what is in the file, and every program of the user can write it: a program that may do more than those keeps none.
+	// WindowServer's user has no other programs, and root's folder is root's
+	if (geteuid() != 0 && geteuid() != 88 && anaProtected())
+		return "";
 	char dir[1024];
 	size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, dir, sizeof dir);
 	if (!n || n > sizeof dir)
