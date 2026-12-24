@@ -810,9 +810,14 @@ public:
     bool start(IOService *provider) override {
         IOACPIPlatformDevice *panel = findDevice(hasBrightness);
         if (!panel || !IOService::start(provider)) return false;
-        // the display adapter is the parent in the namespace; its _ADR is the device and function on PCI bus 0
-        IORegistryEntry *adapter = panel->copyParentEntry(IORegistryEntry::getPlane("IOACPIPlane"));
+        // the display adapter is the parent in the namespace; its _ADR is the device and function on its PCI bus. That is
+        // bus 0, or the one behind the bridge above it (AMD's graphics): the root has a _HID, a bridge has not
+        const IORegistryPlane *plane = IORegistryEntry::getPlane("IOACPIPlane");
+        IORegistryEntry *adapter = panel->copyParentEntry(plane), *above = adapter ? adapter->copyParentEntry(plane) : nullptr;
         if (OSObject *address = adapter ? adapter->getProperty("_ADR") : nullptr) setProperty("AnathemaPanelAdapter", address);
+        if (OSObject *address = above && !above->getProperty("_HID") ? above->getProperty("_ADR") : nullptr)
+            setProperty("AnathemaPanelBridge", address);
+        OSSafeReleaseNULL(above);
         OSSafeReleaseNULL(adapter);
         AnathemaBacklight *b = OSTypeAlloc(AnathemaBacklight);
         if (!b || !b->init() || !b->attach(this)) { OSSafeReleaseNULL(b); return false; }

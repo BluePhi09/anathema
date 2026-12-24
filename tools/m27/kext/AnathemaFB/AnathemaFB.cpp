@@ -558,18 +558,26 @@ IOReturn AnathemaFB::setAttribute(IOSelect attribute, uintptr_t value)
 }
 
 // This adapter has a laptop's panel with a backlight in the ACPI tables: AnathemaPlatform's service "backlight" says
-// which adapter that is (device and function on bus 0).
+// which adapter that is (device and function on bus 0, or behind a bridge that is on bus 0).
+static UInt32 pciAddress(IOPCIDevice *d) { return (UInt32)d->getDeviceNumber() << 16 | d->getFunctionNumber(); }
 bool AnathemaFB::builtIn()
 {
-	if (!hw.pci || hw.pci->getBusNumber()) return false;
+	if (!hw.pci) return false;
+	IOPCIDevice *bridge = nullptr;
+	if (hw.pci->getBusNumber()) {
+		IOService *bus = hw.pci->getProvider();
+		bridge = bus ? OSDynamicCast(IOPCIDevice, bus->getProvider()) : nullptr;
+		if (!bridge || bridge->getBusNumber()) return false;
+	}
 	OSDictionary *matching = IOService::nameMatching("backlight");
 	OSIterator *it = matching ? IOService::getMatchingServices(matching) : nullptr;
 	OSSafeReleaseNULL(matching);
 	bool yes = false;
 	while (IORegistryEntry *e = it && !yes ? OSDynamicCast(IORegistryEntry, it->getNextObject()) : nullptr) {
 		OSNumber *address = OSDynamicCast(OSNumber, e->getProperty("AnathemaPanelAdapter"));
-		yes = address && address->unsigned32BitValue() ==
-		                 ((UInt32)hw.pci->getDeviceNumber() << 16 | hw.pci->getFunctionNumber());
+		OSNumber *above = OSDynamicCast(OSNumber, e->getProperty("AnathemaPanelBridge"));
+		yes = address && address->unsigned32BitValue() == pciAddress(hw.pci) &&
+		      (bridge ? above && above->unsigned32BitValue() == pciAddress(bridge) : !above);
 	}
 	OSSafeReleaseNULL(it);
 	return yes;
