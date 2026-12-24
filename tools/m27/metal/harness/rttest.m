@@ -46,7 +46,7 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
 	"kernel void brain(device const bfloat *a [[buffer(0)]], device const float *f [[buffer(1)]], device bfloat *o [[buffer(2)]], device float *g [[buffer(3)]],\n"
 	"                  uint i [[thread_position_in_grid]]) {\n"
 	"  bfloat x = a[i], y = bfloat(f[i]); o[i] = y; o[i + 64] = x * y + 1.5bf; o[i + 128] = as_type<bfloat>(ushort(i * 517)); o[i + 192] = bfloat(int(i) * 257);\n"
-	"  g[i] = float(x); g[i + 64] = float(half(y)); bfloat4 v = bfloat4(x, y, x, y); g[i + 128] = dot(float4(v), float4(1, 2, 4, 8)); g[i + 192] = float(as_type<ushort>(-x)); }\n"
+	"  g[i] = float(x); g[i + 64] = float(half(y)); bfloat4 v = bfloat4(x, y, x, y); g[i + 128] = dot(float4(v), float4(1, 2, 4, 8)); g[i + 192] = float(as_type<ushort>(-x)); g[i + 256] = float(as_type<half>(ushort(i * 37))) * 16777216.0f; }\n"
 	"kernel void sg_ways(device uint *out [[buffer(0)]], constant uint &mode [[buffer(1)]], uint i [[thread_index_in_threadgroup]], uint g [[threadgroup_position_in_grid]],\n"
 	"                    uint s [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {\n"
 	"  uint n = g * 4 + s, r = 0, o = (g * 128 + i) * 16; if (n == 5) return;\n" // one SIMD-group leaves early, the others go round 1 to 4 times
@@ -1119,13 +1119,13 @@ int main(int argc, char **argv)
 			[e endEncoding];
 			[cb commit];
 			[cb waitUntilCompleted];
-			int bad = 0, badB = 0;
+			int bad = 0, badB = 0, small = 0;
 			for (uint32_t i = 0; i < 256; i++) {
 				uint32_t w = i * 0x01020305u + (i + 1) * 3 + 7, g;
 				memcpy(&g, (char *)back.contents + 8 * i + 2, 4);
 				bad += ((uint32_t *)o.contents)[i] != w || g != w;
 			}
-			id<MTLBuffer> x = buf(128), f = buf(256), bo = buf(512), g = buf(1024);
+			id<MTLBuffer> x = buf(128), f = buf(256), bo = buf(512), g = buf(1280);
 			uint16_t *xs = x.contents, *bs = bo.contents;
 			float *fs = f.contents, *gs = g.contents;
 			uint16_t (^brain)(float) = ^(float y) { uint32_t u; memcpy(&u, &y, 4); return (uint16_t)(isnan(y) ? u >> 16 | 0x40 : (u + 0x7fff + (u >> 16 & 1)) >> 16); };
@@ -1141,8 +1141,9 @@ int main(int argc, char **argv)
 				float vx = wide(xs[i]), vy = wide(brain(fs[i]));
 				badB += bs[i] != brain(fs[i]) || (bs[i + 64] != brain(wide(brain(vx * vy)) + 1.5f) && bs[i + 64] != brain(vx * vy + 1.5f)) || bs[i + 128] != (uint16_t)(i * 517) || bs[i + 192] != brain((float)(i * 257)) ||
 				        gs[i] != vx || gs[i + 64] != (float)(__fp16)vy || fabsf(gs[i + 128] - (5 * vx + 10 * vy)) > 1e-4f || gs[i + 192] != (float)(xs[i] ^ 0x8000);
+				if (i * 37 < 1024) small += gs[i + 256] != i * 37; // halves below the smallest normal one (llama.cpp's fp4 types)
 			}
-			result(61, !bad && !badB, @"%d of 256 values at odd places wrong, %d of 64 bfloats", bad, badB);
+			result(61, !bad && !badB && !small, @"%d of 256 values at odd places wrong, %d of 64 bfloats, %d of 28 smallest halves", bad, badB, small);
 		}
 		if (want(only, 62)) { // SIMD-groups that go different ways in one threadgroup: each sees its own 32 lanes only
 			enum { G = 6, T = 128 };

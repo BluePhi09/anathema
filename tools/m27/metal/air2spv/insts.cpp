@@ -652,6 +652,8 @@ Id Translator::castInst(CastInst *c, Id src)
 				return half ? b.op(spv::OpFConvert, ty, {src}) : softHalf(to) ? b.op(spv::OpQuantizeToF16, ty, {src}) : src;
 			return roundBrain(to, half ? b.op(spv::OpFConvert, ty, {src}) : src);
 		}
+		if (softHalf(from) && !softHalf(to))
+			return src; // it is one already; rounding it again would make zeros of the smallest halves
 		return b.op(spv::OpFConvert, ty, {src});
 	case Instruction::FPToUI:
 	case Instruction::FPToSI: {
