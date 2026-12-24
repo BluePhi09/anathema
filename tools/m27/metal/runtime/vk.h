@@ -168,6 +168,8 @@ public:
 	VkCommandBuffer takeCommandBuffer(VkCommandPool p);
 	// runs `rec` in a command buffer and waits for it (zeroing Private memory, small copies)
 	bool immediate(const std::function<void(VkCommandBuffer)> &rec);
+	// the same without the wait: whatever is submitted after it finds the work done. Returns its timeline value, 0: failed
+	uint64_t later(const std::function<void(VkCommandBuffer)> &rec);
 
 private:
 	bool init(std::string &why);
@@ -178,6 +180,7 @@ private:
 	std::vector<VkCommandPool> pools;
 	struct PoolBuffers { std::vector<VkCommandBuffer> all; size_t used = 0; };
 	std::map<VkCommandPool, PoolBuffers> poolBuffers; // under poolLock
+	std::vector<std::pair<uint64_t, VkCommandPool>> unwaited; // under poolLock: later()'s pools, by the value they end at
 	std::mutex slotLock;
 	std::vector<uint32_t> slotFree[5];
 	uint32_t slotNext[5] = {0, 0, 0, 0, 0};

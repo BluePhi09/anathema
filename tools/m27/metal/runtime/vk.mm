@@ -1166,8 +1166,21 @@ VkCommandBuffer AnaVk::takeCommandBuffer(VkCommandPool p)
 	return cb;
 }
 
-bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
+uint64_t AnaVk::later(const std::function<void(VkCommandBuffer)> &rec)
 {
+	std::vector<VkCommandPool> done;
+	{
+		std::lock_guard<std::mutex> g(poolLock);
+		const uint64_t c = unwaited.empty() ? 0 : completed();
+		for (size_t i = 0; i < unwaited.size();)
+			if (unwaited[i].first <= c) {
+				done.push_back(unwaited[i].second);
+				unwaited[i] = unwaited.back();
+				unwaited.pop_back();
+			} else
+				i++;
+	}
+	for (VkCommandPool p : done) givePool(p);
 	VkCommandPool pool = takePool();
 	VkCommandBuffer cb = takeCommandBuffer(pool);
 	VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1175,10 +1188,20 @@ bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
 	vkBeginCommandBuffer(cb, &bi);
 	rec(cb);
 	vkEndCommandBuffer(cb);
-	uint64_t v = submit(cb);
-	bool ok = v && wait(v);
-	givePool(pool);
-	return ok;
+	const uint64_t v = submit(cb);
+	if (!v) {
+		givePool(pool);
+		return 0;
+	}
+	std::lock_guard<std::mutex> g(poolLock);
+	unwaited.push_back({v, pool});
+	return v;
+}
+
+bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
+{
+	const uint64_t v = later(rec);
+	return v && wait(v);
 }
 
 // ---- bindless descriptor slots ----

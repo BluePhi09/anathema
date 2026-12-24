@@ -29,7 +29,7 @@ static std::atomic<uint32_t> gRecImageMade{0}, gRecImageReused{0};
 
 static int anaStepClear()
 {
-	static const int id = anaStepId("texture: clear and wait (immediate)");
+	static const int id = anaStepId("texture: clear");
 	return id;
 }
 
@@ -42,6 +42,7 @@ AnaImage::~AnaImage()
 {
 	ANA_STEP("texture: image destroyed or kept");
 	AnaVk *vk = AnaVk::get();
+	if (clearedBy && vk->completed() < clearedBy) vk->wait(clearedBy);
 	if (recycle && image && mem && !surface) {
 		std::lock_guard<std::mutex> g(gRecImagesLock);
 		if (gRecImageBytes + bytes <= kRecImageMax) {
@@ -95,6 +96,65 @@ static VkComponentSwizzle swz(MTLTextureSwizzle s)
 
 static std::mutex gSurfaceImagesLock;
 static std::map<std::tuple<uint32_t, uint32_t, int, uint32_t, NSUInteger, NSUInteger, NSUInteger>, std::weak_ptr<AnaImage>> gSurfaceImages;
+
+// Images of surfaces that were wrapped a moment ago stay: WindowServer and CoreAnimation make a new texture of the same few surfaces
+// for every frame, and an image with its memory and its pages costs a dozen calls into the kernel. Gone two seconds after the last
+// use, or when they come to more than kKeepMax.
+static constexpr uint64_t kKeepNs = 2000000000ull, kKeepMax = 256ull << 20;
+static std::mutex gKeepLock;
+static std::vector<std::shared_ptr<AnaImage>> gKept; // oldest use first
+static uint64_t gKeptBytes;
+static bool gKeepTimer;
+
+static void dropKept() // with gKeepLock held by nobody: images are destroyed outside it
+{
+	std::vector<std::shared_ptr<AnaImage>> gone;
+	std::lock_guard<std::mutex> g(gKeepLock);
+	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	size_t n = 0;
+	while (n < gKept.size() && (gKeptBytes > kKeepMax || now - gKept[n]->lastUse > kKeepNs)) gKeptBytes -= gKept[n++]->bytes;
+	gone.assign(gKept.begin(), gKept.begin() + (long)n);
+	gKept.erase(gKept.begin(), gKept.begin() + (long)n);
+	if (!gKept.empty() && !gKeepTimer) {
+		gKeepTimer = true;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)kKeepNs + 100000000), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+			{
+				std::lock_guard<std::mutex> g2(gKeepLock);
+				gKeepTimer = false;
+			}
+			dropKept();
+		});
+	}
+}
+
+// a surface's images that nothing but this list holds
+static void forgetKept(IOSurfaceID sid, uint32_t plane)
+{
+	std::vector<std::shared_ptr<AnaImage>> gone; // destroyed after the lock is let go
+	std::lock_guard<std::mutex> g(gKeepLock);
+	for (size_t i = 0; i < gKept.size();)
+		if (gKept[i].use_count() == 1 && IOSurfaceGetID(gKept[i]->surface) == sid && gKept[i]->plane == plane) {
+			gKeptBytes -= gKept[i]->bytes;
+			gone.push_back(gKept[i]);
+			gKept.erase(gKept.begin() + (long)i);
+		} else
+			i++;
+}
+
+static void keepSurfaceImage(const std::shared_ptr<AnaImage> &im)
+{
+	{
+		std::lock_guard<std::mutex> g(gKeepLock);
+		auto it = std::find(gKept.begin(), gKept.end(), im);
+		if (it != gKept.end())
+			gKept.erase(it);
+		else
+			gKeptBytes += im->bytes;
+		im->lastUse = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+		gKept.push_back(im);
+	}
+	dropKept();
+}
 
 // ---- surfaces the display shows from video memory (twin.h) ----
 // Their images are kept: the pages no longer have the picture, so a texture made later must find the image. At most
@@ -291,14 +351,19 @@ static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
 	// earlier texture made: no new VkImage, no clear-and-wait, and the surface's seed is tracked once
 	std::tuple<uint32_t, uint32_t, int, uint32_t, NSUInteger, NSUInteger, NSUInteger> skey;
 	if (surf) {
+		std::shared_ptr<AnaImage> hit; // kept outside the lock
 		skey = {IOSurfaceGetID(surf), (uint32_t)plane, (int)_fmt->vk, (uint32_t)u, _width, _height, _levels};
-		std::lock_guard<std::mutex> g(gSurfaceImagesLock);
+		std::unique_lock<std::mutex> g(gSurfaceImagesLock);
 		auto it = gSurfaceImages.find(skey);
-		if (it != gSurfaceImages.end())
-			if (auto shared = it->second.lock()) {
-				_img = shared;
-				return self;
-			}
+		if (it != gSurfaceImages.end()) hit = it->second.lock();
+		if (hit) {
+			g.unlock();
+			_img = hit;
+			keepSurfaceImage(hit);
+			return self;
+		}
+		if (anaTwinUsable()) // a second image ends the first one's twin (below): not for one that is only kept
+			forgetKept(IOSurfaceGetID(surf), (uint32_t)plane);
 		// another live image of the same surface under a different key (format, size, levels): they do not see each
 		// other's GPU writes until a write-back and re-upload; worth knowing when a client does that
 		for (auto &e : gSurfaceImages)
@@ -410,10 +475,10 @@ static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
 	}
 	VkImage image = img->image;
 	VkImageAspectFlags asp = img->aspects;
-	// one layout for the image's whole life; new textures read as zero (deterministic, like new buffers). A reused one is
-	// in that layout already and is overwritten from its buffer before any use
+	// one layout for the image's whole life; new textures read as zero (deterministic, like new buffers). Not waited for: whatever
+	// uses the image is submitted later. A reused one is in that layout already and is overwritten from its buffer before any use
 	AnaStepTimer clearStep(anaStepClear());
-	if (!reused) vk->immediate([&](VkCommandBuffer cb) {
+	if (!reused) img->clearedBy = vk->later([&](VkCommandBuffer cb) {
 		VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
 		b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 		b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -440,6 +505,7 @@ static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
 			it = it->second.expired() ? gSurfaceImages.erase(it) : std::next(it);
 		gSurfaceImages[skey] = img;
 	}
+	if (surf) keepSurfaceImage(img);
 	return self;
 }
 
