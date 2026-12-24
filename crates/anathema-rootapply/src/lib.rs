@@ -687,7 +687,7 @@ impl Applier {
             say("removed .AppleSetupDone");
         }
 
-        say("== fix65: WindowServer QuartzCore switch");
+        say("== fix65: WindowServer QuartzCore switches");
         let ws = format!("{ld}/com.apple.WindowServer.plist");
         if self.t.is_file(&ws) {
             self.edit(&ws, |d| {
@@ -695,6 +695,9 @@ impl Applier {
                 let mut env = Dictionary::new();
                 // the software renderer crashes in prepare_layers_roi without it (#314)
                 env.insert("CA_DISABLE_OCCLUSION_CULLING".to_string(), Value::String("1".to_string()));
+                // screen sharing ended the session without a graphics driver. In every image: whether a card draws is decided at
+                // each start, and with Metal dragging windows is faster with it
+                env.insert("CA_DISABLE_WINDOW_FLATTENING".to_string(), Value::String("1".to_string()));
                 d.insert("EnvironmentVariables".to_string(), Value::Dictionary(env));
                 true
             })?;

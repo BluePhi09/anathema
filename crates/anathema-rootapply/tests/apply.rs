@@ -222,11 +222,11 @@ fn applies_like_apply_sh() {
     assert!(b);
     assert_eq!(keys(&v), ["Label", "Z"]);
 
-    // WindowServer stays XML with its one variable
+    // WindowServer stays XML with its two variables
     let (v, b) = load(&tree.join(format!("{ld}/com.apple.WindowServer.plist")));
     assert!(!b);
     let env = v.as_dictionary().unwrap().get("EnvironmentVariables").unwrap().as_dictionary().unwrap();
-    assert_eq!(env.keys().cloned().collect::<Vec<_>>(), ["CA_DISABLE_OCCLUSION_CULLING"]);
+    assert_eq!(env.keys().cloned().collect::<Vec<_>>(), ["CA_DISABLE_OCCLUSION_CULLING", "CA_DISABLE_WINDOW_FLATTENING"]);
     assert_eq!(keys(&v), ["Label", "EnvironmentVariables"]);
 
     // user record
@@ -442,6 +442,8 @@ fn metal_layer_in_every_build_fix39_only_without_gpu() {
         }
         let tree = work.join(format!("tree-{gpu}"));
         fs::create_dir_all(tree.join("Library")).unwrap();
+        let ws = "System/Library/LaunchDaemons/com.apple.WindowServer.plist";
+        put(&tree, ws, &xml(&dict(vec![("Label", Value::String("ws".into()))])));
         let base = work.join("base.jsonl");
         fs::write(&base, "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0,\"extra\":1}\n").unwrap();
         let mf = work.join(format!("out-{gpu}.jsonl"));
@@ -464,6 +466,10 @@ fn metal_layer_in_every_build_fix39_only_without_gpu() {
         if let Some(l) = m.get("/Library") {
             assert_eq!((l["gid"].as_u64(), l["mode"].as_u64().map(|m| m & 0o7777)), (Some(80), Some(0o755)), "/Library changed: {l}");
         }
+        // window flattening is off in every image: a --gpu one can start without its card
+        let (v, _) = load(&tree.join(ws));
+        let env = v.as_dictionary().unwrap().get("EnvironmentVariables").unwrap().as_dictionary().unwrap();
+        assert!(env.contains_key("CA_DISABLE_WINDOW_FLATTENING"), "gpu {gpu}");
         if gpu {
             assert!(!tree.join(cd).exists(), "--gpu: fix39 written");
         } else {

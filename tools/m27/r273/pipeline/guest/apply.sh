@@ -153,12 +153,14 @@ say "== fix56: no .AppleSetupDone, no /System/Installation (WindowServer lets wi
 /bin/rmdir $MP/System/Installation 2>/dev/null && say "removed System/Installation"
 [ -e $MP/var/db/.AppleSetupDone ] && /bin/rm -f $MP/var/db/.AppleSetupDone && say "removed .AppleSetupDone"
 
-# without it the software renderer crashes in prepare_layers_roi; the other switches only forced full redraws (#314)
-say "== fix65: WindowServer QuartzCore switch"
+# without the first the software renderer crashes in prepare_layers_roi; the other switches only forced full redraws
+# (#314). Without the second screen sharing ended the session
+say "== fix65: WindowServer QuartzCore switches"
 P=$LD/com.apple.WindowServer.plist
 /usr/libexec/PlistBuddy -c "Delete :EnvironmentVariables" $P 2>/dev/null
 /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables dict" $P
 /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:CA_DISABLE_OCCLUSION_CULLING string 1" $P
+/usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:CA_DISABLE_WINDOW_FLATTENING string 1" $P
 
 say "== fix67: Installer Progress off"
 off $LD/com.apple.InstallerProgress.plist

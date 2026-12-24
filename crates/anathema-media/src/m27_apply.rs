@@ -585,13 +585,15 @@ fn contains(h: &[u8], n: &[u8]) -> bool {
     h.windows(n.len()).any(|w| w == n)
 }
 
-/// fix65: WindowServer's launchd plist gets one QuartzCore switch as its EnvironmentVariables. Without it the software
-/// renderer crashes in prepare_layers_roi; the four others it came with only forced full redraws (#314).
+/// fix65: WindowServer's launchd plist gets two QuartzCore switches as its EnvironmentVariables. Without the first the
+/// software renderer crashes in prepare_layers_roi; the four others it came with only forced full redraws (#314). Without
+/// the second screen sharing ended the session of a PC without a graphics driver.
 pub fn windowserver_env(t: &mut Tree) -> Result<()> {
     let rel = format!("{LD}/com.apple.WindowServer.plist");
     let (mut v, bin) = t.read_plist(&rel)?;
     dict_remove(&mut v, "EnvironmentVariables");
-    dict_set(&mut v, "EnvironmentVariables", Value::Dict(vec![("CA_DISABLE_OCCLUSION_CULLING".to_string(), Value::Str("1".into()))]))?;
+    let on = |k: &str| (k.to_string(), Value::Str("1".into()));
+    dict_set(&mut v, "EnvironmentVariables", Value::Dict(vec![on("CA_DISABLE_OCCLUSION_CULLING"), on("CA_DISABLE_WINDOW_FLATTENING")]))?;
     t.write_plist(&rel, &v, bin, 0o644)
 }
 
@@ -1365,7 +1367,7 @@ mod tests {
         let (v, bin) = t.read_plist(&format!("{LD}/com.apple.WindowServer.plist")).unwrap();
         assert!(!bin);
         let Some(Value::Dict(e)) = v.get("EnvironmentVariables") else { panic!() };
-        assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["CA_DISABLE_OCCLUSION_CULLING"]);
+        assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["CA_DISABLE_OCCLUSION_CULLING", "CA_DISABLE_WINDOW_FLATTENING"]);
         assert!(v.get("Label").is_some());
     }
 
