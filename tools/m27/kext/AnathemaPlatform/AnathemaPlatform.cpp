@@ -672,7 +672,8 @@ static void postHotKey(IOService *on, HotKey key) {
 // on): without it IOGraphics takes brightness for that, on a scale of 255, and the panel wakes up at a quarter.
 //
 // 27's own brightness slider does not get here: its corebrightnessd keeps the value to itself on this machine, and
-// nothing in the registry changes. So a brightness key moves the panel here as well as the slider there.
+// nothing in the registry changes. So a brightness key moves the panel here as well as the slider there, and a program brings
+// the slider's position (AnathemaBrightnessSlider, 0 to 1024): tools/m27/laptop/anathema-brightness.c.
 enum { kBrightnessRange = 1024, kBrightnessStep = kBrightnessRange / 16 };
 
 class AnathemaBacklight : public IODisplayParameterHandler {
@@ -773,6 +774,7 @@ public:
         }
         power = kIODisplayPowerStateOn;
         read();
+        setProperty("AnathemaBrightnessSlider", value, 32);         // for a display driver that asks before anything moved it
         keys = AnathemaHotKeys::shared(this);
         output->registerInterest(gIOGeneralInterest, notified, this);
         IOLog("AnathemaBacklight: %zu levels, now %u/%u\n", count - 2, value, kBrightnessRange);
@@ -788,13 +790,18 @@ public:
     }
     bool doDataSet(const OSSymbol *, OSData *) override { return false; }
     bool doUpdate() override { publish(); return true; }
-    // without a display: IORegistryEntrySetCFProperty(service, CFSTR("AnathemaBrightness"), percent)
+    // IORegistryEntrySetCFProperty(service, CFSTR("AnathemaBrightness"), percent), or "AnathemaBrightnessSlider", 0 to 1024
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *d = OSDynamicCast(OSDictionary, properties);
         OSNumber *n = d ? OSDynamicCast(OSNumber, d->getObject("AnathemaBrightness")) : nullptr;
-        if (!n) return kIOReturnUnsupported;
-        uint32_t percent = n->unsigned32BitValue();
-        set((percent > 100 ? 100 : percent) * kBrightnessRange / 100);
+        OSNumber *slider = d ? OSDynamicCast(OSNumber, d->getObject("AnathemaBrightnessSlider")) : nullptr;
+        if (!n && !slider) return kIOReturnUnsupported;
+        if (slider) {
+            set(slider->unsigned32BitValue());
+        } else {
+            uint32_t percent = n->unsigned32BitValue();
+            set((percent > 100 ? 100 : percent) * kBrightnessRange / 100);
+        }
         publish();
         return kIOReturnSuccess;
     }

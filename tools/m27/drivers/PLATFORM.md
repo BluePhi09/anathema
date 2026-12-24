@@ -18,7 +18,7 @@ third-party kexts, no new Tahoe binaries.
 | 2 | PS/2 keyboard and touchpad (`AnathemaPS2`) | nearly every laptop's keyboard, many touchpads, old desktops | works in QEMU |
 | 3 | Embedded controller, battery, AC, lid (`AnathemaPlatform`) | every laptop | battery, AC, lid work in QEMU; embedded controller only built |
 | 4 | I2C HID touchpad and keyboard (`AnathemaI2CHID`) | most laptop touchpads since about 2017 | works in QEMU, mouse mode |
-| 5 | Backlight | every laptop | partial: `_BCM`, keys and display sleep work in QEMU; the slider does not reach the panel |
+| 5 | Backlight | every laptop | partial: `_BCM`, keys and display sleep work in QEMU; the slider reaches the panel with a launch agent, seen on a Lenovo 83JN |
 | 6 | Sleep and wake (S3) | every laptop with S3 | works in QEMU; not with an Intel display yet, which would stay dark |
 
 "Built" means it compiles and links into the kernel collection. What has booted is under "Testing".
@@ -138,9 +138,10 @@ framebuffer than AnathemaFB there is no built-in display, only `AnathemaBrightne
 
 - Works from the kernel side: display sleep and wake, `IODisplaySetFloatParameter`, brightness keys (`Notify` 0x86 and
   0x87), levels the firmware sets itself.
-- **Open: 27's brightness slider moves, but the panel does not follow it.** `corebrightnessd` accepts the value and
-  logs it, and nothing changes in the registry: this userland no longer drives a display through
-  `IODisplayParameters`. A brightness key therefore moves both: the panel (here) and the slider (as a HID key).
+- 27's `corebrightnessd` keeps the brightness slider's value to itself: this userland no longer drives a display through
+  `IODisplayParameters`. The launch agent `tools/m27/laptop/anathema-brightness` brings it to `AnathemaBacklight`. A brightness key
+  moves both: the panel (here) and the slider (as a HID key).
+- On AMD laptops `_BCM` only tells the graphics driver. `AnathemaRadeon` with `radeonbl=follow` then moves the panel.
 - A desktop board whose firmware lists such a panel too would have its monitor taken for a built-in one.
 - Many newer laptops have no working `_BCM` without a native driver; the panel's PWM registers belong in AnathemaFB.
 ### Sleep
