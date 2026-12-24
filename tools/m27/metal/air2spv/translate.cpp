@@ -304,7 +304,7 @@ Id Translator::mapType(Type *t)
 	else if (t->isDoubleTy())
 		throw Unsupported("double (no 64-bit float in MSL)");
 	else if (t->isBFloatTy())
-		throw Unsupported("bfloat (T3)");
+		id = b.tFloat(32); // softHalf
 	else if (auto *v = dyn_cast<FixedVectorType>(t))
 		id = b.tVec(mapType(v->getElementType()), v->getNumElements());
 	else if (auto *p = dyn_cast<PointerType>(t))

@@ -57,6 +57,8 @@ public:
 	// translate.cpp
 	Id mapType(llvm::Type *t);
 	static bool wide(unsigned addressSpace); // 64-bit pointer representation
+	static bool narrowPointer(llvm::Type *t);
+	unsigned pieceOf(unsigned scalarBits, uint64_t align);
 	Id constant(llvm::Constant *c);
 	Id value(llvm::Value *v);
 	void setupModule();
@@ -121,7 +123,10 @@ public:
 	Id instructionRaw(llvm::Instruction *in);
 	// a device without shaderFloat16: half values are 32-bit floats holding 16-bit values, rounded after each operation
 	// (SpvBuilder::op turns the conversions into OpQuantizeToF16); their 16 bits are made only where they are seen
-	bool softHalf(llvm::Type *t) const { return !opt.float16 && t->getScalarType()->isHalfTy(); }
+	// 16-bit floats kept as 32-bit ones, rounded after each operation: half without shaderFloat16, bfloat always
+	static bool brain(llvm::Type *t) { return t->getScalarType()->isBFloatTy(); }
+	bool softHalf(llvm::Type *t) const { return brain(t) || (!opt.float16 && t->getScalarType()->isHalfTy()); }
+	Id roundBrain(llvm::Type *t, Id v); // to the nearest bfloat, ties to even
 	Id bitcast(Id v, llvm::Type *from, llvm::Type *to);
 	Id floatConst(llvm::Type *scalar, llvm::APFloat v); // the scalar constant, rounded to its type
 	Id convertInt(Id v, llvm::Type *from, llvm::Type *to, bool sign);

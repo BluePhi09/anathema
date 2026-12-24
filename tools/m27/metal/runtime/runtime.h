@@ -25,8 +25,13 @@ void anaMakeAliasable(id resource);
 struct AnaMem {
 	AnaAlloc a;
 	bool recycled = false; // from AnaVk::takeRecycled: goes back there
+	void (^gone)(void) = nil; // the program's own memory: tells it that nobody uses it any more
 	explicit AnaMem(const AnaAlloc &x) : a(x) {}
-	~AnaMem() { recycled ? AnaVk::get()->giveRecycled(a) : AnaVk::get()->free(a); }
+	~AnaMem()
+	{
+		recycled ? AnaVk::get()->giveRecycled(a) : AnaVk::get()->free(a);
+		if (gone) gone();
+	}
 };
 using AnaMemRef = std::shared_ptr<AnaMem>;
 
@@ -55,7 +60,10 @@ void anaNoteRecipe(MTLRenderPipelineDescriptor *d);
 @property(nonatomic, readonly) AnaMemRef mem;
 @property(nonatomic, readonly) NSUInteger length;
 @property(nonatomic, readonly) MTLResourceOptions resourceOptions;
-@property(nonatomic, readonly) void *clientBytes; // newBufferWithBytesNoCopy: the client's pages (copied in/out)
+// newBufferWithBytesNoCopy where the driver can't use the program's pages: they are copied. nil for every other buffer
+@property(nonatomic, readonly) void *clientBytes;
+- (void)copyIn:(BOOL)gpuWrites; // on the submission queue: what the program changed since the last time
+- (void)copyOut;                // after a command buffer that may have written it: what the GPU changed
 - (instancetype)initWithDevice:(AnaDevice *)d length:(NSUInteger)len options:(MTLResourceOptions)opt bytes:(const void *)bytes
                          noCopy:(void *)noCopy deallocator:(void (^)(void *, NSUInteger))dealloc;
 @end
@@ -65,6 +73,7 @@ void anaNoteRecipe(MTLRenderPipelineDescriptor *d);
                          error:(NSError **)error;
 @property(nonatomic, readonly) air2spv::KernelInfo info;
 @property(nonatomic, readonly) AnaMemRef constData;
+- (const std::vector<air2spv::BufferArg> &)bufferArgs; // without a copy: asked at every dispatch
 // the Vulkan pipeline for a threadgroup size and threadgroup memory lengths (cached; created on first use)
 - (VkPipeline)variantForSize:(MTLSize)tg tgmem:(const uint32_t *)lengths error:(NSString **)err;
 @end

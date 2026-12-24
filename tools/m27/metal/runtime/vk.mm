@@ -204,6 +204,7 @@ bool AnaVk::init(std::string &why)
 
 	// robustness2: null descriptors for unbound textures (03 §10.4) and Metal's out-of-bounds texel reads (§10.3)
 	VkPhysicalDeviceRobustness2FeaturesEXT fr2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
+	bool hasHostMemory = false;
 	bool hasRobust2 = false, hasLocalRead = false, hasDivisor = false, hasLoopLayout = false, hasLoopState = false;
 	const char *prioExt = nullptr;
 	VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR fdv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_KHR};
@@ -226,6 +227,8 @@ bool AnaVk::init(std::string &why)
 				hasLoopState = true;
 			else if (!strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
 				memoryBudget = true;
+			else if (!strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
+				hasHostMemory = true;
 			else if (!strcmp(e.extensionName, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME))
 				stencilExport = true;
 			else if (!strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME))
@@ -392,7 +395,7 @@ bool AnaVk::init(std::string &why)
 		if (barycentric) e2.pNext = &bary;
 	}
 	VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2};
-	const char *devExts[9];
+	const char *devExts[10];
 	uint32_t nde = 0;
 	if (hasRobust2) devExts[nde++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
 	if (barycentric) devExts[nde++] = VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME;
@@ -403,6 +406,7 @@ bool AnaVk::init(std::string &why)
 		devExts[nde++] = VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME;
 	}
 	if (divisor) devExts[nde++] = VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
+	if (hasHostMemory) devExts[nde++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
 	// last, so the retry below can drop it again
 	if (qci.pNext) devExts[nde++] = prioExt;
 	dci.enabledExtensionCount = nde;
@@ -419,6 +423,12 @@ bool AnaVk::init(std::string &why)
 	}
 	if (r == VK_SUCCESS && qci.pNext) globalPriority = gp.globalPriority;
 	step("device");
+	if (hasHostMemory) {
+		VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+		VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &hp};
+		vkGetPhysicalDeviceProperties2(phys, &p2);
+		hostImport = hp.minImportedHostPointerAlignment;
+	}
 	anaLog("memory budget query: %s", memoryBudget ? "VK_EXT_memory_budget" : "none (heap size only)");
 	std::string enabled;
 	for (uint32_t i = 0; i < dci.enabledExtensionCount; i++) enabled += std::string(i ? " " : "") + devExts[i];
@@ -949,6 +959,10 @@ void AnaVk::subFree(AnaAlloc &a)
 	}
 }
 
+static const VkBufferUsageFlags kBufferUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+	VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+	VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | // any MTLBuffer may feed vertex input
+	VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT; // or back a texture buffer
 bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 {
 	out = AnaAlloc();
@@ -956,10 +970,7 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	out.host = host;
 	VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 	bi.size = (out.size + 15) & ~15ull;
-	bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-	           VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-	           VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | // any MTLBuffer may feed vertex input
-	           VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT; // or back a texture buffer
+	bi.usage = kBufferUsage;
 	bool created;
 	{
 		ANA_STEP("alloc: vkCreateBuffer");
@@ -993,6 +1004,9 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 			vkGetPhysicalDeviceMemoryProperties2(phys, &mp);
 			// keep 1/16 of the budget free for the driver and everyone else
 			uint64_t left = mb.heapBudget[heap] > mb.heapUsage[heap] ? mb.heapBudget[heap] - mb.heapUsage[heap] : 0;
+			// lavapipe's budget is the memory that is free now, and it calls everyone else's memory our usage: with more than half
+			// of the machine in use nothing would be left
+			if (onProcessor()) left = mb.heapBudget[heap];
 			over = req.size + mb.heapBudget[heap] / 16 > left;
 			if (over) anaLog("alloc %llu MiB: the driver's budget has %llu MiB left of %llu", (unsigned long long)(req.size >> 20),
 			                 (unsigned long long)(left >> 20), (unsigned long long)(mb.heapBudget[heap] >> 20));
@@ -1068,6 +1082,55 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	heapUsed[memProps.memoryTypes[type].heapIndex] += req.size;
 	out.heap = memProps.memoryTypes[type].heapIndex;
 	out.charged = req.size;
+	return true;
+}
+
+// The program's memory as a buffer, for newBufferWithBytesNoCopy. False where the driver can't or won't: then its pages are
+// copied (buffer.mm). Not counted against the heap: the program has the memory already
+bool AnaVk::importHost(void *p, uint64_t size, AnaAlloc &out)
+{
+	out = AnaAlloc();
+	if (!hostImport || !size || ((uintptr_t)p | size) & (hostImport - 1) || !vkGetMemoryHostPointerPropertiesEXT || getenv("ANATHEMA_METAL_NO_IMPORT"))
+		return false;
+	VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+	if (vkGetMemoryHostPointerPropertiesEXT(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, p, &hp) != VK_SUCCESS)
+		return false;
+	VkExternalMemoryBufferCreateInfo ext{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+	ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+	VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ext};
+	bi.size = size;
+	bi.usage = kBufferUsage;
+	if (vkCreateBuffer(dev, &bi, nullptr, &out.buf) != VK_SUCCESS)
+		return false;
+	VkMemoryRequirements req;
+	vkGetBufferMemoryRequirements(dev, out.buf, &req);
+	int type = -1;
+	for (uint32_t i = 0; i < memProps.memoryTypeCount && type < 0; i++)
+		if (req.memoryTypeBits & hp.memoryTypeBits & (1u << i))
+			type = (int)i;
+	VkMemoryAllocateFlagsInfo fl{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+	fl.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+	VkImportMemoryHostPointerInfoEXT im{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, &fl};
+	im.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+	im.pHostPointer = p;
+	VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &im};
+	ai.allocationSize = size;
+	ai.memoryTypeIndex = (uint32_t)std::max(type, 0);
+	if (type < 0 || req.size > size || vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS) {
+		out.mem = VK_NULL_HANDLE;
+		free(out);
+		return false;
+	}
+	VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+	da.buffer = out.buf;
+	if (vkBindBufferMemory(dev, out.buf, out.mem, 0) != VK_SUCCESS || !(out.addr = vkGetBufferDeviceAddress(dev, &da)) || out.addr & 15) {
+		free(out);
+		return false;
+	}
+	out.map = p;
+	out.size = size;
+	out.host = true;
+	out.heap = memProps.memoryTypes[type].heapIndex;
 	return true;
 }
 

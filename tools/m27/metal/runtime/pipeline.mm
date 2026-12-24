@@ -208,6 +208,7 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 
 - (air2spv::KernelInfo)info { return _info; }
 - (AnaMemRef)constData { return _const; }
+- (const std::vector<air2spv::BufferArg> &)bufferArgs { return _info.buffers; }
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return _maxThreads; }
 - (NSUInteger)threadExecutionWidth { return 32; } // R4.9.10
 - (NSUInteger)staticThreadgroupMemoryLength { return (_info.staticThreadgroupBytes + 15) & ~15u; }

@@ -75,6 +75,7 @@ public:
 	// VK_EXT_memory_budget: big allocations are also checked against what the driver says is left (on Venus the
 	// host's, which other VMs share); without it the host can run out first and Venus aborts in vn_relax (RT-1-42)
 	bool memoryBudget = false;
+	uint64_t hostImport = 0; // VK_EXT_external_memory_host: what an address must be aligned to; 0 without it
 	VkDescriptorSetLayout fetchLayout = VK_NULL_HANDLE;
 	VkDescriptorPool fetchPool = VK_NULL_HANDLE;
 	std::mutex fetchLock;
@@ -115,6 +116,7 @@ public:
 	std::string driverName;
 
 	bool alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why = nullptr);
+	bool importHost(void *p, uint64_t size, AnaAlloc &out); // a buffer that is the program's own memory
 	// n bytes out of mapped memory that the GPU wrote. In a virtual machine that memory can be write-combined, where
 	// ordinary loads take 40 ms for a 1080p picture and streaming ones 3; from cached memory both take the same
 	static void readMapped(void *to, const void *from, size_t n);

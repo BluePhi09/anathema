@@ -63,8 +63,45 @@ Id Translator::floatConst(Type *st, APFloat v)
 	return b.cFloatBits(mapType(st), v.bitcastToAPInt().getZExtValue());
 }
 
+// `like`'s shape with components of type et
+static Type *shaped(Type *like, Type *et)
+{
+	auto *vt = dyn_cast<FixedVectorType>(like);
+	return vt ? (Type *)FixedVectorType::get(et, vt->getNumElements()) : et;
+}
+
+Id Translator::roundBrain(Type *t, Id v)
+{
+	Type *it = shaped(t, Type::getInt32Ty(t->getContext()));
+	Id u = mapType(it);
+	auto all = [&](uint32_t x) {
+		auto *vt = dyn_cast<FixedVectorType>(t);
+		return vt ? b.cComposite(u, std::vector<Id>(vt->getNumElements(), b.cU32(x))) : b.cU32(x);
+	};
+	Id x = b.op(spv::OpBitcast, u, {v});
+	Id odd = b.op(spv::OpBitwiseAnd, u, {b.op(spv::OpShiftRightLogical, u, {x, all(16)}), all(1)});
+	Id r = b.op(spv::OpIAdd, u, {b.op(spv::OpIAdd, u, {x, all(0x7fff)}), odd});
+	Id nan = b.op(spv::OpUGreaterThan, mapType(CmpInst::makeCmpResultType(it)), {b.op(spv::OpBitwiseAnd, u, {x, all(0x7fffffff)}), all(0x7f800000)});
+	r = b.op(spv::OpSelect, u, {nan, b.op(spv::OpBitwiseOr, u, {x, all(0x400000)}), r});
+	return b.op(spv::OpBitcast, mapType(t), {b.op(spv::OpBitwiseAnd, u, {r, all(0xffff0000)})});
+}
+
 Id Translator::bitcast(Id v, Type *from, Type *to)
 {
+	if (brain(from) && brain(to))
+		return v;
+	if (brain(from) || brain(to)) { // its bits are a float's upper half
+		Type *t = brain(from) ? from : to, *i16 = shaped(t, Type::getInt16Ty(t->getContext()));
+		Id u = mapType(shaped(t, Type::getInt32Ty(t->getContext())));
+		auto *vt = dyn_cast<FixedVectorType>(t);
+		Id sixteen = vt ? b.cComposite(u, std::vector<Id>(vt->getNumElements(), b.cU32(16))) : b.cU32(16);
+		if (brain(from)) {
+			v = b.op(spv::OpUConvert, mapType(i16), {b.op(spv::OpShiftRightLogical, u, {b.op(spv::OpBitcast, u, {v}), sixteen})});
+			return i16 == to ? v : bitcast(v, i16, to);
+		}
+		if (i16 != from) v = bitcast(v, from, i16);
+		return b.op(spv::OpBitcast, mapType(to), {b.op(spv::OpShiftLeftLogical, u, {b.op(spv::OpUConvert, u, {v}), sixteen})});
+	}
 	// a soft half's bits: packHalf2x16 of (x, 0), and back, element by element
 	auto each = [&](Type *t, Id x, Id rt, auto fn) {
 		auto *vt = dyn_cast<FixedVectorType>(t);
@@ -112,6 +149,13 @@ Id Translator::wordPtr(unsigned as, Id idx)
 	return b.op(spv::OpAccessChain, b.tPtr(spv::StorageClassFunction, tU32), {privVar, idx});
 }
 
+// a pointer to threadgroup or thread memory is a 32-bit offset here, but takes the 8 bytes in memory that AIR gives a pointer
+// (llama.cpp's matrix kernels keep an array of them)
+bool Translator::narrowPointer(Type *t)
+{
+	return t->isPointerTy() && !wide(t->getPointerAddressSpace());
+}
+
 // a scalar or vector of the stored width, from the word array at a byte offset (spec 03 §2.4)
 Id Translator::loadWords(Type *t, unsigned as, Id off)
 {
@@ -138,6 +182,8 @@ Id Translator::loadWords(Type *t, unsigned as, Id off)
 			parts.push_back(loadWords(at->getElementType(), as, b.op(spv::OpIAdd, tU32, {off, b.cU32((uint32_t)(i * es))})));
 		return b.op(spv::OpCompositeConstruct, mapType(t), parts);
 	}
+	if (narrowPointer(t))
+		return b.op(spv::OpUConvert, tU32, {loadWords(Type::getInt64Ty(t->getContext()), as, off)});
 	unsigned bits = (unsigned)DL.getTypeStoreSizeInBits(t);
 	Id idx = b.op(spv::OpShiftRightLogical, tU32, {off, b.cU32(2)});
 	Id w = b.op(spv::OpLoad, tU32, {wordPtr(as, idx)});
@@ -183,6 +229,10 @@ void Translator::storeWords(Type *t, unsigned as, Id off, Id v)
 		for (uint64_t i = 0; i < at->getNumElements(); i++)
 			storeWords(at->getElementType(), as, b.op(spv::OpIAdd, tU32, {off, b.cU32((uint32_t)(i * es))}),
 			           b.op(spv::OpCompositeExtract, mapType(at->getElementType()), {v, (uint32_t)i}));
+		return;
+	}
+	if (narrowPointer(t)) {
+		storeWords(Type::getInt64Ty(t->getContext()), as, off, b.op(spv::OpUConvert, tU64, {v}));
 		return;
 	}
 	unsigned bits = (unsigned)DL.getTypeStoreSizeInBits(t);
@@ -327,11 +377,23 @@ Id Translator::checked(Id addr, uint64_t size, bool isStore, Id *inside)
 	return b.op(spv::OpSelect, tU64, {ok, addr, isStore ? b.op(spv::OpIAdd, tU64, {argsAddr, b.cU64(ANA_ARGS_OFF_SINK)}) : zerosAddr});
 }
 
+// an access whose components are wider than its alignment goes in pieces of this many bytes; 0: whole
+unsigned Translator::pieceOf(unsigned scalarBits, uint64_t align)
+{
+	const unsigned n = (unsigned)std::max<uint64_t>(1, align);
+	if (n >= scalarBits / 8)
+		return 0;
+	b.capability(n == 1 ? spv::CapabilityStorageBuffer8BitAccess : n == 2 ? spv::CapabilityStorageBuffer16BitAccess : spv::CapabilityShader);
+	return n;
+}
+
 // device/constant memory: typed PhysicalStorageBuffer access at the address; aggregates are split
 Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 {
 	if (!wide(as))
 		return loadWords(t, as, addr);
+	if (narrowPointer(t))
+		return b.op(spv::OpUConvert, tU32, {load(Type::getInt64Ty(t->getContext()), as, addr, align)});
 	if (softHalf(t))
 		return bitcast(load(halfBits(t), as, addr, align), halfBits(t), t);
 	if (auto *st = dyn_cast<StructType>(t)) {
@@ -366,7 +428,23 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 	if (select)
 		addr = checked(addr, DL.getTypeStoreSize(t), false);
 	Id ok = select ? 0 : inRange(addr, DL.getTypeStoreSize(t));
+	const unsigned piece = pieceOf(es, align);
 	auto doLoad = [&] {
+		if (piece) { // Vulkan wants every access aligned to its component (VUID 06314): two uchar4 behind a half, say
+			auto *vt = dyn_cast<FixedVectorType>(t);
+			const Id it = b.tInt(es), pt = b.tInt(piece * 8), ptr = b.tPtr(spv::StorageClassPhysicalStorageBuffer, pt), et = mapType(t->getScalarType());
+			std::vector<uint32_t> parts;
+			for (unsigned i = 0; i < (vt ? vt->getNumElements() : 1); i++) {
+				Id x = 0;
+				for (unsigned k = 0; k < es / 8; k += piece) {
+					Id y = b.op(spv::OpLoad, pt, {b.op(spv::OpConvertUToPtr, ptr, {addOff(addr, i * es / 8 + k)}), spv::MemoryAccessAlignedMask, piece});
+					y = b.op(spv::OpUConvert, it, {y});
+					x = k ? b.op(spv::OpBitwiseOr, it, {x, b.op(spv::OpShiftLeftLogical, it, {y, b.cU32(k * 8)})}) : y;
+				}
+				parts.push_back(et == it ? x : b.op(spv::OpBitcast, et, {x}));
+			}
+			return vt ? b.op(spv::OpCompositeConstruct, ty, parts) : parts[0];
+		}
 		Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
 		return b.op(spv::OpLoad, ty, {p, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
 	};
@@ -393,6 +471,10 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 		throw Unsupported("a store to constant memory");
 	if (!wide(as)) {
 		storeWords(t, as, addr, v);
+		return;
+	}
+	if (narrowPointer(t)) {
+		store(Type::getInt64Ty(t->getContext()), as, addr, b.op(spv::OpUConvert, tU64, {v}), align);
 		return;
 	}
 	if (softHalf(t)) {
@@ -441,8 +523,21 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 		b.label(doIt);
 		curLabel = doIt;
 	}
-	Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
-	b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
+	if (const unsigned piece = pieceOf(es, align)) {
+		auto *vt = dyn_cast<FixedVectorType>(t);
+		const Id it = b.tInt(es), pt = b.tInt(piece * 8), ptr = b.tPtr(spv::StorageClassPhysicalStorageBuffer, pt), et = mapType(t->getScalarType());
+		for (unsigned i = 0; i < (vt ? vt->getNumElements() : 1); i++) {
+			Id x = vt ? b.op(spv::OpCompositeExtract, et, {v, i}) : v;
+			if (et != it) x = b.op(spv::OpBitcast, it, {x});
+			for (unsigned k = 0; k < es / 8; k += piece) {
+				Id y = b.op(spv::OpUConvert, pt, {k ? b.op(spv::OpShiftRightLogical, it, {x, b.cU32(k * 8)}) : x});
+				b.opNoResult(spv::OpStore, {b.op(spv::OpConvertUToPtr, ptr, {addOff(addr, i * es / 8 + k)}), y, spv::MemoryAccessAlignedMask, piece});
+			}
+		}
+	} else {
+		Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
+		b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
+	}
 	if (ok) {
 		b.opNoResult(spv::OpBranch, {after});
 		b.label(after);
@@ -549,6 +644,14 @@ Id Translator::castInst(CastInst *c, Id src)
 		return convertInt(src, from, to, true);
 	case Instruction::FPTrunc:
 	case Instruction::FPExt:
+		if (brain(from) && brain(to))
+			return src;
+		if (brain(from) || brain(to)) { // a bfloat is a 32-bit float here
+			const bool half = opt.float16 && (from->getScalarType()->isHalfTy() || to->getScalarType()->isHalfTy());
+			if (brain(from))
+				return half ? b.op(spv::OpFConvert, ty, {src}) : softHalf(to) ? b.op(spv::OpQuantizeToF16, ty, {src}) : src;
+			return roundBrain(to, half ? b.op(spv::OpFConvert, ty, {src}) : src);
+		}
 		return b.op(spv::OpFConvert, ty, {src});
 	case Instruction::FPToUI:
 	case Instruction::FPToSI: {
@@ -728,6 +831,7 @@ Id Translator::instruction(Instruction *in)
 	switch (in->getOpcode()) {
 	case Instruction::FAdd: case Instruction::FSub: case Instruction::FMul: case Instruction::FDiv: case Instruction::FRem:
 	case Instruction::UIToFP: case Instruction::SIToFP: case Instruction::Call:
+		if (brain(in->getType())) return roundBrain(in->getType(), r);
 		return b.op(spv::OpQuantizeToF16, mapType(in->getType()), {r});
 	default:
 		return r;

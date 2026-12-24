@@ -126,7 +126,7 @@ struct AnaSlot {
 	_slots[i].offset = offset;
 	_slots[i].addr = b ? b.gpuAddress + offset : 0;
 	_slots[i].len = b && offset <= b.length ? (uint32_t)std::min<uint64_t>(UINT32_MAX, b.length - offset) : 0;
-	if (b) [_cb keepBuffer:b];
+	if (b) [_cb keepRead:b]; // whether it is written, the pipeline says at the dispatch
 }
 - (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)t atBufferIndex:(NSUInteger)i { [self setBuffer:((AnaFunctionTable *)t).buffer offset:0 atIndex:i]; }
 - (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained *)t withBufferRange:(NSRange)r
@@ -185,6 +185,8 @@ struct AnaSlot {
 		anaLog("dispatch of %s skipped: %s", _pipe.info.name.c_str(), err.UTF8String);
 		return NO;
 	}
+	for (const air2spv::BufferArg &x : _pipe.bufferArgs)
+		if (x.write && x.index < ANA_MAX_BUFFERS && _slots[x.index].buf) [_cb wroteBuffer:_slots[x.index].buf];
 	ana_args a{};
 	uint64_t zero = _vk->zeroAddr();
 	for (int i = 0; i < ANA_MAX_BUFFERS; i++) {
@@ -219,7 +221,7 @@ struct AnaSlot {
 		if (!argsAddr)
 			return NO;
 		// the indirect group counts also go into the argument block, for the grid builtins
-		[_cb keepBuffer:ind];
+		[_cb keepRead:ind];
 		VkBufferCopy c{indOff, argsOff + ANA_ARGS_OFF_TGCOUNT, 12};
 		_vk->vkCmdCopyBuffer(cb, ind.mem->a.buf, argsBuf, 1, &c);
 		fullBarrier(_vk, cb);
@@ -323,7 +325,7 @@ struct AnaSlot {
 		if (n) anaLog("copyFromBuffer: out of range");
 		return;
 	}
-	[_cb keepBuffer:s];
+	[_cb keepRead:s];
 	[_cb keepBuffer:t];
 	_hostStep = NO;
 	VkBufferCopy c{so, d, n};
@@ -719,7 +721,7 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 	AnaBoundState _bound;
 	std::vector<uint64_t> _encoderMemory;
 	NSMutableArray *_objects;
-	NSMutableSet *_noCopy;
+	NSMutableSet<AnaBuffer *> *_noCopy, *_noCopyOut; // copied buffers over the program's memory; those the GPU may write
 	NSMutableArray *_scheduledHandlers, *_completedHandlers;
 	std::mutex _hlock;
 	dispatch_group_t _scheduledDone, _completedDone;
@@ -765,6 +767,7 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 	_anaFenceTicket = ++tickets;
 	_objects = [NSMutableArray array];
 	_noCopy = [NSMutableSet set];
+	_noCopyOut = [NSMutableSet set];
 	_scheduledHandlers = [NSMutableArray array];
 	_completedHandlers = [NSMutableArray array];
 	_scheduledDone = dispatch_group_create();
@@ -1006,7 +1009,17 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	at = p;
 	return NO;
 }
+// a buffer the GPU may write; keepRead: one it only reads
 - (void)keepBuffer:(AnaBuffer *)b
+{
+	[self keepRead:b];
+	[self wroteBuffer:b];
+}
+- (void)wroteBuffer:(AnaBuffer *)b
+{
+	if (b.clientBytes) [_noCopyOut addObject:b];
+}
+- (void)keepRead:(AnaBuffer *)b
 {
 	if ([self keptLately:_retained ? (__bridge const void *)b : (const void *)b.mem.get()]) // what this list keeps: b itself or only its memory
 		return;
@@ -1249,7 +1262,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 		if (![w.first waitSubmitted:w.second timeoutMS:10000])
 			anaLog("waitForFence: the update was not submitted within 10 s; going on");
 	for (AnaBuffer *b in _noCopy) // the client's pages go in at commit (R4.3.10)
-		memcpy(b.mem->a.map, b.clientBytes, b.length);
+		[b copyIn:[_noCopyOut containsObject:b]];
 	// test hook for r2test cbfail: a command buffer labelled as ANATHEMA_METAL_TEST_FAIL says fails while it is recorded, or, with
 	// more than one segment, at the submission of its second one
 	static const char *failLabel = getenv("ANATHEMA_METAL_TEST_FAIL");
@@ -1473,8 +1486,8 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 			for (auto &sig : s.signalsAfter)
 				[sig.first raiseTo:sig.second];
 	}
-	for (AnaBuffer *b in _noCopy)
-		AnaVk::readMapped(b.clientBytes, b.mem->a.map, b.length);
+	for (AnaBuffer *b in _noCopyOut)
+		[b copyOut];
 	if (!failed && _writtenSurfaces.count && _vk->onProcessor()) {
 		std::vector<uint32_t> ids;
 		for (AnaTexture *t in _writtenSurfaces)
