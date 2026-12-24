@@ -95,7 +95,7 @@ pub(crate) const INSTALLER_APP: &str = "M27Installer.app";
 /// The companion app every system ships, in the assets folder: apps/companion/make-app.sh's arm64 bundle with its
 /// update helper, built on a Mac. The aot step translates its programs.
 pub(crate) const COMPANION_APP: &str = "Anathema.app";
-pub(crate) const COMPANION_PROGRAMS: [&str; 2] = ["Anathema", "anathema-update-helper"];
+pub(crate) const COMPANION_PROGRAMS: [&str; 3] = ["Anathema", "anathema-update-helper", "anathema-driver"];
 
 /// Size, and sha256 for the small asset files, so that a replaced loader or kext rebuilds what uses it.
 fn fingerprint(p: &Path) -> String {

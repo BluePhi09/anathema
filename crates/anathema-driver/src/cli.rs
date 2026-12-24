@@ -1,0 +1,283 @@
+//! The Terminal tool. It talks to the service like the app does; only the password is typed here.
+
+use crate::files::{self, Files};
+use crate::words;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, IsTerminal, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+
+pub const SOCKET: &str = "/var/run/net.summyt.anathema.driver.sock";
+
+const HELP: &str = "anathema-driver adds a driver (.kext, .zip or .dmg) to this PC.
+
+  anathema-driver try FILE       try a driver: it is used for one restart only
+  anathema-driver keep NAME      keep the driver you are trying
+  anathema-driver remove NAME    remove a driver you added
+  anathema-driver list           show the drivers you added
+  anathema-driver check FILE     only look whether a driver fits
+  anathema-driver cancel         take back a driver that waits for the restart
+  anathema-driver report [FILE]  text for a bug report
+
+FILE: type the command and a space, then drag the file from the Finder into this window.";
+
+/// The path somebody meant: dragged in, quoted once more, with escaped spaces or a slash at the end.
+pub fn path_of(arg: &str) -> PathBuf {
+    let a = arg.trim();
+    if Path::new(a).exists() {
+        return PathBuf::from(a.strip_suffix('/').filter(|s| !s.is_empty()).unwrap_or(a));
+    }
+    let a = ['\'', '"'].iter().find_map(|q| a.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(a);
+    let mut out = String::new();
+    let mut c = a.chars();
+    while let Some(x) = c.next() {
+        out.push(if x == '\\' { c.next().unwrap_or('\\') } else { x });
+    }
+    PathBuf::from(out.strip_suffix('/').unwrap_or(&out))
+}
+
+fn talk(socket: &Path, head: &Value, sent: Option<(&str, &Files)>, show: bool) -> Result<Value, String> {
+    let s = UnixStream::connect(socket).map_err(|_| "The driver service of Anathema doesn't answer. This needs Anathema 0.1.3 or newer.".to_string())?;
+    let mut out = s.try_clone().map_err(|e| e.to_string())?;
+    match sent {
+        Some((name, f)) => {
+            let list: Vec<Value> = f.iter().map(|(p, d)| json!({"path": p, "size": d.len()})).collect();
+            let mut h = head.clone();
+            h["name"] = name.into();
+            h["files"] = list.into();
+            // an answer can come before the last byte is out
+            let _ = writeln!(out, "{h}").and_then(|_| f.iter().try_for_each(|(_, d)| out.write_all(d)));
+        }
+        None => writeln!(out, "{head}").map_err(|e| e.to_string())?,
+    }
+    for l in BufReader::new(s).lines() {
+        let Ok(l) = l else { break };
+        let v: Value = serde_json::from_str(&l).map_err(|e| e.to_string())?;
+        if v.get("ok").is_some() {
+            return Ok(v);
+        }
+        if show {
+            let what = match v["progress"].as_str() {
+                Some("checking") => "Looking at the driver...",
+                Some("building") => "Preparing...",
+                Some("writing") => "Writing. Don't switch the PC off.",
+                _ => continue,
+            };
+            eprintln!("{what}");
+        }
+    }
+    Ok(json!({"v": 1, "ok": false, "code": "internal"}))
+}
+
+fn user() -> String {
+    // SAFETY: plain libc calls; the name is copied at once
+    unsafe {
+        let uid = libc::getuid();
+        // with sudo it is still the person at the keyboard whose password is asked for
+        if uid == 0 {
+            if let Some(u) = std::env::var("SUDO_USER").ok().filter(|u| u != "root") {
+                return u;
+            }
+        }
+        let p = libc::getpwuid(uid);
+        if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr((*p).pw_name).to_string_lossy().into_owned() }
+    }
+}
+
+/// Reads a line from the terminal itself without showing it. None: there is no terminal, or nothing was typed.
+fn hidden(prompt: &str) -> Option<String> {
+    use std::os::fd::AsRawFd;
+    let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
+    let fd = tty.as_raw_fd();
+    write!(tty, "{prompt}").ok()?;
+    // SAFETY: a terminal's descriptor and a zeroed struct it fills
+    let old = unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut t) != 0 {
+            return None;
+        }
+        let old = t;
+        t.c_lflag &= !libc::ECHO;
+        libc::tcsetattr(fd, libc::TCSAFLUSH, &t);
+        old
+    };
+    let mut line = String::new();
+    let r = BufReader::new(&tty).read_line(&mut line);
+    // SAFETY: as above
+    unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &old) };
+    let _ = writeln!(tty);
+    r.ok()?;
+    let line = line.trim_end_matches(['\n', '\r']).to_string();
+    (!line.is_empty()).then_some(line)
+}
+
+fn yes(question: &str) -> bool {
+    eprint!("{question} [y/N] ");
+    let mut l = String::new();
+    std::io::stdin().is_terminal() && std::io::stdin().read_line(&mut l).is_ok() && matches!(l.trim().to_lowercase().as_str(), "y" | "yes" | "add")
+}
+
+fn code_of(v: &Value) -> i32 {
+    match (v["ok"].as_bool(), v["code"].as_str()) {
+        (Some(true), _) => if v["refused"].is_object() { 1 } else { 0 },
+        (_, Some("cancelled")) => 3,
+        (_, Some("password" | "not-admin")) => 4,
+        _ => 1,
+    }
+}
+
+fn show_check(v: &Value) {
+    if let Some(d) = v["drivers"].as_array().and_then(|d| d.first()) {
+        println!("Driver:   {} {}", d["name"].as_str().unwrap_or("?"), d["version"].as_str().unwrap_or(""));
+        println!("Made by:  {}", v["maker"]["signer"].as_str().or(v["maker"]["copyright"].as_str()).map(|s| format!("it says \"{s}\" (nobody checked that)")).unwrap_or("it doesn't say".into()));
+    }
+    for r in v["replaces"].as_array().into_iter().flatten() {
+        println!("Replaces: Anathema's own {} {}", r["name"].as_str().unwrap_or("?"), r["version"].as_str().unwrap_or(""));
+    }
+    if v["refused"].is_object() {
+        println!("\nThis driver can't be added. {}", words::refused(&v["refused"]));
+        return;
+    }
+    match v["fits_this_pc"].as_str() {
+        Some("yes") => println!("This PC:  has a device for it ({})", v["device"].as_str().unwrap_or("?")),
+        Some("no") => println!("This PC:  no device for this driver was found"),
+        _ => {}
+    }
+    println!("It fits macOS 27.3. Nobody checked whether it is safe or whether it works.");
+}
+
+pub fn run(args: Vec<String>) -> i32 {
+    let mut args = args;
+    let mut take = |f: &str| args.iter().position(|a| a == f).map(|i| args.remove(i)).is_some();
+    let as_json = take("--json");
+    let socket = Path::new(SOCKET);
+    let mut hash = None;
+    if let Some(i) = args.iter().position(|a| a == "--sha256") {
+        args.remove(i);
+        hash = (i < args.len()).then(|| args.remove(i));
+    }
+    let end = |r: Result<Value, String>| -> Result<Value, i32> {
+        match r {
+            Ok(v) if v["ok"] == true => Ok(v),
+            Ok(v) if as_json => { println!("{v}"); Err(code_of(&v)) }
+            Ok(v) => { eprintln!("{}", words::fault(&v)); Err(code_of(&v)) }
+            Err(e) if as_json => { println!("{}", json!({"v": 1, "ok": false, "code": "internal", "detail": e})); Err(1) }
+            Err(e) => { eprintln!("{e}"); Err(1) }
+        }
+    };
+    let locked = |mut head: Value| -> Result<Value, i32> {
+        let user = user();
+        let Some(p) = hidden(&format!("Password of {user}: ")) else { return end(Ok(json!({"v": 1, "ok": false, "code": "cancelled"}))) };
+        head["user"] = user.into();
+        head["password"] = p.into();
+        end(talk(socket, &head, None, !as_json))
+    };
+    let load = |arg: &str| -> Result<(String, Files), i32> {
+        let p = path_of(arg);
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let files = if p.is_dir() {
+            files::from_folder(&p)
+        } else {
+            let mut f = Files::default();
+            match std::fs::metadata(&p) {
+                Err(_) => { eprintln!("There is no file {}.", p.display()); return Err(2) }
+                Ok(m) if m.len() > files::MOST_SENT => Err(files::no("too-big", [])),
+                Ok(_) => std::fs::read(&p).map_err(files::damaged).and_then(|d| f.add(&name, d)).map(|_| f),
+            }
+        };
+        files.map(|f| (name, f)).map_err(|n| { eprintln!("{}", words::refused(&json!({"code": n.code, "names": n.names}))); 1 })
+    };
+    let words_of: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = (|| -> Result<i32, i32> {
+        match words_of.as_slice() {
+            ["check", f] => {
+                let (name, files) = load(f)?;
+                let v = end(talk(socket, &json!({"v": 1, "do": "check"}), Some((&name, &files)), !as_json))?;
+                if as_json { println!("{v}") } else { show_check(&v) }
+                Ok(code_of(&v))
+            }
+            ["try", f] => {
+                let (name, files) = load(f)?;
+                let v = end(talk(socket, &json!({"v": 1, "do": "check"}), Some((&name, &files)), !as_json))?;
+                if v["refused"].is_object() || (as_json && hash.as_deref() != v["sha256"].as_str()) {
+                    if as_json { println!("{v}") } else { show_check(&v) }
+                    return Ok(1);
+                }
+                let name = v["drivers"][0]["name"].as_str().unwrap_or("").to_string();
+                if !as_json {
+                    show_check(&v);
+                    println!("\n{}", words::WARNING);
+                    for r in v["replaces"].as_array().into_iter().flatten() {
+                        println!("While you try it, it takes the place of Anathema's own {}.", r["name"].as_str().unwrap_or("?"));
+                    }
+                    if !yes(&format!("\nTry {name}?")) {
+                        println!("{}", words::fault(&json!({"code": "cancelled"})));
+                        return Ok(3);
+                    }
+                }
+                let v = locked(json!({"v": 1, "do": "try", "sha256": v["sha256"]}))?;
+                if as_json { println!("{v}") } else { println!("\n{}", words::after_try(&name)) }
+                Ok(0)
+            }
+            [what @ ("keep" | "remove"), n] => {
+                let st = end(talk(socket, &json!({"v": 1, "do": "state"}), None, false))?;
+                let hit = |d: &&Value| [&d["id"], &d["name"]].iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case(n.strip_suffix(".kext").unwrap_or(n)) || x.eq_ignore_ascii_case(n)));
+                let d = st["state"]["drivers"].as_array().into_iter().flatten().filter(hit).max_by_key(|d| d["state"] == "on-trial").cloned();
+                let head = json!({"v": 1, "do": what, "id": d.as_ref().map(|d| d["id"].clone()).unwrap_or((*n).into())});
+                let state = d.as_ref().and_then(|d| d["state"].as_str()).unwrap_or("");
+                // nothing to ask a password for: the service refuses it, or it only clears a line of the list
+                let free = if *what == "keep" { state != "on-trial" } else { !["on-trial", "kept"].contains(&state) };
+                let v = if free { end(talk(socket, &head, None, !as_json))? } else { locked(head)? };
+                if as_json {
+                    println!("{v}");
+                } else if *what == "keep" {
+                    println!("Kept. This driver is now used at every start. To take it out again: anathema-driver remove {}", words::quoted(n));
+                } else if v["state"]["restart_needed"] == true || state == "on-trial" {
+                    println!("Removed. It is gone after the next restart.");
+                } else {
+                    println!("Removed.");
+                }
+                Ok(0)
+            }
+            ["cancel"] => {
+                let v = end(talk(socket, &json!({"v": 1, "do": "cancel"}), None, !as_json))?;
+                if as_json { println!("{v}") } else { println!("Cancelled. The next restart is without the driver.") }
+                Ok(0)
+            }
+            [] | ["list"] => {
+                let v = end(talk(socket, &json!({"v": 1, "do": "state"}), None, false))?;
+                if as_json {
+                    println!("{v}");
+                    return Ok(0);
+                }
+                let all = v["state"]["drivers"].as_array().cloned().unwrap_or_default();
+                if all.is_empty() {
+                    println!("You have added no drivers.");
+                }
+                for d in &all {
+                    println!("{} {}: {}", d["name"].as_str().unwrap_or("?"), d["version"].as_str().unwrap_or(""), words::state(d));
+                }
+                if let Some(w) = v["state"]["why_not"].as_str() {
+                    println!("{}", words::fault(&json!({"code": w})));
+                }
+                if words_of.is_empty() {
+                    println!("\n{HELP}");
+                }
+                Ok(0)
+            }
+            ["report", rest @ ..] if rest.len() < 2 => {
+                let v = end(talk(socket, &json!({"v": 1, "do": "report"}), None, !as_json))?;
+                let text = v["text"].as_str().unwrap_or("");
+                match rest.first() {
+                    _ if as_json => println!("{v}"),
+                    Some(f) => std::fs::write(f, text).map_err(|e| { eprintln!("{f}: {e}"); 1 })?,
+                    None => print!("{text}"),
+                }
+                Ok(0)
+            }
+            ["help" | "--help" | "-h"] => { println!("{HELP}"); Ok(0) }
+            _ => { eprintln!("{HELP}"); Ok(2) }
+        }
+    })();
+    done.unwrap_or_else(|c| c)
+}

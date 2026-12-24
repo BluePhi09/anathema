@@ -1,0 +1,221 @@
+//! What the driver manager remembers between starts, and what it finds out about the start it runs in.
+
+use anathema_xboot::added::{Kind, Record, MOST_TRIES};
+use serde::{Deserialize, Serialize};
+
+pub const WAITING: &str = "waiting-for-restart";
+pub const ON_TRIAL: &str = "on-trial";
+pub const TRIAL_OVER: &str = "trial-over";
+pub const TRIAL_FAILED: &str = "trial-failed";
+pub const KEPT: &str = "kept";
+pub const OFF_UPDATE: &str = "off-after-update";
+pub const OFF_BAD: &str = "off-bad-starts";
+pub const REMOVING: &str = "removing";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+// a field of another version is no reason to forget somebody's drivers
+#[serde(default)]
+pub struct Driver {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub file: String,
+    pub sha256: String,
+    /// in a signed list of ours; there is none yet
+    pub anathema: bool,
+    pub signer: Option<String>,
+    pub copyright: Option<String>,
+    /// ids of the drivers of the system it takes the place of
+    pub replaces: Vec<String>,
+    pub state: String,
+    pub reason: Option<String>,
+    pub since: String,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+// a field of another version is no reason to forget somebody's drivers
+#[serde(default)]
+pub struct Notice {
+    pub n: u64,
+    pub code: String,
+    pub id: String,
+    pub name: String,
+    pub since: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+// a field of another version is no reason to forget somebody's drivers
+#[serde(default)]
+pub struct Store {
+    /// kern.bootsessionuuid of the last start this was brought up to date in
+    pub session: String,
+    pub drivers: Vec<Driver>,
+    pub notice: Option<Notice>,
+    pub notices: u64,
+    /// the start the notice is from
+    pub notice_session: String,
+    /// sha256 of the collection of the trial and of the one with the kept drivers
+    pub trial: Option<String>,
+    pub kept: Option<String>,
+    /// the trial start stayed up long enough to be called a good one
+    pub trial_good: bool,
+}
+
+/// What this start shows.
+pub struct Start<'a> {
+    pub session: &'a str,
+    pub now: &'a str,
+    pub with: Option<(Kind, &'a str)>,
+    /// the two records of the boot partition, None: off, gone or unreadable
+    pub trial: Option<Record>,
+    pub kept: Option<Record>,
+    /// sha256 of xkc.bin
+    pub base: &'a str,
+}
+
+/// What has to be done on the boot partition after a new start.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Todo {
+    pub trial_off: bool,
+    pub kept_off: bool,
+    pub join_again: bool,
+}
+
+impl Store {
+    pub fn say(&mut self, code: &str, d: &Driver, now: &str) {
+        self.notices += 1;
+        self.notice = Some(Notice { n: self.notices, code: code.into(), id: d.id.clone(), name: d.name.clone(), since: now.into() });
+        self.notice_session = self.session.clone();
+    }
+
+    pub fn find(&self, name: &str, states: &[&str]) -> Option<usize> {
+        let is = |d: &Driver| d.id.eq_ignore_ascii_case(name) || d.name.eq_ignore_ascii_case(name.strip_suffix(".kext").unwrap_or(name));
+        states.iter().find_map(|s| self.drivers.iter().position(|d| d.state == *s && is(d)))
+    }
+
+    pub fn folders(&self) -> Vec<String> {
+        self.drivers.iter().map(|d| d.sha256.clone()).collect()
+    }
+
+    /// Brings the memory up to date with a start it hasn't seen yet. Whatever was cut short is decided by the boot
+    /// partition: its records are what the PC goes by.
+    pub fn new_start(&mut self, s: &Start) -> Todo {
+        let mut todo = Todo::default();
+        self.session = s.session.into();
+        let with = |kind: Kind, sum: &Option<String>| matches!((&s.with, sum), (Some((k, short)), Some(sum)) if *k == kind && sum.starts_with(short) && short.len() == 16);
+        let (trial_runs, mut kept_runs) = (with(Kind::Trial, &self.trial), with(Kind::Kept, &self.kept));
+        let mut news: Vec<(&str, Driver)> = Vec::new();
+
+        // "keep" had written its record but not its answer
+        if self.trial.is_some() && s.kept.as_ref().map(|r| &r.sha256) == self.trial.as_ref() {
+            self.keep(s.now);
+            kept_runs = with(Kind::Kept, &self.kept);
+        }
+        // the same for "remove": the record still names the collection with it
+        let undone = self.kept.is_some() && s.kept.as_ref().map(|r| &r.sha256) == self.kept.as_ref();
+        self.drivers.retain_mut(|d| {
+            d.running = false;
+            if d.state == REMOVING && undone && kept_runs {
+                d.state = KEPT.into();
+            }
+            d.state != REMOVING
+        });
+        let ours = s.trial.as_ref().filter(|r| Some(&r.sha256) == self.trial.as_ref());
+        self.drivers.retain_mut(|d| {
+            let to = match d.state.as_str() {
+                WAITING => match ours {
+                    // "try" never got as far as its record
+                    None => return false,
+                    Some(_) if trial_runs => ON_TRIAL,
+                    Some(r) if r.tries > 0 => TRIAL_FAILED,
+                    Some(r) if r.base != s.base => {
+                        d.reason = Some("parts-other".into());
+                        OFF_UPDATE
+                    }
+                    // started by something that knows no trials: it still waits
+                    Some(_) => return true,
+                },
+                ON_TRIAL if trial_runs => return true,
+                // nobody saw the end of a start that never became a good one
+                ON_TRIAL if !self.trial_good => TRIAL_FAILED,
+                ON_TRIAL => TRIAL_OVER,
+                _ => return true,
+            };
+            d.state = to.into();
+            d.since = s.now.into();
+            if to != ON_TRIAL {
+                news.push((to, d.clone()));
+            }
+            true
+        });
+        let waits = self.drivers.iter().any(|d| d.state == WAITING);
+        todo.trial_off = s.trial.is_some() && !waits && !trial_runs;
+        if !waits && !trial_runs {
+            self.trial = None;
+        }
+        self.trial_good = false;
+
+        let has_kept = self.drivers.iter().any(|d| d.state == KEPT);
+        if has_kept && !kept_runs && !trial_runs {
+            match &s.kept {
+                Some(r) if r.base == s.base && r.tries >= MOST_TRIES => {
+                    news.extend(self.kept_become(OFF_BAD, None, s.now));
+                    todo.kept_off = true;
+                }
+                // still right, only not used by this start
+                Some(r) if r.base == s.base && r.tries == 0 => {}
+                _ => todo.join_again = true,
+            }
+        } else if !has_kept && s.kept.is_some() {
+            todo.kept_off = true;
+        }
+        for d in self.drivers.iter_mut() {
+            d.running = (d.state == KEPT && (kept_runs || trial_runs)) || d.state == ON_TRIAL;
+        }
+        if todo.kept_off {
+            self.kept = None;
+        }
+        for (code, d) in news {
+            self.say(code, &d, s.now);
+        }
+        todo
+    }
+
+    /// All kept drivers are out.
+    pub fn kept_become(&mut self, state: &'static str, reason: Option<&str>, now: &str) -> Vec<(&'static str, Driver)> {
+        let kept = self.drivers.iter_mut().filter(|d| d.state == KEPT);
+        kept.map(|d| {
+            d.state = state.into();
+            d.reason = reason.map(Into::into);
+            d.since = now.into();
+            d.running = false;
+            (state, d.clone())
+        })
+        .collect()
+    }
+
+    /// The driver on trial (or waiting for it) is a kept one, instead of an older one of the same name.
+    pub fn keep(&mut self, now: &str) {
+        let Some(i) = self.drivers.iter().position(|d| d.state == ON_TRIAL || d.state == WAITING) else { return };
+        let mut d = self.drivers.remove(i);
+        self.drivers.retain(|o| o.id != d.id);
+        d.state = KEPT.into();
+        d.reason = None;
+        d.since = now.into();
+        d.running = true;
+        self.drivers.push(d);
+        self.kept = self.trial.take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_of_another_version_keeps_the_drivers() {
+        let s: Store = serde_json::from_str(r#"{"list_number":7,"drivers":[{"id":"a","state":"kept","reason":"withdrawn","new":1}]}"#).unwrap();
+        assert_eq!((s.drivers[0].id.as_str(), s.drivers[0].reason.as_deref(), s.drivers[0].anathema), ("a", Some("withdrawn"), false));
+    }
+}

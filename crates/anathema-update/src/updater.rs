@@ -17,8 +17,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub(crate) type Fs = fatfs::FileSystem<Box<dyn Dev>>;
-type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
+pub type Fs = fatfs::FileSystem<Box<dyn Dev>>;
+pub type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
 
 pub(crate) const PENDING: &str = "anathema/update-pending";
 /// the linked kext collection, which carries the install's trust cache (trustlist.rs)
@@ -52,7 +52,7 @@ pub struct Updater<'a> {
 }
 
 #[cfg(target_os = "macos")]
-fn sysctl_text(name: &std::ffi::CStr) -> String {
+pub fn sysctl_text(name: &std::ffi::CStr) -> String {
     // kern.bootargs is up to 1024 bytes
     let mut buf = [0u8; 2048];
     let mut len = buf.len();
@@ -122,7 +122,7 @@ pub(crate) fn exists(root: &Root, path: &str) -> Result<bool, String> {
     }
 }
 
-pub(crate) fn remove_if(root: &Root, path: &str) -> Result<(), String> {
+pub fn remove_if(root: &Root, path: &str) -> Result<(), String> {
     if exists(root, path)? {
         root.remove(path).map_err(|e| format!("remove {path}: {e}"))?;
     }
@@ -144,7 +144,7 @@ pub(crate) fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String>
 }
 
 /// A file of the boot partition, if it is all there. Cut off while it was removed, it can keep its name and size.
-pub(crate) fn whole(root: &Root, p: &str) -> Option<Vec<u8>> {
+pub fn whole(root: &Root, p: &str) -> Option<Vec<u8>> {
     // seeking to the end would say how much is left of it, the folder says how much there was
     let (dir, name) = p.rsplit_once('/')?;
     let entry = root.open_dir(dir).ok()?.iter().flatten().find(|e| e.is_file() && e.file_name().eq_ignore_ascii_case(name))?;
@@ -204,7 +204,7 @@ fn loader_places(root: &Root, started: Option<&str>) -> Result<Vec<&'static str>
     Ok(places)
 }
 
-pub(crate) fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
+pub fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
     let dev = esp.open()?;
     fatfs::FileSystem::new(dev, fatfs::FsOptions::new()).map_err(|e| format!("Could not read the boot partition: {e}"))
 }

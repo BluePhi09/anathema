@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/anathema-core",
+    "crates/anathema-driver",
     "crates/anathema-bootlog",
     "crates/anathema-flash",
     "crates/anathema-kc",

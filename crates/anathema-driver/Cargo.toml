@@ -1,0 +1,38 @@
+[package]
+name = "anathema-driver"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Adds a driver from anywhere to an installed Anathema: one start on trial, then kept or gone"
+
+[lib]
+name = "anathema_driver"
+path = "src/lib.rs"
+
+[[bin]]
+name = "anathema-driver"
+path = "src/main.rs"
+
+[dependencies]
+anathema-fat = { path = "../anathema-fat" }
+anathema-kc = { path = "../anathema-kc" }
+anathema-media = { path = "../anathema-media" }
+# the boot partition of the running system, and the files a root program writes for others
+anathema-update = { path = "../anathema-update" }
+# the records the loader reads
+anathema-xboot = { path = "../anathema-xboot" }
+anyhow = "1"
+base64 = "0.23"
+fatfs = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
