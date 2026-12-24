@@ -29,6 +29,7 @@
 #include <sys/sysctl.h>
 #include <stdlib.h>
 #include "drivers.h"
+#include "onprocessor.h"
 #include "../../kext/AnathemaAccel/metal_switch.h"
 
 @interface _MTLDevice : NSObject <MTLDevice>
@@ -54,17 +55,6 @@ static const char *const kNever[] = {"loginwindow", "SecurityAgent", "Dock", "Sy
 	"ControlCenter", "NotificationCenter", "Finder", "WallpaperAgent", "coreautha", "universalaccessd",
 	"UserNotificationCenter", "CoreServicesUIAgent", "Spotlight", "TextInputMenuAgent", "screencaptureui",
 	"AXVisualSupportAgent", "talagentd", "chronod", "WindowManager", NULL};
-
-// Programs that fail without a Metal device and work with one drawn by the processor. Everything else goes on without Metal
-// there: it would only get slower. By the name of the program's file, as for kNever.
-static const char *const kOnProcessor[] = {
-	NULL};
-static BOOL listed(const char *const *list, const char *me)
-{
-	for (int i = 0; list[i]; i++)
-		if (!strcmp(me, list[i])) return YES;
-	return NO;
-}
 
 // Does a graphics card's accelerator name the layer? If not, it is only named for programs (kext/AnathemaAccel/MetalApps.cpp), and
 // there is no card worth asking its Vulkan driver.
@@ -293,7 +283,7 @@ static BOOL optedIn(const char **why, BOOL *processor)
 			BOOL hw = cardHasMetal() && vulkanHardware(&vk);
 			// the desktop never, whatever the plist says: only programs, and only those that need it
 			NSArray *more = [d[@"Processes"] isKindOfClass:[NSArray class]] ? d[@"Processes"] : nil;
-			*processor = !hw && !ws && !listed(kNever, me) && (listed(kOnProcessor, me) || [more containsObject:@(me)]);
+			*processor = anaProcessorDevice(hw, ws || anaListed(kNever, me), me, [more containsObject:@(me)]);
 			snprintf(line, sizeof line, "default mode, %s%s", vk, hw ? "" : *processor ? ": drawn by the processor" : ": turned away");
 			*why = line;
 			return hw || *processor;
@@ -303,7 +293,7 @@ static BOOL optedIn(const char **why, BOOL *processor)
 	}
 	if (ws)
 		return YES; // the display is composited on the GPU: it needs the device whatever the UI gate says
-	if (listed(kNever, me)) {
+	if (anaListed(kNever, me)) {
 		*why = "desktop process";
 		return NO;
 	}
