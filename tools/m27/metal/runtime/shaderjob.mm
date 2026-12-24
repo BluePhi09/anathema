@@ -188,8 +188,9 @@ struct Maker {
 					for (MTLFunctionConstant *c in plain.functionConstantsDictionary.allValues) [v setConstantValue:bytes type:c.type withName:c.name];
 					continue;
 				}
-				const size_t c1 = one.find(':'), c2 = c1 == std::string::npos ? c1 : one.find(':', c1 + 1);
-				if (c2 == std::string::npos) { ok = false; break; }
+				// from the end: RenderBox's constants have colons in their names (RB::Shader::Constant::_shader_state)
+				const size_t c2 = one.rfind(':'), c1 = c2 == std::string::npos || !c2 ? std::string::npos : one.rfind(':', c2 - 1);
+				if (c1 == std::string::npos) { ok = false; break; }
 				const std::string hex = one.substr(c2 + 1);
 				const NSUInteger type = strtoul(one.c_str() + c1 + 1, nullptr, 10);
 				ok = constantSize(type) && hex.size() == 2 * constantSize(type);
