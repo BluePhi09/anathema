@@ -146,6 +146,10 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 			return v;
 		return b.op(full[4] == 'a' && full[5] == 'n' ? spv::OpAny : spv::OpAll, tBool, {v});
 	}
+	// uniform<T>(x) and make_uniform(x) promise that x is the same for all threads: llvm.assume(air.is_uniform.TYPE(x)). The
+	// promise is all there is to it (an M5 leaves out whatever is done with the answer in another way), and the assume is dropped
+	if (full.rfind("air.is_uniform.", 0) == 0)
+		return b.cBool(true);
 	// name: air.<op>[.<s|u>][.<suffix>...]; "fast_" (and "precise_") prefixes name precision variants
 	std::string n = full.substr(4);
 	std::string op = n.substr(0, n.find('.'));
