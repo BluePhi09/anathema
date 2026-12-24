@@ -261,6 +261,27 @@ impl Config for Ecam {
     }
 }
 
+/// `args` with `kernel_stack_pages=8` where NVClean is going to start a card. NVIDIA's resource manager goes deeper than the
+/// kernel's 16 KiB stacks (a card start was lost there, without a panic), and only the kernel's command line can make them
+/// larger. An argument that is there already stays, whatever it says; `nvc=0` starts no card.
+pub fn with_card_stacks(args: &str, nvidia_display: bool) -> alloc::string::String {
+    const ARG: &str = "kernel_stack_pages=8";
+    let has = |p: &str| args.split_whitespace().any(|t| t.starts_with(p));
+    // the kernel's command line holds 1023 bytes
+    if !nvidia_display || has("kernel_stack_pages=") || args.split_whitespace().any(|t| t == "nvc=0") || args.len() + 1 + ARG.len() > 1023 {
+        return args.into();
+    }
+    if args.is_empty() { ARG.into() } else { alloc::format!("{args} {ARG}") }
+}
+
+/// Is one of the display functions an NVIDIA card?
+///
+/// # Safety
+/// As for [`displays`].
+pub unsafe fn nvidia_display(ecam: u64, first: u8, last: u8) -> bool {
+    displays(ecam, first, last).iter().any(|&(_, _, _, at)| Ecam(at).read32(0) & 0xffff == 0x10de)
+}
+
 /// Bus, device, function and ECAM address of every display function (class 03, header type 0)
 ///
 /// # Safety
