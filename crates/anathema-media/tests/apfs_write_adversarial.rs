@@ -1016,7 +1016,12 @@ fn host_special_files_and_modes() {
     std::fs::write(r.join("noperm"), b"x").unwrap();
     std::fs::set_permissions(r.join("noperm"), std::fs::Permissions::from_mode(0o000)).unwrap(); // owner can still read? no -> expect clean error or success
     sh(&format!("mkfifo '{}/fifo'", r.display()));
-    let _sock = std::os::unix::net::UnixListener::bind(r.join("sock")).unwrap();
+    // a socket's address has room for about 100 characters, and a Mac's temporary folder alone can be longer
+    let short = PathBuf::from(format!("/tmp/apfs-adv-{}", std::process::id()));
+    std::os::unix::fs::symlink(std::path::absolute(&r).unwrap(), &short).unwrap();
+    let sock = std::os::unix::net::UnixListener::bind(short.join("sock"));
+    std::fs::remove_file(&short).unwrap();
+    let _sock = sock.unwrap();
     std::os::unix::fs::symlink("nowhere", r.join("dangling")).unwrap();
     std::os::unix::fs::symlink(".", r.join("loop")).unwrap();
     std::fs::write(r.join("f"), b"hi").unwrap();
