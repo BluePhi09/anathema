@@ -441,8 +441,8 @@ pub fn test_vm(out: &Path, adbd: &Path) -> Result<()> {
 }
 
 /// The Metal layer every system ships when the assets have it: the Vulkan package (tools/m27/virtio3d/build-vulkan.sh's
-/// tarball: Venus, lavapipe, the Khronos loader, /Library/Anathema/Vulkan and the loader's manifests in
-/// /usr/local/share/vulkan) and the Metal bundle (tools/m27/metal/build-macos.sh). With a hardware Vulkan device the
+/// tarball: Venus, lavapipe, the Khronos loader, /Library/Anathema/Vulkan; rootapply leaves
+/// out what it has in /usr/local) and the Metal bundle (tools/m27/metal/build-macos.sh). With a hardware Vulkan device the
 /// gate gives processes Metal; on a CPU device or none it turns Metal and the display pipes off for the boot.
 pub const GPU_VULKAN: &str = "anathema-vulkan-macos-x86_64.tar.gz";
 pub const GPU_METAL: &str = "AnathemaMetal.bundle";

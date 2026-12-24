@@ -1012,8 +1012,7 @@ impl Applier {
             }
         }
 
-        // the Metal layer: the Vulkan package (Venus, lavapipe, the Khronos loader and its manifests in
-        // /usr/local/share/vulkan, where the loader looks) and the Metal bundle, root-owned
+        // the Metal layer: the Vulkan package (Venus, lavapipe, the Khronos loader) and the Metal bundle, root-owned
         let gpu = pay.join("gpu");
         if gpu.join("vulkan.tar").is_file() {
             say("== metal: the Vulkan package and the Metal layer (AnathemaMetal.bundle)");
@@ -1107,7 +1106,9 @@ impl Applier {
 
     /// The Metal layer's drivers, whose packages name their folder without a mark (they are made once and carried from
     /// release to release): unpacked as untar_at, into the folder with the layer's mark. The folder's name also stands
-    /// in links and in the manifests for Khronos' loader.
+    /// in links and in manifests. What the packages have in /usr/local, links and manifests with which any program's copy of
+    /// Khronos' loader finds the drivers, is left out: nothing we ship uses it, and an update leaves the names of a folder
+    /// there that the next one deletes. A test names its driver with VK_DRIVER_FILES.
     fn untar_root(&mut self, tar: &Path, mark: &str) -> Result<usize> {
         const DIR: &str = "/Library/Anathema/Vulkan";
         let to = format!("{DIR}-{mark}");
@@ -1116,7 +1117,7 @@ impl Applier {
     }
 
     /// A tar (ustar, GNU long names) unpacked at /, with `name` applied to every name, link target and .json: files and directories root:wheel with the archive's modes,
-    /// symbolic links as they are. The number of entries.
+    /// symbolic links as they are; nothing below /usr/local. The number of entries.
     fn untar_at(&mut self, tar: &Path, name_of: &dyn Fn(&str) -> String) -> Result<usize> {
         let d = fs::read(tar).with_context(|| format!("reading {}", tar.display()))?;
         let oct = |b: &[u8]| -> Result<u64> {
@@ -1136,6 +1137,9 @@ impl Applier {
                 None => cstr(&h[..100]),
             };
             let p = name_of(&format!("/{}", name.trim_start_matches("./").trim_end_matches('/')));
+            if h[156] != b'L' && p.starts_with("/usr/local/") {
+                continue;
+            }
             let mode = (oct(&h[100..108])? & 0o7777) as u32;
             match h[156] {
                 b'L' => long = Some(cstr(body)),
