@@ -34,6 +34,7 @@ mkdir -p "$OUT/obj"
 MARK=$(bash "$here/mark.sh")
 T="-target x86_64-apple-macos15 -isysroot $SDK -DANA_METAL_MARK=\"$MARK\""
 # headers with assertions put their own path into the program: no folder of the builder's in what people get
+[ -z "${SHARED_TEST:-}" ] || T="$T -DANA_SHARED_TEST" # the shared file on the processor's driver too, short stages (tests of its checks); never for users
 [ -z "${RECORD:-}" ] || T="$T -DANA_RECORDER" # writes down every pipeline (runtime/recorder.mm); never for users
 T="$T -ffile-prefix-map=$here=metal -ffile-prefix-map=$OUT=out -ffile-prefix-map=$VULKAN_HEADERS=vulkan ${LLVM_MACOS:+-ffile-prefix-map=$LLVM_MACOS=llvm}"
 CXXF="$T -O2 -g0 -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wno-unused-variable -Wno-unused-function -Wno-protocol \
