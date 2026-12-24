@@ -53,6 +53,7 @@ fn keystore_answered(report: &[String]) -> Result<()> {
 }
 
 /// Where AnathemaAMFI's screen.cpp puts its own function into a copy of the shared framebuffer connection's table: IOUserClient::clientMemoryForType, counted from the first function.
+/// The same number as ANX_SHARED_MAP_SLOT in its screen.h.
 const SHARED_MAP_SLOT: u64 = 292;
 /// The words in front of the kexts in xkc.bin.
 const XKC_HEADER: u64 = 64;
@@ -717,6 +718,14 @@ mod tests {
             Some(if i >= n { 0 } else if i == slot { function } else { 0x10_0000 + i })
         };
         screen_guard_fits((&sym(0x1000, 0xaaaa), &word), (&sym(0x9000, 0xbbbb), &word))
+    }
+
+    #[test]
+    fn the_kext_and_the_build_mean_the_same_slot_and_room() {
+        let kext = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/m27/kext/AnathemaAMFI");
+        let (h, cpp) = (fs::read_to_string(format!("{kext}/screen.h")).unwrap(), fs::read_to_string(format!("{kext}/screen.cpp")).unwrap());
+        assert!(h.lines().any(|l| l == format!("#define ANX_SHARED_MAP_SLOT {SHARED_MAP_SLOT}")), "screen.h has another slot than {SHARED_MAP_SLOT}");
+        assert!(cpp.contains("u.w[0] == ANX_SHARED_MAP_SLOT * 8 + 1") && cpp.contains(&format!("anx_shared_table, {SHARED_TABLE_ROOM},")));
     }
 
     #[test]
