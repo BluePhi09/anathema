@@ -6,9 +6,11 @@
 #include "anvgpu.h"
 #include "twin.h"
 #include <IOKit/IOKitLib.h>
+#include <atomic>
 
 static bool gVirtio;
 static bool gTwinsOff;     // plist SurfaceTwins false: the connection is there for the busy calls only
+static std::atomic<bool> gBusyRefused;   // it said it takes them and then did not know the call: not asked again
 static bool gBusyCalls;    // the driver takes ANVGPU_TWIN_BUSY / IDLE (AGPU_TWIN_BUSY / IDLE)
 static bool gNoOutputs;    // no driver with a 3D side drives a display: the GPU is a card without outputs, or the processor
 static_assert(sizeof(agpu_surface_twin) == sizeof(anvgpu_surface_twin) && AGPU_TWIN_SET == ANVGPU_TWIN_SET &&
@@ -69,7 +71,8 @@ static io_connect_t twinConn()
 			return;
 		}
 		anaLog("surface twins: the driver takes them");
-		gBusyCalls = (v & 0xffff) >= 4;   // 1.4: AGPU_TWIN_BUSY / IDLE
+		// 1.4: AGPU_TWIN_BUSY / IDLE. Some builds meant something else by 1.4 and refuse the call: gBusyRefused
+		gBusyCalls = (v & 0xffff) >= 4;
 		conn = c;
 	});
 	return conn;
@@ -132,7 +135,7 @@ bool anaSurfaceBusyUsable()
 			       : off ? "once their GPU work is done (plist ScheduledAtSubmit)" : "once their GPU work is done (the driver cannot wait for them)");
 		return can && !off;
 	}();
-	return on;
+	return on && !gBusyRefused;
 }
 
 bool anaSurfaceBusy(uint32_t sid, uint64_t seq, bool start)
@@ -145,5 +148,7 @@ bool anaSurfaceBusy(uint32_t sid, uint64_t seq, bool start)
 	kern_return_t kr = IOConnectCallMethod(c, gVirtio || marks ? (uint32_t)ANVGPU_SURFACE_TWIN : (uint32_t)AGPU_SURFACE_TWIN, nullptr, 0, &t, sizeof t, &state, &n, nullptr, nullptr);
 	static int said;
 	if (kr && said++ < 4) anaLog("display surface %u: %s -> 0x%x", sid, start ? "busy" : "idle", kr);
+	if (start && (kr == kIOReturnBadArgument || kr == kIOReturnUnsupported) && !gBusyRefused.exchange(true))
+		anaLog("the display driver does not know busy marks: \"scheduled\" comes once the GPU work is done from here on");
 	return !kr;
 }
