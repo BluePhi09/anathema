@@ -226,6 +226,15 @@ Mesa 26.3.1: RADV on macOS over AnathemaRadeon.kext, through libdrm with libdrm-
     }
  
     /* Allow all devices on a virtual winsys, otherwise do a basic support check. */
+@@ -2786,7 +2800,7 @@
+    pdev->emulate_astc = true;
+ #else
+    pdev->emulate_etc2 = !pdev->info.has_etc_support && pdev->drirc.features.require_etc2;
+-   pdev->emulate_astc = pdev->drirc.features.require_astc;
++   pdev->emulate_astc = UTIL_APPLE || pdev->drirc.features.require_astc; /* every macOS program may bring ASTC textures */
+ #endif
+ 
+    const char *name = ac_get_family_name(pdev->info.family);
 @@ -2881,7 +2895,10 @@
     }
     pdev->primary_devid = primary_stat.st_rdev;
