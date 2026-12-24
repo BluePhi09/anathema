@@ -3,7 +3,7 @@
 //! it, six finished network drivers and the laptop input drivers were in the repository and in no installer, and only
 //! users noticed.
 
-use crate::payload::GPU_NVK;
+use crate::payload::{GPU_HASVK, GPU_NVK};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -132,9 +132,11 @@ fn check_against(list: &[Kext], assets: &Path) -> Result<()> {
         .map(|k| format!("{} is missing", k.folder()))
         .collect();
     bad.extend(left_out(list, assets)?);
-    // NVClean without its Vulkan driver: a card that is driven and draws nothing, and only its owner would notice
-    if list.iter().any(|k| k.name == "NVClean" && (k.ship == Ship::Always || k.ship == Ship::Carried && has(assets, &k.name))) && !assets.join(GPU_NVK).is_file() {
-        bad.push(format!("{GPU_NVK} is missing, NVClean's Vulkan driver (tools/m27/kext/NVClean/tools/nvk/build.sh)"));
+    // a graphics driver without its Vulkan half: a card that is driven and draws nothing, and only its owner would notice
+    for (kext, half, script) in [("NVClean", GPU_NVK, "tools/m27/kext/NVClean/tools/nvk/build.sh"), ("AnathemaHSW", GPU_HASVK, "tools/m27/hasvk/build.sh")] {
+        if list.iter().any(|k| k.name == kext && (k.ship == Ship::Always || k.ship == Ship::Carried && has(assets, &k.name))) && !assets.join(half).is_file() {
+            bad.push(format!("{half} is missing, {kext}'s Vulkan driver ({script})"));
+        }
     }
     ensure!(bad.is_empty(), "the bundle's kexts are not those of data/kexts.json:\n  {}", bad.join("\n  "));
     Ok(())
@@ -163,20 +165,26 @@ mod tests {
         plist::Value::from_file(p).unwrap()
     }
 
-    /// Every (vendor, device) a kext's personalities name one by one.
-    fn pci_ids(name: &str) -> BTreeSet<(u16, u16)> {
+    /// What a kext's personalities match: (device and vendor as config space has them, the bits that count).
+    fn pci_matches(name: &str) -> BTreeSet<(u32, u32)> {
         let p = plist_of(name);
+        let hex = |x: &str| u32::from_str_radix(x.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{name}: {x}: {e}"));
         let mut out = BTreeSet::new();
         for q in p.as_dictionary().unwrap().get("IOKitPersonalities").and_then(|v| v.as_dictionary()).into_iter().flat_map(|d| d.values()) {
             for key in ["IOPCIMatch", "IOPCIPrimaryMatch"] {
                 for m in q.as_dictionary().and_then(|d| d.get(key)).and_then(|v| v.as_string()).unwrap_or_default().split_whitespace() {
-                    assert!(!m.contains('&'), "{name}: {m}: this test reads whole ids only");
-                    let id = u32::from_str_radix(m.trim_start_matches("0x"), 16).unwrap();
-                    out.insert((id as u16, (id >> 16) as u16));
+                    let (id, mask) = m.split_once('&').unwrap_or((m, "ffffffff"));
+                    out.insert((hex(id), hex(mask)));
                 }
             }
         }
         out
+    }
+
+    /// Every (vendor, device) a kext's personalities name one by one.
+    fn pci_ids(name: &str) -> BTreeSet<(u16, u16)> {
+        let all = pci_matches(name).into_iter();
+        all.inspect(|(id, mask)| assert_eq!(*mask, u32::MAX, "{name}: {id:08x}: this test reads whole ids only")).map(|(id, _)| (id as u16, (id >> 16) as u16)).collect()
     }
 
     #[test]
@@ -211,11 +219,11 @@ mod tests {
 
     #[test]
     fn no_two_shipped_drivers_take_one_card() {
-        let ship: Vec<_> = all().iter().filter(|k| k.ship == Ship::Always).map(|k| (&k.name, pci_ids(&k.name))).collect();
+        let ship: Vec<_> = all().iter().filter(|k| k.ship == Ship::Always).map(|k| (&k.name, pci_matches(&k.name))).collect();
         for (i, (a, ids)) in ship.iter().enumerate() {
             for (b, other) in &ship[i + 1..] {
-                let both: Vec<_> = ids.intersection(other).collect();
-                assert!(both.is_empty(), "{a} and {b} both match {both:04x?}");
+                let both = ids.iter().find_map(|x| other.iter().find(|y| (x.0 ^ y.0) & x.1 & y.1 == 0).map(|y| (x, y)));
+                assert!(both.is_none(), "{a} and {b} both match a card: {both:08x?}");
             }
         }
     }
@@ -246,6 +254,8 @@ mod tests {
         for k in all().iter().filter(|k| matches!(k.ship, Ship::Required | Ship::Always)) {
             put(&k.folder());
         }
+        fs::write(d.join(GPU_NVK), "").unwrap();
+        fs::write(d.join(GPU_HASVK), "").unwrap();
         check(&d).unwrap();
         put("AnathemaNew.kext");
         assert!(check(&d).unwrap_err().to_string().contains("AnathemaNew.kext is not in"));
@@ -287,31 +297,37 @@ mod tests {
             let off = format!("anxOff(\"{}\")", k.id.rsplit('.').next().unwrap());
             assert!(src.contains(&off), "{} doesn't ask {off}", k.name);
             for (vendor, device) in pci_ids(&k.name) {
-                assert!(crate::check::network(vendor, device).1.contains(": new, "), "{vendor:04x}:{device:04x}: compat.json doesn't say new");
+                let (_, says) = if k.net { crate::check::network(vendor, device) } else { crate::check::gpu(vendor, device) };
+                assert!(says.contains(": new, ") || says.contains("is off here"), "{vendor:04x}:{device:04x}: compat.json doesn't say new");
             }
         }
     }
 
     #[test]
-    fn nvclean_needs_its_vulkan_driver() {
-        let d = std::env::temp_dir().join(format!("anathema-kexts-nvk-{}", std::process::id()));
+    fn a_graphics_driver_needs_its_vulkan_half() {
+        vulkan_half("NVClean", GPU_NVK, crate::payload::has_nvk);
+        vulkan_half("AnathemaHSW", GPU_HASVK, crate::payload::has_hasvk);
+    }
+
+    fn vulkan_half(kext: &str, half: &str, goes_in: fn(&Path) -> bool) {
+        let d = std::env::temp_dir().join(format!("anathema-kexts-{kext}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
-        let list = |ship: &str| parse(&format!(r#"{{"kexts": [{{"kext": "NVClean", "id": "x", "ship": "{ship}", "why": "-"}}]}}"#)).unwrap();
+        let list = |ship: &str| parse(&format!(r#"{{"kexts": [{{"kext": "{kext}", "id": "x", "ship": "{ship}", "why": "-"}}]}}"#)).unwrap();
         fs::create_dir_all(&d).unwrap();
         check_against(&list("no"), &d).unwrap();
         check_against(&list("carried"), &d).unwrap();
-        fs::create_dir_all(d.join("NVClean.kext/Contents")).unwrap();
-        fs::write(d.join("NVClean.kext/Contents/Info.plist"), "").unwrap();
+        fs::create_dir_all(d.join(format!("{kext}.kext/Contents"))).unwrap();
+        fs::write(d.join(format!("{kext}.kext/Contents/Info.plist")), "").unwrap();
         for ship in ["always", "carried"] {
-            assert!(check_against(&list(ship), &d).unwrap_err().to_string().contains(GPU_NVK), "{ship}");
+            assert!(check_against(&list(ship), &d).unwrap_err().to_string().contains(half), "{ship}");
         }
-        fs::write(d.join(GPU_NVK), "").unwrap();
+        fs::write(d.join(half), "").unwrap();
         for ship in ["always", "carried"] {
             check_against(&list(ship), &d).unwrap();
         }
-        // and NVK goes into a system exactly when the collection has the kext
-        let ships = matches!(all().iter().find(|k| k.name == "NVClean").unwrap().ship, Ship::Always | Ship::Carried);
-        assert_eq!(crate::payload::has_nvk(&d), ships);
+        // and it goes into a system exactly when the collection has the kext
+        let ships = matches!(all().iter().find(|k| k.name == kext).unwrap().ship, Ship::Always | Ship::Carried);
+        assert_eq!(goes_in(&d), ships);
         fs::remove_dir_all(&d).unwrap();
     }
 

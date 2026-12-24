@@ -683,18 +683,6 @@ impl Applier {
         self.t.chmod(&p, 0o600);
         say(&format!("fix37: {u} password set, uuid {uuid}"));
 
-        // a --gpu payload (gpu/iop): IOPresentment stays on, for the display pipe
-        if self.pay.join("gpu/iop").is_file() {
-            say("== fix39 left out (--gpu: IOPresentment stays on)");
-        } else {
-            say("== fix39: CoreDisplay IOPresentment off");
-            let cd = "/Library/Preferences/com.apple.CoreDisplay";
-            self.defaults(cd, "useIOP", Value::Boolean(false))?;
-            self.defaults(cd, "useIOP_onIG", Value::Boolean(false))?;
-            self.t.chmod(&format!("{cd}.plist"), 0o644);
-            self.t.chown(&format!("{cd}.plist"), 0, 0);
-        }
-
         // At the login window nobody's session is open, so there is nothing to lock, and its saver is Apple's video, which
         // keeps two cores busy without a GPU. In a session the saver stays on, it is the only idle lock.
         say("== no screen saver at the login window");
@@ -1027,10 +1015,12 @@ impl Applier {
             self.t.chown("/Library/Anathema", 0, 0);
             let n = self.untar_root(&gpu.join("vulkan.tar"), &mark)?;
             say(&format!("metal: {n} entries of the Vulkan package"));
-            // NVK, where the collection has NVClean: beside the others, with a manifest of its own
-            if gpu.join("nvk.tar").is_file() {
-                let n = self.untar_root(&gpu.join("nvk.tar"), &mark)?;
-                say(&format!("metal: {n} entries of NVIDIA's Vulkan driver (NVK)"));
+            // the drivers of real cards, where the collection has their kext: beside the others, each with a manifest of its own
+            for (tar, what) in [("nvk.tar", "NVIDIA's Vulkan driver (NVK)"), ("hasvk.tar", "the HD 4600's Vulkan driver (hasvk)")] {
+                if gpu.join(tar).is_file() {
+                    let n = self.untar_root(&gpu.join(tar), &mark)?;
+                    say(&format!("metal: {n} entries of {what}"));
+                }
             }
             let dir = &format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle");
             let mut files = Vec::new();

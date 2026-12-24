@@ -288,6 +288,7 @@ static_assert(sizeof(ana_args) == 26 * 64 && ANA_ARGS_OFF_ZEROS % 64 == 0 && ANA
 	AnaMemRef _vsConst, _fsConst;
 	NSArray *_vsSamplers, *_fsSamplers; // constexpr samplers, kept alive with the pipeline
 	std::vector<uint32_t> _vsSamplerSlots, _fsSamplerSlots;
+	VkPipelineLayout _layout;
 	VkShaderModule _vs, _fs;
 	std::string _vsName, _fsName;
 	AnaColorTarget _targets[8];
@@ -305,6 +306,7 @@ static_assert(sizeof(ana_args) == 26 * 64 && ANA_ARGS_OFF_ZEROS % 64 == 0 && ANA
 	uint32_t _argLines[2], _usedBuffers[2];
 	std::mutex _lock;
 	std::map<AnaRenderVariantKey, VkPipeline> _variants;
+	std::string _spvHash[2]; // of the vertex and the fragment function: names the pipeline from run to run
 }
 
 static VkShaderModule makeModule(AnaVk *vk, const std::vector<uint32_t> &spv)
@@ -369,11 +371,13 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 	_vs = makeModule(vk, spv);
 	_modules[0] = anaHash(spv.data(), spv.size() * 4);
 	_airs[0] = airOf(air, _vsName, opt);
+	_spvHash[0] = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
 	_vsConst = constUpload(vk, _vsInfo.constantData);
 	if (!(_vsSamplers = anaConstSamplers(d, _vsInfo, _vsSamplerSlots)))
 		return fail(@"constexpr samplers of the vertex function");
 	_rasterizes = desc.rasterizationEnabled && !_vsInfo.returnsVoid; // also without a fragment function: depth and stencil are still written
 	if (ff && _rasterizes) {
+		opt.firstBinding = (uint32_t)_vsInfo.bindings.size();
 		opt.link = _vsInfo.varyings; // fragment inputs take the vertex outputs' locations (03 §14.4)
 		for (uint32_t i = 0; i < 8; i++) // A8Unorm attachments are R8 images
 			if (desc.colorAttachments[i].pixelFormat == MTLPixelFormatA8Unorm)
@@ -393,6 +397,7 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 		_fs = makeModule(vk, spv);
 		_modules[1] = anaHash(spv.data(), spv.size() * 4);
 		_airs[1] = airOf(air, _fsName, opt);
+		_spvHash[1] = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
 		_fsConst = constUpload(vk, _fsInfo.constantData);
 		if (!(_fsSamplers = anaConstSamplers(d, _fsInfo, _fsSamplerSlots)))
 			return fail(@"constexpr samplers of the fragment function");
@@ -411,6 +416,8 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 				lines |= argLine(ANA_ARGS_OFF_TEXTURE + 4 * k) | argLine(ANA_ARGS_OFF_TEXSTORAGE + 4 * k);
 		if (!f.samplers.empty()) lines |= argLine(ANA_ARGS_OFF_SAMPLER);
 	}
+	if (!(_layout = vk->layoutFor(_vsInfo.bindings, _fsInfo.bindings)))
+		return fail(@"too many textures and samplers for this device");
 	for (int s = 0; s < 2; s++)
 		for (auto &t : (s ? _fsInfo : _vsInfo).textures)
 			for (uint32_t k = 0; !t.unused && k < t.count && t.index + k < ANA_MAX_TEXTURES; k++) _sampledIdx[s].push_back(t.index + k);
@@ -579,6 +586,8 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 - (uint32_t)argLines:(int)stage { return _argLines[stage]; }
 - (uint32_t)usedBuffers:(int)stage { return _usedBuffers[stage]; }
 - (const std::vector<uint32_t> &)vertexBindings { return _vertexBindings; }
+- (VkPipelineLayout)layout { return _layout; }
+- (AnaVk::StageBindings)stageBindings:(int)s args:(const ana_args *)a { return {s ? &_fsInfo.bindings : &_vsInfo.bindings, a, s ? &_fsSamplerSlots : &_vsSamplerSlots}; }
 - (MTLPixelFormat)depthFormat { return _depthFormat; }
 - (MTLPixelFormat)stencilFormat { return _stencilFormat; }
 - (BOOL)rasterizes { return _rasterizes; }
@@ -606,6 +615,30 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 	auto it = _variants.find(key);
 	if (it != _variants.end())
 		return it->second;
+	VkPipeline p = VK_NULL_HANDLE;
+	VkResult r;
+	if (!self.anaDevice.vk->fixedBindings) {
+		r = [self create:key pipeline:&p];
+	} else {
+		std::string id = AnaVk::pipelineKey({{_spvHash[0].data(), _spvHash[0].size()}, {_spvHash[1].data(), _spvHash[1].size()}, {&key.topologyClass, sizeof key.topologyClass},
+		                                     {&key.fill, sizeof key.fill}, {&key.depthClamp, sizeof key.depthClamp}, {key.color.data(), sizeof key.color},
+		                                     {&key.depth, sizeof key.depth}, {&key.stencil, sizeof key.stencil}, {&_samples, sizeof _samples}});
+		std::string name = self.label.length ? self.label.UTF8String : _fsName.c_str();
+		AnaRenderVariantKey k = key;
+		r = self.anaDevice.vk->compileLimited([self, k](VkPipeline *out) { return [self create:k pipeline:out]; }, name, id, &p, [self, k](VkPipeline late) {
+			std::lock_guard<std::mutex> g2(self->_lock);
+			self->_variants[k] = late;
+		});
+	}
+	if (r != VK_SUCCESS)
+		anaLog("vkCreateGraphicsPipelines (%s, %s): %d", _vsName.c_str(), _fsName.c_str(), r);
+	_variants[key] = p;
+	return p;
+}
+
+// on a compiler thread, perhaps after everybody stopped waiting
+- (VkResult)create:(const AnaRenderVariantKey &)key pipeline:(VkPipeline *)p
+{
 	AnaVk *vk = self.anaDevice.vk;
 	VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
 	// constexpr samplers: their bindless indices (abi.h ANA_SPEC_CONST_SAMPLER)
@@ -699,22 +732,20 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 	gp.pDepthStencilState = &ds;
 	gp.pColorBlendState = &cb;
 	gp.pDynamicState = &dsi;
-	gp.layout = vk->layout;
-	VkPipeline p = VK_NULL_HANDLE;
+	gp.layout = _layout;
+	if (vk->fixedBindings) // a layout of its own, which the shared list doesn't know
+		return vk->vkCreateGraphicsPipelines(vk->dev, vk->pipelineCache, 1, &gp, nullptr, p);
 #ifdef ANA_RECORDER
 	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #endif
-	VkResult r = anaMakePipeline(vk, &gp, nullptr, _modules, _airs, &p, self.label.length ? self.label.UTF8String : _fsName.c_str());
+	VkResult r = anaMakePipeline(vk, &gp, nullptr, _modules, _airs, p, self.label.length ? self.label.UTF8String : _fsName.c_str());
 #ifdef ANA_RECORDER
 	std::string what;
 	for (int f : key.color) what += std::to_string(f) + " ";
 	for (int f : {(int)key.depth, (int)key.stencil, (int)key.topologyClass, (int)key.fill, (int)key.depthClamp}) what += std::to_string(f) + " ";
 	anaRecord("v", clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0, what + "| " + _recipe);
 #endif
-	if (r != VK_SUCCESS)
-		anaLog("vkCreateGraphicsPipelines (%s, %s): %d", _vsName.c_str(), _fsName.c_str(), r);
-	_variants[key] = p;
-	return p;
+	return r;
 }
 @end
 
@@ -1350,7 +1381,7 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 		}
 		_vk->vkUpdateDescriptorSets(_vk->dev, n, w, 0, nullptr);
 	}
-	_vk->vkCmdBindDescriptorSets(_vkcb, VK_PIPELINE_BIND_POINT_GRAPHICS, _vk->layout, 1, 1, &_fetchSet, 0, nullptr);
+	_vk->vkCmdBindDescriptorSets(_vkcb, VK_PIPELINE_BIND_POINT_GRAPHICS, _pipe.layout, 1, 1, &_fetchSet, 0, nullptr);
 	VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
 	mb.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 	mb.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -1497,9 +1528,18 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 	if (!pc[0] || !pc[1])
 		return NO;
 	if (pc[0] != _b->pushed[0] || pc[1] != _b->pushed[1]) {
-		_vk->vkCmdPushConstants(cb, _vk->layout, VK_SHADER_STAGE_ALL, 0, 16, pc);
+		_vk->vkCmdPushConstants(cb, _pipe.layout, VK_SHADER_STAGE_ALL, 0, 16, pc);
 		_b->pushed[0] = pc[0];
 		_b->pushed[1] = pc[1];
+	}
+	if (_vk->fixedBindings) {
+		ana_args a[2] = {_stage[0].args, _stage[1].args};
+		if (_loop)
+			for (int s = 0; s < 2; s++)
+				for (uint32_t i : [_pipe sampledIndices:s])
+					if (_stage[s].texObj[i] && [self isTarget:_stage[s].texObj[i]]) a[s].texture[i] = _stage[s].texObj[i].loopSlot;
+		AnaVk::StageBindings b[2] = {[_pipe stageBindings:0 args:&a[0]], [_pipe stageBindings:1 args:&a[1]]};
+		_vk->pushBindings(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, _pipe.layout, b, 2);
 	}
 	for (uint32_t bi : _pipe.vertexBindings) {
 		const AnaBinding &x = _stage[0].buffers[bi];

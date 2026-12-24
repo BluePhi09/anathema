@@ -2418,6 +2418,59 @@ static void msaaCases(void)
 	}
 }
 
+// A draw whose vertex function reads memory after one whose vertex function reads none, in the same pass: CoreGraphics draws a line of text so (first the white page,
+// then the glyphs out of a buffer). On Haswell the second draw read nothing but zeros and Safari's pages had no text.
+static void afterPlainCases(void)
+{
+	NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\nstruct O { float4 p [[position]]; float4 c; };\n"
+	    "struct Q { float4 at; float4 color; };\n"
+	    "vertex O plain(uint v [[vertex_id]]) { return {float4((v & 1) ? 1 : -1, (v & 2) ? 1 : -1, 0, 1), float4(0.25)}; }\n"
+	    "vertex O reads(uint v [[vertex_id]], uint i [[instance_id]], const device Q *q [[buffer(1)]]) { Q x = q[i]; return {float4(x.at.x + (v & 1) * x.at.z, x.at.y + ((v >> 1) & 1) * x.at.w, 0, 1), x.color}; }\n"
+	    "fragment float4 f(O i [[stage_in]]) { return i.c; }\n";
+	NSError *e = nil;
+	id<MTLLibrary> l = [dev newLibraryWithSource:src options:nil error:&e];
+	if (!l) { result("after-plain", NO, @"library: %@", e.localizedDescription); return; }
+	id<MTLRenderPipelineState> ps[2];
+	for (int i = 0; i < 2; i++) {
+		MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new];
+		p.vertexFunction = [l newFunctionWithName:i ? @"reads" : @"plain"];
+		p.fragmentFunction = [l newFunctionWithName:@"f"];
+		p.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+		ps[i] = [dev newRenderPipelineStateWithDescriptor:p error:&e];
+		if (!ps[i]) { result("after-plain", NO, @"pipeline: %@", e.localizedDescription); return; }
+	}
+	const float quads[16] = {-1, -1, 0.5, 1, 1, 0, 0, 1, 0, 0, 1, 0.5, 0, 1, 0, 1};
+	id<MTLBuffer> b = [dev newBufferWithBytes:quads length:sizeof quads options:0];
+	MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:32 height:32 mipmapped:NO];
+	td.usage = MTLTextureUsageRenderTarget;
+	int wrong = 0;
+	for (int round = 0; round < 3; round++) {
+		id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor new];
+		rp.colorAttachments[0].texture = t;
+		rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
+		[r setRenderPipelineState:ps[0]];
+		[r drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+		[r setRenderPipelineState:ps[1]];
+		[r setVertexBuffer:b offset:0 atIndex:1];
+		[r drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:2];
+		[r endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		uint32_t px[32 * 32];
+		[t getBytes:px bytesPerRow:128 fromRegion:MTLRegionMake2D(0, 0, 32, 32) mipmapLevel:0];
+		for (int y = 0; y < 32; y++)
+			for (int x = 0; x < 32; x++) {
+				const uint32_t want = x < 8 && y >= 16 ? 0xff0000ff : x >= 16 && y >= 8 && y < 16 ? 0xff00ff00 : 0x40404040;
+				wrong += px[y * 32 + x] != want;
+			}
+	}
+	result("after-plain", !wrong, @"a draw that reads memory after one that reads none: %d of 3072 pixels wrong", wrong);
+}
+
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
@@ -2751,6 +2804,7 @@ int main(int argc, char **argv)
 			printf("time %d textured passes %dx%d: %.3f us per pass\n", frames, S, S, us);
 		}
 
+		if (want(only, @"after-plain")) afterPlainCases();
 		if (want(only, @"cbleak")) cbLeakCases();
 		if (want(only, @"cbfail")) cbFailCases();
 

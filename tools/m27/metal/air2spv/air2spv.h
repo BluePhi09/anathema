@@ -76,6 +76,17 @@ struct IfaceVar {
 	uint32_t index = 0; // render targets: dual-source index
 };
 
+// fixed bindings (Options::fixedBindings): one descriptor of set 0 the function uses, and where its contents come from
+struct Binding {
+	enum Kind { Sampled, Storage, Sampler, UniformTexel, StorageTexel };
+	Kind kind = Sampled;
+	uint32_t binding = 0;   // in set 0
+	uint32_t index = 0;     // [[texture(n)]], [[sampler(n)]], or the position in constSamplers
+	uint32_t level = 0;     // Storage: the level of the texture's view; a level it does not have is a null descriptor
+	uint32_t variant = 0;   // Sampler: ANA_SAMPLER_* (abi.h)
+	bool constSampler = false, defaultSampler = false; // Sampler: a constexpr one; the default one (sampler group 0)
+};
+
 struct KernelInfo {
 	std::string name;
 	Stage stage = Stage::Kernel;
@@ -101,6 +112,7 @@ struct KernelInfo {
 	bool simdEmulated = false; // SIMD-groups emulated in threadgroup memory: the runtime reserves one word per thread
 	                           // after everything else and passes its word index (ANA_SPEC_SIMD_SCRATCH)
 	uint32_t checkedAccesses = 0, uncheckedAccesses = 0; // reads and writes of buffers with and without a range check (tests)
+	std::vector<Binding> bindings; // Options::fixedBindings only: ascending, from Options::firstBinding on
 	std::vector<std::string> notes; // known small differences, logged once per pipeline
 };
 
@@ -118,6 +130,13 @@ struct Options {
 	bool keepFlow = false;             // control flow as StructurizeCFG leaves it
 	bool validate = false;             // checks the prepared LLVM function (the CLI does; spirv-val is the tests' business)
 	bool infNanPreserve = true;
+	// a device without descriptor indexing: each texture and sampler argument gets a descriptor of its own (KernelInfo::
+	// bindings) instead of an index into the bindless arrays. Handles from anywhere else than an argument are refused
+	bool fixedBindings = false;
+	uint32_t firstBinding = 0;         // fragment functions: the number of bindings the vertex function took
+	bool framebufferFetch = true;      // VK_KHR_dynamic_rendering_local_read; without it functions that read [[color(n)]] are refused
+	bool storageRead = true;           // shaderStorageImageReadWithoutFormat; without it read_write textures are read through
+	                                   // the sampled view (as good as MSL promises while the function has no texture fence)
 	bool minLod = false;               // shaderResourceMinLod: min_lod_clamp on samples
 	bool gatherExtended = false;       // shaderImageGatherExtended: non-constant gather offsets
 	// graphics: geometryShader (SPIR-V's condition for a fragment's primitive id), shaderOutputLayer, shaderOutputViewportIndex,

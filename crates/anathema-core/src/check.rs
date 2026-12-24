@@ -62,6 +62,12 @@ pub fn network(vendor: u16, device: u16) -> (String, String) {
     judge(&serde_json::from_str(COMPAT).unwrap(), "network", &json!({"class": 0x200, "vendor": vendor, "device": device}))
 }
 
+/// The verdict on a graphics card.
+#[cfg(test)]
+pub fn gpu(vendor: u16, device: u16) -> (String, String) {
+    judge(&serde_json::from_str(COMPAT).unwrap(), "gpu", &json!({"class": 0x300, "vendor": vendor, "device": device}))
+}
+
 /// (vendor, device) of every PCI function of the PC this runs on, None where this system can't be asked.
 pub fn pci() -> Option<Vec<(u16, u16)>> {
     Some(probe().ok()?.pci.iter().map(|p| (p.vendor, p.device)).collect())

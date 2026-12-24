@@ -25,7 +25,7 @@ static inline bool anaDriverFits(const char *path)
 	name = name ? name + 1 : path;
 	if (!strcmp(name, "libvulkan_virtio.dylib")) // vn_renderer_anathema.c
 		return anaService(IOServiceMatching(ANVGPU_SERVICE));
-	if (!strcmp(name, "libvulkan_nouveau.dylib")) { // NVK's anathema_gpu_enumerate
+	if (!strcmp(name, "libvulkan_nouveau.dylib") || !strcmp(name, "libvulkan_intel_hasvk.dylib")) { // NVK's anathema_gpu_enumerate, hasvk's the same
 		const int major = AGPU_ABI_MAJOR;
 		const void *key = CFSTR(AGPU_SERVICE_PROPERTY);
 		const void *value = CFNumberCreate(NULL, kCFNumberIntType, &major);

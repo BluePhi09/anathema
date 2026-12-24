@@ -31,7 +31,17 @@ macro_rules! patch {
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
 const PATCHES: [Patch; 19] = [
-    patch!("", 127225696, [0x80, 0x3d, 0x16], [0x31, 0xc0, 0xc3], "fix40 CoreDisplay UseIOPresentment() -> false"),
+    // CoreDisplay keeps IOPresentment off when no framebuffer's class name is Intel's, AMD's, NVIDIA's or Apple's paravirtual
+    // one. The byte is what its classifier answers for "none of them" (1, unknown); 2 is the integrated GPU's answer, without
+    // naming our classes after a GPU maker. It only lets CoreDisplay look for display pipes: at every start it goes back to
+    // the framebuffer by itself where no driver of ours offers one. Patched with the bytes around it, unique in the file.
+    patch!(
+        "",
+        128084076,
+        [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x01, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
+        [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x02, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
+        "fix273gv CoreDisplay vendor of an unknown framebuffer: integrated"
+    ),
     patch!("", 127452752, [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x74, 0x0a], [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x90, 0x90], "fix42 MetalDevice assert"),
     patch!("", 96375315, [0xe8, 0xc0, 0x30, 0xfa, 0xff, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], [0x0f, 0x1f, 0x44, 0x00, 0x00, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], "fix43 SkyLight display-state header decode"),
     patch!("", 96377426, [0x83, 0xbd, 0xf0, 0xfc, 0xff, 0xff, 0x05], [0x83, 0xbd, 0xf0, 0xfc, 0xff, 0xff, 0x7f], "fix45 mode gate"),
@@ -58,12 +68,9 @@ const PATCHES: [Patch; 19] = [
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
 ];
 
-/// The patches of the cache file `rel`. `gpu` (`--gpu`): fix40 stays out and CoreDisplay's vendor byte goes in.
-fn patches(rel: &str, gpu: bool) -> Vec<&'static Patch> {
-    let of = |p: &&Patch| format!("{MAIN}{}", p.file) == rel;
-    let mut v: Vec<&'static Patch> = PATCHES.iter().filter(|p| !(gpu && p.at == FIX40_AT && p.file.is_empty())).filter(of).collect();
-    v.extend(gpu.then_some(&VENDOR).filter(of));
-    v
+/// The patches of the cache file `rel`.
+fn patches(rel: &str) -> Vec<&'static Patch> {
+    PATCHES.iter().filter(|p| format!("{MAIN}{}", p.file) == rel).collect()
 }
 
 fn caches() -> Vec<String> {
@@ -449,21 +456,8 @@ pub const GPU_METAL: &str = "AnathemaMetal.bundle";
 /// NVK, Mesa's Vulkan driver for NVIDIA cards (tools/m27/kext/NVClean/tools/nvk/build.sh's tarball: the library in
 /// /Library/Anathema/Vulkan, its manifest for the loader, the licence texts)
 pub const GPU_NVK: &str = "anathema-nvk-macos-x86_64.tar.gz";
-/// fix40's site (CoreDisplay::UseIOPresentment, 26C62): `--gpu` leaves its own code there
-const FIX40_AT: u64 = 127225696;
-/// The CoreDisplay vendor byte (26C62, at 128084084): CoreDisplay classifies each framebuffer by its class name and
-/// keeps IOPresentment off when none is Intel, AMD, NVIDIA or Apple's paravirtual one. The byte is the constant its
-/// classifier answers for "none of them" (1, unknown); 2 makes that the integrated-GPU answer, so IOPresentment and
-/// display-pipe info follow CoreDisplay's preferences for an integrated GPU, without naming our classes after a GPU
-/// maker. Patched with the bytes around it, which are unique in the file.
-const VENDOR: Patch = patch!(
-    "",
-    128084076,
-    [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x01, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
-    [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x02, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
-    "gpu CoreDisplay vendor of an unknown framebuffer: integrated"
-);
-
+/// hasvk, Mesa's Vulkan driver for the HD 4600 of 4th generation Core processors (tools/m27/hasvk/build.sh's tarball, the same three things)
+pub const GPU_HASVK: &str = "anathema-hasvk-macos-x86_64.tar.gz";
 /// Whether the assets hold the Metal layer (both parts); a build without it still works, without Metal.
 pub fn has_metal_layer(assets: &Path) -> bool {
     assets.join(GPU_VULKAN).is_file() && assets.join(GPU_METAL).join("Contents/Info.plist").is_file()
@@ -474,14 +468,19 @@ pub fn has_nvk(assets: &Path) -> bool {
     assets.join(GPU_NVK).is_file() && crate::kexts::linked(assets, "NVClean")
 }
 
+/// The same for hasvk and AnathemaHSW.
+pub fn has_hasvk(assets: &Path) -> bool {
+    assets.join(GPU_HASVK).is_file() && crate::kexts::linked(assets, "AnathemaHSW")
+}
+
 /// For root-apply: the Vulkan package, unpacked from its gzip into gpu/vulkan.tar, and the Metal bundle
-/// (gpu/AnathemaMetal.bundle); NVK the same way as gpu/nvk.tar.
+/// (gpu/AnathemaMetal.bundle); NVK and hasvk the same way as gpu/nvk.tar and gpu/hasvk.tar.
 pub fn metal_layer(out: &Path, assets: &Path) -> Result<()> {
     let g = out.join("gpu");
     let _ = fs::remove_dir_all(&g);
     fs::create_dir_all(&g)?;
-    for (from, to) in [(GPU_VULKAN, "vulkan.tar"), (GPU_NVK, "nvk.tar")] {
-        if from == GPU_NVK && !has_nvk(assets) {
+    for (from, to, goes_in) in [(GPU_VULKAN, "vulkan.tar", true), (GPU_NVK, "nvk.tar", has_nvk(assets)), (GPU_HASVK, "hasvk.tar", has_hasvk(assets))] {
+        if !goes_in {
             continue;
         }
         let gz = fs::File::open(assets.join(from)).with_context(|| format!("assets/{from}"))?;
@@ -489,13 +488,6 @@ pub fn metal_layer(out: &Path, assets: &Path) -> Result<()> {
         std::io::copy(&mut flate2::read::GzDecoder::new(gz), &mut tar).with_context(|| format!("unpacking assets/{from}"))?;
     }
     copy_dir(&assets.join(GPU_METAL), &g.join(GPU_METAL))?;
-    Ok(())
-}
-
-/// `--gpu`: the mark (gpu/iop) that has root-apply leave fix39 out. The main cache's part is in `make`.
-pub fn gpu(out: &Path) -> Result<()> {
-    fs::create_dir_all(out.join("gpu"))?;
-    fs::write(out.join("gpu/iop"), "")?;
     Ok(())
 }
 
@@ -518,9 +510,8 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 /// (`build --installed`), which gets no disk installer.
 /// `describe_caches`: the dyld caches go in as descriptions over the stock files in `inputs` (see [`cache_described`]);
 /// only for a root put together in memory, while `inputs` stays where it is until the volume is written.
-/// `gpu`: the main cache for the GPU display path (see `patches`). Changes Apple's signed code, as the other patches do.
 #[allow(clippy::too_many_arguments)]
-pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Option<&Path>, companion: &Path, build: &str, describe_caches: bool, gpu: bool) -> Result<()> {
+pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Option<&Path>, companion: &Path, build: &str, describe_caches: bool) -> Result<()> {
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
@@ -542,16 +533,13 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     fs::write(out.join("companion/build"), build)?;
     // by the entry list, so a blob store works too; symlinks are followed inside the cryptex
     let rosetta = crate::inputs::Part::load(inputs, "cryptex-rosetta")?;
-    if gpu {
-        ev::log("--gpu: IOPresentment left on, CoreDisplay vendor byte patch (the shared cache is signed again ad hoc)");
-    }
     for rel in caches() {
         ev::log(format!("dyld cache: {rel}"));
         let src = rosetta.file(&rel).with_context(|| format!("{rel} is not in the Rosetta cryptex"))?;
         if describe_caches {
-            cache_described(&src, &out.join("cache").join(&rel), &rel, &patches(&rel, gpu))?;
+            cache_described(&src, &out.join("cache").join(&rel), &rel, &patches(&rel))?;
         } else {
-            cache(&src, &out.join("cache").join(&rel), &rel, &patches(&rel, gpu))?;
+            cache(&src, &out.join("cache").join(&rel), &rel, &patches(&rel))?;
         }
     }
     // root-apply reads aot/list.tsv and the files it names; MenuBarAgent.app is already in the root
@@ -573,7 +561,7 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
 #[cfg(test)]
 mod tests {
     /// The Metal layer goes into the payload only when the assets have both parts: the package as an uncompressed tar
-    /// for root-apply and the bundle as it is; no gpu/iop without --gpu.
+    /// for root-apply and the bundle as it is.
     #[test]
     fn metal_layer_from_the_assets() {
         use std::io::Write;
@@ -592,29 +580,32 @@ mod tests {
         super::metal_layer(&out, &assets).unwrap();
         assert_eq!(fs::read(out.join("gpu/vulkan.tar")).unwrap(), b"tar bytes");
         assert_eq!(fs::read(out.join("gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate")).unwrap(), b"gate");
-        assert!(!out.join("gpu/iop").exists());
         // NVK without the driver it needs stays out (NVClean in the collection: kexts.rs's tests)
         fs::copy(assets.join(super::GPU_VULKAN), assets.join(super::GPU_NVK)).unwrap();
         super::metal_layer(&out, &assets).unwrap();
         assert!(!out.join("gpu/nvk.tar").exists());
+        // hasvk goes in with AnathemaHSW beside it, and only then
+        fs::copy(assets.join(super::GPU_VULKAN), assets.join(super::GPU_HASVK)).unwrap();
+        super::metal_layer(&out, &assets).unwrap();
+        assert!(!out.join("gpu/hasvk.tar").exists());
+        fs::create_dir_all(assets.join("AnathemaHSW.kext/Contents")).unwrap();
+        fs::write(assets.join("AnathemaHSW.kext/Contents/Info.plist"), b"info").unwrap();
+        super::metal_layer(&out, &assets).unwrap();
+        assert_eq!(fs::read(out.join("gpu/hasvk.tar")).unwrap(), b"tar bytes");
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// `--gpu` leaves CoreDisplay's own code at fix40's site and sets the vendor byte 1 -> 2; every other patch stays,
-    /// and the other cache files get the same patches either way.
+    /// CoreDisplay's own code answers whether WindowServer presents through a display pipe (no patch at its place), and an
+    /// unknown framebuffer counts as an integrated GPU's. One cache for every PC: with a card and without.
     #[test]
-    fn gpu_patches_leave_fix40_out_and_set_the_vendor_byte() {
-        let at = |rel: &str, gpu| super::patches(rel, gpu).iter().map(|p| p.at).collect::<Vec<_>>();
-        let (plain, gpu) = (at(super::MAIN, false), at(super::MAIN, true));
-        assert!(plain.contains(&super::FIX40_AT) && !plain.contains(&super::VENDOR.at));
-        let mut want: Vec<u64> = plain.iter().copied().filter(|a| *a != super::FIX40_AT).collect();
-        want.push(super::VENDOR.at);
-        assert_eq!(gpu, want);
-        for rel in super::caches().iter().filter(|r| *r != super::MAIN) {
-            assert_eq!(at(rel, false), at(rel, true), "{rel}");
-        }
-        let changed: Vec<_> = super::VENDOR.old.iter().zip(super::VENDOR.new).enumerate().filter(|(_, (o, n))| o != n).collect();
-        assert_eq!(super::VENDOR.old.len(), super::VENDOR.new.len());
+    fn coredisplay_decides_for_itself_at_every_start() {
+        const USE_IOP: u64 = 127225696; // CoreDisplay::UseIOPresentment, 26C62
+        let main = super::patches(super::MAIN);
+        assert!(!main.iter().any(|p| (p.at..p.at + p.new.len() as u64).contains(&USE_IOP)), "IOPresentment is off in the shared cache");
+        let vendor: Vec<_> = main.iter().filter(|p| p.what.starts_with("fix273gv ")).collect();
+        assert_eq!(vendor.len(), 1);
+        let changed: Vec<_> = vendor[0].old.iter().zip(vendor[0].new).enumerate().filter(|(_, (o, n))| o != n).collect();
+        assert_eq!((vendor[0].old.len(), vendor[0].at + 8), (vendor[0].new.len(), 128084084));
         assert_eq!(changed, [(8, (&1, &2))]);
     }
 
@@ -773,7 +764,7 @@ mod tests {
                 fs::create_dir_all(companion.join(f).parent().unwrap()).unwrap();
                 fs::write(companion.join(f), text).unwrap();
             }
-            assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd", false, false).is_err());
+            assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd", false).is_err());
             assert!(!pay.join("companion/Anathema.app/Contents/MacOS").exists());
             fs::create_dir_all(pay.join("aot/MenuBarAgent.app/Contents")).unwrap();
             fs::write(pay.join("aot/MenuBarAgent.app/Contents/Info.plist"), b"info").unwrap();
