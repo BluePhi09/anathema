@@ -439,6 +439,9 @@ xb_user_unmap(void *handle)
 	map->release();
 }
 
+extern "C" uid_t kauth_getuid(void);
+unsigned xb_uid(void) { return kauth_getuid(); }
+
 uint64_t xb_mem_bytes(void) { return max_mem; }	// mach/vm_param.h
 void xb_on_all_cpus(void (*fn)(void *), void *arg) { mp_rendezvous_no_intrs(fn, arg); }
 

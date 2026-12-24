@@ -407,6 +407,7 @@ xb_user_unmap(void *handle)
 	munmap(u->va, u->size);
 	free(u);
 }
+unsigned xb_uid(void) { return 501; }
 uint64_t xb_mem_bytes(void) { return (uint64_t)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); }
 void xb_on_all_cpus(void (*fn)(void *), void *arg) { fn(arg); }
 

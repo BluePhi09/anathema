@@ -9,6 +9,7 @@
 #include <sys/tty.h>
 #include <sys/bus.h>
 #include <sys/interrupt.h>
+#include <sys/priv.h>
 #include <machine/cpufunc.h>
 #include <machine/md_var.h>
 #include <machine/specialreg.h>
@@ -244,6 +245,9 @@ sysctl_remove_name(struct sysctl_oid *parent, const char *name, int del, int rec
 int
 priv_check(struct thread *td, int priv)
 {
+	/* capable(CAP_SYS_NICE), a graphics queue ahead of the others': root and WindowServer's account */
+	if (priv == PRIV_SCHED_SETPRIORITY && (xb_uid() == 0 || xb_uid() == 88))
+		return (0);
 	return (EPERM);
 }
 

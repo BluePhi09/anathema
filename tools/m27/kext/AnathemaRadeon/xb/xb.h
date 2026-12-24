@@ -74,6 +74,7 @@ unsigned xb_memory_runs(void *memory, uint64_t size, uint64_t *runs);
 /* a mapping in a task (its task_t) at a free address, or at fixed; it goes with xb_user_unmap or with the task */
 void *xb_user_map(void *task, void *memory, uint64_t size, uint64_t fixed, uint64_t *addr);
 void xb_user_unmap(void *handle);
+unsigned xb_uid(void);			/* the calling program's user id */
 uint64_t xb_mem_bytes(void);		/* installed memory */
 void xb_on_all_cpus(void (*fn)(void *), void *arg);	/* runs fn on every CPU, interrupts off, and waits */
 
