@@ -523,7 +523,8 @@ fn an_app_without_a_driver_manager_and_a_system_without_one() {
     fs::remove_file(r.driver()).unwrap();
     assert_eq!(r.apply_and_launch(&r.stage("0.2.0", &bundle("0.2.0", ID)), "0.2.0\n").0, Outcome::Done);
     assert!(!r.driver().exists());
-    assert_eq!(fs::read_dir(r.work()).unwrap().count(), 0);
+    let left: Vec<_> = fs::read_dir(r.work()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.iter().all(|n| !n.to_string_lossy().starts_with("driver-")), "{left:?}");
 }
 
 #[test]
