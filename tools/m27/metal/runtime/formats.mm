@@ -96,6 +96,19 @@ const AnaFormat *anaFormat(MTLPixelFormat f)
 	return nullptr;
 }
 
+VkFormat anaScaledFormat(VkFormat f)
+{
+	switch (f) {
+#define ANA_SCALED(x) \
+	case VK_FORMAT_##x##_UINT: return VK_FORMAT_##x##_USCALED; \
+	case VK_FORMAT_##x##_SINT: return VK_FORMAT_##x##_SSCALED;
+	ANA_SCALED(R8) ANA_SCALED(R8G8) ANA_SCALED(R8G8B8) ANA_SCALED(R8G8B8A8)
+	ANA_SCALED(R16) ANA_SCALED(R16G16) ANA_SCALED(R16G16B16) ANA_SCALED(R16G16B16A16)
+#undef ANA_SCALED
+	default: return VK_FORMAT_UNDEFINED;
+	}
+}
+
 VkFormat anaVertexFormat(MTLVertexFormat f)
 {
 	switch (f) {

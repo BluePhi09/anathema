@@ -475,6 +475,12 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 		VkFormatProperties fp{};
 		if (vf2 != VK_FORMAT_UNDEFINED)
 			vk->vkGetPhysicalDeviceFormatProperties(vk->phys, vf2, &fp);
+		if (VkFormat scaled = in.kind == 'f' ? anaScaledFormat(vf2) : VK_FORMAT_UNDEFINED; scaled != VK_FORMAT_UNDEFINED) { // whole numbers for a float: 3 is 3.0 (WebGL's vertexAttribPointer without normalizing)
+			VkFormatProperties sp{};
+			vk->vkGetPhysicalDeviceFormatProperties(vk->phys, scaled, &sp);
+			if (sp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)
+				vf2 = scaled, fp = sp;
+		}
 		if (vf2 == VK_FORMAT_UNDEFINED || !(fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT))
 			return fail([NSString stringWithFormat:@"vertex format %lu (attribute %u) is not a Vulkan vertex format on this device",
 			                                       (unsigned long)a.format, in.location]);
