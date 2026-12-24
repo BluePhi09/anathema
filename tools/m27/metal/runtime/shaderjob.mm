@@ -53,7 +53,7 @@ static const uint64_t kFirst = 30, kFirstAtMost = 240, kIdle = 60;
 static uint64_t now() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 @protocol AnaPrivate
-- (void)anaCollect:(void (^)(const uint8_t *key, const void *data, size_t size, uint64_t ns))f;
+- (void)anaCollect:(void (^)(const uint8_t *key, uint64_t what, const void *data, size_t size, uint64_t ns))f;
 - (NSData *)anaDriver;
 - (NSString *)anaDriverPath;
 - (void)anaMakeVariant:(const int *)v;
@@ -388,7 +388,7 @@ static int triesBefore(int dir, const std::string &name, const std::string &what
 
 // ---- the helper: "--compile" ----
 // Tells on kOut, one record after the other: D the header (card, driver, list) and how many recipes there are; B a recipe begins;
-// P a pipeline (key, time, data); E the recipe is done (0: could not be made). Reads the first recipe's number on 0, once.
+// P a pipeline (key, time, what, data); E the recipe is done (0: could not be made). Reads the first recipe's number on 0, once.
 static const int kOut = 3;
 struct Record {
 	uint32_t kind, size; // size: of what follows
@@ -456,9 +456,9 @@ static int helper(bool background)
 		for (;; usleep(100000))
 			if (footprint() > most) _exit(4);
 	}, nullptr);
-	[ours anaCollect:^(const uint8_t *key, const void *data, size_t size, uint64_t ns) {
-		char head[40];
-		memcpy(head, key, 32), memcpy(head + 32, &ns, 8);
+	[ours anaCollect:^(const uint8_t *key, uint64_t what, const void *data, size_t size, uint64_t ns) {
+		char head[48];
+		memcpy(head, key, 32), memcpy(head + 32, &ns, 8), memcpy(head + 40, &what, 8);
 		static std::mutex m;
 		std::lock_guard<std::mutex> g(m);
 		if (size <= kAnaSharedMaxEntry) tell('P', head, sizeof head, data, size);
@@ -700,12 +700,12 @@ int main(int argc, char **argv)
 				const int r = helper.next(kind, d);
 				if (r < 0) break;
 				if (r == 1 && kind == 'B') since = now(), part.clear();
-				else if (r == 1 && kind == 'P' && d.size() > 40) {
+				else if (r == 1 && kind == 'P' && d.size() > 48) {
 					Entry e;
 					uint64_t ns;
 					memset(&e.e, 0, sizeof e.e);
-					memcpy(e.e.key, d.data(), 32), memcpy(&ns, d.data() + 32, 8);
-					e.data.assign(d.begin() + 40, d.end());
+					memcpy(e.e.key, d.data(), 32), memcpy(&ns, d.data() + 32, 8), memcpy(&e.e.what, d.data() + 40, 8);
+					e.data.assign(d.begin() + 48, d.end());
 					e.e.size = (uint32_t)e.data.size();
 					sha(e.data.data(), e.data.size(), e.e.sha);
 					if (verbose) printf("made %u %.1f ms %u bytes\n", next, ns / 1e6, e.e.size);

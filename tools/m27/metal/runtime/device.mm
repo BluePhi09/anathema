@@ -692,9 +692,9 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 	return [[AnaDepthStencilState alloc] initWithDevice:self descriptor:d];
 }
 // shaderjob.mm: gives out what the driver made of every pipeline from now on (shared.mm). Nothing comes in this way
-- (void)anaCollect:(void (^)(const uint8_t *key, const void *data, size_t size, uint64_t ns))f
+- (void)anaCollect:(void (^)(const uint8_t *key, uint64_t what, const void *data, size_t size, uint64_t ns))f
 {
-	anaCollectPipelines([f](const AnaHash &k, const std::vector<char> &d, uint64_t ns) { f(k.data(), d.data(), d.size(), ns); });
+	anaCollectPipelines([f](const AnaHash &k, uint64_t what, const std::vector<char> &d, uint64_t ns) { f(k.data(), what, d.data(), d.size(), ns); });
 }
 - (NSData *)anaDriver // of the device in use: vendor, device, cache UUID, AnaDriverId
 {

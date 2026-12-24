@@ -23,6 +23,19 @@ AnaHash anaHash(const void *p, size_t n)
 	return h;
 }
 
+uint64_t anaRough(uint64_t h, const void *p, size_t n)
+{
+	auto *b = (const uint8_t *)p;
+	h ^= n * 0x9e3779b97f4a7c15ull;
+	for (uint64_t v; n; b += std::min<size_t>(n, 8), n -= std::min<size_t>(n, 8)) {
+		v = 0;
+		memcpy(&v, b, std::min<size_t>(n, 8));
+		h = (h ^ v) * 0xff51afd7ed558ccdull;
+		h ^= h >> 32;
+	}
+	return h;
+}
+
 void anaNameless(std::vector<uint32_t> &spv)
 {
 	std::vector<uint32_t> out;
@@ -161,6 +174,16 @@ bool keyOf(const AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const VkCompu
 	return k.key(out);
 }
 
+uint64_t whatOf(const AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const VkComputePipelineCreateInfo *c, const uint64_t *airs)
+{
+	AnaHash m[8] = {}, k;
+	for (uint32_t i = 0; i < (g ? std::min<uint32_t>(g->stageCount, 8) : 1); i++) memcpy(m[i].data(), &airs[i], sizeof airs[i]);
+	uint64_t w = 0;
+	if ((g && g->stageCount > 8) || !keyOf(vk, g, c, m, k)) return 0;
+	memcpy(&w, k.data(), sizeof w);
+	return w ? w : 1;
+}
+
 // one file, open; it stays readable for whoever holds it when root's job has put a newer one in its place
 struct Opened {
 	int fd = -1;
@@ -198,6 +221,20 @@ public:
 			data.clear();
 		}
 		return data;
+	}
+
+	// is there an entry for the same functions and state, under another key?
+	bool listed(uint64_t what)
+	{
+		std::shared_ptr<Opened> f;
+		{
+			std::lock_guard<std::mutex> g(lock);
+			f = file;
+		}
+		if (f && what)
+			for (const AnaSharedEntry &e : f->index)
+				if (e.what == what) return true;
+		return false;
 	}
 
 private:
@@ -255,7 +292,7 @@ SharedFile &sharedFile()
 	return *f;
 }
 AnaCollect collect;
-std::atomic<uint32_t> hits{0}, misses{0};
+std::atomic<uint32_t> hits{0}, misses{0}, strays{0};
 
 VkResult create(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const VkComputePipelineCreateInfo *c, VkPipelineCache cache, VkPipeline *out)
 {
@@ -293,7 +330,7 @@ bool anaDriverId(const char *path, const void *inImage, AnaDriverId &id) // vk.m
 
 void anaCollectPipelines(AnaCollect f) { collect = std::move(f); }
 
-VkResult anaMakePipeline(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const VkComputePipelineCreateInfo *c, const AnaHash *modules, VkPipeline *out, const char *name)
+VkResult anaMakePipeline(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const VkComputePipelineCreateInfo *c, const AnaHash *modules, const uint64_t *airs, VkPipeline *out, const char *name)
 {
 	// lavapipe makes its code at the first draw and gives none of it out: nothing to look for
 #ifndef ANA_SHARED_TEST
@@ -323,7 +360,7 @@ VkResult anaMakePipeline(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const
 		if (r == VK_SUCCESS && keyed && own && vk->vkGetPipelineCacheData(vk->dev, own, &n, nullptr) == VK_SUCCESS && n) {
 			data.resize(n);
 			if (vk->vkGetPipelineCacheData(vk->dev, own, &n, data.data()) == VK_SUCCESS) {
-				data.resize(n), collect(key, data, ns);
+				data.resize(n), collect(key, whatOf(vk, g, c, airs), data, ns);
 				std::lock_guard<std::mutex> l(m);
 				firsts.emplace(mods, data);
 			}
@@ -331,8 +368,13 @@ VkResult anaMakePipeline(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const
 		if (own) vk->vkDestroyPipelineCache(vk->dev, own, nullptr);
 		return r;
 	}
+	bool found = false;
 	if (keyed) {
+#ifdef ANA_SHARED_TEST
+		if (getenv("ANATHEMA_TEST_STRAY")) key[0] ^= 1; // as if the translator had given another code than root's job got
+#endif
 		std::vector<char> data = sharedFile().find(vk, key);
+		found = !data.empty();
 		VkPipelineCache one = data.empty() ? VK_NULL_HANDLE : cacheOf(vk, data);
 		if (one) {
 			std::vector<char>().swap(data);
@@ -348,7 +390,7 @@ VkResult anaMakePipeline(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const
 			vk->vkDestroyPipelineCache(vk->dev, one, nullptr);
 			if (r == VK_SUCCESS) {
 				const uint32_t h = ++hits;
-				if (h == 1 || h == 32 || h == 256) anaLog("compiled pipelines: %u taken from the shared file, %u compiled here", h, misses.load());
+				if (h == 1 || h == 32 || h == 256) anaLog("compiled pipelines: %u taken from the shared file, %u compiled here, %u of these although listed", h, misses.load(), strays.load());
 				return r;
 			}
 			*out = VK_NULL_HANDLE;
@@ -357,5 +399,9 @@ VkResult anaMakePipeline(AnaVk *vk, const VkGraphicsPipelineCreateInfo *g, const
 		}
 	}
 	misses++;
+	if (keyed && !found && sharedFile().listed(whatOf(vk, g, c, airs))) {
+		const uint32_t n = ++strays;
+		if (n <= 4 || n == 32 || n == 256) anaLog("compiled pipelines: %s is in the shared file under another key, compiled here (%u such so far)", name, n);
+	}
 	return vk->compile([&] { return create(vk, g, c, vk->pipelineCache, out); }, name);
 }
