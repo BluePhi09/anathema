@@ -184,11 +184,11 @@ static void trial(int on) { CTRY(aot_cpu()) = (u64)on; }
 enum { C_NEW, C_CONTAINERS, C_TASKS, C_THREADS, C_XCALL, C_PROGRAM, C_NATIVE };
 extern const u8 aot_xcall_ret[];
 static int code_of(const void *at, int ret) { // ret: a return address
-    static u64 known[1024]; // address | class << 56; code stays where it is, but for bundles that are unloaded
-    u64 *slot = &known[((u64)at ^ (u64)at >> 11) & 1023], w = __atomic_load_n(slot, __ATOMIC_RELAXED);
-    if ((w & ~0ull >> 8) == (u64)at) return (int)(w >> 56);
+    if (!at) return C_NATIVE;
+    int k = swl_code_find((u64)at); // code stays where it is, but for bundles that are unloaded
+    if (k >= 0) return k;
     Dl_info i;
-    int k = C_NATIVE;
+    k = C_NATIVE;
     if (dladdr(at, &i) && i.dli_fname) {
         const char *n = strrchr(i.dli_fname, '/');
         n = n ? n + 1 : i.dli_fname;
@@ -197,7 +197,7 @@ static int code_of(const void *at, int ret) { // ret: a return address
         else if (!strcmp(n, "libswift_Concurrency.dylib")) k = C_TASKS;
         else if (!strcmp(n, "libdispatch.dylib") || !strcmp(n, "libsystem_pthread.dylib") || !strcmp(n, "CoreFoundation")) k = C_THREADS;
     }
-    __atomic_store_n(slot, (u64)at | (u64)k << 56, __ATOMIC_RELAXED);
+    swl_code_add((u64)at, k);
     return k;
 }
 // fr: the frame of the function that native code called: the caller's frame pointer, then the return address

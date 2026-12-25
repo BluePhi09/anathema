@@ -96,6 +96,10 @@ int swl_convert(swl_env *e, const swl_type *t, void *v, int from, int to);
 // The same, into dst (a bitwise copy: no reference is retained).
 int swl_convert_copy(swl_env *e, const swl_type *t, void *dst, const void *src, int from, int to);
 
+// The kind of code (below 128) remembered for an address that isn't 0, or -1.
+int swl_code_find(uint64_t at);
+void swl_code_add(uint64_t at, int kind);
+
 // For tests: a layout as text and back, "(o 0 (opt 1 (heap)))" style. swl_parse advances *s.
 size_t swl_print(const swl_type *t, char *out, size_t cap);
 const swl_type *swl_parse(swl_env *e, const char **s);

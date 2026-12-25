@@ -1010,6 +1010,26 @@ static void cache_add(const void *md, const swl_type *t) {
     }
 }
 
+// What kind of code is at an address (asking dyld takes microseconds, and this is asked at every conversion). Addresses that
+// share a slot must not push each other out: which ones do changes with every start, and 16 of 200 starts were 5 to 237 times slower.
+#define CODE_BITS 12
+#define CODE_PROBES 16
+static uint64_t codes[1 << CODE_BITS]; // address | kind << 56
+static u32 code_slot(uint64_t at, u32 n) { return ((u32)(at * 0x9e3779b97f4a7c15ull >> (64 - CODE_BITS)) + n) & ((1 << CODE_BITS) - 1); }
+int swl_code_find(uint64_t at) {
+    for (u32 n = 0; n < CODE_PROBES; n++) {
+        uint64_t w = __atomic_load_n(&codes[code_slot(at, n)], __ATOMIC_RELAXED);
+        if ((w & ~0ull >> 8) == at) return (int)(w >> 56);
+        if (!w) break;
+    }
+    return -1;
+}
+void swl_code_add(uint64_t at, int kind) {
+    u32 n = 0;
+    while (n < CODE_PROBES && __atomic_load_n(&codes[code_slot(at, n)], __ATOMIC_RELAXED)) n++;
+    __atomic_store_n(&codes[code_slot(at, n % CODE_PROBES)], at | (uint64_t)kind << 56, __ATOMIC_RELAXED); // all taken: the first goes
+}
+
 static const swl_type *type_of(swl_env *e, const void *md, frame *up) {
     const swl_type *t = cache_find(md);
     if (t) return t;

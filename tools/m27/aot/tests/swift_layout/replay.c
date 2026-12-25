@@ -97,6 +97,13 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 129; i++) strcat(tags, " (h)");
     strcat(tags, ")");
     expect("different sizes are refused", swl_reason(layout(tags)) == SWL_SIZE);
+    int lost = 0, mixed = 0, last = 0; // return addresses, a few bytes apart
+    for (uint64_t i = 0; i < 1000; i++) swl_code_add(0x100001234 + 37 * i, (int)(i % 7));
+    for (uint64_t i = 0; i < 1000; i++) lost += swl_code_find(0x100001234 + 37 * i) != (int)(i % 7);
+    expect("a thousand places in code are all remembered", !lost);
+    for (uint64_t i = 0; i < 100000; i++) swl_code_add(0x7ff800001234 + 53 * i, (int)(i % 5)), last += swl_code_find(0x7ff800001234 + 53 * i) != (int)(i % 5);
+    for (uint64_t i = 0, k; i < 100000; i++) k = (uint64_t)swl_code_find(0x7ff800001234 + 53 * i), mixed += k != ~0ull && k != i % 5;
+    expect("with more than fit, the last one is there and none is taken for another", !last && !mixed);
     if (bad) printf("%d failed\n", bad);
     return bad || wrong || !values;
 }
