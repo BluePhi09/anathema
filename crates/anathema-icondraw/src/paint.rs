@@ -3,10 +3,12 @@
 use crate::frame::frame;
 use crate::plane::{blur, shrink, wide, Area, Plane, Up};
 use crate::shape::{Crossings, Map, Shape};
-use crate::{Color, Error, Gradient, Group, Icon, Layer, Paint, Shadow, Size};
+use crate::{Color, Error, Gradient, Group, Icon, Layer, Outline, Paint, Picture, Shadow, Size};
 
 /// The numbers of the effects, fitted to macOS' pictures. Lengths in units, brightness of 255.
 mod look {
+    /// The whole picture at the end, in the pictures macOS stores. The other numbers are from pictures without it.
+    pub const BRIGHTER: f32 = 1.025;
     pub const WHITE: f32 = 0.977;
     pub const CLEAR: f32 = 0.85;
     /// sigma, how far down, strength
@@ -22,7 +24,14 @@ mod look {
 
 /// The square's part of the canvas.
 const SQUARE: f32 = 824.0 / 1024.0;
+/// Ways to blend, numbered like Core Graphics' (CGBlendMode).
 const MULTIPLY: u32 = 1;
+const SCREEN: u32 = 2;
+const OVERLAY: u32 = 3;
+const DARKEN: u32 = 4;
+const LIGHTEN: u32 = 5;
+const HARD_LIGHT: u32 = 9;
+const PLUS_DARKER: u32 = 26;
 const PLUS_LIGHTER: u32 = 27;
 /// Depth steps of the table for the edge lines.
 const DEPTHS: usize = 512;
@@ -62,8 +71,11 @@ impl Ink {
         };
         let colors = (0..=1024).map(|i| color(g, i as f32 / 1024.0)).collect::<Option<_>>().ok_or(Error::Gradient)?;
         let (dx, dy, n) = slope(g);
-        let c = -((m.tx / m.sx + g.from[0]) * dx + (m.ty / m.sy + g.from[1]) * dy) / n;
-        Ok(Ink::Table { colors, a: dx / n / m.sx, b: dy / n / m.sy, c })
+        let Map([a, b, c, d, e, f]) = m.back().ok_or(Error::Number)?;
+        let (dx, dy, n) = (dx as f64, dy as f64, n as f64);
+        let (x, y) = (e - g.from[0] as f64, f - g.from[1] as f64);
+        let [a, b, c] = [a * dx + b * dy, c * dx + d * dy, x * dx + y * dy].map(|v| (v / n) as f32);
+        Ok(Ink::Table { colors, a, b, c })
     }
 
     /// Calls `put` with the colour of each pixel of row `y`, columns `x0..x1`.
@@ -115,15 +127,14 @@ fn check(icon: &Icon) -> Result<(), Error> {
         Paint::Solid(c) => good(c),
         Paint::Gradient(g) => gradient(g),
     };
-    gradient(&icon.background)?;
+    icon.background.iter().try_for_each(gradient)?;
     for g in &icon.groups {
-        // 2 and 5 are drawn like 0: close to macOS' pictures, not the same
-        if !matches!(g.blend, 0 | MULTIPLY | 2 | 5) {
+        if !matches!(g.blend, 0..=LIGHTEN | HARD_LIGHT | PLUS_DARKER | PLUS_LIGHTER) {
             return Err(Error::Blend(g.blend));
         }
         good(&[g.opacity, g.translucency, g.shadow_opacity, g.lens[0], g.lens[1]])?;
         for l in &g.layers {
-            if !matches!(l.blend, 0 | PLUS_LIGHTER) {
+            if !matches!(l.blend, 0..=LIGHTEN | HARD_LIGHT | PLUS_DARKER | PLUS_LIGHTER) {
                 return Err(Error::Blend(l.blend));
             }
             good(&l.frame)?;
@@ -132,7 +143,16 @@ fn check(icon: &Icon) -> Result<(), Error> {
                 return Err(Error::Number);
             }
             l.fill.iter().try_for_each(paint)?;
-            l.paths.iter().try_for_each(|p| good(&[p.opacity]).and(paint(&p.paint)))?;
+            for p in &l.paths {
+                good(&[p.opacity]).and(paint(&p.paint))?;
+                p.clips.iter().chain([&p.outline]).try_for_each(|o| good(&o.transform))?;
+            }
+            if let Some(p) = &l.picture {
+                if p.width == 0 || p.px.is_empty() || p.px.len() % p.width != 0 {
+                    return Err(Error::Picture);
+                }
+                p.px.iter().try_for_each(|p| good(p))?;
+            }
         }
     }
     Ok(())
@@ -168,26 +188,67 @@ wide! {
     }
 }
 
+/// What `kind` makes of a colour `s` over `b`.
+#[inline(always)]
+fn mixed(kind: u32, b: f32, s: f32) -> f32 {
+    let hard = |s: f32, b: f32| if s <= 0.5 { 2.0 * s * b } else { 1.0 - 2.0 * (1.0 - s) * (1.0 - b) };
+    match kind {
+        MULTIPLY => b * s,
+        SCREEN => b + s - b * s,
+        OVERLAY => hard(b, s),
+        DARKEN => b.min(s),
+        LIGHTEN => b.max(s),
+        HARD_LIGHT => hard(s, b),
+        PLUS_DARKER => (b + s - 1.0).max(0.0),
+        PLUS_LIGHTER => (b + s).min(1.0),
+        _ => s,
+    }
+}
+
 wide! {
     /// `q`: how solid the row is. `behind`: what shines through, bent at the edge; None where it is `o` itself.
-    fn body(o: &mut [f32], behind: Option<&[f32]>, c: &[f32], alpha: &[f32], q: f32, tone: f32, op: f32, multiply: bool) {
+    fn body(o: &mut [f32], behind: Option<&[f32]>, c: &[f32], alpha: &[f32], q: f32, tone: f32, op: f32, blend: u32) {
         let n = o.len();
         let (c, alpha) = (&c[..n], &alpha[..n]);
-        let mix = |o: f32, b: f32, c: f32, al: f32| {
-            if multiply {
-                let a = al * q;
-                let u = if al > 1e-4 { c * tone / al } else { 1.0 };
-                o * (1.0 - al * op) + al * op * (b * (1.0 - a) + a * u * b)
-            } else {
-                o * (1.0 - al * op) + (b * al * (1.0 - q) + c * tone * q) * op
+        if blend != 0 {
+            for x in 0..n {
+                let (b, al) = (behind.map_or(o[x], |b| b[x]), alpha[x]);
+                if al > 1e-4 {
+                    o[x] = o[x] * (1.0 - al * op) + al * op * (b * (1.0 - q) + mixed(blend, b, c[x] * tone / al) * q);
+                }
             }
-        };
+            return;
+        }
+        let mix = |o: f32, b: f32, c: f32, al: f32| o * (1.0 - al * op) + (b * al * (1.0 - q) + c * tone * q) * op;
         match behind {
             Some(b) => {
                 let b = &b[..n];
                 for x in 0..n { o[x] = mix(o[x], b[x], c[x], alpha[x]); }
             }
             None => for x in 0..n { o[x] = mix(o[x], o[x], c[x], alpha[x]); },
+        }
+    }
+}
+
+/// A layer's row blended with what its group holds so far, all multiplied by their alpha.
+fn blended(to: [&mut [f32]; 4], from: [&[f32]; 4], o: f32, kind: u32) {
+    let [r, g, b, a] = to;
+    for x in 0..a.len() {
+        let (before, al) = (a[x], from[3][x] * o);
+        if al <= 1e-4 {
+            continue;
+        }
+        a[x] = before + al - before * al;
+        for (to, from) in [&mut *r, &mut *g, &mut *b].into_iter().zip(from) {
+            let (d, s) = (to[x], from[x] * o);
+            to[x] = match kind {
+                PLUS_DARKER => ((before + al).min(1.0) - (before - d) - (al - s)).max(0.0),
+                _ if before <= 1e-4 => s,
+                _ => s * (1.0 - before) + d * (1.0 - al) + al * before * mixed(kind, d / before, s / al),
+            };
+        }
+        if kind == PLUS_DARKER {
+            a[x] = (before + al).min(1.0);
         }
     }
 }
@@ -244,9 +305,9 @@ wide! {
 }
 
 wide! {
-    fn finish_row(o: &mut [f32], rim: &[f32], mask: &[f32]) {
+    fn finish_row(o: &mut [f32], rim: &[f32], mask: &[f32], brighter: f32) {
         for ((o, r), m) in o.iter_mut().zip(rim).zip(mask) {
-            *o = (*o + r).clamp(0.0, 1.0) * m;
+            *o = ((*o + r) * brighter).clamp(0.0, 1.0) * m;
         }
     }
 }
@@ -282,14 +343,18 @@ impl Canvas {
 
     pub fn draw(&mut self, icon: &Icon) -> Result<(), Error> {
         check(icon)?;
-        self.background(&icon.background)?;
+        let brighter = if icon.background.is_some() { look::BRIGHTER } else { 1.0 };
+        match &icon.background {
+            Some(g) => self.background(g)?,
+            None => self.out.iter_mut().for_each(|p| p.all_mut().fill(0.0)),
+        }
         for g in &icon.groups {
             self.group(g)?;
         }
         let f = frame(self.side);
         for y in 0..self.side {
             for p in &mut self.out {
-                finish_row(p.row_mut(y), f.rim.row(y), f.mask.row(y));
+                finish_row(p.row_mut(y), f.rim.row(y), f.mask.row(y), brighter);
             }
             for ((a, m), s) in self.alpha.row_mut(y).iter_mut().zip(f.mask.row(y)).zip(f.shadow.row(y)) {
                 *a = m + s * (1.0 - m);
@@ -323,41 +388,62 @@ impl Canvas {
     fn layer(&mut self, l: &Layer) -> Result<Option<Area>, Error> {
         let (side, k) = (self.side, self.k);
         let [x, y, w, h] = l.frame;
-        let map = Map { sx: w / l.view[0] * SQUARE * k, sy: h / l.view[1] * SQUARE * k, tx: (100.0 + x * SQUARE) * k, ty: (100.0 + y * SQUARE) * k };
+        let place = [(100.0 + x * SQUARE) * k, (100.0 + y * SQUARE) * k, w * SQUARE * k, h * SQUARE * k];
+        let map = Map([place[2] / l.view[0], 0.0, 0.0, place[3] / l.view[1], place[0], place[1]].map(f64::from));
+        let shape = |o: &Outline| {
+            let mut s = Shape::new();
+            s.even_odd = o.even_odd;
+            s.path(&o.d, &map.after(&o.transform)).ok_or_else(|| Error::Path(o.d.chars().take(40).collect()))?;
+            s.finish(side);
+            Ok::<_, Error>(s)
+        };
         let mut parts = vec![];
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        let mut grow = |c: [f32; 4]| b = [b[0].min(c[0]), b[1].min(c[1]), b[2].max(c[2]), b[3].max(c[3])];
         for p in &l.paths {
-            let mut s = Shape::new();
-            s.even_odd = p.even_odd;
-            s.path(&p.d, &map).ok_or_else(|| Error::Path(p.d.chars().take(40).collect()))?;
+            let s = shape(&p.outline)?;
             if s.edges.is_empty() {
                 continue;
             }
-            s.finish(side);
-            b = [b[0].min(s.bounds[0]), b[1].min(s.bounds[1]), b[2].max(s.bounds[2]), b[3].max(s.bounds[3])];
+            grow(s.bounds);
             // under a fill of the whole layer only the shape counts
-            let ink = Ink::new(if l.fill.is_some() { &Paint::Solid([1.0; 4]) } else { &p.paint }, map)?;
+            let ink = Ink::new(if l.fill.is_some() { &Paint::Solid([1.0; 4]) } else { &p.paint }, map.after(&p.outline.transform))?;
             let opacity = match (&l.fill, &p.paint) {
                 (Some(_), Paint::Solid(c)) => p.opacity * c[3],
                 _ => p.opacity,
             };
-            parts.push((s, ink, opacity));
+            parts.push((s, ink, opacity, p.clips.iter().map(shape).collect::<Result<Vec<_>, _>>()?));
+        }
+        let pixels = l.picture.as_ref().map(|p| Pixels::new(p, place, side));
+        if pixels.is_some() {
+            grow([place[0], place[1], place[0] + place[2], place[1] + place[3]]);
         }
         let near = |v: f32| (v.max(0.0) as usize).min(side);
         let area = Area { x0: near(b[0]), y0: near(b[1]), x1: near(b[2].ceil() + 1.0), y1: near(b[3].ceil()) };
-        if parts.is_empty() || area.is_empty() {
+        if b[0] > b[2] || area.is_empty() {
             return Ok(None);
         }
-        let whole = Map { sx: (b[2] - b[0]).max(1e-3), sy: (b[3] - b[1]).max(1e-3), tx: b[0], ty: b[1] };
+        let whole = Map([(b[2] - b[0]).max(1e-3), 0.0, 0.0, (b[3] - b[1]).max(1e-3), b[0], b[1]].map(f64::from));
         let fill = l.fill.as_ref().map(|p| Ink::new(p, whole)).transpose()?;
 
         let mut cover = vec![0.0; side + 2];
+        let mut clip = vec![0.0; side + 2];
         let mut hits = Crossings::new();
         let mut row: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0; side]);
         for y in area.y0..area.y1 {
             let (mut a, mut b) = (side, 0);
-            for (s, ink, opacity) in &parts {
+            if let Some(p) = &pixels {
+                p.row(y, &mut row);
+                (a, b) = (area.x0, area.x1);
+            }
+            'parts: for (s, ink, opacity, clips) in &parts {
                 let Some((x0, x1)) = s.cover(y, side, &mut cover, &mut hits) else { continue };
+                for c in clips {
+                    let Some((c0, c1)) = c.cover(y, side, &mut clip, &mut hits) else { continue 'parts };
+                    for x in x0..x1 {
+                        cover[x] *= if (c0..c1).contains(&x) { clip[x] } else { 0.0 };
+                    }
+                }
                 (a, b) = (a.min(x0), b.max(x1));
                 let [r, g, bl, al] = &mut row;
                 ink.each(y, x0, x1, |x, c| {
@@ -390,6 +476,8 @@ impl Canvas {
                         *to = (*to + v * l.opacity).min(1.2);
                     }
                 }
+            } else if l.blend != 0 {
+                blended(self.group.each_mut().map(|p| &mut p.row_mut(y)[a..b]), row.each_ref().map(|v| &v[a..b]), l.opacity, l.blend);
             } else {
                 over(self.group.each_mut().map(|p| &mut p.row_mut(y)[a..b]), row.each_ref().map(|v| &v[a..b]), l.opacity);
             }
@@ -428,7 +516,7 @@ impl Canvas {
             for i in 0..3 {
                 let behind = bent.then(|| &self.behind[i].row(y)[b.x0..b.x1]);
                 let (c, alpha) = (&self.group[i].row(y)[b.x0..b.x1], &self.group[3].row(y)[b.x0..b.x1]);
-                body(&mut self.out[i].row_mut(y)[b.x0..b.x1], behind, c, alpha, q, tone, g.opacity, g.blend == MULTIPLY);
+                body(&mut self.out[i].row_mut(y)[b.x0..b.x1], behind, c, alpha, q, tone, g.opacity, g.blend);
             }
         }
         if glass {
@@ -586,7 +674,7 @@ impl Canvas {
         let mut planes: [Option<Plane>; 4] = Default::default();
         let mut made: Vec<(Size, usize)> = vec![];
         let mut order: Vec<usize> = (0..sizes.len()).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(sizes[i].pixels));
+        order.sort_by_key(|&i| std::cmp::Reverse(sizes[i].pixels()));
         let mut all = vec![vec![]; sizes.len()];
         for i in order {
             if let Some(&(_, j)) = made.iter().find(|(s, _)| *s == sizes[i]) {
@@ -596,7 +684,7 @@ impl Canvas {
             // small ones from a canvas of half the size, over and over, as long as twelve pixels or more go into one
             loop {
                 let side = planes[0].as_ref().map_or(self.side, |p| p.side);
-                if side / 2 < 12 * sizes[i].pixels as usize || side <= 128 {
+                if side / 2 < 12 * sizes[i].pixels() as usize || side <= 128 {
                     break;
                 }
                 planes = std::array::from_fn(|c| {
@@ -616,7 +704,8 @@ impl Canvas {
 
 wide! {
     fn columns(o: &mut [u8], row: &[f32], shares: &[(usize, Vec<f32>)]) {
-        for (o, (from, w)) in o.chunks_exact_mut(4).zip(shares) {
+        // the last one is short: `o` begins at the colour, not at the pixel
+        for (o, (from, w)) in o.chunks_mut(4).zip(shares) {
             let v: f32 = row[*from..][..w.len()].iter().zip(w).map(|(a, w)| a * w).sum();
             o[0] = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
@@ -631,21 +720,58 @@ wide! {
     }
 }
 
-/// Averages over the part of the canvas each pixel covers. macOS puts the square on whole pixels: the next even number at
-/// or above 824/1024 of the size.
-fn picture(from: [&Plane; 4], size: Size) -> Vec<u8> {
-    let (side, n) = (from[0].side, size.pixels as usize);
-    let square = if size.margin { 2.0 * (n as f32 * SQUARE / 2.0 - 1e-3).ceil() } else { n as f32 };
-    let step = side as f32 * SQUARE / square;
-    let shares: Vec<(usize, Vec<f32>)> = (0..n)
+/// What part of which of the `from` pixels each of `n` new ones covers, `step` wide each, beginning at `start`: the first,
+/// and the shares from there on.
+fn shares(n: usize, start: f32, step: f32, from: usize) -> Vec<(usize, Vec<f32>)> {
+    let most = from as f32;
+    (0..n)
         .map(|i| {
-            let a = side as f32 / 2.0 + (i as f32 - n as f32 / 2.0) * step;
-            let (a, b) = (a.clamp(0.0, side as f32), (a + step).clamp(0.0, side as f32));
-            let first = (a as usize).min(side - 1);
+            let a = start + i as f32 * step;
+            let (a, b) = (a.clamp(0.0, most), (a + step).clamp(0.0, most));
+            let first = (a as usize).min(from - 1);
             let last = (b.ceil() as usize).max(first);
             (first, (first..last).map(|j| (b.min(j as f32 + 1.0) - a.max(j as f32)) / step).collect())
         })
-        .collect();
+        .collect()
+}
+
+/// A layer's picture on its place on the canvas.
+struct Pixels<'a> {
+    of: &'a Picture,
+    x: Vec<(usize, Vec<f32>)>,
+    y: Vec<(usize, Vec<f32>)>,
+}
+
+impl<'a> Pixels<'a> {
+    fn new(of: &'a Picture, [x, y, w, h]: [f32; 4], side: usize) -> Self {
+        let along = |at: f32, len: f32, n: usize| shares(side, -at * n as f32 / len, n as f32 / len, n);
+        Pixels { of, x: along(x, w, of.width), y: along(y, h, of.px.len() / of.width) }
+    }
+    fn row(&self, y: usize, o: &mut [Vec<f32>; 4]) {
+        let (first, w) = &self.y[y];
+        let mut sum = vec![[0.0f32; 4]; self.of.width];
+        for (row, w) in self.of.px.chunks_exact(self.of.width).skip(*first).zip(w) {
+            for (s, p) in sum.iter_mut().zip(row) {
+                for (s, p) in s.iter_mut().zip(p) {
+                    *s += w * p;
+                }
+            }
+        }
+        for (x, (first, w)) in self.x.iter().enumerate() {
+            for (c, o) in o.iter_mut().enumerate() {
+                o[x] = sum[*first..].iter().zip(w).map(|(p, w)| p[c] * w).sum();
+            }
+        }
+    }
+}
+
+/// Averages over the part of the canvas each pixel covers. macOS puts the square on whole points: the next even number at
+/// or above 824/1024 of the size.
+fn picture(from: [&Plane; 4], size: Size) -> Vec<u8> {
+    let (side, n) = (from[0].side, size.pixels() as usize);
+    let square = if size.margin { 2.0 * (size.points as f32 * SQUARE / 2.0 - 1e-3).ceil() * size.scale as f32 } else { n as f32 };
+    let step = side as f32 * SQUARE / square;
+    let shares = shares(n, (side as f32 - n as f32 * step) / 2.0, step, side);
     let mut px = vec![0; 4 * n * n];
     let mut row = vec![0.0; side];
     for (o, (first, w)) in px.chunks_exact_mut(4 * n).zip(&shares) {

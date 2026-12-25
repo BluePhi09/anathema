@@ -1,6 +1,6 @@
 //! Pictures of one number a pixel, and the loops over them that decide how long an icon takes.
 
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::AtomicBool;
 
 /// Tests set it to draw without AVX2.
 #[doc(hidden)]
@@ -8,7 +8,7 @@ pub static PLAIN: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn avx2() -> bool {
-    std::arch::is_x86_feature_detected!("avx2") && !PLAIN.load(Relaxed)
+    std::arch::is_x86_feature_detected!("avx2") && !PLAIN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A function that exists twice, for every processor and for those with AVX2, from the same lines. Both give the same

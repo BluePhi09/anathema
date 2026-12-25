@@ -16,17 +16,25 @@ pub struct Edge {
     dir: i32,
 }
 
-/// From a path's coordinates to pixels.
+/// From a path's coordinates to pixels: a point goes to (a x + c y + e, b x + d y + f).
 #[derive(Clone, Copy)]
-pub struct Map {
-    pub sx: f32,
-    pub sy: f32,
-    pub tx: f32,
-    pub ty: f32,
-}
+pub struct Map(pub [f64; 6]);
+
 impl Map {
     fn at(&self, x: f64, y: f64) -> Pt {
-        Pt { x: (x * self.sx as f64) as f32 + self.tx, y: (y * self.sy as f64) as f32 + self.ty }
+        let [a, b, c, d, e, f] = self.0;
+        Pt { x: (a * x + c * y + e) as f32, y: (b * x + d * y + f) as f32 }
+    }
+    /// First `inner`, then this one.
+    pub fn after(&self, inner: &[f32; 6]) -> Self {
+        let ([a, b, c, d, e, f], [p, q, r, s, t, u]) = (self.0, inner.map(f64::from));
+        Map([a * p + c * q, b * p + d * q, a * r + c * s, b * r + d * s, a * t + c * u + e, b * t + d * u + f])
+    }
+    /// The way back; None when everything falls onto a line.
+    pub fn back(&self) -> Option<Self> {
+        let [a, b, c, d, e, f] = self.0;
+        let n = a * d - b * c;
+        (n.abs() > 1e-9).then(|| Map([d / n, -b / n, -c / n, a / n, (c * f - d * e) / n, (b * e - a * f) / n]))
     }
 }
 
@@ -334,7 +342,7 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ONE: Map = Map { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 };
+    const ONE: Map = Map([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
 
     fn area(d: &str, even_odd: bool) -> f32 {
         let mut s = Shape::new();
@@ -362,6 +370,17 @@ mod tests {
         assert!((area("M-20-20h100v100h-100z", false) - 1024.0).abs() < 1e-2, "larger than the canvas");
         assert_eq!(area("M50 50h9v9z", false) + area("M-9-9h5v5z", false), 0.0);
         assert!((area("M0 0Q8 0 8 8T16 16V0z", false) - 128.0).abs() < 22.0);
+    }
+
+    #[test]
+    fn maps_there_and_back() {
+        let m = Map([2.0, 1.0, -1.0, 3.0, 5.0, -7.0]);
+        let turned = Map([0.0, 1.0, -1.0, 0.0, 768.0, 256.0]).after(&[1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).at(0.0, 0.0);
+        assert_eq!((turned.x, turned.y), (748.0, 266.0), "moved first, then turned");
+        let (p, b) = (m.at(3.0, 4.0), m.back().unwrap());
+        let p = b.at(p.x as f64, p.y as f64);
+        assert!((p.x - 3.0).abs() < 1e-5 && (p.y - 4.0).abs() < 1e-5);
+        assert!(Map([1.0, 2.0, 2.0, 4.0, 0.0, 0.0]).back().is_none());
     }
 
     #[test]
