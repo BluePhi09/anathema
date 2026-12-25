@@ -316,7 +316,7 @@ mod tests {
         }
     }
 
-    /// What 0.1.3 carries, decided by people: a merge that brings a driver along has to change this line too.
+    /// What 0.2.0 carries, decided by people: a merge that brings a driver along has to change this line too.
     #[test]
     fn what_this_version_ships() {
         let of = |s: Ship| all().iter().filter(|k| k.ship == s).map(|k| k.name.trim_start_matches("Anathema")).collect::<Vec<_>>();
