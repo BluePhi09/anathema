@@ -888,10 +888,11 @@ impl Versions {
     pub fn plain_line(&self) -> String {
         format!("Anathema {}, {} ({})", self.version_words(), self.macos, self.macos_build)
     }
-    /// "beta 1, version 0.1.2": the release's name stays the same over several versions, so both are shown.
+    /// "beta 1, version 0.1.3": the release's name stays the same over several versions, so both are shown.
+    /// A release named by its number ("0.1.3") says it once.
     pub fn version_words(&self) -> String {
         match self.release_words() {
-            r if r.is_empty() => format!("version {}", self.installer),
+            r if r.is_empty() || r == self.installer => format!("version {}", self.installer),
             r => format!("{r}, version {}", self.installer),
         }
     }

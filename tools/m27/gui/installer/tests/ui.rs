@@ -1469,6 +1469,9 @@ fn the_version_is_shown_with_the_name_of_the_release() {
     let wanted = format!("beta 1, version {}", env!("CARGO_PKG_VERSION"));
     assert_eq!(v.version_words(), wanted);
     assert!(v.plain_line().starts_with(&format!("Anathema {wanted}, macOS ")), "{}", v.plain_line());
+    // a release named by its number would say it twice: "0.1.3, version 0.1.3"
+    let v = Versions { release: v.installer.clone(), ..v };
+    assert_eq!(v.version_words(), format!("version {}", v.installer));
 }
 
 /// "Shut down" after changing which system starts first must not say that nothing was changed.
