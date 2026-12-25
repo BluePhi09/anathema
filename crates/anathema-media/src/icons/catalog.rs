@@ -577,6 +577,12 @@ pub(crate) fn made(name: &str, side: usize, layers_locale: u16, bgra: impl Fn(us
     )
 }
 
+/// A layered icon as in `tests`, for the look it is given; for others' tests.
+#[cfg(test)]
+pub fn made_layers(look: u16) -> Vec<u8> {
+    tests::made_layers(look, tests::SQUARE, 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,7 +621,7 @@ mod tests {
         assert!(icon(b"BOMStore", "AppIcon").is_err() && icon(b"", "AppIcon").is_err());
     }
 
-    fn made_layers(look: u16, svg: &str, locale: u16) -> Vec<u8> {
+    pub fn made_layers(look: u16, svg: &str, locale: u16) -> Vec<u8> {
         made_with(look, svg, locale, |_, _| ())
     }
 
@@ -676,7 +682,7 @@ mod tests {
             ],
         )
     }
-    const SQUARE: &str = "<svg viewBox='0 0 100 100'><path d='M20 20h60v60h-60z'/></svg>";
+    pub const SQUARE: &str = "<svg viewBox='0 0 100 100'><path d='M20 20h60v60h-60z'/></svg>";
 
     #[test]
     fn layers() {

@@ -18,7 +18,7 @@ use crate::apfs_tree_write::{Data, Ent, Ino, Kind, Tree};
 use crate::plist::Value;
 use anathema_icondraw::Size;
 use anyhow::{ensure, Context, Result};
-use catalog::Picture;
+use catalog::{Picture, Unhandled};
 use index::{Entry, Id, Question};
 use std::collections::HashMap;
 
@@ -209,6 +209,36 @@ fn picture_file(q: &Question, wide: bool, px: &[u8]) -> Vec<u8> {
     [whole.as_flattened(), sizes.as_flattened(), &kind.to_le_bytes(), &bright.to_le_bytes(), px].concat()
 }
 
+/// Icons with a property the drawing doesn't handle that are close enough all the same: each was looked at next to the
+/// picture a genuine Mac makes of it, in every size, with exactly these properties and in this version of macOS. Any other
+/// icon with such a property is left to macOS. To take one off, delete its line.
+const LOOKED_AT: (&str, [(&str, &[Unhandled]); 12]) = {
+    use Unhandled::*;
+    (
+        "26C62",
+        [
+            ("/System/Applications/Calendar.app", &[NoSpecular]),
+            ("/System/Applications/FindMy.app", &[Platform2, SpecularPlacement2, Blur, SpecularByGroup]),
+            ("/System/Applications/Home.app", &[Platform2, SpecularPlacement2]),
+            ("/System/Applications/Journal.app", &[Platform2]),
+            ("/System/Applications/Mail.app", &[NoSpecular, Blur]),
+            ("/System/Applications/News.app", &[Platform2]),
+            ("/System/Applications/Podcasts.app", &[Platform2, SpecularPlacement2, Blur]),
+            ("/System/Applications/Reminders.app", &[NoSpecular, SpecularPlacement2]),
+            ("/System/Applications/Shortcuts.app", &[SpecularPlacement2]),
+            ("/System/Applications/Stocks.app", &[Platform2, SpecularPlacement2, Blur]),
+            ("/System/Applications/VoiceMemos.app", &[Platform2, SpecularPlacement2]),
+            ("/System/Applications/Weather.app", &[Platform2, SpecularPlacement2, Blur]),
+        ],
+    )
+};
+
+/// Whether the picture of `app` in macOS `build` may be used although `not` isn't drawn like macOS does.
+fn close_enough(app: &str, build: &str, not: &std::collections::BTreeSet<Unhandled>) -> bool {
+    let (of, icons) = LOOKED_AT;
+    not.is_empty() || build == of && icons.iter().any(|(a, known)| *a == app && not.iter().eq(known.iter()))
+}
+
 /// What an app's own files say about its icon: its name and the catalogue it is in.
 fn own_icon(t: &Tree, c: &Children, app: usize) -> Result<Option<(String, Vec<u8>)>> {
     let inside = c.get(&app).and_then(|x| c.get(x.get("Contents")?));
@@ -220,7 +250,7 @@ fn own_icon(t: &Tree, c: &Children, app: usize) -> Result<Option<(String, Vec<u8
 }
 
 /// The picture file for each question about an icon. Light and dark are the same picture in the usual style.
-fn answers(t: &Tree, c: &Children, source: &Source) -> Result<Vec<(Question, Vec<u8>)>> {
+fn answers(t: &Tree, c: &Children, source: &Source, build: &str) -> Result<Vec<(Question, Vec<u8>)>> {
     let missing = |path: &str| format!("{path} is missing");
     match source {
         Source::File(path) => {
@@ -236,8 +266,12 @@ fn answers(t: &Tree, c: &Children, source: &Source) -> Result<Vec<(Question, Vec
         }
         Source::App(path) => {
             let (name, car) = own_icon(t, c, find(c, path).with_context(|| missing(path))?)?.context("the app names no icon")?;
-            let icon = match catalog::layered(&car, &name)? {
-                Some(icon) => icon,
+            let icon = match catalog::layered_and_unhandled(&car, &name)? {
+                Some((icon, not)) => {
+                    let names = || not.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+                    ensure!(close_enough(path, build, &not), "not drawn like macOS does yet: {}", names());
+                    icon
+                }
                 None => {
                     let p = catalog::icon(&car, &name)?.context("the catalogue has neither layers nor a finished picture")?;
                     ensure!(p.px.iter().all(|v| v[3] > 0.99), "its finished picture has a shape of its own");
@@ -270,7 +304,7 @@ fn answers(t: &Tree, c: &Children, source: &Source) -> Result<Vec<(Question, Vec
 const AT_ONCE: usize = 4;
 
 /// `answers` for every row of CONTAINERS, several at once.
-fn all_answers(t: &Tree, c: &Children) -> Vec<Result<Vec<(Question, Vec<u8>)>>> {
+fn all_answers(t: &Tree, c: &Children, build: &str) -> Vec<Result<Vec<(Question, Vec<u8>)>>> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let made = std::sync::Mutex::new((0..CONTAINERS.len()).map(|_| Err(anyhow::anyhow!("not made"))).collect::<Vec<_>>());
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(AT_ONCE);
@@ -280,7 +314,7 @@ fn all_answers(t: &Tree, c: &Children) -> Vec<Result<Vec<(Question, Vec<u8>)>>> 
                 let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((source, _)) = CONTAINERS.get(n) else { break };
                 // a slip in reading or drawing one icon must not take the installation with it
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answers(t, c, source)));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answers(t, c, source, build)));
                 let r = r.unwrap_or_else(|_| Err(anyhow::anyhow!("making the pictures broke off")));
                 if let Ok(mut m) = made.lock() {
                     m[n] = r;
@@ -425,7 +459,7 @@ fn make(t: &mut Tree, account: &Account, build: &str, language: &str, time: u64,
 
     let mut report = Report::default();
     let (mut pictures, mut entries) = (std::collections::BTreeMap::new(), vec![]);
-    for ((_, programs), made) in CONTAINERS.iter().zip(all_answers(t, &c)) {
+    for ((_, programs), made) in CONTAINERS.iter().zip(all_answers(t, &c, build)) {
         let there: Vec<(Id, &str)> = programs.iter().filter_map(|p| Some((index::by_url(&format!("{}/", index::file_url(p)?), t.inodes[find(&c, p)?].mtime), *p))).collect();
         report.left.extend(programs.iter().filter(|p| there.iter().all(|(_, x)| x != *p)).map(|p| format!("{p}: missing")));
         if there.is_empty() {
@@ -638,6 +672,35 @@ mod tests {
         let e = add(&mut t, &ME, "26C62", "en", DATE).unwrap_err().to_string();
         assert!(e.contains("not one icon") && e.contains("KEXT.icns is missing"), "{e}");
         assert_eq!((t.inodes.len(), t.ents.len()), n);
+    }
+
+    /// An icon the drawing can't do like macOS is only used if its picture was compared, with just the properties it had
+    /// then and in the macOS it was in; the log names the others and why.
+    #[test]
+    fn only_pictures_that_were_compared() {
+        let add_with = |app: &str, look: u16, build: &str| {
+            let mut t = tree(99);
+            let car = catalog::made_layers(look);
+            let icons: Vec<(usize, usize)> = t.ents.iter().enumerate().filter(|(_, e)| e.name == "Assets.car").map(|(n, e)| (n, e.parent)).collect();
+            let up = |t: &Tree, i: usize| t.ents.iter().find(|e| e.ino == i).map(|e| (e.parent, e.name.clone())).unwrap();
+            let (n, _) = *icons.iter().find(|(_, r)| up(&t, up(&t, up(&t, *r).0).0).1 == format!("{app}.app")).unwrap();
+            let i = t.ents[n].ino;
+            (t.inodes[i].size, t.inodes[i].data) = (car.len() as u64, Data::Bytes(car));
+            add(&mut t, &ME, build, "en", DATE).unwrap()
+        };
+        let programs = |app: &str| CONTAINERS.iter().find(|(s, _)| matches!(s, Source::App(a) if a.ends_with(&format!("/{app}.app")))).unwrap().1;
+        // look 8 has nothing special, look 4 is an icon for iPhone and Mac alike
+        assert_eq!(add_with("Notes", 8, "26C62").left.len(), 0);
+        assert_eq!(add_with("News", 4, "26C62").left.len(), 0);
+        for (app, build) in [("Notes", "26C62"), ("Calendar", "26C62"), ("Home", "26C62"), ("News", "26C63")] {
+            let left = add_with(app, 4, build).left;
+            let expected: Vec<String> = programs(app).iter().map(|p| format!("{p}: not drawn like macOS does yet: platform 2")).collect();
+            assert_eq!(left, expected, "{app} in {build}");
+        }
+        // every line of the table is about an icon that is drawn here
+        for (app, not) in LOOKED_AT.1 {
+            assert!(CONTAINERS.iter().any(|(s, _)| matches!(s, Source::App(a) if *a == app)) && !not.is_empty() && not.is_sorted(), "{app}");
+        }
     }
 
     /// An account's folder with a part missing leaves the login without a Dock: whatever goes wrong halfway, the volume is
