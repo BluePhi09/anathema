@@ -2,7 +2,7 @@
 //! kpatch_csvalid.py, gen_kext_overrides.py and gen_ahci_override.py).
 
 use crate::build::Ctx;
-use crate::ev;
+use crate::{ev, kexts};
 use anathema_kc::link::{link, Config};
 use anathema_kc::macho::{x86_64_slice, Macho};
 use anathema_media::kdk::extract::{extract, MARKER};
@@ -141,31 +141,9 @@ const OVERRIDES: [&str; 5] = [
     "com.apple.AppleGraphicsDeviceControl",
     "com.apple.iokit.IOAcceleratorFamily2",
 ];
-/// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
-/// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
-    ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
-    ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
-    ("AnathemaEM.kext", "net.summyt.anathema.em"),
-    ("AnathemaIGC.kext", "net.summyt.anathema.igc"),
-    ("AnathemaRE.kext", "net.summyt.anathema.re"),
-    ("AnathemaRGE.kext", "net.summyt.anathema.rge"),
-    ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
-    ("AnathemaFB.kext", "net.summyt.anathema.fb"),
-    // a laptop's own keyboard and touchpad: PS/2, HID over I2C, and the GPIO controller an AMD laptop's touchpad
-    // interrupts through. Each looks for its device in ACPI first and touches nothing on a PC without it
-    ("AnathemaPS2.kext", "net.summyt.anathema.ps2"),
-    ("AnathemaI2CHID.kext", "net.summyt.anathema.i2chid"),
-    ("AnathemaAMDGPIO.kext", "net.summyt.anathema.amdgpio"),
-    // Wi-Fi, one of the two (both match the same cards): a real Wi-Fi interface, or a plain Ethernet one to try a card
-    ("AnxWiFi80211.kext", IO80211_DRIVER),
-    ("AnathemaWiFi.kext", "net.summyt.anathema.wifi"),
-];
-/// Our network drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
-/// cards, so a bundle carries one of the two.
-const NET_DRIVERS: [&str; 7] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re", "net.summyt.anathema.rge", IO80211_DRIVER, "net.summyt.anathema.wifi"];
-const IO80211_DRIVER: &str = "net.summyt.anathema.io80211";
-/// What the native Wi-Fi driver is linked against; without that driver nothing in the collection needs them.
+/// Our Wi-Fi driver with a real Wi-Fi interface, and what it is linked against; without it nothing in the collection needs
+/// them.
+const IO80211_DRIVER: &str = "AnxWiFi80211";
 const IO80211_ROOTS: [&str; 3] = ["com.apple.iokit.IOSkywalkFamily", "com.apple.driver.corecapture", "com.apple.iokit.IO80211Family"];
 /// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125CP, USB adapters, VirtIO.
 /// AppleEthernetRL matches every RTL8125/8126 but refuses all revisions except the CP, so a common RTL8125B board has no
@@ -185,11 +163,15 @@ const NET_UNDEFER: [&str; 2] = ["com.apple.driver.usb.cdc", "com.apple.driver.us
 /// kernel memory more every minute, and a device tree that stays busy. The kernel does not need that device, it has RDRAND.
 const VIRTIO_PCI_MATCH: &str = "0x10001af4&0xfffcffff 0x10041af4 0x10061af4&0xfffeffff 0x10081af4&0xfff8ffff \
      0x10401af4&0xfffcffff 0x10451af4 0x10461af4&0xfffeffff 0x10481af4&0xfff8ffff 0x10501af4&0xfff0ffff 0x10601af4&0xffe0ffff";
+const IONDRV_WAIT: [u8; 10] = [0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0xaa, 0xaa, 0xaa, 0xaa];
+const IONDRV_NO_WAIT: [u8; 10] = [0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0, 0, 0, 0];
+/// In the kernel step's folder: the collection without the drivers no real PC has run (kexts.json, "new").
+const TRIED_COLLECTION: &str = "xkc-tried.bin";
 const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 7;
+const LINK_REV: u32 = 10;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -462,6 +444,8 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
         aot_glue: String::new(),
         test_vm: false,
         gpu: false,
+        // the loader starts it once and goes back by itself: no second collection without the new drivers
+        pci: Some(Vec::new()),
     };
     fs::create_dir_all(&out)?;
     let held = out.join(crate::build::TRUST_CACHE);
@@ -535,17 +519,22 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
     put_trust_cache(&list, &accel.join("AnathemaAMFI.kext/Contents/MacOS/AnathemaAMFI"))?;
-    let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
     realtek_notice(&ctx.assets)?;
-    for (k, _) in &have {
-        copy_dir(&ctx.assets.join(k), &accel.join(k))?;
+    // each one found is linked with its bundle id as a root; all of them start only for their own hardware
+    let have: Vec<&kexts::Kext> = kexts::linkable().filter(|k| ctx.assets.join(k.folder()).join("Contents/Info.plist").is_file()).collect();
+    kexts::no_rivals(&have.iter().map(|k| k.name.as_str()).collect())?;
+    for l in kexts::left_out(&ctx.assets)? {
+        ev::warn(l);
     }
-    let net = have.iter().any(|(_, id)| NET_DRIVERS.contains(id));
+    for k in &have {
+        copy_dir(&ctx.assets.join(k.folder()), &accel.join(k.folder()))?;
+    }
+    let net = have.iter().any(|k| k.net);
     let mut shim: Vec<&str> = Vec::new();
     if net {
         shim.push("com.apple.iokit.IONetworkingFamily");
     }
-    if have.iter().any(|(_, id)| id.ends_with(".hda")) {
+    if have.iter().any(|k| k.name == "AnathemaHDA") {
         shim.push(AUDIO_ROOT);
     }
     let ov = overrides(&ext27, &work.join("overrides"), &shim)?;
@@ -556,17 +545,17 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         roots.extend(TEST_VM_ROOTS.map(str::to_string));
         ev::log("test machine: IOSerialFamily, AppleVirtIO, ApplePVPanic in the collection");
     }
-    for (_, id) in &have {
-        roots.push(id.to_string());
-        ev::log(format!("optional driver in the collection: {id}"));
+    for k in &have {
+        roots.push(k.id.clone());
+        ev::log(format!("optional driver in the collection: {}", k.id));
     }
     if net {
         roots.extend(NET_ROOTS.map(str::to_string));
     }
-    if have.iter().any(|(_, id)| *id == IO80211_DRIVER) {
+    if have.iter().any(|k| k.name == IO80211_DRIVER) {
         roots.extend(IO80211_ROOTS.map(str::to_string));
     }
-    if have.iter().any(|(_, id)| id.ends_with(".hda")) {
+    if have.iter().any(|k| k.name == "AnathemaHDA") {
         roots.push(AUDIO_ROOT.to_string());
     }
     let mut undefer: Vec<String> = UNDEFER.map(str::to_string).to_vec();
@@ -610,9 +599,23 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     nothing_missing(&linked.map, &accel)?;
     screen_guarded(&fs::read(&cfg.kernel)?, &linked, cfg.base)?;
     // IONDRV waits on a timestamp that never comes
-    let n = replace_all(&mut linked.xkc, &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0xaa, 0xaa, 0xaa, 0xaa], &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0, 0, 0, 0]);
+    let n = replace_all(&mut linked.xkc, &IONDRV_WAIT, &IONDRV_NO_WAIT);
     ensure!(n == 2, "expected 2 IONDRV timing sites, found {n}");
     fs::write(out.join("xkc.bin"), linked.xkc)?;
+    // a new driver whose card this PC has: the same collection once more without the new drivers, for `esp`
+    let _ = fs::remove_file(out.join(TRIED_COLLECTION));
+    let untried = kexts::untried(&ctx.assets, ctx.pci.as_deref());
+    if !untried.is_empty() {
+        ev::log(format!("not on a real PC yet: {}. A second collection goes along without the new drivers", untried.join(", ")));
+        let mut cfg = cfg;
+        cfg.roots.retain(|r| !have.iter().any(|k| k.new && k.id == *r));
+        let mut linked = link(&cfg).context("linking the collection without the new drivers")?;
+        keystore_answered(&linked.report.lines)?;
+        let n = replace_all(&mut linked.xkc, &IONDRV_WAIT, &IONDRV_NO_WAIT);
+        ensure!(n == 2, "expected 2 IONDRV timing sites in the second collection, found {n}");
+        fs::write(out.join(TRIED_COLLECTION), linked.xkc)?;
+        fs::write(out.join("untried"), untried.join(","))?;
+    }
     fs::remove_dir_all(work)?;
     Ok(())
 }
@@ -653,6 +656,16 @@ fn spare_collection(a: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A PC with the card of a new driver: the loader's net under updates (anathema-xboot's update.rs) holds the first starts.
+/// If three of them do not reach macOS, it puts the collection without the new drivers in place. At the first one that
+/// does, the companion's helper turns the file into `update-undo`, and that collection is the spare.
+fn way_back(a: &Path, tried: &Path, untried: &str) -> Result<()> {
+    fs::copy(tried, a.join("xkc.bin.prev"))?;
+    let v = anathema_rootapply::SYSTEM_VERSION;
+    fs::write(a.join("update-pending"), format!("version={v}\nprevious={v}\ntries=0\ntarget=anathema/xkc.bin\nnew-drivers={untried}\nend\n"))?;
+    Ok(())
+}
+
 /// Lays out the EFI partition's files under `esp`.
 pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()> {
     let a = esp.join("anathema");
@@ -662,7 +675,13 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     for f in ["xkernel", "xkc.bin"] {
         fs::copy(kernel.join(f), a.join(f))?;
     }
-    spare_collection(&a)?;
+    let tried = kernel.join(TRIED_COLLECTION);
+    // without the helper nothing would ever confirm a good start, and the loader would go back after three of them
+    if tried.is_file() && ctx.assets.join("Anathema.app/Contents/MacOS/anathema-update-helper").is_file() {
+        way_back(&a, &tried, &fs::read_to_string(kernel.join("untried"))?)?;
+    } else {
+        spare_collection(&a)?;
+    }
     for (name, data) in [("xcp.bin", XCP), ("xcp2.bin", XCP2), ("xcp3.bin", XCP3), ("xmark.bin", XMARK)] {
         fs::write(a.join(name), data)?;
     }
@@ -722,6 +741,32 @@ mod tests {
         assert_eq!(undo_damaged(&mut Dir(d.clone()), |kc| kc == b"good", &mut log), Outcome::RolledBack, "{log}");
         assert_eq!(fs::read(a.join("xkc.bin")).unwrap(), b"good");
         assert!(!a.join("xkc.bin.prev").exists() && !a.join("update-undo").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A new driver that stops every start costs three of them; then the loader starts macOS without the new drivers
+    #[test]
+    fn a_new_driver_that_stops_the_start_is_left_out_after_three() {
+        use anathema_xboot::update::{check, undo_damaged, Outcome};
+        let d = std::env::temp_dir().join(format!("anx-untried-{}", std::process::id()));
+        let a = d.join("anathema");
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("xkc.bin"), b"with the new driver").unwrap();
+        fs::write(d.join("tried"), b"without").unwrap();
+        way_back(&a, &d.join("tried"), "AnathemaMSK").unwrap();
+        let (mut esp, mut log) = (Dir(d.clone()), String::new());
+        for n in 1..=3 {
+            assert_eq!(check(&mut esp, &mut log), Outcome::Counted(n), "{log}");
+            assert_eq!(fs::read(a.join("xkc.bin")).unwrap(), b"with the new driver");
+        }
+        assert_eq!(check(&mut esp, &mut log), Outcome::RolledBack, "{log}");
+        assert_eq!(fs::read(a.join("xkc.bin")).unwrap(), b"without");
+        assert_eq!(check(&mut esp, &mut log), Outcome::Nothing, "once is enough: {log}");
+        // a damaged collection goes the same way at once
+        fs::remove_file(a.join("update-rolled-back")).unwrap();
+        fs::write(a.join("xkc.bin"), b"damaged").unwrap();
+        way_back(&a, &d.join("tried"), "AnathemaMSK").unwrap();
+        assert_eq!(undo_damaged(&mut esp, |kc| kc == b"without", &mut log), Outcome::RolledBack, "{log}");
         fs::remove_dir_all(&d).unwrap();
     }
 
