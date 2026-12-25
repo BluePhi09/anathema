@@ -144,6 +144,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "anathema-icondraw"
+version = "0.1.0"
+
+[[package]]
 name = "anathema-kc"
 version = "0.1.0"
 dependencies = [

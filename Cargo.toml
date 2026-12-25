@@ -5,6 +5,7 @@ members = [
     "crates/anathema-driver",
     "crates/anathema-bootlog",
     "crates/anathema-flash",
+    "crates/anathema-icondraw",
     "crates/anathema-kc",
     "crates/anathema-media",
     "crates/anathema-mediapack",
@@ -35,6 +36,10 @@ codegen-units = 1
 # The rest is built for size; the LZBITMAP encoder in here is the bulk of the CPU time of an
 # install on Linux and Windows, and its loops only vectorize at 3.
 [profile.release.package.anathema-media]
+opt-level = 3
+
+# Loops over pixels, which only vectorize at 3.
+[profile.release.package.anathema-icondraw]
 opt-level = 3
 
 # Hashing the stick is one core of work for minutes on a PC without SHA instructions.
