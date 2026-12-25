@@ -102,6 +102,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "anathema-driver"
+version = "0.1.0"
+dependencies = [
+ "anathema-fat",
+ "anathema-kc",
+ "anathema-media",
+ "anathema-update",
+ "anathema-xboot",
+ "anyhow",
+ "base64 0.23.1",
+ "core-foundation",
+ "fatfs",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "anathema-fat"
 version = "0.1.0"
 
@@ -131,6 +150,9 @@ dependencies = [
  "anathema-media",
  "anyhow",
  "base64 0.23.1",
+ "flate2",
+ "serde_json",
+ "tar",
 ]
 
 [[package]]

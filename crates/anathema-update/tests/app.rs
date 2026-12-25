@@ -76,6 +76,7 @@ fn bundle(version: &str, id: &str) -> Vec<Entry> {
         dir("Anathema.app/Contents/MacOS/"),
         file("Anathema.app/Contents/MacOS/Anathema", 0o755, format!("app {version}").as_bytes()),
         file("Anathema.app/Contents/MacOS/anathema-update-helper", 0o755, format!("helper {version}").as_bytes()),
+        file("Anathema.app/Contents/MacOS/anathema-driver", 0o755, format!("driver {version}").as_bytes()),
     ]
 }
 
@@ -143,6 +144,7 @@ impl Rig {
         r.install_app("0.1.0");
         fs::create_dir_all(r.helper().parent().unwrap()).unwrap();
         fs::write(r.helper(), "helper 0.1.0").unwrap();
+        fs::write(r.driver(), "driver 0.1.0").unwrap();
         fs::create_dir_all(r.requests()).unwrap();
         r
     }
@@ -164,6 +166,9 @@ impl Rig {
     }
     fn work(&self) -> PathBuf {
         self.env.root().join("Library/Anathema/Updates/work")
+    }
+    fn driver(&self) -> PathBuf {
+        self.env.root().join("Library/Anathema/anathema-driver")
     }
     fn helper_text(&self) -> String {
         fs::read_to_string(self.helper()).unwrap()
@@ -282,10 +287,10 @@ fn a_good_update_swaps_waits_for_the_new_app_and_finishes() {
     assert_eq!(mode("Contents/Info.plist"), 0o644);
     assert_eq!(mode("Contents/MacOS/loose"), 0o755, "setuid, setgid, sticky and group or other write are stripped");
     assert_eq!(fs::read_link(r.app().join("Contents/Frameworks/link")).unwrap(), Path::new("../MacOS/Anathema"));
-    // both self checks ran in the root only work folder, before anything was put in /Applications
+    // the self checks ran in the root only work folder, before anything was put in /Applications
     let calls = r.runner.calls.lock().unwrap().clone();
     let new = r.work().join("app/Anathema.app/Contents/MacOS");
-    assert_eq!(calls, vec![new.join("Anathema"), new.join("anathema-update-helper")]);
+    assert_eq!(calls, vec![new.join("Anathema"), new.join("anathema-update-helper"), new.join("anathema-driver")]);
     let mut seen = r.runner.apps_at_check.lock().unwrap().clone().unwrap();
     seen.sort();
     assert_eq!(seen, vec![".Anathema.app.new", ".Anathema.app.prev", "Anathema.app"], "only what was there before");
@@ -294,6 +299,9 @@ fn a_good_update_swaps_waits_for_the_new_app_and_finishes() {
     // the new helper is installed where launchd runs it from
     assert_eq!(r.helper_text(), "helper 0.2.0");
     assert_eq!(fs::metadata(r.helper()).unwrap().permissions().mode() & 0o7777, 0o755);
+    // and so is the driver manager
+    assert_eq!(fs::read_to_string(r.driver()).unwrap(), "driver 0.2.0");
+    assert_eq!(fs::metadata(r.driver()).unwrap().permissions().mode() & 0o7777, 0o755);
     // the boot partition was never opened for writing
     assert_eq!(r.esp.writes.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
@@ -487,7 +495,7 @@ fn rejects_oversize_and_too_many_entries() {
     bad_unpack((0..3995).map(|i| file(&format!("Anathema.app/f{i}"), 0o644, b"")).collect(), "4001 entries");
     let r = Rig::new();
     let mut b = bundle("0.2.0", ID);
-    b.extend((0..3994).map(|i| file(&format!("Anathema.app/f{i}"), 0o644, b"")));
+    b.extend((0..3993).map(|i| file(&format!("Anathema.app/f{i}"), 0o644, b"")));
     assert_eq!(r.apply(&r.stage("0.2.0", &b)), Outcome::Failed);
     assert_eq!(r.message(), ROLLED_BACK_MSG, "4000 entries are fine");
 }
@@ -504,9 +512,24 @@ fn the_new_info_plist_must_be_ours_and_the_announced_version() {
     }
 }
 
+/// An app from before the driver manager leaves it alone, and a system without one doesn't get half of it.
+#[test]
+fn an_app_without_a_driver_manager_and_a_system_without_one() {
+    let r = Rig::new();
+    let old: Vec<Entry> = bundle("0.2.0", ID).into_iter().filter(|e| !e.name.ends_with("anathema-driver")).collect();
+    assert_eq!(r.apply_and_launch(&r.stage("0.2.0", &old), "0.2.0\n").0, Outcome::Done);
+    assert_eq!(fs::read_to_string(r.driver()).unwrap(), "driver 0.1.0");
+    let r = Rig::new();
+    fs::remove_file(r.driver()).unwrap();
+    assert_eq!(r.apply_and_launch(&r.stage("0.2.0", &bundle("0.2.0", ID)), "0.2.0\n").0, Outcome::Done);
+    assert!(!r.driver().exists());
+    let left: Vec<_> = fs::read_dir(r.work()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.iter().all(|n| !n.to_string_lossy().starts_with("driver-")), "{left:?}");
+}
+
 #[test]
 fn a_failing_self_check_stops_before_the_swap() {
-    for exe in ["Anathema", "anathema-update-helper"] {
+    for exe in ["Anathema", "anathema-update-helper", "anathema-driver"] {
         let mut r = Rig::new();
         r.runner.fail = Some(exe);
         assert_eq!(r.apply(&r.stage("0.2.0", &bundle("0.2.0", ID))), Outcome::Failed);

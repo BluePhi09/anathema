@@ -1,0 +1,136 @@
+//! What the Terminal tool and the window after a trial say. Plain sentences: many who read them never typed a command.
+
+use serde_json::Value;
+
+pub const WARNING: &str = "This driver is not from Anathema. It will have full control of this PC, including your files and passwords.\nAdd it only if you trust its maker.";
+
+fn names(v: &Value) -> String {
+    let n: Vec<&str> = v["names"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let more = v["count"].as_u64().unwrap_or(0).saturating_sub(n.len() as u64);
+    if more > 0 { format!("{} and {more} more", n.join(", ")) } else { n.join(", ") }
+}
+
+/// Why a file can't be added.
+pub fn refused(v: &Value) -> String {
+    let n = names(v);
+    match v["code"].as_str().unwrap_or("") {
+        "arm64-only" => "It is made for Apple silicon only. This PC needs a version for Intel Macs (x86_64).".into(),
+        "not-a-driver" => "This is not a driver (a kernel extension, .kext).".into(),
+        "several" => format!("There is more than one driver in this file: {n}. Unpack it and choose one."),
+        "none" => "There is no driver (.kext) in this file.".into(),
+        "damaged" => format!("This file is damaged or incomplete ({n})."),
+        "too-big" => "This file is too big for a driver.".into(),
+        "apple" => "Apple's own drivers come only with macOS 27.3.".into(),
+        "protected" => "This driver protects macOS and only comes with Anathema.".into(),
+        "patcher" => "It changes macOS while it runs (Lilu and its plug-ins). Anathema doesn't support that.".into(),
+        "missing-functions" if v["count"] == 1 => format!("It doesn't fit macOS 27.3: a function is missing ({n})."),
+        "missing-functions" => format!("It doesn't fit macOS 27.3: {} functions are missing ({n}).", v["count"]),
+        "needs-other" => format!("It needs another driver that isn't here: {n}."),
+        "class-clash" => format!("It uses a name that another driver already has: {n}."),
+        "already-added" => "Exactly this driver is already in use.".into(),
+        "descriptions-full" => "There is no room for another driver's description. Remove an added driver first.".into(),
+        _ => format!("It can't be joined with macOS 27.3's kernel ({n})."),
+    }
+}
+
+/// An answer with `ok: false`.
+pub fn fault(v: &Value) -> String {
+    match v["code"].as_str().unwrap_or("") {
+        "cancelled" => "Cancelled. Nothing was changed.".into(),
+        "password" => "The password wasn't accepted. Nothing was changed.".into(),
+        "not-admin" => "Only an administrator of this PC can add or remove drivers.".into(),
+        "check-first" => "Check the file again first.".into(),
+        "refused" => refused(&v["refused"]),
+        "no-parts" => "This installation can't add drivers yet. Update Anathema to 0.1.3 or newer first.".into(),
+        "parts-other" => "The files needed to add drivers don't match this version of Anathema.".into(),
+        "no-room" => format!("There is not enough room on the boot partition: {} MB needed, {} MB free.", v["needed_mb"], v["free_mb"]),
+        "disk-full" => "There is not enough free space on the macOS drive.".into(),
+        "update-waiting" => "An update is waiting for a restart. Restart first, then try again.".into(),
+        "no-boot-partition" => "Anathema's boot partition wasn't found.".into(),
+        "not-in-trial" => "\"keep\" works only while the driver is being tried, after the restart.".into(),
+        "trial-running" => "Another driver is being tried right now. Keep or remove it first.".into(),
+        "unknown-driver" => "There is no added driver with this name. This shows them all: anathema-driver list".into(),
+        "busy" => "Another change is being made right now. Try again in a minute.".into(),
+        "too-big" => refused(v),
+        c => format!("Something went wrong ({c} {}). Nothing was changed.", v["detail"].as_str().unwrap_or("")),
+    }
+}
+
+/// Said behind the state of a driver that runs. Without it people would call a driver good that did nothing.
+pub fn unused(d: &Value) -> String {
+    match d["device_has"]["name"].as_str() {
+        _ if d["running"] != true || d["in_use"] != false => String::new(),
+        Some(ours) => format!(" (but it didn't take its device: {ours} runs it)"),
+        None => " (but no device of this PC uses it)".into(),
+    }
+}
+
+/// One line for a driver of the list.
+pub fn state(d: &Value) -> &'static str {
+    match d["state"].as_str().unwrap_or("") {
+        "waiting-for-restart" => "will be tried after the next restart",
+        "on-trial" => "being tried now; without \"keep\" the next restart is without it",
+        "trial-over" => "was tried, not kept; not in use",
+        "trial-failed" => "the start with it didn't work or ended suddenly; not in use",
+        "kept" if d["running"] == true => "in use",
+        "kept" => "in use after the next restart",
+        "off-after-update" => "switched off by an update; add it again from its file",
+        "off-bad-starts" if d["running"] == true => "the PC went down suddenly three times with it; off after the next restart",
+        "off-bad-starts" if d["reason"] == "ended-suddenly" => "switched off: the PC went down suddenly three times with it",
+        "off-bad-starts" => "switched off: the PC failed to start with it twice",
+        "removing" => "removed; gone after the next restart",
+        _ => "unknown",
+    }
+}
+
+/// What to say after `try`.
+pub fn after_try(name: &str) -> String {
+    format!("{name} is ready. Restart now to try it.\n\nAfter the restart: if it works, open Terminal and type\n    anathema-driver keep {}\nIf you do nothing, the next restart is without it. If the PC hangs or doesn't start, hold the power button until it is off, then switch it on again: it then starts without it.", quoted(name))
+}
+
+pub fn quoted(name: &str) -> String {
+    if name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) { name.into() } else { format!("'{}'", name.replace('\'', "'\\''")) }
+}
+
+/// Title and text of the window after login, if there is something to say, and whether something went wrong.
+pub fn window(state: &Value) -> Option<(String, String, bool)> {
+    let all = state["drivers"].as_array()?;
+    if let Some(d) = all.iter().find(|d| d["state"] == "on-trial") {
+        let n = d["name"].as_str().unwrap_or("");
+        let so_far = match d["device_has"]["name"].as_str() {
+            _ if d["in_use"] != false => String::new(),
+            Some(ours) => format!("It didn't take its device so far: {ours} runs it.\n\n"),
+            None => "No device of this PC uses it so far.\n\n".into(),
+        };
+        return Some((format!("You are trying the driver {n}"), format!("{so_far}Does it work? Then open Terminal and type:\n\nanathema-driver keep {}\n\nIf you do nothing, the next restart is without it.", quoted(n)), false));
+    }
+    let n = &state["notice"];
+    let name = n["name"].as_str().filter(|_| state["notice_new"] == true)?;
+    let code = n["code"].as_str()?;
+    let text = match code {
+        "trial-failed" => "The start with this driver didn't work or ended suddenly, so the driver is off again. Nothing else was changed.",
+        "trial-over" => "You tried this driver and didn't keep it. It is not in use any more. To use it, add it again from its file.",
+        "off-after-update" => "It doesn't fit the updated system and was switched off. Look for a newer version of it.",
+        "off-bad-starts" if all.iter().any(|d| d["id"] == n["id"] && d["reason"] == "ended-suddenly") => "The PC went down suddenly three times in a row while it was in use. It is off after the next restart.",
+        "off-bad-starts" => "The PC failed to start with it twice, so it was switched off.",
+        "rejoined" => "Your added drivers were fitted to the updated system. They are in use after the next restart.",
+        _ => return None,
+    };
+    Some((format!("Driver {name}"), text.into(), !matches!(code, "trial-over" | "rejoined")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_driver_that_was_switched_off_gets_a_warning() {
+        let trial = json!({"drivers": [{"id": "x", "name": "X", "state": "on-trial", "in_use": true}]});
+        assert!(!window(&trial).unwrap().2);
+        for (code, wrong) in [("trial-failed", true), ("off-bad-starts", true), ("off-after-update", true), ("trial-over", false), ("rejoined", false)] {
+            let state = json!({"drivers": [], "notice_new": true, "notice": {"id": "x", "name": "X", "code": code}});
+            assert_eq!(window(&state).unwrap().2, wrong, "{code}");
+        }
+    }
+}

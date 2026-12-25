@@ -354,11 +354,10 @@ impl Updater<'_> {
         let _ = fs::remove_dir_all(&wd);
         private_dir(&wd).map_err(fe)?;
         let _ = fs::remove_dir_all(&incoming);
-        let kept = self.kept_helper(&m.version);
         let result = self.unpack_and_swap(&m, staged, &wd, &p, &installed);
         let _ = fs::remove_dir_all(&wd);
         if let Err(e) = result {
-            let _ = fs::remove_file(&kept);
+            self.drop_kept(&m.version);
             return Err(e);
         }
         self.await_launch(&p, &m.version)?;
@@ -370,14 +369,36 @@ impl Updater<'_> {
         self.paths.work().join(format!("helper-{version}"))
     }
 
+    /// The same for the driver manager's program. An app without one leaves the installed one as it is.
+    fn kept_driver(&self, version: &str) -> PathBuf {
+        self.paths.work().join(format!("driver-{version}"))
+    }
+
+    fn drop_kept(&self, version: &str) {
+        let _ = fs::remove_file(self.kept_helper(version));
+        let _ = fs::remove_file(self.kept_driver(version));
+    }
+
     fn install_helper(&self, version: &str) {
+        // only where the installer has put one: without its launch daemon it would be a program nobody starts
+        if self.paths.driver_manager().exists() {
+            match fs::read(self.kept_driver(version)) {
+                Ok(b) => {
+                    if let Err(e) = write_atomic(&self.paths.driver_manager(), &b, 0o755) {
+                        self.log(&format!("could not install the new driver manager: {e}"));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => self.log(&format!("could not read the new driver manager: {e}")),
+            }
+        }
         let kept = self.kept_helper(version);
         let installed = fs::read(&kept).and_then(|bytes| write_atomic(&self.paths.helper(), &bytes, 0o755));
         if let Err(e) = installed {
             // the old helper stays and can still install the next update
             self.log(&format!("could not install the new helper: {e}"));
         }
-        let _ = fs::remove_file(kept);
+        self.drop_kept(version);
         self.record_app_version(version);
     }
 
@@ -407,7 +428,9 @@ impl Updater<'_> {
             _ => return Err("The app in this update is not the one that was announced.".into()),
         }
         self.set("working", "apply-app", version, "check", 0.6, "Trying the new app.");
-        for exe in ["Anathema", "anathema-update-helper"] {
+        let driver = unpacked.join("Contents/MacOS/anathema-driver");
+        let has_driver = fs::symlink_metadata(&driver).is_ok_and(|m| m.is_file());
+        for exe in ["Anathema", "anathema-update-helper", "anathema-driver"].into_iter().take(if has_driver { 3 } else { 2 }) {
             self.runner
                 .self_check(&unpacked.join("Contents/MacOS").join(exe), CHECK_TIMEOUT)
                 .map_err(|e| format!("The new app failed its self check ({exe}: {e})."))?;
@@ -416,6 +439,9 @@ impl Updater<'_> {
         self.set("working", "apply-app", version, "swap", 0.8, "Switching to the new version.");
         let not_placed = |e: std::io::Error| format!("The new app could not be put in place: {e}.");
         fs::copy(unpacked.join("Contents/MacOS/anathema-update-helper"), self.kept_helper(version)).map_err(not_placed)?;
+        if has_driver {
+            fs::copy(&driver, self.kept_driver(version)).map_err(not_placed)?;
+        }
         // cleared before the pending file exists: a previous app found with one is always from this swap
         clear(&p.prev).map_err(not_placed)?;
         clear(&p.marker).map_err(fe)?;
@@ -454,7 +480,7 @@ impl Updater<'_> {
         if started {
             self.install_helper(version);
         } else {
-            let _ = fs::remove_file(self.kept_helper(version));
+            self.drop_kept(version);
             if let Err(e) = p.restore_previous() {
                 // app-pending.json stays, so a later run still knows
                 self.log(&format!("could not restore the app: {e}"));
@@ -482,7 +508,7 @@ impl Updater<'_> {
                 match fs::rename(&p.prev, &p.app) {
                     Ok(()) => {
                         self.log(&format!("put the previous app back after an interrupted update to {version}"));
-                        let _ = fs::remove_file(self.kept_helper(version));
+                        self.drop_kept(version);
                         let _ = self.runner.remove_pending(&self.paths.app_pending());
                     }
                     Err(e) => self.log(&format!("could not restore the app: {e}")),
@@ -513,7 +539,7 @@ impl Updater<'_> {
             DID_NOT_START
         };
         self.log(&format!("app update to {version} given up after a restart"));
-        let _ = fs::remove_file(self.kept_helper(version));
+        self.drop_kept(version);
         let _ = self.runner.remove_pending(&self.paths.app_pending());
         self.set("failed", "apply-app", version, "verify", 0.0, message);
     }

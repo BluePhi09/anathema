@@ -1,0 +1,522 @@
+//! The running PC: who asks, the password, the devices, launchd.
+
+use crate::cli::SOCKET;
+use crate::engine::{private, Device, Engine, Peer, Proof, World};
+use crate::files::{Files, No};
+use crate::{serve, words};
+use anathema_kc::drvcov::{catalog::Personality, inventory::{PciDev, UsbDev}, matching};
+use anathema_update::esp::{Discovering, EspOpener};
+use anathema_update::mac::{chosen_boot_uuid, MacDisks};
+use anathema_update::updater::sysctl_text;
+use core_foundation::base::TCFType;
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
+use core_foundation::string::{CFString, CFStringRef};
+use core_foundation::url::CFURL;
+use serde_json::Value;
+use std::any::Any;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const DIR: &str = "/Library/Anathema/Drivers";
+const AGENT: &str = "/Library/LaunchAgents/net.summyt.anathema.drivers.plist";
+const RIGHT: &CStr = c"net.summyt.anathema.driver.change";
+/// The update helper holds it as long as it runs (anathema-update, main.rs).
+const BOOT_LOCK: &str = "/Library/Anathema/boot-partition.lock";
+const ADMIN: u32 = 80;
+
+// ---------------------------------------------------------------- the password
+
+#[repr(C)]
+struct Item {
+    name: *const c_char,
+    len: usize,
+    value: *mut c_void,
+    flags: u32,
+}
+#[repr(C)]
+struct Items {
+    count: u32,
+    items: *mut Item,
+}
+type AuthRef = *const c_void;
+const INTERACTION: u32 = 1;
+const EXTEND: u32 = 2;
+const DESTROY: u32 = 8;
+
+#[link(name = "Security", kind = "framework")]
+extern "C" {
+    fn AuthorizationCreate(rights: *const Items, env: *const Items, flags: u32, out: *mut AuthRef) -> i32;
+    fn AuthorizationFree(a: AuthRef, flags: u32) -> i32;
+    fn AuthorizationCopyRights(a: AuthRef, rights: *const Items, env: *const Items, flags: u32, out: *mut *mut Items) -> i32;
+    fn AuthorizationCreateFromExternalForm(form: *const [u8; 32], out: *mut AuthRef) -> i32;
+    fn AuthorizationRightSet(a: AuthRef, name: *const c_char, rule: *const c_void, prompt: CFStringRef, bundle: *const c_void, table: CFStringRef) -> i32;
+}
+
+struct Auth(AuthRef);
+impl Drop for Auth {
+    fn drop(&mut self) {
+        // SAFETY: made by one of the two create functions, freed once
+        unsafe { AuthorizationFree(self.0, DESTROY) };
+    }
+}
+
+fn own_auth() -> Result<Auth, i32> {
+    let mut a = std::ptr::null();
+    // SAFETY: no rights and no environment are allowed here
+    match unsafe { AuthorizationCreate(std::ptr::null(), std::ptr::null(), 0, &mut a) } {
+        0 => Ok(Auth(a)),
+        e => Err(e),
+    }
+}
+
+fn copy_right(a: &Auth, env: &mut [(&CStr, Vec<u8>)], flags: u32) -> i32 {
+    let mut right = Item { name: RIGHT.as_ptr(), len: 0, value: std::ptr::null_mut(), flags: 0 };
+    let rights = Items { count: 1, items: &mut right };
+    let mut list: Vec<Item> = env.iter_mut().map(|(n, v)| Item { name: n.as_ptr(), len: v.len(), value: v.as_mut_ptr().cast(), flags: 0 }).collect();
+    let envs = Items { count: list.len() as u32, items: list.as_mut_ptr() };
+    // SAFETY: every pointer lives until the call is over; no result is asked for
+    unsafe { AuthorizationCopyRights(a.0, &rights, &envs, flags | EXTEND, std::ptr::null_mut()) }
+}
+
+/// The right asks for an administrator every time: nothing is remembered, nothing shared with other programs, and being
+/// root is not enough. Set at every start of the service, so a changed rule doesn't last.
+fn set_right() -> Result<(), i32> {
+    let a = own_auth()?;
+    let t = CFBoolean::true_value().as_CFType();
+    let f = CFBoolean::false_value().as_CFType();
+    let s = |s: &'static str| CFString::from_static_string(s);
+    let rule = CFDictionary::from_CFType_pairs(&[
+        (s("class"), s("user").as_CFType()),
+        (s("group"), s("admin").as_CFType()),
+        (s("timeout"), CFNumber::from(0i32).as_CFType()),
+        (s("shared"), f.clone()),
+        (s("allow-root"), f),
+        (s("authenticate-user"), t),
+        (s("tries"), CFNumber::from(3i32).as_CFType()),
+        (s("comment"), s("Anathema: adding, keeping or removing a driver").as_CFType()),
+    ]);
+    // SAFETY: a dictionary of property list types and a NUL terminated name
+    match unsafe { AuthorizationRightSet(a.0, RIGHT.as_ptr(), rule.as_concrete_TypeRef().cast(), std::ptr::null(), std::ptr::null(), std::ptr::null()) } {
+        0 => Ok(()),
+        e => Err(e),
+    }
+}
+
+fn account(name: &str) -> Option<(u32, u32)> {
+    let n = CString::new(name).ok()?;
+    // SAFETY: the record is read before any other call
+    unsafe { libc::getpwnam(n.as_ptr()).as_ref().map(|p| (p.pw_uid, p.pw_gid)) }
+}
+
+fn of_uid(uid: u32) -> Option<(String, u32)> {
+    // SAFETY: as above
+    unsafe { libc::getpwuid(uid).as_ref().map(|p| (CStr::from_ptr(p.pw_name).to_string_lossy().into_owned(), p.pw_gid)) }
+}
+
+fn is_admin(name: &str, gid: u32) -> bool {
+    let Ok(n) = CString::new(name) else { return false };
+    let mut groups = [0 as c_int; 256];
+    let mut len = groups.len() as c_int;
+    // SAFETY: a name, and room for as many groups as `len` says
+    unsafe { libc::getgrouplist(n.as_ptr(), gid as c_int, groups.as_mut_ptr(), &mut len) };
+    groups[..len.clamp(0, 256) as usize].contains(&(ADMIN as c_int))
+}
+
+fn password(peer: &Peer, proof: &Proof, why: &str) -> Result<(), &'static str> {
+    match proof {
+        Proof::None => Err("password"),
+        Proof::Password { user, password } => {
+            let (uid, gid) = account(user).ok_or("password")?;
+            // nobody tries out other people's passwords through a root program
+            if peer.uid != 0 && uid != peer.uid {
+                return Err("password");
+            }
+            if !is_admin(user, gid) {
+                return Err("not-admin");
+            }
+            let a = own_auth().map_err(|_| "password")?;
+            let mut env = [(c"username", user.clone().into_bytes()), (c"password", password.clone().into_bytes())];
+            let r = copy_right(&a, &mut env, 0);
+            env[1].1.fill(0);
+            if r == 0 { Ok(()) } else {
+                // every guess costs time, the service has one place for them
+                std::thread::sleep(Duration::from_secs(2));
+                Err("password")
+            }
+        }
+        Proof::Form(form) => {
+            let form: &[u8; 32] = form.as_slice().try_into().map_err(|_| "password")?;
+            let mut a = std::ptr::null();
+            // SAFETY: 32 bytes, as the function wants
+            if unsafe { AuthorizationCreateFromExternalForm(form, &mut a) } != 0 {
+                return Err("password");
+            }
+            let a = Auth(a);
+            // it already holds the right: somebody asked for it with another text, or nobody saw one
+            if copy_right(&a, &mut [], 0) == 0 {
+                return Err("password");
+            }
+            match copy_right(&a, &mut [(c"prompt", format!("{why}\n\n").into_bytes())], INTERACTION) {
+                0 => Ok(()),
+                -60006 => Err("cancelled"),
+                _ => Err("password"),
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- the devices
+
+fn ioreg(args: &[&str]) -> Option<String> {
+    let o = Command::new("/usr/sbin/ioreg").args(["-l", "-w0"]).args(args).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// `"key" = value` lines of each object of a class.
+fn objects(text: &str) -> Vec<Vec<(&str, &str)>> {
+    let mut all = Vec::new();
+    for l in text.lines() {
+        let l = l.trim_start_matches([' ', '|']);
+        if l.starts_with("+-o ") {
+            all.push(Vec::new());
+        } else if let (Some(o), Some((k, v))) = (all.last_mut(), l.split_once(" = ")) {
+            o.push((k.trim_matches('"'), v));
+        }
+    }
+    all
+}
+
+/// `<ec100000>`, bytes in the order of the memory, or a plain number.
+fn number(v: &str) -> Option<u32> {
+    match v.strip_prefix('<') {
+        Some(h) => {
+            let h = h.strip_suffix('>')?;
+            let b: Option<Vec<u8>> = (0..h.len() / 2).map(|i| u8::from_str_radix(h.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+            Some(b?.iter().take(4).rev().fold(0, |n, b| n << 8 | *b as u32))
+        }
+        None => v.parse().ok(),
+    }
+}
+
+fn device(kext: &Path, ours: &[(String, PathBuf)]) -> Device {
+    let ps = anathema_kc::add::personalities(kext);
+    let yes = |name: String, same: &dyn Fn(&Personality) -> bool| Device {
+        fits: "yes", name: Some(name), shared: ours.iter().filter(|(_, p)| anathema_kc::add::personalities(p).iter().any(same)).map(|(id, _)| id.clone()).collect(),
+    };
+    let ask = |class| ioreg(&["-r", "-d", "1", "-c", class]);
+    let (Some(pci), Some(usb)) = (ask("IOPCIDevice"), ask("IOUSBHostDevice")) else { return Device { fits: "unknown", ..Default::default() } };
+    for o in objects(&pci) {
+        let get = |k: &str| o.iter().find(|(n, _)| *n == k).and_then(|(_, v)| number(v));
+        let (Some(vendor), Some(id), Some(class)) = (get("vendor-id"), get("device-id"), get("class-code")) else { continue };
+        let d = PciDev {
+            vendor: vendor as u16, device: id as u16, class, prog_if_known: true, revision: get("revision-id").unwrap_or(0) as u8,
+            subsystem: get("subsystem-vendor-id").zip(get("subsystem-id")).map(|(v, d)| (v as u16, d as u16)), ..Default::default()
+        };
+        let same = |p: &Personality| matching::match_pci(0, p, &d).is_some();
+        if ps.iter().any(same) {
+            return yes(format!("PCI {:04x}:{:04x}", d.vendor, d.device), &same);
+        }
+    }
+    for o in objects(&usb) {
+        let get = |k: &str| o.iter().find(|(n, _)| *n == k).and_then(|(_, v)| number(v));
+        let (Some(vendor), Some(product)) = (get("idVendor"), get("idProduct")) else { continue };
+        let d = UsbDev {
+            vendor: vendor as u16, product: product as u16, bcd_device: get("bcdDevice").map(|b| b as u16), class: get("bDeviceClass").unwrap_or(0) as u8,
+            subclass: get("bDeviceSubClass").unwrap_or(0) as u8, protocol: get("bDeviceProtocol").unwrap_or(0) as u8, ..Default::default()
+        };
+        let same = |p: &Personality| matching::match_usb(0, p, &d, None).is_some();
+        if ps.iter().any(same) {
+            return yes(format!("USB {:04x}:{:04x}", d.vendor, d.product), &same);
+        }
+    }
+    // anything else (parts of the board, interfaces of a USB device) can't be told from here
+    let sure = !ps.is_empty() && ps.iter().all(|p| p.provider == "IOPCIDevice" || p.provider == "IOUSBHostDevice");
+    Device { fits: if sure { "no" } else { "unknown" }, ..Default::default() }
+}
+
+fn in_use() -> Option<Vec<String>> {
+    let mut all: Vec<String> = Vec::new();
+    for l in ioreg(&[])?.lines() {
+        if let Some((_, id)) = l.split_once("\"CFBundleIdentifier\" = \"") {
+            all.push(id.trim_end_matches('"').into());
+        }
+    }
+    all.sort();
+    all.dedup();
+    Some(all)
+}
+
+// ------------------------------------------------------------------- the world
+
+struct Pc {
+    esp: Box<dyn EspOpener + Send + Sync>,
+    /// what ioreg said last, and when: devices come and go
+    used: Mutex<Option<(Instant, Option<Vec<String>>)>>,
+}
+
+struct Missing(String);
+impl EspOpener for Missing {
+    fn open(&self) -> Result<Box<dyn anathema_update::blockdev::Dev>, String> {
+        Err(self.0.clone())
+    }
+}
+
+impl World for Pc {
+    fn esp(&self) -> &dyn EspOpener {
+        &*self.esp
+    }
+    fn hold_boot(&self) -> Option<Box<dyn Any>> {
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(BOOT_LOCK).ok()?;
+        for _ in 0..60 {
+            // SAFETY: an open descriptor; the lock goes with it
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Some(Box::new(f));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        None
+    }
+    fn session(&self) -> String {
+        sysctl_text(c"kern.bootsessionuuid")
+    }
+    fn boot_args(&self) -> String {
+        sysctl_text(c"kern.bootargs")
+    }
+    fn unpack(&self, uid: u32, name: &str, sent: Files) -> Result<(String, Files), No> {
+        // root has nobody else's rights to give: "nobody" can read what it is sent, and that is all it needs
+        let (uid, gid) = if uid == 0 { (0xffff_fffe, 0xffff_fffe) } else { (uid, of_uid(uid).map_or(0xffff_fffe, |(_, g)| g)) };
+        let me = std::env::current_exe().map_err(crate::files::damaged)?;
+        serve::unpack_apart(&me, uid, gid, name, &sent)
+    }
+    fn password(&self, peer: &Peer, proof: &Proof, why: &str) -> Result<(), &'static str> {
+        password(peer, proof, why)
+    }
+    fn device(&self, kext: &Path, ours: &[(String, PathBuf)]) -> Device {
+        device(kext, ours)
+    }
+    fn in_use(&self) -> Option<Vec<String>> {
+        let mut u = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        match &*u {
+            Some((at, all)) if at.elapsed() < Duration::from_secs(5) => all.clone(),
+            _ => {
+                let all = in_use();
+                *u = Some((Instant::now(), all.clone()));
+                all
+            }
+        }
+    }
+    fn login_window(&self, on: bool) {
+        if on {
+            let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>net.summyt.anathema.drivers</string>\n  <key>ProgramArguments</key>\n  <array><string>/Library/Anathema/anathema-driver</string><string>notice</string></array>\n  <key>LimitLoadToSessionType</key><string>Aqua</string>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n";
+            if std::fs::read(AGENT).ok().as_deref() != Some(text.as_bytes()) {
+                let _ = std::fs::create_dir_all("/Library/LaunchAgents");
+                let _ = anathema_update::state::write_atomic(Path::new(AGENT), text.as_bytes(), 0o644);
+            }
+        } else {
+            let _ = std::fs::remove_file(AGENT);
+        }
+    }
+}
+
+extern "C" {
+    fn launch_activate_socket(name: *const c_char, fds: *mut *mut c_int, count: *mut usize) -> c_int;
+}
+
+fn listener() -> Option<UnixListener> {
+    let (mut fds, mut n) = (std::ptr::null_mut(), 0usize);
+    // SAFETY: launchd hands out an array we own
+    unsafe {
+        if launch_activate_socket(c"Listener".as_ptr(), &mut fds, &mut n) != 0 || n == 0 {
+            return None;
+        }
+        let fd = *fds;
+        libc::free(fds.cast());
+        Some(UnixListener::from_raw_fd(fd))
+    }
+}
+
+/// How long a start with added drivers has to last to be a good one however it ends.
+const LONG_ENOUGH: Duration = Duration::from_secs(15 * 60);
+
+/// launchd's SIGTERM is how a start with added drivers learns that the PC is shut down in order.
+fn watch_the_end(e: &Arc<Engine<Pc>>) {
+    // SAFETY: a set of our own; every thread made after this has SIGTERM blocked, and only the new one takes it
+    let term = unsafe {
+        let mut t: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut t);
+        libc::sigaddset(&mut t, libc::SIGTERM);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &t, std::ptr::null_mut());
+        t
+    };
+    let e = e.clone();
+    std::thread::spawn(move || {
+        let mut sig = 0;
+        // SAFETY: a set with SIGTERM alone
+        while unsafe { libc::sigwait(&term, &mut sig) } != 0 {}
+        e.end(true);
+        // whatever is being written ends whole
+        drop(e.work.lock());
+        std::process::exit(0);
+    });
+}
+
+fn window_server() -> Option<String> {
+    let o = Command::new("/usr/bin/pgrep").args(["-x", "WindowServer"]).output().ok()?;
+    let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    (!t.is_empty()).then_some(t)
+}
+
+/// WindowServer with one pid for 30 s; a system without a screen gets three minutes.
+fn wait_until_up() {
+    let start = Instant::now();
+    let mut same: Option<(String, Instant)> = None;
+    while start.elapsed() < Duration::from_secs(180) {
+        match (window_server(), &same) {
+            (Some(p), Some((q, since))) if p == *q => {
+                if since.elapsed() >= Duration::from_secs(30) {
+                    return;
+                }
+            }
+            (Some(p), _) => same = Some((p, Instant::now())),
+            (None, _) => same = None,
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+pub fn service() -> i32 {
+    // SAFETY: no arguments
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("This part is started by macOS itself.");
+        return 2;
+    }
+    let Some(l) = listener() else { return 1 };
+    let _ = private(&PathBuf::from(DIR).join("work"));
+    if let Err(e) = set_right() {
+        eprintln!("the right for the password was not set: {e}");
+    }
+    let esp: Box<dyn EspOpener + Send + Sync> = match chosen_boot_uuid() {
+        Ok(u) => Box::new(Discovering::new(MacDisks, u)),
+        Err(e) => Box::new(Missing(e)),
+    };
+    let e = Arc::new(Engine {
+        dir: DIR.into(),
+        update_pending: "/Library/Anathema/Updates/update-pending".into(),
+        world: Pc { esp, used: Mutex::new(None) },
+        work: Mutex::new(()),
+    });
+    watch_the_end(&e);
+    let (busy, stay) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(1)));
+    {
+        // beside the requests: the update helper can hold the boot partition for a while after a start
+        let (e, stay) = (e.clone(), stay.clone());
+        std::thread::spawn(move || {
+            for n in 1.. {
+                match e.new_start() {
+                    Ok(true) => {
+                        e.end(false);
+                        let since = Instant::now();
+                        wait_until_up();
+                        if let Err(b) = e.good_start() {
+                            eprintln!("this start was not noted as a good one: {b:?}");
+                        }
+                        // this process stays that long, to be told of a shutdown
+                        std::thread::sleep(LONG_ENOUGH.saturating_sub(since.elapsed()));
+                        e.end(true);
+                        break;
+                    }
+                    Ok(false) => break,
+                    Err(b) if n >= 10 => {
+                        eprintln!("the state of the added drivers was not brought up to date: {b:?}");
+                        break;
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_secs(3)),
+                }
+            }
+            stay.store(0, Ordering::SeqCst);
+        });
+    }
+    loop {
+        // SAFETY: one descriptor, for 20 s
+        let ready = unsafe {
+            let mut p = libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            libc::poll(&mut p, 1, 20_000)
+        };
+        if ready <= 0 {
+            if busy.load(Ordering::SeqCst) + stay.load(Ordering::SeqCst) == 0 {
+                return 0;
+            }
+            continue;
+        }
+        let Ok((s, _)) = l.accept() else { continue };
+        if busy.load(Ordering::SeqCst) >= 4 {
+            let mut s = s;
+            let _ = std::io::Write::write_all(&mut s, b"{\"v\":1,\"ok\":false,\"code\":\"busy\"}\n");
+            continue;
+        }
+        let (mut uid, mut gid) = (u32::MAX, u32::MAX);
+        // SAFETY: a connected socket and two places to write to
+        if unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+            continue;
+        }
+        let peer = Peer { uid, admin: of_uid(uid).is_some_and(|(n, g)| is_admin(&n, g)) };
+        busy.fetch_add(1, Ordering::SeqCst);
+        let (e, busy2) = (e.clone(), busy.clone());
+        // a stranger's Info.plist can be deep
+        let t = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+            serve::one(&e, &peer, s);
+            busy2.fetch_sub(1, Ordering::SeqCst);
+        });
+        if t.is_err() {
+            busy.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+// -------------------------------------------------------- the window after login
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFUserNotificationDisplayAlert(timeout: f64, flags: usize, icon: *const c_void, sound: *const c_void, local: *const c_void, head: CFStringRef, text: CFStringRef, ok: CFStringRef, other: CFStringRef, third: CFStringRef, answer: *mut usize) -> i32;
+}
+
+/// The system's own picture of a driver.
+const ICON: &str = "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/KEXT.icns";
+
+/// Runs as the person who logs in. The app shows it if its page can (docs/driver-manager.md).
+pub fn notice() -> i32 {
+    let info = std::fs::read("/Applications/Anathema.app/Contents/Info.plist").ok();
+    let page = info.and_then(|b| anathema_media::plist_io::parse_any(&b).ok()).and_then(|(v, _)| v.get("AnathemaDriversPage").cloned());
+    if matches!(page, Some(anathema_media::plist::Value::Int(1))) {
+        return i32::from(!Command::new("/usr/bin/open").args(["-b", "net.summyt.anathema"]).status().is_ok_and(|s| s.success()));
+    }
+    // a login can be faster than the service
+    let session = sysctl_text(c"kern.bootsessionuuid");
+    for _ in 0..60 {
+        let state: Option<Value> = std::fs::read(Path::new(DIR).join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        if let Some(s) = state.filter(|s| s["session"] == session.as_str()) {
+            let Some((head, text, wrong)) = words::window(&s) else { return 0 };
+            let (h, t, ok) = (CFString::new(&head), CFString::new(&text), CFString::new("OK"));
+            let mut answer = 0;
+            let none = std::ptr::null();
+            // level 0 is "stop": a red stop sign, also over a trial that works. 2 is "caution" and brings its own sign, 3 is plain and takes the icon named here
+            let url = CFURL::from_path(ICON, false).filter(|_| !wrong);
+            let icon = url.as_ref().map_or(none, |u| u.as_concrete_TypeRef().cast());
+            // SAFETY: three strings and a URL that live until the window is closed
+            unsafe { CFUserNotificationDisplayAlert(0.0, if wrong { 2 } else { 3 }, icon, none, none, h.as_concrete_TypeRef(), t.as_concrete_TypeRef(), ok.as_concrete_TypeRef(), std::ptr::null(), std::ptr::null(), &mut answer) };
+            return 0;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let _ = SOCKET;
+    1
+}

@@ -57,6 +57,7 @@ For recompiler work, see [m27aot known issues](tools/m27/aot/KNOWN-ISSUES.md). F
 | `anathema-setup` | The FAT32, GPT and kernel file writers used by `anathema-core`, and the `anathema-esp` CLI for EFI and GPT images. A desktop root must be supplied separately. |
 | `anathema-test` | Cross-platform test runner for KDK and ESP setup, QEMU boots, snapshots and reports. |
 | [`anathema-translate`](crates/anathema-translate/) | Detects arm64 apps and manages optional translation, installation and undo. |
+| [`anathema-driver`](crates/anathema-driver/) | Adds a driver from anywhere to an installed Anathema, first for one start on trial ([interface](docs/driver-manager.md)). |
 | [`anathema-update`](crates/anathema-update/) | System update and fallback logic for Anathema. |
 
 ## Tools
