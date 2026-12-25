@@ -113,7 +113,7 @@ It asks instead of guessing. Choose your system.
 
 ### The keyboard or mouse does nothing
 
-Drivers for many built-in laptop keyboards and touchpads are included in 0.1.3. So far we have tried them only on simulated laptops, so keep a USB keyboard and mouse ready.
+Drivers for many built-in laptop keyboards and touchpads are included. We have tried this version's drivers only on simulated laptops, so keep a USB keyboard and mouse ready.
 
 1. Plug in a USB keyboard and mouse.
 2. Only have a USB mouse? macOS has an on-screen keyboard, called the Accessibility Keyboard. Nobody has confirmed yet that it works here.

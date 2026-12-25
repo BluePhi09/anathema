@@ -8,7 +8,7 @@ For the installer 0.1.3 (beta). Problems and what to try are in [troubleshooting
 - **BIOS:** if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then: UEFI, Secure Boot off, Resize BAR off.
 - **Graphics:** not accelerated on most PCs. The drivers that draw with the graphics card are in development and not in this installer.
 - **Network:** use an Ethernet cable. Built-in Wi-Fi doesn't work yet. Realtek 2.5 Gbit Ethernet (RTL8125) has a new driver in 0.1.3. We have seen it work on one real PC, at 1 Gbit. If yours doesn't work, use another network adapter and tell us.
-- **Laptops:** drivers for many built-in laptop keyboards and touchpads are included in 0.1.3. So far we have tried them only on simulated laptops, so keep a USB keyboard and mouse ready.
+- **Laptops:** drivers for many built-in laptop keyboards and touchpads are included. We have tried this version's drivers only on simulated laptops, so keep a USB keyboard and mouse ready.
 
 ## Real PCs, December 20 to 23, 2026
 
@@ -123,7 +123,7 @@ The [reported tests](../PROGRESS.md#2026-12-15) used emulated cards. Physical ra
 
 ### Laptops and sleep
 
-Drivers for many built-in laptop keyboards and touchpads are included in 0.1.3. So far we have tried them only on simulated laptops, so keep a USB keyboard and mouse ready. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
+Drivers for many built-in laptop keyboards and touchpads are included. We have tried this version's drivers only on simulated laptops, so keep a USB keyboard and mouse ready. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
 
 Portable step 70 offers `M27_LAPTOP=1` for battery, lid and backlight. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. In S3 tests, opening the lid woke the guest. Closing it did not trigger sleep. Record the display driver and wake source.
 
