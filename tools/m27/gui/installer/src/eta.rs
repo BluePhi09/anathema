@@ -68,6 +68,21 @@ pub fn closes_stage(step: &str) -> bool {
     !matches!(step, "catalog" | "license" | "kernel")
 }
 
+/// A download with nothing new for this long is waiting for the network, not working.
+const WAITING_AFTER: f64 = 30.0;
+
+/// Where a stage bound by the network stands: the most it has had, and the time that went by without any more.
+#[derive(Clone, Copy, Default)]
+struct Waits {
+    most: u64,
+    total: u64,
+    /// the stage's clock when something last moved
+    moved: f64,
+    waited: f64,
+    /// what was left of the stage then
+    left: Option<f64>,
+}
+
 const REFERENCE_THREADS: f64 = 8.0;
 /// The reference PC has a SATA SSD. Until this PC's drive has been measured it is taken to be like it; the first
 /// disk-bound stage that finishes says what it really is (an NVMe drive: well under half).
@@ -79,13 +94,16 @@ pub struct Estimator {
     disk: Option<f64>,
     /// recent rate per stage: (time, done) samples of the last half minute
     samples: Vec<Vec<(f64, u64)>>,
+    /// time of the last report that had more done than all before it
+    advanced: Vec<(f64, u64)>,
+    waits: Vec<Waits>,
     shown: Option<f64>,
     best_fraction: f32,
 }
 
 impl Estimator {
     pub fn new(threads: usize) -> Self {
-        Estimator { threads: threads.max(1) as f64, disk: None, samples: vec![vec![]; STAGES.len()], shown: None, best_fraction: 0.0 }
+        Estimator { threads: threads.max(1) as f64, disk: None, samples: vec![vec![]; STAGES.len()], advanced: vec![(0.0, 0); STAGES.len()], waits: vec![Waits::default(); STAGES.len()], shown: None, best_fraction: 0.0 }
     }
 
     fn scaled(&self, spec: &Spec) -> f64 {
@@ -100,6 +118,13 @@ impl Estimator {
     /// A progress report for stage `i` at time `now` (seconds, any epoch).
     pub fn sample(&mut self, i: usize, now: f64, done: u64) {
         let s = &mut self.samples[i];
+        let (at, most) = self.advanced[i];
+        if done > most {
+            if STAGES[i].class == Class::Net && now - at >= WAITING_AFTER {
+                s.clear(); // moving again: the standstill says nothing about the speed
+            }
+            self.advanced[i] = (now, done);
+        }
         if s.last().is_some_and(|&(_, d)| done < d) {
             s.clear(); // the stage started counting something else
         }
@@ -140,11 +165,29 @@ impl Estimator {
         for (i, st) in stages.iter_mut().enumerate() {
             let Some(spec) = STAGES.get(i) else { continue };
             let guess = self.scaled(spec);
+            // time spent waiting for the network is no work done, and says nothing new about what is left
+            let mut secs = st.secs;
+            let mut standing = false;
+            if spec.class == Class::Net && st.state == StageState::Active {
+                let w = &mut self.waits[i];
+                let stood = st.secs - w.moved;
+                if st.done > w.most || st.total != w.total || (st.total > 0 && st.done >= st.total) {
+                    if stood >= WAITING_AFTER {
+                        w.waited += stood;
+                    }
+                    (w.most, w.total, w.moved) = (st.done, st.total, st.secs);
+                } else {
+                    standing = stood >= WAITING_AFTER;
+                }
+                secs = if standing { w.moved } else { st.secs } - w.waited;
+            } else if spec.class == Class::Net {
+                secs = st.secs - self.waits[i].waited;
+            }
             st.left = match st.state {
                 StageState::Done | StageState::Failed => 0.0,
                 StageState::Pending => guess,
                 StageState::Active => {
-                    let by_guess = (guess - st.secs).max(guess * 0.04);
+                    let by_guess = (guess - secs).max(guess * 0.04);
                     st.rate = self.rate(i, now);
                     match st.rate {
                         Some(r) if st.total > st.done => {
@@ -162,7 +205,14 @@ impl Estimator {
                 }
             };
             if st.state != StageState::Pending {
-                spent += st.secs;
+                spent += secs;
+            }
+            if spec.class == Class::Net && st.state == StageState::Active {
+                if standing {
+                    st.left = self.waits[i].left.unwrap_or(st.left);
+                } else {
+                    self.waits[i].left = Some(st.left);
+                }
             }
             left_all += st.left;
         }
@@ -352,6 +402,42 @@ mod tests {
         let seen: Vec<StepTime> = (60..100).map(|t| calm.see(1, t as f64, 708_000_000 - if t > 88 { 30_000_000 } else { 0 }, total, true)).collect();
         assert_eq!(seen[35], StepTime::Waiting);
         assert_eq!(seen[39], StepTime::Waiting);
+    }
+
+    /// The figures of a run whose network went: 1.41 of 10.1 GB, then nothing for 15 minutes.
+    #[test]
+    fn waiting_for_the_network_is_not_progress() {
+        let mut e = Estimator::new(8);
+        let mut st = stages();
+        st[0].state = StageState::Done;
+        st[0].secs = 2.0;
+        st[1].state = StageState::Active;
+        st[1].total = 10_100_000_000;
+        let mut run = |from: u64, to: u64, rate: u64, st: &mut Vec<Stage>| {
+            let mut all = vec![];
+            for t in from..to {
+                st[1].done = (st[1].done + rate).min(st[1].total);
+                st[1].secs = t as f64;
+                e.sample(1, t as f64, st[1].done);
+                all.push(e.update(st, t as f64));
+            }
+            all
+        };
+        let before = *run(0, 141, 10_000_000, &mut st).last().unwrap();
+        let stood = run(141, 1041, 0, &mut st);
+        let held = *stood.last().unwrap();
+        assert!(held.2 - before.2 < 0.01, "the bar climbed while nothing moved: {} to {}", before.2, held.2);
+        assert!((held.0 - stood[60].0).abs() < 30.0, "{} {}", stood[60].0, held.0);
+        let after = run(1041, 1101, 10_000_000, &mut st);
+        let mut last = held.2;
+        for a in &after {
+            assert!(a.2 >= last, "the bar went back");
+            last = a.2;
+        }
+        let end = *after.last().unwrap();
+        assert!(end.0 < before.0 && end.0 > before.0 * 0.7, "time left {} before, {} after", before.0, end.0);
+        assert!(end.2 - before.2 < 0.06 && end.2 > held.2, "{} {}", before.2, end.2);
+        assert!((st[1].rate.unwrap() - 10e6).abs() < 1e6, "{:?}", st[1].rate);
     }
 
     #[test]
