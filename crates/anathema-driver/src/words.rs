@@ -92,8 +92,8 @@ pub fn quoted(name: &str) -> String {
     if name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) { name.into() } else { format!("'{}'", name.replace('\'', "'\\''")) }
 }
 
-/// Title and text of the window after login, if there is something to say.
-pub fn window(state: &Value) -> Option<(String, String)> {
+/// Title and text of the window after login, if there is something to say, and whether something went wrong.
+pub fn window(state: &Value) -> Option<(String, String, bool)> {
     let all = state["drivers"].as_array()?;
     if let Some(d) = all.iter().find(|d| d["state"] == "on-trial") {
         let n = d["name"].as_str().unwrap_or("");
@@ -102,11 +102,12 @@ pub fn window(state: &Value) -> Option<(String, String)> {
             Some(ours) => format!("It didn't take its device so far: {ours} runs it.\n\n"),
             None => "No device of this PC uses it so far.\n\n".into(),
         };
-        return Some((format!("You are trying the driver {n}"), format!("{so_far}Does it work? Then open Terminal and type:\n\nanathema-driver keep {}\n\nIf you do nothing, the next restart is without it.", quoted(n))));
+        return Some((format!("You are trying the driver {n}"), format!("{so_far}Does it work? Then open Terminal and type:\n\nanathema-driver keep {}\n\nIf you do nothing, the next restart is without it.", quoted(n)), false));
     }
     let n = &state["notice"];
     let name = n["name"].as_str().filter(|_| state["notice_new"] == true)?;
-    let text = match n["code"].as_str()? {
+    let code = n["code"].as_str()?;
+    let text = match code {
         "trial-failed" => "The start with this driver didn't work or ended suddenly, so the driver is off again. Nothing else was changed.",
         "trial-over" => "You tried this driver and didn't keep it. It is not in use any more. To use it, add it again from its file.",
         "off-after-update" => "It doesn't fit the updated system and was switched off. Look for a newer version of it.",
@@ -115,5 +116,21 @@ pub fn window(state: &Value) -> Option<(String, String)> {
         "rejoined" => "Your added drivers were fitted to the updated system. They are in use after the next restart.",
         _ => return None,
     };
-    Some((format!("Driver {name}"), text.into()))
+    Some((format!("Driver {name}"), text.into(), !matches!(code, "trial-over" | "rejoined")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_driver_that_was_switched_off_gets_a_warning() {
+        let trial = json!({"drivers": [{"id": "x", "name": "X", "state": "on-trial", "in_use": true}]});
+        assert!(!window(&trial).unwrap().2);
+        for (code, wrong) in [("trial-failed", true), ("off-bad-starts", true), ("off-after-update", true), ("trial-over", false), ("rejoined", false)] {
+            let state = json!({"drivers": [], "notice_new": true, "notice": {"id": "x", "name": "X", "code": code}});
+            assert_eq!(window(&state).unwrap().2, wrong, "{code}");
+        }
+    }
 }

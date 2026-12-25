@@ -13,6 +13,7 @@ use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
+use core_foundation::url::CFURL;
 use serde_json::Value;
 use std::any::Any;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -488,6 +489,9 @@ extern "C" {
     fn CFUserNotificationDisplayAlert(timeout: f64, flags: usize, icon: *const c_void, sound: *const c_void, local: *const c_void, head: CFStringRef, text: CFStringRef, ok: CFStringRef, other: CFStringRef, third: CFStringRef, answer: *mut usize) -> i32;
 }
 
+/// The system's own picture of a driver.
+const ICON: &str = "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/KEXT.icns";
+
 /// Runs as the person who logs in. The app shows it if its page can (docs/driver-manager.md).
 pub fn notice() -> i32 {
     let info = std::fs::read("/Applications/Anathema.app/Contents/Info.plist").ok();
@@ -500,12 +504,15 @@ pub fn notice() -> i32 {
     for _ in 0..60 {
         let state: Option<Value> = std::fs::read(Path::new(DIR).join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(s) = state.filter(|s| s["session"] == session.as_str()) {
-            let Some((head, text)) = words::window(&s) else { return 0 };
+            let Some((head, text, wrong)) = words::window(&s) else { return 0 };
             let (h, t, ok) = (CFString::new(&head), CFString::new(&text), CFString::new("OK"));
             let mut answer = 0;
             let none = std::ptr::null();
-            // SAFETY: three strings that live until the window is closed
-            unsafe { CFUserNotificationDisplayAlert(0.0, 0, none, none, none, h.as_concrete_TypeRef(), t.as_concrete_TypeRef(), ok.as_concrete_TypeRef(), std::ptr::null(), std::ptr::null(), &mut answer) };
+            // level 0 is "stop": a red stop sign, also over a trial that works. 2 is "caution" and brings its own sign, 3 is plain and takes the icon named here
+            let url = CFURL::from_path(ICON, false).filter(|_| !wrong);
+            let icon = url.as_ref().map_or(none, |u| u.as_concrete_TypeRef().cast());
+            // SAFETY: three strings and a URL that live until the window is closed
+            unsafe { CFUserNotificationDisplayAlert(0.0, if wrong { 2 } else { 3 }, icon, none, none, h.as_concrete_TypeRef(), t.as_concrete_TypeRef(), ok.as_concrete_TypeRef(), std::ptr::null(), std::ptr::null(), &mut answer) };
             return 0;
         }
         std::thread::sleep(Duration::from_secs(1));
