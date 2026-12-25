@@ -319,6 +319,10 @@ mod tests {
         assert_eq!(names(&wanted(&l, Some(&[(0x17cb, 0x1103)]), &|_| true)).len(), 4, "Qualcomm's: image, board data, rules");
         // the person who is asked reads whose server it is
         assert_eq!((official(&l, &[]).as_str(), official(&l, &[l.rows("packages").next().unwrap()]).as_str()), ("gitlab.com", "download.nvidia.com"));
+        // Realtek's RTL8852CE, and its sisters, which no driver of ours takes: nobody is asked about a licence for nothing
+        let rtl = wanted(&l, Some(&[(0x10ec, 0xc852)]), &|_| true);
+        assert_eq!((names(&rtl), s(rtl[0].licence, "name")), (vec!["rtw8852c_fw-2.bin".to_string()], "LICENCE.rtlwifi_firmware.txt"));
+        assert!(wanted(&l, Some(&[(0x10ec, 0x8852), (0x10ec, 0xb852), (0x10ec, 0xb851), (0x10ec, 0x8922)]), &|_| true).is_empty());
         // an unknown PC gets the files of every generation that is on
         let off = |f: &Value| !l.rows("cards").any(|c| c["on"] != false && c["files"].as_array().unwrap().contains(&f["file"]));
         assert_eq!(names(&wanted(&l, None, &|_| true)).len(), l.rows("files").filter(|f| !off(f)).count());

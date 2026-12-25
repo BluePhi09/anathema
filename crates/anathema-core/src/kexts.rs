@@ -37,6 +37,8 @@ pub struct Kext {
     pub new: bool,
     /// why it is not in every installation
     pub why: String,
+    /// pc, card or model: the best thing it has run on
+    pub tested: String,
 }
 
 impl Kext {
@@ -58,7 +60,7 @@ fn parse(text: &str) -> Result<Vec<Kext>> {
             Some("no") => Ship::No,
             o => bail!("{name}: ship is {o:?}"),
         };
-        Ok(Kext { id: s(e, "id"), ship, net: e["net"] == true, new: e["new"] == true, why: s(e, "why"), name })
+        Ok(Kext { id: s(e, "id"), ship, net: e["net"] == true, new: e["new"] == true, why: s(e, "why"), tested: s(e, "tested"), name })
     }).collect()
 }
 
@@ -251,6 +253,35 @@ mod tests {
         }
     }
 
+    /// docs/hardware.md tells users what each driver has done. A driver missing there, or shown with a better state than
+    /// kexts.json gives it, fails here. (Platform kexts and developer tools have no row on purpose.)
+    #[test]
+    fn the_hardware_page_has_every_driver_with_its_true_state() {
+        const NO_ROW: [&str; 8] = [
+            "AnathemaAMFI", "AnathemaSandbox", "AnathemaACPIPlatform", "AnathemaAccel", // the platform, not hardware users choose
+            "AnathemaGbE", "AnathemaWiFi", // carried older variants of EM and AnxWiFi80211
+            "AnathemaMetalNub", "AnathemaUSBConsole", // test routes and developer tools
+        ];
+        let page = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/hardware.md")).unwrap();
+        let rows: Vec<Vec<&str>> = page.lines().filter(|l| l.starts_with('|')).map(|l| l.split('|').map(str::trim).collect()).collect();
+        for k in all().iter().filter(|k| !NO_ROW.contains(&k.name.as_str())) {
+            let mine: Vec<_> = rows.iter().filter(|r| r.contains(&k.name.as_str())).collect();
+            assert!(!mine.is_empty(), "{} is not in a table of docs/hardware.md", k.name);
+            // one driver can have several rows (Wi-Fi: one per maker): the best state belongs to one of them, the others may only be worse
+            const MODEL: &str = "Tried on a model only";
+            let (state, worse) = match (k.ship, k.tested.as_str()) {
+                (Ship::No, _) => ("Not supported", "Not supported"),
+                (_, "pc") => ("Works on a real PC", "Works on a real PC"),
+                (_, "card") => ("Tried on a real card in a virtual machine", MODEL),
+                _ => (MODEL, MODEL),
+            };
+            assert!(mine.iter().any(|r| r.contains(&state)), "docs/hardware.md: no row of {} says {state}, as kexts.json does", k.name);
+            for r in mine {
+                assert!(r.contains(&state) || r.contains(&worse), "docs/hardware.md shows {} as {:?}, kexts.json says {state}", k.name, r);
+            }
+        }
+    }
+
     #[test]
     fn a_bundle_without_a_driver_or_with_an_unknown_one_is_refused() {
         let d = std::env::temp_dir().join(format!("anathema-kexts-{}", std::process::id()));
@@ -321,8 +352,8 @@ mod tests {
     fn what_this_version_ships() {
         let of = |s: Ship| all().iter().filter(|k| k.ship == s).map(|k| k.name.trim_start_matches("Anathema")).collect::<Vec<_>>();
         assert_eq!(of(Ship::Required), ["AMFI", "Sandbox", "ACPIPlatform", "Accel"]);
-        assert_eq!(of(Ship::Always), ["DriveGuard", "USBMap", "EM", "IGC", "RE", "RGE", "HDA", "FB", "PS2", "I2CHID", "AMDGPIO", "NVClean"]);
-        assert_eq!(of(Ship::Carried), ["GbE"]);
+        assert_eq!(of(Ship::Always), ["DriveGuard", "USBMap", "EM", "IGC", "RE", "RGE", "ALC", "BGE", "AQ", "IX", "MSK", "HDA", "FB", "PS2", "I2CHID", "AMDGPIO", "AnxWiFi80211", "NVClean"]);
+        assert_eq!(of(Ship::Carried), ["GbE", "WiFi"]);
     }
 
     /// The hardware check doesn't promise a driver that isn't there, and nobody is asked for its firmware.

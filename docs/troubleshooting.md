@@ -174,8 +174,8 @@ Choose your time zone in System Settings, under General, then Date & Time.
 
 ### There is no network
 
-1. Use an Ethernet cable. Built-in Wi-Fi doesn't work in macOS yet.
-2. No network with a cable either? Realtek 2.5 Gbit Ethernet (RTL8125) has a new driver in 0.1.3. We have seen it work on one real PC, at 1 Gbit. If yours doesn't work, use another network adapter and tell us.
+1. Use an Ethernet cable if you can. Built-in Wi-Fi is new and slow, and no real PC has run it yet. It needs the maker's firmware: say yes when the installer offers to download it. See [which cards have a driver](hardware.md#wi-fi).
+2. No network with a cable either? Realtek 2.5 Gbit Ethernet (RTL8125) has a driver since 0.1.3. We have seen it work on one real PC, at 1 Gbit. If yours doesn't work, use another network adapter and tell us.
 
 ### There is no sound
 

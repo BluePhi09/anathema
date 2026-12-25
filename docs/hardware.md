@@ -2,13 +2,84 @@
 
 ## What works, in short
 
-For the installer 0.1.3 (beta). Problems and what to try are in [troubleshooting](troubleshooting.md).
+For the installer of 0.2.0. Problems and what to try are in [troubleshooting](troubleshooting.md).
 
 - **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 12th to 14th generation Intel and low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
 - **BIOS:** if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then: UEFI, Secure Boot off, Resize BAR off.
 - **Graphics:** not accelerated on most PCs. Some NVIDIA RTX 30 and RTX 50 cards have a new driver (NVClean). It needs NVIDIA's firmware: say yes when the installer offers to download it. A macOS that is already installed can't fetch it later.
-- **Network:** use an Ethernet cable. Built-in Wi-Fi doesn't work yet. Realtek 2.5 Gbit Ethernet (RTL8125) has a new driver in 0.1.3. We have seen it work on one real PC, at 1 Gbit. If yours doesn't work, use another network adapter and tell us.
-- **Laptops:** drivers for many built-in laptop keyboards and touchpads are included. We have tried this version's drivers only on simulated laptops, so keep a USB keyboard and mouse ready.
+- **Network:** a cable is the safe choice. Realtek 2.5 and 5 Gbit ports (RTL8125, RTL8126) have a driver now, and five more kinds of wired cards. Built-in Wi-Fi is a first, slow version that no real PC has run yet.
+- **Laptops:** built-in keyboards and touchpads have drivers now. Keep a USB keyboard and mouse at hand.
+- **Drivers marked "New"** in the installer have not run on a real PC yet. If three starts in a row fail, the PC starts without them and says so.
+- Systems installed with 0.1.3 or earlier do not get these drivers by themselves. They need a new installation, which erases the drive you choose.
+
+## What the installer carries, by kind
+
+Every driver below is in every installation and loads by itself when its card is there. The states mean:
+
+- **Works on a real PC**: somebody ran it on a real card or board and told us. It does not mean every chip of the family works.
+- **Tried on a real card in a virtual machine**: the card was real, the PC around it was not. Reports are welcome.
+- **Tried on a model only**: it ran on an emulated card in a virtual machine, never on a real one. Reports are welcome.
+- **Not supported**: no driver in the installer.
+
+"An earlier version" means that the driver has changed since that run, and the version in this installer has only met emulated cards.
+
+This list is checked by a test against `crates/anathema-core/data/kexts.json`, the one list of our drivers: a driver that is missing here, or listed with another state, fails the build.
+
+### Ethernet
+
+| Cards | Driver | State | What we know |
+| --- | --- | --- | --- |
+| Intel gigabit: 82540EM, 82574L, I217 to I219, I210, I350 and more | AnathemaEM | Works on a real PC | An earlier version, on a Z390 board. Not every chip of the list has been seen. |
+| Realtek gigabit: RTL8111, RTL8168 | AnathemaRE | Works on a real PC | An earlier version, on an A520 board (RTL8168H). The changes since then ran on a real RTL8111G in a virtual machine. |
+| Realtek 2.5 and 5 gigabit: RTL8125, RTL8126, Killer E3000 | AnathemaRGE | Works on a real PC | An earlier version, on one RTL8125B board, at 1 gigabit. 2.5 gigabit and the other chips only on models. |
+| Intel 2.5 gigabit: I225, I226 | AnathemaIGC | Tried on a model only | |
+| Killer E2200 to E2500, Atheros AR816x, AR817x | AnathemaALC | Tried on a model only | Marked "New". |
+| Broadcom BCM57765 family | AnathemaBGE | Tried on a model only | Marked "New". |
+| Aquantia 2.5 to 10 gigabit | AnathemaAQ | Tried on a model only | Marked "New". |
+| Intel 10 gigabit: 82599, X540, X550 | AnathemaIX | Tried on a model only | Marked "New". |
+| Marvell Yukon 2 | AnathemaMSK | Tried on a model only | Marked "New". |
+| USB adapters with ASIX AX88178A or AX88179 | AnathemaAXEN | Not supported | It stopped macOS on 26C62 with the emulated adapter, so it is left out. |
+
+### Wi-Fi
+
+Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the installer: it shows the maker's licence and downloads the files on your PC after a yes. After a no, macOS works and Wi-Fi stays off. A hidden network does not come back by itself after its access point was away for about a minute; opening the Wi-Fi settings brings it back.
+
+| Cards | Driver | State | What we know |
+| --- | --- | --- | --- |
+| Intel AC 9260, 9560, AX200, AX201, AX203, AX210, AX211 | AnxWiFi80211 | Tried on a real card in a virtual machine | An earlier version, on one AX201: it joined a WPA2 network from System Settings, at 12 to 15 Mbit/s. The other cards only on models. |
+| MediaTek MT7921, MT7922 (AMD RZ608, RZ616) | AnxWiFi80211 | Tried on a model only | |
+| Qualcomm WCN6855 | AnxWiFi80211 | Tried on a model only | |
+| Realtek RTL8852CE | AnxWiFi80211 | Tried on a model only | |
+| Intel cards older than the AC 9260, Realtek RTL8851BE, 8852AE, 8852BE, 8922AE | none | Not supported | The hardware check says so. |
+
+### Sound
+
+| Chips | Driver | State | What we know |
+| --- | --- | --- | --- |
+| Sound on the mainboard (HD Audio, for example Realtek ALC1220) | AnathemaHDA | Works on a real PC | Playback reported on a Z390 board and an A520 board. Programs that record get silence. |
+
+### Laptop keyboards and touchpads
+
+Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolling depends on the touchpad.
+
+| Parts | Driver | State | What we know |
+| --- | --- | --- | --- |
+| Keyboard and touchpad over PS/2 | AnathemaPS2 | Works on a real PC | One HP laptop, with an earlier version. Two laptops reported dead keyboards with 0.1.2. |
+| Touchpad over HID on I2C (Intel and AMD) | AnathemaI2CHID | Works on a real PC | One HP laptop, with an earlier version. |
+| Interrupts of AMD laptops' touchpads | AnathemaAMDGPIO | Tried on a model only | AMD laptops have not been seen with it. |
+| Battery, lid and brightness | AnathemaPlatform | Not supported | |
+| Faster AMD clocks | AnathemaCPPC | Not supported | |
+
+### Graphics and other
+
+| Parts | Driver | State | What we know |
+| --- | --- | --- | --- |
+| Screens of virtual machines (virtio-gpu and others) | AnathemaFB | Tried on a model only | Virtual machines only. |
+| NVIDIA graphics cards: RTX 30 (GA104, GA107) and RTX 50 | NVClean | Tried on a real card in a virtual machine | It needs NVIDIA's firmware, which the installer offers to download. Without it, or if the card doesn't start, the processor draws the desktop. |
+| Graphics of Intel's 4th generation Core processors (HD 4600) | AnathemaHSW | Not supported | In development. |
+| Other graphics cards: AMD, Intel, other NVIDIA | none | Not supported | The desktop is drawn by the processor. |
+| Drives in a firmware RAID (Intel RST and others) | AnathemaDriveGuard | Tried on a model only | It keeps macOS off them, so that nothing on them changes. |
+| USB ports | AnathemaUSBMap | Works on a real PC | |
 
 ## Real PCs, December 20 to 23, 2026
 
@@ -90,7 +161,7 @@ The Dell controller (`8086:8c31`) logged a 15-port limit. Try another physical p
 
 ### Ethernet
 
-An installation carries the drivers that [kexts.json](../crates/anathema-core/data/kexts.json) marks `always`; the others have a `why`. Of the network drivers in it, EM (a user's Z390 board) and RE (a user's A520 board, RTL8168H) have run on a real card; IGC has only met an emulated card, so reports are welcome. If a new driver keeps macOS from starting three times in a row, the loader starts it without the new ones; `anx_off=msk` in the boot arguments leaves one out by hand.
+An installation carries the drivers that [kexts.json](../crates/anathema-core/data/kexts.json) marks `always`; the others have a `why`. Of the network drivers in it, EM (a user's Z390 board), RE (a user's A520 board, RTL8168H) and RGE (one RTL8125B board) have run on a real card; IGC, ALC, BGE, AQ, IX and MSK have only met emulated cards, so reports are welcome. If a new driver keeps macOS from starting three times in a row, the loader starts it without the new ones; `anx_off=msk` in the boot arguments leaves one out by hand.
 
 The rest of this section is about building a stick by hand. On Linux, [portable step 70](../tools/m27/r273/pipeline/70-stick-portable.sh) needs `M27_KEXT_LINUX=1` and the SDK kernel headers to build the network drivers. Set `M27_NET=1` to include networking. The table lists portable builder options. Check the actual collection before comparing hardware reports.
 
@@ -119,13 +190,13 @@ Every installation carries the driver, and one user has reported sound on a Z390
 With `M27_NET=1`, choose `M27_WIFI=native` for a macOS Wi-Fi interface or `M27_WIFI=intel` for an Ethernet interface over the radio. The [drivers](../tools/m27/kext/AnxWiFi80211/README.md) share chip code. Firmware is embedded at build time. Keep real network passwords out of images and boot arguments.
 
 - Intel includes the AX200/201/101/203/210/211 and Wireless-AC 9260/9560/9462/9461 families.
-- Portable step 70 adds MediaTek MT7921/MT7922 with `M27_WIFI_MT76=1` and Qualcomm WCN6855/QCA6390 with `M27_WIFI_QWX=1`.
+- Portable step 70 adds MediaTek MT7921/MT7922 with `M27_WIFI_MT76=1` and Qualcomm WCN6855/QCA6390 with `M27_WIFI_QWX=1`, Realtek RTL8852CE with `M27_WIFI_RTW89=1`.
 
 The [reported tests](../PROGRESS.md#2026-12-15) used emulated cards. Physical radios, Bluetooth pairing and 6 GHz require separate verification.
 
 ### Laptops and sleep
 
-Drivers for many built-in laptop keyboards and touchpads are included. We have tried this version's drivers only on simulated laptops, so keep a USB keyboard and mouse ready. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
+A laptop's own keyboard and touchpad have drivers, but have not been tried on every laptop: keep a USB keyboard and mouse at hand. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
 
 Portable step 70 offers `M27_LAPTOP=1` for battery, lid and backlight. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. In S3 tests, opening the lid woke the guest. Closing it did not trigger sleep. Record the display driver and wake source.
 
