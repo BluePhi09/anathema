@@ -16,6 +16,7 @@ mod svg;
 
 use crate::apfs_tree_write::{Data, Ent, Ino, Kind, Tree};
 use crate::plist::Value;
+use anathema_icondraw::Size;
 use anyhow::{ensure, Context, Result};
 use catalog::Picture;
 use index::{Entry, Id, Question};
@@ -35,46 +36,67 @@ const SF_NOUNLINK: u32 = 0x10_0000;
 const SERVICE: (u32, u32) = (240, 80);
 
 /// The programs `secinitd` makes data folders for at every first login, by the icon they have.
-const CONTAINERS: [(Source, &[&str]); 1] = [(
-    // these have no icon of their own, and macOS shows its general one for extensions
-    Source::File("/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/KEXT.icns"),
-    &[
-        "/System/Library/ExtensionKit/Extensions/AccessibilitySettingsSearchExtension.appex",
-        "/System/Library/ExtensionKit/Extensions/PlatformSSOToken.appex",
-        "/System/Library/ExtensionKit/Extensions/com.apple.fskit.msdos.appex",
-        "/System/Library/Frameworks/CryptoTokenKit.framework/PlugIns/pivtoken.appex",
-        "/System/Library/PrivateFrameworks/ScreenTimeSettingsFoundation.framework/Versions/A/PlugIns/ScreenTimeSettingsDeviceActivityMonitorExtension.appex",
-        "/System/iOSSupport/System/Library/ExtensionKit/Extensions/SiriAUSP.appex",
-    ],
-)];
-
-/// The others of these programs: nothing here draws their icons yet.
-const NOT_YET: [&str; 19] = [
-    "/System/Applications/Weather.app",
-    "/System/Applications/Calendar.app/Contents/Extensions/CalendarIntentsExtension.appex",
-    "/System/Applications/FindMy.app/Contents/PlugIns/FindMyWidgetItems.appex",
-    "/System/Applications/Home.app/Contents/PlugIns/HomeEnergyWidgetsExtension.appex",
-    "/System/Applications/Journal.app/Contents/PlugIns/JournalWidgets.appex",
-    "/System/Applications/Journal.app/Contents/PlugIns/JournalWidgetsSecure.appex",
-    "/System/Applications/Mail.app/Contents/PlugIns/MailCacheDelete.appex",
-    "/System/Applications/News.app/Contents/PlugIns/NewsTag.appex",
-    "/System/Applications/News.app/Contents/PlugIns/NewsToday2.appex",
-    "/System/Applications/News.app/Contents/PlugIns/NewsTodayIntents.appex",
-    "/System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.IntentsExtension.appex",
-    "/System/Applications/Podcasts.app/Contents/PlugIns/PodcastsWidget.appex",
-    "/System/Applications/Reminders.app/Contents/PlugIns/RemindersIntentsExtension.appex",
-    "/System/Applications/Reminders.app/Contents/PlugIns/RemindersWidgetExtension.appex",
-    "/System/Applications/Shortcuts.app/Contents/PlugIns/ShortcutsWidgetExtension.appex",
-    "/System/Applications/Stocks.app/Contents/PlugIns/StocksWidget.appex",
-    "/System/Applications/VoiceMemos.app/Contents/PlugIns/RecordWidgetExtension.appex",
-    "/System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetExtension.appex",
-    "/System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetIntentsExtension.appex",
+const CONTAINERS: [(Source, &[&str]); 15] = [
+    (
+        // these have no icon of their own, and macOS shows its general one for extensions
+        Source::File("/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/KEXT.icns"),
+        &[
+            "/System/Library/ExtensionKit/Extensions/AccessibilitySettingsSearchExtension.appex",
+            "/System/Library/ExtensionKit/Extensions/PlatformSSOToken.appex",
+            "/System/Library/ExtensionKit/Extensions/com.apple.fskit.msdos.appex",
+            "/System/Library/Frameworks/CryptoTokenKit.framework/PlugIns/pivtoken.appex",
+            "/System/Library/PrivateFrameworks/ScreenTimeSettingsFoundation.framework/Versions/A/PlugIns/ScreenTimeSettingsDeviceActivityMonitorExtension.appex",
+            "/System/iOSSupport/System/Library/ExtensionKit/Extensions/SiriAUSP.appex",
+        ],
+    ),
+    // an extension has the icon of the app it lies in
+    (Source::App("/System/Applications/Weather.app"), &["/System/Applications/Weather.app"]),
+    (Source::App("/System/Applications/Calendar.app"), &["/System/Applications/Calendar.app/Contents/Extensions/CalendarIntentsExtension.appex"]),
+    (Source::App("/System/Applications/FindMy.app"), &["/System/Applications/FindMy.app/Contents/PlugIns/FindMyWidgetItems.appex"]),
+    (Source::App("/System/Applications/Home.app"), &["/System/Applications/Home.app/Contents/PlugIns/HomeEnergyWidgetsExtension.appex"]),
+    (
+        Source::App("/System/Applications/Journal.app"),
+        &[
+            "/System/Applications/Journal.app/Contents/PlugIns/JournalWidgets.appex",
+            "/System/Applications/Journal.app/Contents/PlugIns/JournalWidgetsSecure.appex",
+        ],
+    ),
+    (Source::App("/System/Applications/Mail.app"), &["/System/Applications/Mail.app/Contents/PlugIns/MailCacheDelete.appex"]),
+    (
+        Source::App("/System/Applications/News.app"),
+        &[
+            "/System/Applications/News.app/Contents/PlugIns/NewsTag.appex",
+            "/System/Applications/News.app/Contents/PlugIns/NewsToday2.appex",
+            "/System/Applications/News.app/Contents/PlugIns/NewsTodayIntents.appex",
+        ],
+    ),
+    (Source::App("/System/Applications/Notes.app"), &["/System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.IntentsExtension.appex"]),
+    (Source::App("/System/Applications/Podcasts.app"), &["/System/Applications/Podcasts.app/Contents/PlugIns/PodcastsWidget.appex"]),
+    (
+        Source::App("/System/Applications/Reminders.app"),
+        &[
+            "/System/Applications/Reminders.app/Contents/PlugIns/RemindersIntentsExtension.appex",
+            "/System/Applications/Reminders.app/Contents/PlugIns/RemindersWidgetExtension.appex",
+        ],
+    ),
+    (Source::App("/System/Applications/Stocks.app"), &["/System/Applications/Stocks.app/Contents/PlugIns/StocksWidget.appex"]),
+    (Source::App("/System/Applications/VoiceMemos.app"), &["/System/Applications/VoiceMemos.app/Contents/PlugIns/RecordWidgetExtension.appex"]),
+    (Source::App("/System/Applications/Shortcuts.app"), &["/System/Applications/Shortcuts.app/Contents/PlugIns/ShortcutsWidgetExtension.appex"]),
+    (
+        Source::App("/System/Library/CoreServices/Screen Time.app"),
+        &[
+            "/System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetExtension.appex",
+            "/System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetIntentsExtension.appex",
+        ],
+    ),
 ];
 
 /// Where an icon comes from.
 enum Source {
     /// a finished icon file
     File(&'static str),
+    /// the layers in an app's own catalogue, which are drawn here; Screen Time has only a finished picture there
+    App(&'static str),
 }
 
 pub struct Account<'a> {
@@ -178,43 +200,101 @@ fn half(v: f32) -> u16 {
 }
 
 /// A picture file as the icon service writes one: 48 bytes of what it is, then the pixels with 16 or 8 bits a colour.
-fn picture_file(q: &Question, wide: bool, px: &[[f32; 4]]) -> Vec<u8> {
-    let size = if wide { 8 } else { 4 };
-    let whole = [9, (px.len() * size) as u32, 0, q.scale.into()].map(u32::to_le_bytes);
+fn picture_file(q: &Question, wide: bool, px: &[u8]) -> Vec<u8> {
+    let whole = [9, px.len() as u32, 0, q.scale.into()].map(u32::to_le_bytes);
     // size, the smallest size it serves, size again
     let sizes = [q.size, q.size, q.from, q.from, q.size, q.size].map(|v| f32::from(v).to_le_bytes());
     // the kind of pixels, and the brightest value there may be
     let (kind, bright) = if wide { (0x0040_0001u32, 1.2f32) } else { (0x0020_0000, 1.0) };
-    let mut b = [whole.as_flattened(), sizes.as_flattened(), &kind.to_le_bytes(), &bright.to_le_bytes()].concat();
-    match wide {
-        true => b.extend(px.iter().flatten().flat_map(|v| half(*v).to_le_bytes())),
-        false => b.extend(px.iter().flatten().map(|v| (v * 255.0).round() as u8)),
-    }
-    b
+    [whole.as_flattened(), sizes.as_flattened(), &kind.to_le_bytes(), &bright.to_le_bytes(), px].concat()
+}
+
+/// What an app's own files say about its icon: its name and the catalogue it is in.
+fn own_icon(t: &Tree, c: &Children, app: usize) -> Result<Option<(String, Vec<u8>)>> {
+    let inside = c.get(&app).and_then(|x| c.get(x.get("Contents")?));
+    let Some(info) = inside.and_then(|x| x.get("Info.plist")) else { return Ok(None) };
+    let info = crate::plist_io::parse_any(&read(&t.inodes[*info])?)?.0;
+    let Some(name) = info.get("CFBundleIconName").and_then(Value::as_str) else { return Ok(None) };
+    let Some(car) = inside.and_then(|x| c.get(x.get("Resources")?)).and_then(|r| r.get("Assets.car")) else { return Ok(None) };
+    Ok(Some((name.to_string(), read(&t.inodes[*car])?)))
 }
 
 /// The picture file for each question about an icon. Light and dark are the same picture in the usual style.
 fn answers(t: &Tree, c: &Children, source: &Source) -> Result<Vec<(Question, Vec<u8>)>> {
-    let Source::File(path) = source;
-    let file = read(&t.inodes[find(c, path).with_context(|| format!("{path} is missing"))?])?;
-    Question::all()
-        .into_iter()
-        .map(|q| {
-            let p = icns::picture(&file, q.pixels())?;
-            let px = if p.side == q.pixels() { p.px } else { scaled(&p, q.pixels()) };
-            Ok((q, picture_file(&q, false, &px)))
-        })
-        .collect()
+    let missing = |path: &str| format!("{path} is missing");
+    match source {
+        Source::File(path) => {
+            let file = read(&t.inodes[find(c, path).with_context(|| missing(path))?])?;
+            Question::all()
+                .into_iter()
+                .map(|q| {
+                    let p = icns::picture(&file, q.pixels())?;
+                    let px = if p.side == q.pixels() { p.px } else { scaled(&p, q.pixels()) };
+                    Ok((q, picture_file(&q, false, &px.iter().flatten().map(|v| (v * 255.0).round() as u8).collect::<Vec<_>>())))
+                })
+                .collect()
+        }
+        Source::App(path) => {
+            let (name, car) = own_icon(t, c, find(c, path).with_context(|| missing(path))?)?.context("the app names no icon")?;
+            let icon = match catalog::layered(&car, &name)? {
+                Some(icon) => icon,
+                None => {
+                    let p = catalog::icon(&car, &name)?.context("the catalogue has neither layers nor a finished picture")?;
+                    ensure!(p.px.iter().all(|v| v[3] > 0.99), "its finished picture has a shape of its own");
+                    anathema_icondraw::Icon::finished(anathema_icondraw::Picture { width: p.side, px: p.px })
+                }
+            };
+            // all sizes in one call: they come from one drawing
+            let size = |q: &Question| Size { points: q.size.into(), scale: q.scale.into(), margin: true };
+            let mut wanted: Vec<Size> = vec![];
+            for q in &Question::all() {
+                if !wanted.contains(&size(q)) {
+                    wanted.push(size(q));
+                }
+            }
+            let drawn = anathema_icondraw::draw(&icon, &wanted)?;
+            Question::all()
+                .into_iter()
+                .map(|q| {
+                    let px = wanted.iter().position(|x| *x == size(&q)).and_then(|i| drawn.get(i)).context("a size wasn't drawn")?;
+                    ensure!(px.len() == q.pixels() * q.pixels() * 4, "a picture of another size");
+                    Ok((q, picture_file(&q, false, px)))
+                })
+                .collect()
+        }
+    }
+}
+
+/// How many icons are drawn at once. One takes a canvas of 1024 pixels for each of its layers, and the installer may run
+/// with little memory.
+const AT_ONCE: usize = 4;
+
+/// `answers` for every row of CONTAINERS, several at once.
+fn all_answers(t: &Tree, c: &Children) -> Vec<Result<Vec<(Question, Vec<u8>)>>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let made = std::sync::Mutex::new((0..CONTAINERS.len()).map(|_| Err(anyhow::anyhow!("not made"))).collect::<Vec<_>>());
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(AT_ONCE);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((source, _)) = CONTAINERS.get(n) else { break };
+                // a slip in reading or drawing one icon must not take the installation with it
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answers(t, c, source)));
+                let r = r.unwrap_or_else(|_| Err(anyhow::anyhow!("making the pictures broke off")));
+                if let Ok(mut m) = made.lock() {
+                    m[n] = r;
+                }
+            });
+        }
+    });
+    made.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
 fn app_picture(t: &Tree, c: &Children, app: usize) -> Result<Option<Vec<u8>>> {
-    let below = |names: [&str; 2]| names.iter().try_fold(app, |at, n| c.get(&at)?.get(*n).copied()).map(|i| &t.inodes[i]);
-    let Some(info) = below(["Contents", "Info.plist"]) else { return Ok(None) };
-    let info = crate::plist_io::parse_any(&read(info)?)?.0;
-    let Some(name) = info.get("CFBundleIconName").and_then(Value::as_str) else { return Ok(None) };
-    let resources = c.get(&app).and_then(|x| c.get(x.get("Contents")?)).and_then(|x| c.get(x.get("Resources")?));
-    let Some(car) = resources.and_then(|r| r.get("Assets.car")) else { return Ok(None) };
-    Ok(catalog::icon(&read(&t.inodes[*car])?, name)?.map(|p| picture_file(&Question::dock(), true, &scaled(&p, SIDE))))
+    let Some((name, car)) = own_icon(t, c, app)? else { return Ok(None) };
+    let wide = |p: Picture| scaled(&p, SIDE).iter().flatten().flat_map(|v| half(*v).to_le_bytes()).collect::<Vec<_>>();
+    Ok(catalog::icon(&car, &name)?.map(|p| picture_file(&Question::dock(), true, &wide(p))))
 }
 
 struct Adder<'a> {
@@ -345,16 +425,13 @@ fn make(t: &mut Tree, account: &Account, build: &str, language: &str, time: u64,
 
     let mut report = Report::default();
     let (mut pictures, mut entries) = (std::collections::BTreeMap::new(), vec![]);
-    report.left.extend(NOT_YET.iter().map(|p| format!("{p}: its icon isn't drawn here yet")));
-    for (source, programs) in &CONTAINERS {
+    for ((_, programs), made) in CONTAINERS.iter().zip(all_answers(t, &c)) {
         let there: Vec<(Id, &str)> = programs.iter().filter_map(|p| Some((index::by_url(&format!("{}/", index::file_url(p)?), t.inodes[find(&c, p)?].mtime), *p))).collect();
         report.left.extend(programs.iter().filter(|p| there.iter().all(|(_, x)| x != *p)).map(|p| format!("{p}: missing")));
         if there.is_empty() {
             continue;
         }
-        // a slip in reading or drawing one icon must not take the installation with it
-        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answers(t, &c, source)));
-        match made.unwrap_or_else(|_| Err(anyhow::anyhow!("making the pictures broke off"))) {
+        match made {
             Ok(files) => {
                 report.containers += there.len();
                 for (question, file) in files {
@@ -367,16 +444,21 @@ fn make(t: &mut Tree, account: &Account, build: &str, language: &str, time: u64,
         }
     }
     for (path, n) in &apps {
-        let (Some(url), made) = (index::file_url(path), app_picture(t, &c, *n)) else { continue };
+        let Some(url) = index::file_url(path) else { continue };
+        // one that has a data folder too has this picture already
+        let name = index::by_url(&format!("{url}/"), t.inodes[*n].mtime);
+        let known = entries.iter().find(|e| e.name == name && e.question == Question::dock()).map(|e| e.picture);
+        let made = match known {
+            Some(id) => Ok(Some((id, None))),
+            None => app_picture(t, &c, *n).map(|f| f.map(|f| (index::uuid(&f), Some(f)))),
+        };
         match made {
-            Ok(Some(file)) => {
-                let id = index::uuid(&file);
+            Ok(Some((id, file))) => {
                 // the Dock asks with a slash at the end, the Apps window without, Finder by the folder's number
                 let number = crate::apfs_tree_write::inode_number(*n);
-                for u in [format!("{url}/"), url, format!("file:///.file/id={VOLUME}.{number}/")] {
-                    entries.push(Entry { name: index::by_url(&u, t.inodes[*n].mtime), question: Question::dock(), picture: id });
-                }
-                pictures.insert(id, file);
+                let others = [url, format!("file:///.file/id={VOLUME}.{number}/")].map(|u| index::by_url(&u, t.inodes[*n].mtime));
+                entries.extend(others.into_iter().chain(known.is_none().then_some(name)).map(|name| Entry { name, question: Question::dock(), picture: id }));
+                pictures.extend(file.map(|f| (id, f)));
                 report.apps += 1;
             }
             Ok(None) => report.left.push(format!("{path}: no finished picture")),
@@ -443,7 +525,8 @@ mod tests {
         assert!(s.iter().all(|p| p[..3].iter().all(|v| *v >= 0.0 && *v <= p[3]) && p[3] <= 1.0));
     }
 
-    fn tree() -> Tree {
+    /// The first `drawn` of the apps have an icon, a finished picture; `Odd.app` has one that is too small.
+    fn tree(drawn: usize) -> Tree {
         let mut t = Tree { inodes: vec![Ino::new(Kind::Dir)], ents: vec![] };
         t.inodes[0].mtime = DATE;
         let mut a = Adder { t: &mut t, c: Children::new(), time: DATE };
@@ -462,9 +545,10 @@ mod tests {
         for program in CONTAINERS.iter().flat_map(|(_, p)| p.iter()) {
             make(&mut a, program);
         }
-        for (app, side) in [("/System/Applications/Mail.app", 512), ("/System/Applications/Odd.app", 128)] {
+        let apps = CONTAINERS.iter().filter_map(|(s, _)| if let Source::App(p) = s { Some((*p, 512)) } else { None });
+        for (n, (app, side)) in apps.take(drawn).chain([("/System/Applications/Odd.app", 128)]).enumerate() {
             let r = make(&mut a, &format!("{app}/Contents/Resources"));
-            a.file(r, "Assets.car", catalog::made("AppIcon", side, 0, |x, _| [x as u8, 0, 0, 255]), (0, 0), 0o644);
+            a.file(r, "Assets.car", catalog::made("AppIcon", side, 0, |_, _| [n as u8 * 10, 0, 9, 255]), (0, 0), 0o644);
             let c = find(&a.c, &format!("{app}/Contents")).unwrap();
             let info = Value::Dict(vec![("CFBundleIconName".into(), Value::Str("AppIcon".into()))]);
             a.file(c, "Info.plist", crate::plist_io::to_xml(&info).into_bytes(), (0, 0), 0o644);
@@ -477,10 +561,10 @@ mod tests {
     /// All three ways to ask for an app lead to a picture that is in the store under the name of its content.
     #[test]
     fn a_volume_gets_store_and_index() {
-        let mut t = tree();
+        let mut t = tree(6);
         let before = t.inodes.len();
         let r = make(&mut t, &ME, "26C62", "en", DATE, true).unwrap();
-        assert_eq!((r.apps, &r.left[NOT_YET.len()..]), (1, &["/System/Applications/Odd.app: no finished picture".to_string()][..]));
+        assert!(r.apps == 6 && r.left.contains(&"/System/Applications/Odd.app: no finished picture".to_string()), "{r:?}");
         let mut c = Children::new();
         for e in &t.ents {
             c.entry(e.parent).or_default().insert(e.name.clone(), e.ino);
@@ -494,14 +578,17 @@ mod tests {
             let d = get(&format!("/private/var/folders/gd/jr4hfbjx1j70v8qd9kdl8w5r0000gn/{n}"));
             assert_eq!((d.perm, d.uid, d.gid, d.flags), (perm, 501, 20, SF_NOUNLINK), "{n}");
         }
-        let app = find(&c, "/System/Applications/Mail.app").unwrap();
-        assert!(app < before);
         let b = read(x).unwrap();
-        for u in ["file:///System/Applications/Mail.app/".to_string(), "file:///System/Applications/Mail.app".into(), format!("file:///.file/id=6571367.{}/", app + 15)] {
-            let p = index::find(&b, &index::by_url(&u, DATE), &Question::dock()).unwrap_or_else(|| panic!("{u} isn't in the index"));
-            let f = read(get(&format!("{STORE}/{}.isdata", index::text(&p)))).unwrap();
-            assert_eq!((f.len(), index::uuid(&f)), (48 + 128 * 128 * 8, p));
-            assert_eq!(f[..8], [9, 0, 0, 0, 0, 0, 2, 0]);
+        // Weather has a data folder too, with a picture of its own kind
+        for (name, bytes) in [("Mail", 8), ("Weather", 4)] {
+            let app = find(&c, &format!("/System/Applications/{name}.app")).unwrap();
+            assert!(app < before);
+            for u in [format!("file:///System/Applications/{name}.app/"), format!("file:///System/Applications/{name}.app"), format!("file:///.file/id=6571367.{}/", app + 15)] {
+                let p = index::find(&b, &index::by_url(&u, DATE), &Question::dock()).unwrap_or_else(|| panic!("{u} isn't in the index"));
+                let f = read(get(&format!("{STORE}/{}.isdata", index::text(&p)))).unwrap();
+                assert_eq!((f.len(), index::uuid(&f)), (48 + 128 * 128 * bytes, p), "{u}");
+                assert_eq!(f[..8], [9, 0, 0, 0, 0, 0, bytes as u8 / 4, 0]);
+            }
         }
         assert!(add(&mut t, &ME, "26C62", "en", DATE).is_err(), "twice");
     }
@@ -509,12 +596,11 @@ mod tests {
     /// Each of the 28 pictures secinitd wants for each program is there, in the size asked for, and nothing else is.
     #[test]
     fn data_folders_get_their_icons() {
-        let mut t = tree();
+        let mut t = tree(99);
         let r = add(&mut t, &ME, "26C62", "en", DATE).unwrap();
         let programs: Vec<&str> = CONTAINERS.iter().flat_map(|(_, p)| p.iter().copied()).collect();
         assert_eq!((r.containers, r.apps, r.entries, r.pictures), (programs.len(), 0, 28 * programs.len(), 14 * CONTAINERS.len()));
-        // each of the 25 is either done or named as left to macOS
-        assert_eq!((programs.len() + NOT_YET.len(), r.left.len()), (25, NOT_YET.len()));
+        assert_eq!((programs.len(), r.left.len()), (25, 0));
         let mut c = Children::new();
         for e in &t.ents {
             c.entry(e.parent).or_default().insert(e.name.clone(), e.ino);
@@ -524,7 +610,7 @@ mod tests {
         assert_eq!(b[8..12], (28 * programs.len() as u32).to_le_bytes());
         for p in &programs {
             for q in Question::all() {
-                let id = index::find(&b, &index::by_url(&format!("file://{p}/"), DATE), &q).unwrap_or_else(|| panic!("{p}: {q:?}"));
+                let id = index::find(&b, &index::by_url(&format!("{}/", index::file_url(p).unwrap()), DATE), &q).unwrap_or_else(|| panic!("{p}: {q:?}"));
                 let f = get(&format!("{STORE}/{}.isdata", index::text(&id)));
                 let n = q.pixels();
                 assert_eq!(f.len(), 48 + n * n * 4);
@@ -532,17 +618,21 @@ mod tests {
                 let words: Vec<u32> = f[..48].chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
                 let (size, from) = (f32::from(q.size).to_bits(), f32::from(q.from).to_bits());
                 assert_eq!(words, [9, (n * n * 4) as u32, 0, q.scale as u32, size, size, from, from, size, size, 0x20_0000, 1f32.to_bits()]);
-                assert!(f[48..].chunks(4).all(|p| p[3] == 255 && p[2] == 9), "{p}: {q:?}");
+                let at = |i: usize| <[u8; 4]>::try_from(&f[48 + 4 * i..][..4]).unwrap();
+                let general = CONTAINERS[0].1.contains(p);
+                let middle = at(n * n / 2 + n / 2);
+                let red = if general { 2 } else { 0 };
+                assert!(middle[red].abs_diff(9) < 4 && middle[3] == 255 && (at(0)[3] == 255) == general, "{p}: {q:?} {middle:?} {:?}", at(0));
             }
         }
         // a program or an icon that isn't there is left to macOS, the others stay
-        let mut t = tree();
+        let mut t = tree(1);
         t.ents.retain(|e| e.name != "SiriAUSP.appex");
         let r = add(&mut t, &ME, "26C62", "en", DATE).unwrap();
-        assert_eq!((r.containers, r.left.len()), (programs.len() - 1, NOT_YET.len() + 1));
-        assert!(r.left.iter().any(|l| l.ends_with("SiriAUSP.appex: missing")));
+        assert_eq!((r.containers, r.left.len()), (6, 19));
+        assert!(r.left.iter().any(|l| l.ends_with("SiriAUSP.appex: missing")) && r.left.iter().any(|l| l.contains("Mail") && l.contains("names no icon")));
         // not one icon: that is a failure to be seen in the log, and the volume is as it was
-        let mut t = tree();
+        let mut t = tree(1);
         t.ents.retain(|e| !["KEXT.icns", "Assets.car"].contains(&e.name.as_str()));
         let n = (t.inodes.len(), t.ents.len());
         let e = add(&mut t, &ME, "26C62", "en", DATE).unwrap_err().to_string();
@@ -556,7 +646,7 @@ mod tests {
     fn all_or_nothing() {
         let names = |t: &Tree| t.ents.iter().map(|e| (e.parent, e.name.clone(), e.ino)).collect::<Vec<_>>();
         // no /private/var/folders: the store is in the tree already when that shows
-        let mut t = tree();
+        let mut t = tree(1);
         let gone = t.ents.iter().position(|e| e.name == "folders").unwrap();
         t.ents.remove(gone);
         let (n, before) = (t.inodes.len(), names(&t));
@@ -564,9 +654,9 @@ mod tests {
         assert_eq!((t.inodes.len(), names(&t)), (n, before));
 
         // one thing off in what was made, each seen by the check at the end
-        let n = tree().inodes.len();
+        let n = tree(1).inodes.len();
         let made = || {
-            let mut t = tree();
+            let mut t = tree(1);
             make(&mut t, &ME, "26C62", "en", DATE, true).unwrap();
             t
         };
