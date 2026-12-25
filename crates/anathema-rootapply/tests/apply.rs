@@ -207,6 +207,10 @@ fn applies_like_apply_sh() {
     // renames, removals
     assert!(tree.join(format!("{ld}/com.apple.bluetoothd.plist.off")).exists());
     assert!(!tree.join(format!("{ld}/com.apple.bluetoothd.plist")).exists());
+    // Mac Catalyst programs find OpenCL's CPU engine: a library for them alone (platform 6), under the name opencl273 gave it
+    let engine = fs::read(tree.join("System/iOSSupport/System/Library/Frameworks/OpenCL.framework/Libraries/libxldcpuengine.dylib")).unwrap();
+    assert_eq!(engine[..8], [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+    assert!(engine.windows(12).any(|w| w == [0x32, 0, 0, 0, 0x20, 0, 0, 0, 6, 0, 0, 0]), "LC_BUILD_VERSION, Mac Catalyst");
     // the stub holds bluetoothd's name: an x86_64 program, the name launchd gives it is the one it listens on, not root
     let stub = fs::read(tree.join("usr/local/sbin/anathema-btstub")).unwrap();
     assert_eq!(stub[..8], [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
@@ -409,6 +413,10 @@ fn applies_like_apply_sh() {
     assert!(!m.contains_key("/System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle"));
     assert!(m.contains_key("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off"));
     assert_eq!(m["/usr/local/sbin/anathema-btstub"], (0, 0, 0o755));
+    let clcat = "/System/iOSSupport/System/Library/Frameworks/OpenCL.framework";
+    for p in [clcat.to_string(), format!("{clcat}/Libraries"), format!("{clcat}/Libraries/libxldcpuengine.dylib")] {
+        assert_eq!(m[p.as_str()], (0, 0, 0o755), "{p}");
+    }
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.btstub.plist"], (0, 0, 0o644));
     assert_eq!(m["/usr/local/sbin/anathema-sustub"], (0, 0, 0o755));
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.sustub.plist"], (0, 0, 0o644));
