@@ -266,7 +266,7 @@ fn answers(t: &Tree, c: &Children, source: &Source, build: &str) -> Result<Made>
             let files = Question::all()
                 .into_iter()
                 .map(|q| {
-                    let p = icns::picture(&file, q.pixels())?;
+                    let p = icns::picture(&file, q.pixels(), q.scale)?;
                     let px = if p.side == q.pixels() { p.px } else { scaled(&p, q.pixels()) };
                     Ok((q, picture_file(&q, false, &px.iter().flatten().map(|v| (v * 255.0).round() as u8).collect::<Vec<_>>())))
                 })

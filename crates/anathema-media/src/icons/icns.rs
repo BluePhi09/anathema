@@ -9,9 +9,11 @@ use std::io::Read;
 const KINDS: [(usize, &[u8; 4]); 7] = [(16, b"ic04"), (32, b"ic05"), (64, b"ic12"), (128, b"ic07"), (256, b"ic08"), (512, b"ic09"), (1024, b"ic10")];
 
 /// The picture with `side` pixels, or the next larger one, which has to be scaled then. That is also macOS's choice.
-pub fn picture(b: &[u8], side: usize) -> Result<Picture> {
+/// The one of 32 pixels is there twice, for 32 points and for 16 at scale 2, and they aren't always the same.
+pub fn picture(b: &[u8], side: usize, scale: u8) -> Result<Picture> {
     ensure!(b.starts_with(b"icns"), "not an icon file");
-    for (n, kind) in KINDS.iter().filter(|(n, _)| *n >= side) {
+    let doubled = (scale == 2 && side <= 32).then_some((32, b"ic11"));
+    for (n, kind) in doubled.iter().chain(KINDS.iter().filter(|(n, _)| *n >= side)) {
         let mut rest = &b[8.min(b.len())..];
         while let Some(head) = rest.get(..8) {
             let len = u32::from_be_bytes(head[4..].try_into()?) as usize;
@@ -95,15 +97,18 @@ fn png(b: &[u8], side: usize) -> Result<Vec<[u8; 4]>> {
 
 /// An icon file with a picture for each side given, for tests: nothing of Apple's is needed for them. The rows go through
 /// all five filters.
+/// Stands for the picture of 16 points at scale 2 in `made`.
+#[cfg(test)]
+const DOUBLED: usize = 0;
 #[cfg(test)]
 pub(crate) fn made(sides: &[usize], rgba: impl Fn(usize, usize, usize) -> [u8; 4]) -> Vec<u8> {
     use std::io::Write;
     let mut b = b"icns\0\0\0\0".to_vec();
-    for &side in sides {
-        let kind = KINDS.iter().find(|(n, _)| *n == side).unwrap().1;
+    for &n in sides {
+        let (side, kind) = if n == DOUBLED { (32, b"ic11") } else { *KINDS.iter().find(|(k, _)| *k == n).unwrap() };
         let row = 4 * side;
         let px: Vec<u8> = (0..side * side).flat_map(|i| rgba(side, i % side, i / side)).collect();
-        let block = if side <= 32 {
+        let block = if side <= 32 && n != DOUBLED {
             // one plane as repeated values where it can be, the others as they are
             let mut d = b"ARGB".to_vec();
             for c in [3, 0, 1, 2] {
@@ -163,7 +168,7 @@ mod tests {
         let colour = |side: usize, x: usize, y: usize| [(x * 7) as u8, (y * 3) as u8, side as u8, if y % 2 == 0 { 255 } else { (x * 5) as u8 }];
         let b = made(&[16, 32, 64, 128], colour);
         for (asked, side) in [(16, 16), (18, 32), (32, 32), (36, 64), (64, 64), (128, 128)] {
-            let p = picture(&b, asked).unwrap();
+            let p = picture(&b, asked, 1).unwrap();
             assert_eq!((p.side, p.px.len()), (side, side * side));
             for (i, got) in p.px.iter().enumerate() {
                 let [r, g, b, a] = colour(side, i % side, i / side).map(|v| v as f32 / 255.0);
@@ -171,7 +176,12 @@ mod tests {
                 assert!([of(r), of(g), of(b), a].iter().zip(got).all(|(x, y)| (x - y).abs() < 1e-6), "{asked}: pixel {i}");
             }
         }
-        assert!(picture(&b, 256).is_err(), "nothing is made larger");
+        assert!(picture(&b, 256, 1).is_err(), "nothing is made larger");
+        // 16 points at scale 2 have a picture of their own, if the file has it
+        assert_eq!(picture(&b, 32, 2).unwrap().px, picture(&b, 32, 1).unwrap().px);
+        let own = made(&[32, DOUBLED, 64], |n, _, _| [200, 100, n as u8, 128]);
+        let first = |points: usize, scale: u8| picture(&own, points * scale as usize, scale).unwrap().px[0].map(|v| (v * 255.0).round() as u8);
+        assert_eq!((first(32, 1), first(16, 2), first(32, 2)), ([128, 100, 32, 128], [100, 50, 16, 128], [100, 50, 32, 128]));
     }
 
     /// Whatever is broken gives an error or a picture, never a crash; a file cut short never gives a wrong picture.
@@ -179,15 +189,15 @@ mod tests {
     fn broken_files() {
         let good = made(&[16, 64], |_, x, y| [x as u8, y as u8, 0, 255]);
         for side in [16, 36] {
-            let whole = picture(&good, side).unwrap();
+            let whole = picture(&good, side, 1).unwrap();
             for n in 0..good.len() {
-                assert!(picture(&good[..n], side).map_or(true, |p| p.side == whole.side && p.px == whole.px), "cut at {n}");
+                assert!(picture(&good[..n], side, 1).map_or(true, |p| p.side == whole.side && p.px == whole.px), "cut at {n}");
             }
             for at in 0..good.len() {
                 for v in [0, 1, 0x7F, 0xFF] {
                     let mut b = good.clone();
                     b[at] = v;
-                    let _ = picture(&b, side);
+                    let _ = picture(&b, side, 1);
                 }
             }
         }
