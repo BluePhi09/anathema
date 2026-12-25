@@ -15,7 +15,7 @@ Re-signing (the x86_64 kernel rejects the Rosetta caches' 16 KiB pages): tools/m
 code directory over the patched file; the new superblob is written at codeSignatureOffset (overwriting, the file grows
 if it is bigger, exactly like the fix passes' `dd conv=notrunc`) and its size at header offset 0x30.
 """
-import mmap, os, re, shutil, struct, subprocess, sys, uuid
+import hashlib, mmap, os, re, shutil, struct, subprocess, sys, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESIGN = os.path.normpath(os.path.join(HERE, '..', '..', 'resign_cache.py'))
@@ -45,6 +45,7 @@ DISPLAY_STATE = '__ZL32get_current_display_system_statev'
 SW_CAPTURE = '__ZN12CompositorSW20CreateCaptureSurfaceE6CGRectjj13WSPixelFormatfbP12CGColorSpacejy'
 EXF = '/System/Library/Frameworks/ExtensionFoundation.framework/Versions/A/ExtensionFoundation'
 PKIT = '/System/Library/PrivateFrameworks/PlugInKit.framework/Versions/A/PlugInKit'
+RB = '/System/Library/PrivateFrameworks/RenderBox.framework/Versions/A/RenderBox'
 ASI = '/System/Library/PrivateFrameworks/AppleSystemInfo.framework/Versions/A/AppleSystemInfo'
 ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateEPS4_'
 
@@ -93,6 +94,16 @@ PATCHES = [
      'bf04000000e87ce5fdff4889c7e8c27a01004989c64889c7be10000000e8f47a010084c00f856b0100004c89f7ff15231af4274531e4eb14',
      'e8916452eb99b604974c8db5d0fbffff4c89f6e8287752eb91e31848b82f53797374656d2f493906410f94c441807e085675034531e4eb14',
      'fix273pk PlugInKit /System extension without a sandbox container accepted'),
+    # Without Metal RenderBox fills and clips with a "distance" path (the highlight lines of app icons) through a mask that
+    # it makes in the path's own units: about 1024 pixels for every icon, however small, then Core Graphics shrinks it.
+    # The 59 bytes that make the mask's transform (the path's own, or none) are replaced by the scale of the context:
+    #   t = CGContextGetCTM(context); s = max(sqrt(t.a^2 + t.b^2), 1/4); transform = s times the unit matrix (only its scale is used)
+    # 1/4 keeps small icons as they were (no pixel differs by more than 12 of 255). The number 1/16 = (1/4)^2 lies in the
+    # code as the operand of a mov. The call is relative and belongs to 26C62's cache. test_icon_mask.py runs the bytes.
+    (RB, '__ZNK2RB8Coverage4Path15make_image_maskERNS_9CGContextE', 0x11c,
+     'sha256:5436c29c99cb5228b272595f7f2bfe99a04c32a9c64aa731e66cfc43c26b393b',
+     '498b37488dbdb0faffffe8cd371200660f5a000f59c0f20f7cc0b90000803df30f5f05f4fffffff30f51c00f5ac00f1100660fc6c0010f11401090',
+     'fix273im RenderBox makes the line masks of icons at the size they are drawn'),
     # AppleSystemInfo names an x86 processor from a table of the chips Apple sold, any other reads "Unknown". The whole
     # function is replaced by cpuname.c (cpuname.bin, its two calls pointed at 26C62's cache), 547 bytes in the 549 it had.
     # test_cpuname.py runs those bytes and checks that they are the ones below.
@@ -206,6 +217,19 @@ def opencl_site(cache):
     return va + hits[0], ENGINE.hex(), new.hex(), what
 
 
+def wanted(have, old, where, what):
+    """Whether the patch goes over the bytes have (hex). An old that is a hash (of all the bytes new replaces) belongs to a
+    patch macOS runs without: over other code it is left out."""
+    if old.startswith('sha256:'):
+        same = hashlib.sha256(bytes.fromhex(have)).hexdigest() == old[7:]
+        if not same:
+            print(f"warning: {where}: other code than expected, Apple's stays as it is (left out: {what})", file=sys.stderr)
+        return same
+    if not have.startswith(old):
+        sys.exit(f'{where}: expected {old}, found {have[:len(old)]} ({what}); not the code this patch was made for')
+    return True
+
+
 def main():
     out = sys.argv[1]
     root = sys.argv[2] if len(sys.argv) > 2 else '/System/Volumes/Preboot/Cryptexes/Rosetta'
@@ -231,8 +255,8 @@ def main():
                     # rebuilding from an earlier payload cache (the host may have moved past 26C62): already there
                     print(f'already {rel}+{off} {what}')
                     continue
-                if not have.startswith(old):
-                    sys.exit(f'{rel}+{off}: expected {old}, found {have[:len(old)]} ({what}); not the code this patch was made for')
+                if not wanted(have, old, f'{rel}+{off}', what):
+                    continue
                 f.seek(off)
                 f.write(bytes.fromhex(new))
                 print(f'patched {rel}+{off} {old}->{new} {what}')
