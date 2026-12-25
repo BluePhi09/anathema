@@ -709,6 +709,13 @@ mod tests {
         want("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off", "f ");
         want("/private/var/db/dslocal/nodes/Default/users/anathema.plist", "f ");
         assert!(back.keys().any(|k| k.ends_with("/far.txt") && k.len() > 300));
+        // OpenCL's engine for Mac Catalyst programs: dyld reads it as any user
+        let clcat = "/System/iOSSupport/System/Library/Frameworks/OpenCL.framework";
+        for p in ["", "/Libraries"] {
+            assert_eq!(back[&format!("{clcat}{p}")], "d 0:0 755", "{p}");
+        }
+        let engine = String::from_utf8_lossy(anathema_media::m27_apply::CLCAT);
+        assert!(back[&format!("{clcat}/Libraries/libxldcpuengine.dylib")] == format!("f {engine} n1 0:0 755"));
         // the on-stick disk installer, all root:wheel
         for p in ["", "/M27Installer.app", "/M27Installer.app/Contents", "/M27Installer.app/Contents/MacOS"] {
             assert_eq!(back[&format!("/usr/local/m27{p}")], "d 0:0 755", "{p}");

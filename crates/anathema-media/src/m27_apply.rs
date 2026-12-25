@@ -686,6 +686,21 @@ pub const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/gues
 
 pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
 
+/// OpenCL's CPU engine for Mac Catalyst programs alone, under the name that opencl273 gave it in the shared cache. Core Image
+/// has no other renderer in them without Metal, and Maps ended within a minute. Source and build: tools/m27/r273/clcat.
+pub const CLCAT: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/libxldcpuengine.dylib");
+
+/// Puts [`CLCAT`] where dyld looks first for a Catalyst program's libraries, and for no other program's.
+pub fn catalyst_opencl(t: &mut Tree) -> Result<()> {
+    t.say("== OpenCL's CPU engine for Mac Catalyst programs");
+    let dir = "System/iOSSupport/System/Library/Frameworks/OpenCL.framework";
+    t.put(&format!("{dir}/Libraries/libxldcpuengine.dylib"), CLCAT, 0o755)?;
+    for d in [dir.to_string(), format!("{dir}/Libraries")] {
+        t.set(&d, None, None, Some(0o755)); // root's mkdir -p, not the host umask
+    }
+    Ok(())
+}
+
 /// Holds bluetoothd's service name while bluetoothd is off, so that its clients ask once instead of thousands of times a
 /// second; it answers "nothing here". Source and build: tools/m27/r273/btstub.
 pub const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
@@ -876,6 +891,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
 
     t.say("== dyld caches");
     install_caches(t, &cfg.payload)?;
+    catalyst_opencl(t)?;
     bluetooth_off(t)?;
     if let Some(d) = &cfg.donor_dslocal {
         t.say("== fix273b: system users and groups from the donor dslocal");
@@ -1622,6 +1638,20 @@ mod tests {
         let mut d = crate::apfs_write::DirTree::new(&tmp.0, Some((0, 0)));
         d.load_overrides(&t.meta_json()).unwrap();
         assert_eq!(d.overrides["a"].gid, Some(7));
+    }
+
+    #[test]
+    fn catalyst_programs_get_opencls_engine_under_its_new_name() {
+        let tmp = Tmp::new("clcat");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        let dir = "System/iOSSupport/System/Library/Frameworks/OpenCL.framework";
+        for _ in 0..2 {
+            catalyst_opencl(&mut t).unwrap();
+            assert_eq!(fs::read(t.p(&format!("{dir}/Libraries/libxldcpuengine.dylib"))).unwrap(), CLCAT);
+            for p in ["", "/Libraries", "/Libraries/libxldcpuengine.dylib"] {
+                assert_eq!(t.mode_of(&format!("{dir}{p}")).unwrap(), 0o755, "{p}");
+            }
+        }
     }
 
     #[test]
