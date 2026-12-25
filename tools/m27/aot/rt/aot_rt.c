@@ -793,7 +793,10 @@ cpu_t *aot_cpu(void) {
         abort();
     memset(mem, 0, CPU_PRE + sizeof(cpu_t));
     c = (cpu_t *)((u8 *)mem + CPU_PRE); /* CEXC(c) is the word before it */
-    void *st = mmap(NULL, ARM_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    /* in the window that IN_ARM_STACK knows, from a random place on, one for each image; elsewhere if there is no room */
+    static u64 window;
+    if (!window) window = (u64)ARM_WINDOW << 40 | (u64)(arc4random() & 0x7ffffff) << 12;
+    void *st = mmap((void *)window, ARM_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (st == MAP_FAILED)
         abort();
     mprotect(st, 4096, PROT_NONE); /* guard */

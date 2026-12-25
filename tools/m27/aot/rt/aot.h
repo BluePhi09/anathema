@@ -62,6 +62,10 @@ typedef struct cpu {
  * frame. The word sits just before the cpu_t (aot_cpu allocates CPU_PRE bytes in front): the check is in
  * the code after every call, and at -8 it is three bytes shorter than a field past the registers. */
 #define CPU_PRE 64
+/* Every arm stack lies in this window of 1 TB, which nothing else uses, so that any image can tell the memory of translated
+ * functions, its own and other images', by the address (aot_swhook.c). */
+#define ARM_WINDOW 0x6a
+#define IN_ARM_STACK(a) ((u64)(a) >> 40 == ARM_WINDOW)
 #define CEXC(c) (((u64 *)(c))[-1])
 #define EXC __builtin_expect(CEXC(c) != 0, 0)
 /* key: the call's address - image base (or its unwind range's start), bit 0 set when the site has no

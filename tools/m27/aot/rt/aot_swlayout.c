@@ -107,6 +107,9 @@ static int64_t xi_get(const swl_type *t, const uint8_t *v, int side) {
         }
         u64 x = rd(v + t->xoff, 8);
         u32 sh = t->xmode == X_REF && sd == SWL_X86;
+        // Native code also gets to see memory that the program filled, an array's for one. x86_64 has no use for this word (the
+        // first odd one, no object's address and no tagged object), so it can only be arm64's #1, the outer nil of a T??.
+        if (sh && x == 1) return s->xi > 1 ? 1 : -1;
         if (x >= LEAST_VALID || (sh && (x & 1)) || (x >> sh) >= s->xi) return -1;
         return (int64_t)(x >> sh);
     }
@@ -188,8 +191,13 @@ static void multi_put_empty(const swl_type *t, uint8_t *v, u32 c, int sd) {
 // ---- the rewriter. With write = 0 it only looks. Returns the reason it can't, 0 if the value has the same bytes on both sides
 // (most have: only empty cases differ, and tags in spare bits), else DIFFERS. ----
 #define DIFFERS (-1)
+enum { LOOK, WRITE, OUTER }; // `write`: 0, or WRITE, and OUTER for SWL_OUTER
+static int of_program(const swl_env *e, const swl_type *t) { // or of a type whose table has our functions about its nils
+    while (t->kind == K_OPT && !t->wrapped) t = t->kids[0].t;
+    return t->wrapped || (e->knows_nils && e->knows_nils(t->md));
+}
 static int rewrite(swl_env *e, const swl_type *t, uint8_t *v, int from, int to, int write, int depth) {
-    if (t->same) return 0;
+    if (t->same || (write & OUTER && of_program(e, t))) return 0;
     if (depth > MAX_DEPTH) return SWL_DEEP;
     int f = eff(t, from), g = eff(t, to), r, all = 0;
     const side_t *sf = &t->s[f], *sg = &t->s[g];
@@ -210,7 +218,7 @@ static int rewrite(swl_env *e, const swl_type *t, uint8_t *v, int from, int to, 
         else if (sf->nx) c = xi_get(p, v, f);
         if (c < 0) return rewrite(e, p, v, from, to, write, depth + 1);
         if (c >= t->nempty) return SWL_VALUE;
-        if (write && (f != g)) opt_put_empty(t, v, (u32)c, g);
+        if (write & WRITE && f != g) opt_put_empty(t, v, (u32)c, g);
         return f != g ? DIFFERS : 0;
     }
     case K_MULTI: {
@@ -222,7 +230,7 @@ static int rewrite(swl_env *e, const swl_type *t, uint8_t *v, int from, int to, 
             u32 c = gather(v, ps, sf->common, 1, 32);
             if (sf->casebits < 32) c |= (tag - t->nkids) << sf->casebits;
             if (c >= t->nempty) return SWL_VALUE;
-            if (write && f != g) multi_put_empty(t, v, c, g);
+            if (write & WRITE && f != g) multi_put_empty(t, v, c, g);
             return f != g ? DIFFERS : 0;
         }
         const swl_type *p = t->kids[tag].t;
@@ -230,14 +238,14 @@ static int rewrite(swl_env *e, const swl_type *t, uint8_t *v, int from, int to, 
         // The tag sits in the payload's spare bits: take it out, rewrite the payload, put it back. The other common spare
         // bits are 0 in a valid value, but not in the undefined rest behind a small payload, so clear them for the new side.
         uint8_t small[128], *tmp = v;
-        if (!write && !p->same) {
+        if (!(write & WRITE) && !p->same) {
             if (ps > sizeof small) return SWL_DEEP;
             memcpy(tmp = small, v, ps);
         }
-        if (tmp != v || write)
+        if (tmp != v || write & WRITE)
             for (u32 i = 0; i < words(ps); i++) wr(tmp + 8 * i, word_at(tmp, ps, i) & ~sf->common[i], min32(ps - 8 * i, 8));
         r = rewrite(e, p, tmp, from, to, write, depth + 1);
-        if (write) {
+        if (write & WRITE) {
             for (u32 i = 0; i < words(ps); i++) wr(v + 8 * i, word_at(v, ps, i) & ~sg->common[i], min32(ps - 8 * i, 8));
             scatter(v, ps, sg->tagm, 0, tag, 32);
             if (sg->xbytes) wr(v + ps, sg->ntag < 32 ? tag >> sg->ntag : 0, sg->xbytes);
@@ -309,11 +317,13 @@ void swl_defined(swl_env *e, const swl_type *t, const void *val, int side, uint8
 static int rewrite_own(swl_env *e, const swl_type *t, uint8_t *v, int from, int to, int write, int depth);
 int swl_look(swl_env *e, const swl_type *t, const void *v, int from, int own) {
     if (t->same) return SWL_SAME;
-    int r = own && t->kind == K_BAD ? t->reason : (own ? rewrite_own : rewrite)(e, t, (uint8_t *)v, from, !from, 0, 0);
+    int r = own == SWL_OWN && t->kind == K_BAD ? t->reason : (own == SWL_OWN ? rewrite_own : rewrite)(e, t, (uint8_t *)v, from, !from, own == SWL_OUTER ? OUTER : LOOK, 0);
     if (r > 0) __atomic_fetch_add(&e->refused[r], 1, __ATOMIC_RELAXED);
     return r > 0 ? SWL_REFUSED : r ? SWL_CONVERTED : SWL_SAME;
 }
-void swl_write(swl_env *e, const swl_type *t, void *v, int from, int own) { (own ? rewrite_own : rewrite)(e, t, v, from, !from, 1, 0); }
+void swl_write(swl_env *e, const swl_type *t, void *v, int from, int own) {
+    (own == SWL_OWN ? rewrite_own : rewrite)(e, t, v, from, !from, own == SWL_OUTER ? WRITE | OUTER : WRITE, 0);
+}
 int swl_convert(swl_env *e, const swl_type *t, void *v, int from, int to) {
     if (t->same || from == to) return SWL_SAME;
     int r = swl_look(e, t, v, from, 0); // first, so that a refusal leaves the value whole
@@ -347,13 +357,13 @@ static int rewrite_own(swl_env *e, const swl_type *t, uint8_t *v, int from, int 
     return all;
 }
 
-// ---- what the wrapped witnesses of a program type need: a value in x86_64 form, seen as an enum ----
-static void as_payload(swl_type *o, kid_t *k, const swl_type *t, u32 nempty) { // an Optional-like enum around t
-    u32 nx = min32(nempty, xi_count(t, SWL_X86)), rest = nempty - nx;
+// ---- what the wrapped witnesses of a program type need: a value, seen as an enum ----
+static void as_payload(swl_type *o, kid_t *k, const swl_type *t, u32 nempty, int side) { // an Optional-like enum around t
+    u32 nx = min32(nempty, xi_count(t, side)), rest = nempty - nx;
     u32 tags = !rest ? 1 : t->size >= 4 ? 2 : ((rest + (1u << (8 * t->size)) - 1) >> (8 * t->size)) + 1;
     memset(o, 0, sizeof *o);
     k->t = t, k->off = 0, o->kids = k, o->nkids = 1, o->nempty = nempty, o->size = t->size;
-    o->s[SWL_X86].nx = nx, o->s[SWL_X86].xbytes = tags <= 1 ? 0 : tags <= 256 ? 1 : tags <= 65536 ? 2 : 4;
+    o->s[side].nx = nx, o->s[side].xbytes = tags <= 1 ? 0 : tags <= 256 ? 1 : tags <= 65536 ? 2 : 4;
 }
 static u32 opt_case(const swl_type *t, const uint8_t *v, int sd) { // 0: the payload, else 1 + number of the empty case
     const swl_type *p = t->kids[0].t;
@@ -367,46 +377,47 @@ static u32 multi_tag(const swl_type *t, const uint8_t *v, const side_t *s) {
     u32 ps = t->size - s->xbytes, tag = s->ntag ? gather(v, ps, s->tagm, 0, 32) : 0;
     return s->xbytes && s->ntag < 32 ? tag | (u32)rd(v + ps, s->xbytes) << s->ntag : tag;
 }
-unsigned swl_get_single(const swl_type *t, const void *v, unsigned nempty) {
+unsigned swl_get_single(const swl_type *t, const void *v, unsigned nempty, int side) {
     swl_type o; kid_t k;
-    as_payload(&o, &k, t, nempty);
-    return nempty ? opt_case(&o, v, SWL_X86) : 0;
+    as_payload(&o, &k, t, nempty, side);
+    return nempty ? opt_case(&o, v, side) : 0;
 }
-void swl_store_single(const swl_type *t, void *v, unsigned tag, unsigned nempty) {
+void swl_store_single(const swl_type *t, void *v, unsigned tag, unsigned nempty, int side) {
     swl_type o; kid_t k;
-    as_payload(&o, &k, t, nempty);
-    if (tag) opt_put_empty(&o, v, tag - 1, SWL_X86);
-    else if (o.s[SWL_X86].xbytes) wr((uint8_t *)v + t->size, 0, o.s[SWL_X86].xbytes);
+    as_payload(&o, &k, t, nempty, side);
+    if (tag) opt_put_empty(&o, v, tag - 1, side);
+    else if (o.s[side].xbytes) wr((uint8_t *)v + t->size, 0, o.s[side].xbytes);
 }
-unsigned swl_case(const swl_type *t, const void *v) {
-    const side_t *s = &t->s[SWL_X86];
-    if (t->kind == K_OPT) return opt_case(t, v, SWL_X86);
+unsigned swl_case(const swl_type *t, const void *v, int side) {
+    const side_t *s = &t->s[side];
+    if (t->kind == K_OPT) return opt_case(t, v, side);
     if (t->kind != K_MULTI) return 0;
     u32 tag = multi_tag(t, v, s);
     if (tag < t->nkids) return tag;
-    u32 c = gather(v, multi_payload_size(t, SWL_X86), s->common, 1, 32);
+    u32 c = gather(v, multi_payload_size(t, side), s->common, 1, 32);
     return t->nkids + (s->casebits < 32 ? c | (tag - t->nkids) << s->casebits : c);
 }
-void swl_project(const swl_type *t, void *v) { // leaves the payload of the case that v is in
-    const side_t *s = &t->s[SWL_X86];
+void swl_project(const swl_type *t, void *v, int side) { // leaves the payload of the case that v is in
+    const side_t *s = &t->s[side];
     if (t->kind != K_MULTI || !s->ncommon || multi_tag(t, v, s) >= t->nkids) return;
-    u32 ps = multi_payload_size(t, SWL_X86);
+    u32 ps = multi_payload_size(t, side);
     for (u32 i = 0; i < words(ps); i++) wr((uint8_t *)v + 8 * i, word_at(v, ps, i) & ~s->common[i], min32(ps - 8 * i, 8));
 }
-void swl_inject(const swl_type *t, void *v, unsigned c) { // v holds that case's payload
-    const side_t *s = &t->s[SWL_X86];
+void swl_inject(const swl_type *t, void *v, unsigned c, int side) { // v holds that case's payload
+    const side_t *s = &t->s[side];
     if (t->kind == K_OPT) {
-        if (c) opt_put_empty(t, v, c - 1, SWL_X86);
+        if (c) opt_put_empty(t, v, c - 1, side);
         else if (s->xbytes) wr((uint8_t *)v + t->kids[0].t->size, 0, s->xbytes);
     } else if (t->kind == K_MULTI) {
-        if (c >= t->nkids) { multi_put_empty(t, v, c - t->nkids, SWL_X86); return; }
-        u32 ps = multi_payload_size(t, SWL_X86);
+        if (c >= t->nkids) { multi_put_empty(t, v, c - t->nkids, side); return; }
+        u32 ps = multi_payload_size(t, side);
         for (u32 i = 0; i < words(ps); i++) wr((uint8_t *)v + 8 * i, word_at(v, ps, i) & ~s->common[i], min32(ps - 8 * i, 8));
         scatter(v, ps, s->tagm, 0, c, 32);
         if (s->xbytes) wr((uint8_t *)v + ps, s->ntag < 32 ? c >> s->ntag : 0, s->xbytes);
     }
 }
 int swl_wrapped(const swl_type *t) { return t->wrapped; }
+int swl_own_is_arm(const swl_type *t) { return t->form == FORM_ARM; }
 
 int swl_is_same(const swl_type *t) { return t->same; }
 int swl_where(const swl_type *t) { return t->kind == K_BAD ? (int)t->xoff : 0; }

@@ -50,6 +50,7 @@ typedef struct {
     int (*owner)(const void *descriptor, const void *metadata);
     // are all of this program type's witnesses in reach of the wrapping? NULL: yes
     int (*can_wrap)(const void *metadata);
+    int (*knows_nils)(const void *metadata); // may be NULL: do the witnesses of this native type know in whose memory they write an Optional's nil?
     void (*trial)(int on); // around a call that asks a witness for its own rule: no wrapping then
     // metadata of Builtin.NativeObject, UnknownObject, BridgeObject, RawPointer ($sBoN, $sBON, $sBbN, $sBpN)
     const void *native_object, *unknown_object, *bridge_object, *raw_pointer;
@@ -71,17 +72,20 @@ int swl_where(const swl_type *t);  // the line of aot_swlayout.c that refused it
 size_t swl_size(const swl_type *t);
 
 // A type of the program whose own witnesses (arm64 code) can't read the x86_64 form. The witnesses that native code gets to
-// see have to convert around them; those about enum cases are answered from the layout. Values are in x86_64 form.
+// see have to convert around them; those about enum cases are answered from the layout, for a value in the form of `side`.
 int swl_wrapped(const swl_type *t);
-unsigned swl_get_single(const swl_type *t, const void *v, unsigned nempty);          // getEnumTagSinglePayload
-void swl_store_single(const swl_type *t, void *v, unsigned tag, unsigned nempty);    // storeEnumTagSinglePayload
-unsigned swl_case(const swl_type *t, const void *v);                                 // getEnumTag
-void swl_project(const swl_type *t, void *v);                                        // destructiveProjectEnumData
-void swl_inject(const swl_type *t, void *v, unsigned c);                             // destructiveInjectEnumTag
+unsigned swl_get_single(const swl_type *t, const void *v, unsigned nempty, int side);          // getEnumTagSinglePayload
+void swl_store_single(const swl_type *t, void *v, unsigned tag, unsigned nempty, int side);    // storeEnumTagSinglePayload
+unsigned swl_case(const swl_type *t, const void *v, int side);                                 // getEnumTag
+void swl_project(const swl_type *t, void *v, int side);                                        // destructiveProjectEnumData
+void swl_inject(const swl_type *t, void *v, unsigned c, int side);                             // destructiveInjectEnumTag
+int swl_own_is_arm(const swl_type *t); // is the form that its own witnesses take the arm64 one?
 
 // What rewriting the value at v to the other side's layout would do: SWL_SAME (nothing, its bytes are right for both),
-// SWL_CONVERTED or SWL_REFUSED; and doing it, after a look said SWL_CONVERTED. own: to or from the form that the wrapped
-// witnesses take, instead of the arm64 one.
+// SWL_CONVERTED or SWL_REFUSED; and doing it, after a look said SWL_CONVERTED. own SWL_OWN: to or from the form that the
+// wrapped witnesses take, instead of the arm64 one. SWL_OUTER: what belongs to a program type stays as it is (its own bytes,
+// and the nil of an Optional of it, which only its witnesses write and read); all around it is converted.
+enum { SWL_ALL, SWL_OWN, SWL_OUTER };
 int swl_look(swl_env *e, const swl_type *t, const void *v, int from, int own);
 void swl_write(swl_env *e, const swl_type *t, void *v, int from, int own);
 // Rewrite the value at v from one side's layout to the other, in place. On SWL_REFUSED the bytes are untouched.
