@@ -29,6 +29,12 @@ say "== dyld caches (11 patches, 4 KiB signatures, made on the host)"
 	/bin/chmod 755 "$f" && /usr/sbin/chown root:wheel "$f" && /bin/mv -f "$f" "$d" && say "installed ${d#$MP/} ($(/usr/bin/stat -f %z "$d") B)"
 done
 
+say "== OpenCL's CPU engine for Mac Catalyst programs"
+# With opencl273 in the caches Core Image had no renderer left in them without Metal, and Maps ended (../../clcat).
+CLCAT=$MP/System/iOSSupport/System/Library/Frameworks/OpenCL.framework
+inst $W/libxldcpuengine.dylib $CLCAT/Libraries/libxldcpuengine.dylib 755 0:0
+/bin/chmod 755 $CLCAT $CLCAT/Libraries
+
 say "== inst.sh: no Bluetooth controller in QEMU (bluetoothd hangs the session)"
 off $LD/com.apple.bluetoothd.plist
 # With nobody behind its name, ContextStoreAgent and sharingd look it up thousands of times a second, for good. The stub

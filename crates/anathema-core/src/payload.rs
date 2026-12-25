@@ -711,6 +711,12 @@ mod tests {
         let text = |b: &[u8]| std::str::from_utf8(b).unwrap().trim_matches('\0').to_string();
         assert!(py.contains(&format!("ENGINE = b'\\0{}\\0'", text(cl.old))) && py.contains("new = ENGINE.replace(b'libcld', b'libxld')"));
         assert_eq!(text(cl.new), text(cl.old).replace("libcld", "libxld"));
+        // Mac Catalyst programs still get the engine, by a library with the new name in their own folder: without Metal they
+        // have no other renderer in Core Image, and Maps ended within a minute
+        let lib = include_bytes!("../../../tools/m27/r273/pipeline/guest/libxldcpuengine.dylib");
+        for path in [format!("/System/iOSSupport{}\0", text(cl.new)), format!("{}\0", text(cl.old))] {
+            assert!(lib.windows(path.len()).any(|w| w == path.as_bytes()), "{path}");
+        }
         theirs.sort();
         ours.sort();
         assert_eq!(ours, theirs);

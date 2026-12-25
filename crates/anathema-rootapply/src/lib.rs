@@ -22,6 +22,8 @@ const HYBRIDSEARCH: &[u8] = include_bytes!("../data/GenerativeLearningPlatform.p
 const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
 const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-datavol.sh");
 const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
+// OpenCL's CPU engine for Mac Catalyst programs (tools/m27/r273/clcat has the source and the build).
+const CLCAT: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/libxldcpuengine.dylib");
 // Holds bluetoothd's service name while bluetoothd is off (tools/m27/r273/btstub has the source and the build).
 const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
 const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
@@ -447,6 +449,13 @@ impl Applier {
             let size = self.t.size(&dst);
             say(&format!("installed {r} ({size} B)"));
         }
+
+        // With opencl273 in the caches Core Image had no renderer left in them without Metal, and Maps ended.
+        say("== OpenCL's CPU engine for Mac Catalyst programs");
+        let engine = "/System/iOSSupport/System/Library/Frameworks/OpenCL.framework/Libraries/libxldcpuengine.dylib";
+        self.t.mkdir_p("/System/iOSSupport/System/Library/Frameworks/OpenCL.framework/Libraries")?;
+        self.t.write_bytes(engine, CLCAT, 0o755, 0, Some(0))?;
+        say(&format!("installed {}", rel(engine)));
 
         say("== inst.sh: no Bluetooth controller in QEMU (bluetoothd hangs the session)");
         self.off(&format!("{ld}/com.apple.bluetoothd.plist"))?;
