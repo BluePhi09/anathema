@@ -112,6 +112,12 @@ fn fingerprint(p: &Path) -> String {
     }
 }
 
+/// The root step's parameters with what the person chose in the installer. A choice left out here is not applied when a
+/// build is carried on in the same folder: the finished root step is kept (a merge lost the region that way).
+fn with_choices(params: &str, keyboard: &str, region: &str) -> String {
+    format!("{params}{keyboard}{region}")
+}
+
 /// What the kernel step is made from.
 fn kernel_params(assets: &Path, test_vm: bool) -> String {
     format!("{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")) + " " + &fingerprint(&assets.join("AnathemaSandbox.kext")))
@@ -497,7 +503,8 @@ pub fn run(a: &Args) -> Result<()> {
     };
     let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
     let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
-    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}{keyboard_stamp}", if from_entries { "entries dcache" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries dcache" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    let root_params = with_choices(&root_params, &keyboard_stamp, &region_stamp);
     // the Metal layer goes into every system whose assets have it (the installers' do); without it apps get no Metal
     let metal = payload::has_metal_layer(&ctx.assets);
     if !metal {
@@ -924,6 +931,38 @@ mod tests {
         assert!(!esp_runs());
         std::fs::write(&kext, b"two").unwrap();
         assert!(esp_runs());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// "Try again" in the same build folder with another keyboard, time zone, region or language: the root step runs
+    /// again. With the same ones it is kept.
+    #[test]
+    fn another_choice_runs_the_root_step_again() {
+        let d = std::env::temp_dir().join(format!("anathema-choices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let account = d.join("creds");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::create_dir_all(d.join(".done")).unwrap();
+        let ran = |keyboard, zone, region, language| {
+            let keyboard = payload::keyboard(&account, keyboard).unwrap();
+            let region = payload::region(&account, zone, region, language).unwrap();
+            let mut steps = Steps { done: d.join(".done"), key: "k".into() };
+            let mut ran = false;
+            steps.run("root", "", &with_choices("r1", &keyboard, &region), || {
+                ran = true;
+                Ok(())
+            }).unwrap();
+            ran
+        };
+        let (de, berlin) = (Some("de"), Some("Europe/Berlin"));
+        assert!(ran(de, berlin, Some("DE"), de), "the first build");
+        assert!(!ran(de, berlin, Some("DE"), de), "the same choices again");
+        assert!(ran(de, Some("Europe/Vienna"), Some("DE"), de), "another time zone");
+        assert!(ran(de, Some("Europe/Vienna"), Some("AT"), de), "another region");
+        assert!(ran(de, Some("Europe/Vienna"), Some("AT"), Some("fr")), "another language");
+        assert!(ran(Some("us"), Some("Europe/Vienna"), Some("AT"), Some("fr")), "another keyboard");
+        assert!(ran(Some("us"), None, None, None), "no region chosen any more");
+        assert!(!ran(Some("us"), None, None, None), "still none");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
