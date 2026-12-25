@@ -1,6 +1,6 @@
 # Whole-system translation check
 
-Translates every arm64 program of the image (`../../r273/pipeline/aot_targets.txt`) with one m27aot commit, records what
+Translates every arm64 program an installation recompiles (`targets.py`: 1080 for 27.3) with one m27aot commit, records what
 came out, and compares two commits. It finds what the unit tests cannot: a fix for one program that makes another fail,
 trap or change. It does not run anything: a program that translates the same way can still be wrong, and one that changed
 is not broken by that.
@@ -8,14 +8,17 @@ is not broken by that.
     git worktree add --detach /somewhere/a COMMIT_A         # the same for B; or `git archive COMMIT tools/m27/aot`
     export FT_LIBCXX=.../libcxx/v1                          # ../rt/sdkfree/fetch-libcxx.sh
     ./build.sh /somewhere/a tool/a
-    ./fulltrans.py --tool tool/a --arm ARM --targets ../../r273/pipeline/aot_targets.txt --out run/a
+    ./targets.py TREE ARM --log INSTALL.LOG > targets.txt    # the installer's own rules; stops if the count is not the installation's
+    ./fulltrans.py --tool tool/a --arm ARM --targets targets.txt --out run/a
     ./compare.py run/a run/b                                # exit 1: new failures, traps or missing imports
     ./show.sh tool/a tool/b ARM usr/libexec/secinitd 100001234
 
+    ./test_targets.py                                       # the list has every kind of program, and stops when one lacks
     ./test_compare.py                                       # the comparison notices each kind of damage
 
-ARM is the arm64 system as m27-extract leaves it (only the target programs are read). `--jobs` and `--mem` bound the work;
-a stopped run goes on where it was. 27.3's 1008 programs take
+ARM is the arm64 system as m27-extract leaves it plus our app's programs under Applications/Anathema.app (only the target programs are read;
+`aot_targets.txt` alone lacks 65 of them, which nobody saw until 2026-12-25). `--jobs` and `--mem` bound the work;
+a stopped run goes on where it was. 27.3's programs take
 about 5 minutes and 9 GB with 8 jobs on a fast 15-core computer; the biggest one alone takes 2.4 GB. Both runs should come from the same machine when times are compared; the other numbers
 do not depend on it.
 

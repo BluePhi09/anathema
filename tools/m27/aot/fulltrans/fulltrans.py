@@ -34,7 +34,11 @@ def programs(arm, targets):
     else:
         rels = sorted(str(p.relative_to(arm)) for p in arm.rglob("*") if p.is_file() and not p.is_symlink())
     have = [(r, (arm / r).stat().st_size) for r in rels if (arm / r).is_file()]
-    return have, sorted(set(rels) - {r for r, _ in have})
+    missing = sorted(set(rels) - {r for r, _ in have})
+    # targets.py's first line: how many programs an installation has. A run over fewer once passed for "the whole system"
+    if targets and (m := re.match(r"# programs: (\d+)", open(targets).readline())) and len(have) != int(m[1]):
+        sys.exit(f"{len(have)} programs in {arm}, an installation has {m[1]}; missing: {missing[:10]}")
+    return have, missing
 
 
 def inspect(work, out, rec, funcs):
