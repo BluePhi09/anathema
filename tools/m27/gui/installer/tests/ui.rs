@@ -1801,6 +1801,92 @@ fn page(st: &Stage) -> String {
 }
 
 const CUT: &str = "161 GB Western Digital drive";
+const ERASE_WHOLE: &str = "Erase the whole drive and use all of it. Everything on it is deleted.";
+
+/// Presses Return (or keypad Enter, the same key to the installer) twice with nothing in focus, then once more.
+fn press_return(st: &mut Stage) {
+    for _ in 0..3 {
+        st.key(Key::Enter, 1.0);
+        st.step_dt(vec![], 2.5);
+        st.settle();
+    }
+}
+
+fn nothing_erased(st: &Stage) {
+    assert_eq!(st.sim.erased.load(Ordering::SeqCst), 0);
+    assert_eq!(st.sim.unfinished_erased.load(Ordering::SeqCst), 0);
+    assert!(!matches!(st.app.dialog, Dialog::Erase(_)), "{:?}", st.app.dialog);
+    assert_eq!(st.app.screen, Screen::Disk);
+}
+
+#[test]
+fn after_a_cut_beside_another_system_no_key_and_no_default_button_erases() {
+    let mut st = cut_page("speed=900,cut=full", CUT);
+    assert!(!st.widget("Install…").unwrap().enabled, "erasing has not been chosen");
+    st.click("Install…");
+    assert_eq!(st.app.dialog, Dialog::None);
+    // Return is "Start over…", which asks with Cancel in focus
+    st.key(Key::Enter, 1.0);
+    st.settle();
+    assert!(matches!(st.app.dialog, Dialog::StartOver(_)), "{:?}", st.app.dialog);
+    press_return(&mut st);
+    nothing_erased(&st);
+    // ticked: the button can be pressed, and Return still does not go there
+    st.app.dialog = Dialog::None;
+    st.settle();
+    assert!(st.click(ERASE_WHOLE));
+    st.settle();
+    assert!(st.widget("Install…").unwrap().enabled);
+    // taken back
+    assert!(st.click(ERASE_WHOLE));
+    st.settle();
+    assert!(!st.widget("Install…").unwrap().enabled);
+    assert!(st.click(ERASE_WHOLE));
+    st.settle();
+    for key in [Key::Escape, Key::Space, Key::ArrowDown, Key::Enter] {
+        st.key(key, 1.0);
+        st.settle();
+        assert!(!matches!(st.app.dialog, Dialog::Erase(_)), "{key:?}");
+    }
+    // "Look again" forgets the tick
+    st.app.dialog = Dialog::None;
+    st.app.go(Screen::Disk);
+    st.settle();
+    assert!(st.click("Look again"));
+    st.settle();
+    st.settle();
+    assert!(!st.widget("Install…").unwrap().enabled);
+}
+
+#[test]
+fn after_a_cut_with_free_space_left_return_keeps_everything_and_erasing_is_a_second_choice() {
+    let mut st = cut_page("speed=900,cut=room", "500 GB Western Digital drive");
+    assert!(st.widget("Install…").unwrap().enabled, "beside: nothing is erased");
+    assert!(st.click(ERASE_WHOLE));
+    st.settle();
+    assert!(st.widget("Install…").unwrap().enabled);
+    st.app.dialog = Dialog::None;
+    st.app.go(Screen::Disk);
+    st.settle();
+    press_return(&mut st);
+    nothing_erased(&st);
+}
+
+/// The rule is for this kind of drive alone: everywhere else "Install…" is the default as before.
+#[test]
+fn on_every_other_kind_of_drive_install_stays_the_default() {
+    for (scenario, drive) in [("speed=900", "500 GB Samsung drive"), ("speed=900,room", "500 GB Samsung drive"), ("speed=900,tight", "500 GB Samsung drive"), ("speed=900,unfinished", "2 TB Western Digital drive"), ("speed=900,cut=twice", "500 GB Western Digital drive")] {
+        let mut st = cut_page(scenario, drive);
+        assert!(st.app.erase_is_a_trap().is_none(), "{scenario}");
+        assert!(st.widget("Install…").unwrap().enabled, "{scenario}");
+        st.app.dialog = Dialog::None;
+        st.app.go(Screen::Disk);
+        st.settle();
+        st.key(Key::Enter, 1.0);
+        st.settle();
+        assert!(matches!(st.app.dialog, Dialog::Erase(_) | Dialog::Beside(..) | Dialog::Which(_)), "{scenario}: {:?}", st.app.dialog);
+    }
+}
 
 #[test]
 fn after_a_cut_the_page_says_that_install_erases_the_drive_and_names_what_is_there() {
@@ -1842,6 +1928,8 @@ fn our_half_made_partitions_are_named_as_ours() {
 #[test]
 fn the_erase_question_after_a_cut_lists_what_it_listed_before() {
     let mut st = cut_page("speed=900,cut=full", CUT);
+    assert!(st.click(ERASE_WHOLE));
+    st.settle();
     assert!(st.click("Install…"));
     if matches!(st.app.dialog, Dialog::Which(_)) {
         assert!(st.click("Continue"));
