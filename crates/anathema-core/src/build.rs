@@ -119,12 +119,12 @@ fn with_choices(params: &str, keyboard: &str, region: &str) -> String {
 }
 
 /// The language the installed system really starts in, from payload::region's stamp: a language without a country is not
-/// set at all, macOS stays English then. The icon store must name that one, macOS empties it otherwise.
+/// set at all, macOS stays English then. The icon store must name the localization that gives, macOS empties it otherwise.
 fn system_language(region: &str) -> String {
     let mut parts = region.trim_start_matches(" region ").split(',');
     let mut next = || parts.next().unwrap_or_default();
     let (zone, country, language) = (next(), next(), next());
-    anathema_rootapply::region::choice(zone, country, language).locale.map_or_else(|| "en".into(), |(l, _)| l)
+    anathema_rootapply::region::choice(zone, country, language).locale.map_or_else(|| "en".into(), |(l, c)| anathema_rootapply::region::localization(&l, &c).to_string())
 }
 
 /// What the kernel step is made from.
@@ -967,7 +967,9 @@ mod tests {
             (" region Europe/Berlin,,de", "de"),
             (" region ,BR,pt-BR", "pt-BR"),
             (" region Asia/Shanghai,CN,zh-Hans", "zh-Hans"),
-            (" region Europe/Berlin,,", "en"),
+            (" region Europe/Berlin,,", "en-GB"),
+            (" region America/New_York,,", "en"),
+            (" region America/Mexico_City,MX,es", "es-419"),
             // no country to be found: the root step leaves the language out
             (" region UTC,,de", "en"),
             (" region ,,de", "en"),

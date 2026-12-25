@@ -7,6 +7,7 @@ use plist::Value;
 const ZONES: &str = include_str!("../data/zones.tsv");
 const COUNTRIES: &str = include_str!("../data/countries.tsv");
 const LANGUAGES: &str = include_str!("../data/languages.tsv");
+const LOCALIZATIONS: &str = include_str!("../data/localizations.tsv");
 
 fn rows(table: &'static str) -> impl Iterator<Item = Vec<&'static str>> {
     table.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| l.trim_end_matches('\r').split('\t').collect())
@@ -52,6 +53,13 @@ pub fn language_entry(language: &str, country: &str) -> String {
     } else {
         format!("{language}-{country}")
     }
+}
+
+/// The language macOS's own programs really speak when this one is set in this country: English in Germany is British
+/// English, and what macOS isn't translated into is English.
+pub fn localization<'a>(language: &'a str, country: &str) -> &'a str {
+    let there = |r: &Vec<&str>| r[0] == language && (r[2] == "*" || r[2].split(' ').any(|c| c == country));
+    rows(LOCALIZATIONS).find(there).map_or(language, |r| r[1])
 }
 
 /// The keys of /Library/Preferences/.GlobalPreferences.plist for a language in a country.
@@ -109,6 +117,40 @@ mod tests {
             let p = preferences("en", country);
             assert_eq!(get(&p, "AppleTemperatureUnit").and_then(Value::as_string), Some(temperature), "{country}");
             assert_eq!(get(&p, "AppleMetricUnits").and_then(Value::as_boolean), metric, "{country}");
+        }
+    }
+
+    /// What macOS 27.3's icon service wrote for these.
+    #[test]
+    fn localizations_are_macos_ones() {
+        for (language, country, spoken) in [
+            ("en", "US", "en"),
+            ("en", "DE", "en-GB"),
+            ("en", "GB", "en-GB"),
+            ("en", "AU", "en-AU"),
+            ("en", "IN", "en-IN"),
+            ("es", "ES", "es"),
+            ("es", "MX", "es-419"),
+            ("es", "US", "es-419"),
+            ("fr", "FR", "fr"),
+            ("fr", "CA", "fr-CA"),
+            ("de", "CH", "de"),
+            ("pt-BR", "BR", "pt-BR"),
+            ("zh-Hans", "CN", "zh-Hans"),
+            ("zh-Hant", "TW", "zh-Hant"),
+            ("zh-Hant", "HK", "zh-HK"),
+            ("nb", "NO", "nb"),
+            ("bg", "BG", "en"),
+        ] {
+            assert_eq!(localization(language, country), spoken, "{language} in {country}");
+        }
+        // every row is about something the installer offers, and no country is in two rows of a language
+        let mut seen = std::collections::HashSet::new();
+        for r in rows(LOCALIZATIONS) {
+            assert!(is_language(r[0]), "{}", r[0]);
+            for c in r[2].split(' ') {
+                assert!((c == "*" || is_country(c)) && seen.insert((r[0], c)), "{} {c}", r[0]);
+            }
         }
     }
 

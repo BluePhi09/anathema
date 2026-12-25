@@ -1,0 +1,12 @@
+# where macOS 27.3 shows a language in the words of another one or of a region: language, localization, countries (* is all of them). NSBundle gave these for every pair, the icon service the same for those tried
+bg	en	*
+zh-Hant	zh-HK	HK MO
+en	en-AU	AU CX CC CK NR NZ NU NF PG WS
+en	en-CA	CA
+en	en-GB	AL AD AI AG AT BS BD BB BY BE BZ BM BA BW IO BN BG KY HR CY CZ DK DM EE SZ FK FO FJ FI FR GM GE DE GH GI GR GL GD GG GY HK HU IS IE IM IT JM JE KE KI LV LS LI LT LU MO MW MY MV MT MU MD MC ME MS NA NL NG MK NO PK PN PL PT RO RU RS SC SL SG SK SI SB ZA SS ES LK SH KN LC VC SD SE CH TZ TO TT TC TV UG UA GB VU VA VG ZM ZW
+en	en-IN	IN
+en	en-PH	PH
+fr	fr-CA	CA
+kk	en	*
+lt	en	*
+es	es-419	AI AG AR AW BS BB BZ BM BO BR CA BQ KY CL CO CR CU CW DM DO EC SV FK GF GL GD GP GT GY HT HN JP MQ MX MS NI PA PY PE PR BL KN LC SX MF PM VC SR TT TC US UY VE VG VI
