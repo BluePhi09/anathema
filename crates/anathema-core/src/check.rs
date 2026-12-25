@@ -1,7 +1,7 @@
 //! `check`: what this PC has, judged by data/compat.json (docs/hardware.md as data). Nothing here identifies the
 //! machine's owner: no serial numbers, MAC addresses or user names are read.
 
-use crate::ev;
+use crate::{ev, firmware, kexts};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
@@ -41,10 +41,23 @@ fn item(id: &str, name: &str, status: &str, detail: &str) {
 }
 
 /// The first rule of `kind` whose fields all match; unknown otherwise.
+fn names_a_left_out_driver(detail: &str) -> bool {
+    kexts::all().iter().any(|k| k.ship == kexts::Ship::No && detail.contains(&format!("({})", k.name)))
+}
+
 fn judge(rules: &Value, kind: &str, facts: &Value) -> (String, String) {
     for r in rules[kind].as_array().into_iter().flatten() {
+        // a driver this version doesn't have is not promised: the next row that fits speaks
+        if r["detail"].as_str().is_some_and(names_a_left_out_driver) {
+            continue;
+        }
         let matches = r["match"].as_object().is_some_and(|m| {
             m.iter().all(|(k, want)| match want.as_array() {
+                // ranges of cards, written as in firmware.json
+                Some(any) if k == "pci" => {
+                    let id = |k: &str| facts[k].as_u64().unwrap_or(0) as u16;
+                    any.iter().filter_map(Value::as_str).any(|r| firmware::takes(r, id("vendor"), id("device")))
+                }
                 Some(any) => any.contains(&facts[k]),
                 None => &facts[k] == want,
             })
@@ -60,6 +73,12 @@ fn judge(rules: &Value, kind: &str, facts: &Value) -> (String, String) {
 #[cfg(test)]
 pub fn network(vendor: u16, device: u16) -> (String, String) {
     judge(&serde_json::from_str(COMPAT).unwrap(), "network", &json!({"class": 0x200, "vendor": vendor, "device": device}))
+}
+
+/// The verdict on a Wi-Fi card.
+#[cfg(test)]
+pub fn wifi(vendor: u16, device: u16) -> (String, String) {
+    judge(&serde_json::from_str(COMPAT).unwrap(), "network", &json!({"class": 0x280, "vendor": vendor, "device": device}))
 }
 
 /// The verdict on a graphics card.
@@ -208,6 +227,19 @@ mod tests {
         assert!(d.starts_with("should work, not tried on every laptop"));
     }
 
+    /// Who is asked for NVIDIA's firmware is told that the driver is there, and nobody else.
+    #[test]
+    fn the_check_and_the_firmware_agree_on_nvidia() {
+        let (compat, fw): (Value, Value) = (serde_json::from_str(COMPAT).unwrap(), serde_json::from_str(include_str!("../data/firmware.json")).unwrap());
+        let on: Vec<&Value> = fw["cards"].as_array().unwrap().iter().filter(|c| c["on"] == true && c["kexts"][0] == "NVClean").flat_map(|c| c["pci"].as_array().unwrap()).collect();
+        let said: Vec<&Value> = compat["gpu"].as_array().unwrap().iter().filter(|r| r["detail"].as_str().unwrap().contains("(NVClean)")).flat_map(|r| r["match"]["pci"].as_array().unwrap()).collect();
+        assert_eq!(on, said);
+        let here = kexts::linkable().any(|k| k.name == "NVClean");
+        for (device, driver) in [(0x2488, here), (0x25a2, here), (0x2d04, here), (0x2206, false), (0x1f82, false), (0x1c82, false)] {
+            assert_eq!(gpu(0x10de, device).1.contains("(NVClean)"), driver, "{device:04x}");
+        }
+    }
+
     #[test]
     fn compat_judges_the_optiplex() {
         let rules: Value = serde_json::from_str(COMPAT).unwrap();
@@ -218,7 +250,7 @@ mod tests {
         let re = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x10ec, "device": 0x8168}));
         assert_eq!(re.0, "partial");
         let bcm = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x14e4, "device": 0x1682}));
-        assert_eq!(bcm.0, "partial");
+        assert_eq!(bcm.0, if kexts::linkable().any(|k| k.name == "AnathemaBGE") { "partial" } else { "unsupported" });
         let other = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x14e4, "device": 0x1657}));
         assert_eq!(other.0, "unsupported");
         // an older table said "no sound" while the driver was in every installation

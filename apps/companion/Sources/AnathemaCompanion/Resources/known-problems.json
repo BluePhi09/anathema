@@ -111,7 +111,7 @@
     "id": "graphics",
     "title": "Animations are slow or only one screen works",
     "text": [
-      "Most graphics cards are not accelerated yet, so animations are slow and games don't work well. Only one screen works on PCs without a graphics driver for macOS."
+      "Most graphics cards are not accelerated yet, so animations are slow and games don't work well. Some NVIDIA RTX 30 and RTX 50 cards have a driver, if NVIDIA's firmware was downloaded during the installation. Only one screen works on PCs without a graphics driver for macOS."
     ],
     "action": {
       "kind": "page",

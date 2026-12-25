@@ -49,7 +49,7 @@ struct Want<'a> {
 }
 
 /// "8086:2723", or "10de:2480-24ff" for a range of devices.
-fn takes(rule: &str, vendor: u16, device: u16) -> bool {
+pub fn takes(rule: &str, vendor: u16, device: u16) -> bool {
     let hex = |t: &str| u16::from_str_radix(t, 16).ok();
     let Some((v, d)) = rule.split_once(':') else { return false };
     let (a, b) = d.split_once('-').unwrap_or((d, d));

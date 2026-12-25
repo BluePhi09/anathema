@@ -634,7 +634,7 @@ mod tests {
         fs::create_dir_all(assets.join("AnathemaHSW.kext/Contents")).unwrap();
         fs::write(assets.join("AnathemaHSW.kext/Contents/Info.plist"), b"info").unwrap();
         super::metal_layer(&out, &assets).unwrap();
-        assert_eq!(fs::read(out.join("gpu/hasvk.tar")).unwrap(), b"tar bytes");
+        assert_eq!(out.join("gpu/hasvk.tar").exists(), crate::kexts::linkable().any(|k| k.name == "AnathemaHSW"), "with the kext or not at all");
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -48,7 +48,7 @@ As of December 23, 2026:
 
 1. The installer is in beta. You can get the 0.1.x [releases](https://github.com/summythq/anathema/releases): a USB drive installs macOS 27.3 (26C62) on a PC, and macOS comes straight from Apple.
 2. Complete installs on real PCs have worked with 0.1.0 and 0.1.1, and on a Dell XPS 8700 with a candidate of 0.1.2. The final 0.1.2 is still being tried. Other PCs stop while macOS starts, above all with newer and low-power Intel processors.
-3. Graphics are not accelerated with the installer on most PCs. NVClean, for NVIDIA cards, draws the whole desktop in test starts and is not ready for everyone. It was started by m1guelkx, developed with destinal.
+3. Graphics are not accelerated on most PCs. The installer has a new driver for some NVIDIA RTX 30 and RTX 50 cards, NVClean. It needs NVIDIA's firmware, which the installer offers to download; without it the desktop is drawn without the card. NVClean was started by m1guelkx, developed with destinal.
 4. Built-in Wi-Fi, laptop keyboards and touchpads don't work yet. The new start menu, which keeps your other system starting first, has not been tried on a real PC with Windows.
 5. Privacy permissions and the app sandbox don't protect you yet. Use it for testing only.
 

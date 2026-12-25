@@ -6,7 +6,7 @@ For the installer 0.1.2 (beta 1). Problems and what to try are in [troubleshooti
 
 - **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 12th to 14th generation Intel and low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
 - **BIOS:** if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then: UEFI, Secure Boot off, Resize BAR off.
-- **Graphics:** not accelerated on most PCs. The drivers that draw with the graphics card are in development and not in this installer.
+- **Graphics:** not accelerated on most PCs. Some NVIDIA RTX 30 and RTX 50 cards have a new driver (NVClean). It needs NVIDIA's firmware: say yes when the installer offers to download it. A macOS that is already installed can't fetch it later.
 - **Network:** use an Ethernet cable. Built-in Wi-Fi doesn't work yet. Realtek 2.5 Gbit Ethernet (RTL8125) doesn't work in 0.1.2.
 - **Laptops:** built-in keyboards and touchpads don't work yet.
 
@@ -84,7 +84,7 @@ The Dell controller (`8086:8c31`) logged a 15-port limit. Try another physical p
 
 ### Ethernet
 
-An installation carries the drivers that [kexts.json](../crates/anathema-core/data/kexts.json) marks `always`; the others have a `why`. Of the network drivers in it, EM (a user's Z390 board) and RE (a user's A520 board, RTL8168H) have run on a real card; IGC, ALC, BGE, AQ, IX and MSK have only met emulated cards, so reports are welcome. If a new driver keeps macOS from starting three times in a row, the loader starts it without the new ones; `anx_off=msk` in the boot arguments leaves one out by hand.
+An installation carries the drivers that [kexts.json](../crates/anathema-core/data/kexts.json) marks `always`; the others have a `why`. Of the network drivers in it, EM (a user's Z390 board) and RE (a user's A520 board, RTL8168H) have run on a real card; IGC has only met an emulated card, so reports are welcome. If a new driver keeps macOS from starting three times in a row, the loader starts it without the new ones; `anx_off=msk` in the boot arguments leaves one out by hand.
 
 The rest of this section is about building a stick by hand. On Linux, [portable step 70](../tools/m27/r273/pipeline/70-stick-portable.sh) needs `M27_KEXT_LINUX=1` and the SDK kernel headers to build the network drivers. Set `M27_NET=1` to include networking. The table lists portable builder options. Check the actual collection before comparing hardware reports.
 

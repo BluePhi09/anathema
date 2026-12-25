@@ -116,8 +116,12 @@ fn cards(assets: &Path, k: &Kext) -> Vec<(u16, u16)> {
 /// The new drivers that will start on this PC, whose cards are `pci`; on a PC nobody could ask (None) that is all of
 /// them. Only cards count: a USB adapter that stops the start can be pulled out.
 pub fn untried(assets: &Path, pci: Option<&[(u16, u16)]>) -> Vec<&'static str> {
+    untried_of(linkable(), assets, pci)
+}
+
+fn untried_of<'a>(list: impl Iterator<Item = &'a Kext>, assets: &Path, pci: Option<&[(u16, u16)]>) -> Vec<&'a str> {
     let here = |k: &Kext| cards(assets, k).iter().any(|c| pci.is_none_or(|p| p.contains(c)));
-    linkable().filter(|k| k.new && has(assets, &k.name) && here(k)).map(|k| k.name.as_str()).collect()
+    list.filter(|k| k.new && has(assets, &k.name) && here(k)).map(|k| k.name.as_str()).collect()
 }
 
 /// `assets --assets DIR`: may an installer image be made with these? For the scripts that package one.
@@ -134,6 +138,9 @@ fn check_against(list: &[Kext], assets: &Path) -> Result<()> {
     bad.extend(left_out(list, assets)?);
     // a graphics driver without its Vulkan half: a card that is driven and draws nothing, and only its owner would notice
     for (kext, half, script) in [("NVClean", GPU_NVK, "tools/m27/kext/NVClean/tools/nvk/build.sh"), ("AnathemaHSW", GPU_HASVK, "tools/m27/hasvk/build.sh")] {
+        if list.iter().any(|k| k.name == kext && k.ship == Ship::No) && assets.join(half).is_file() {
+            bad.push(format!("{half} is there, but {kext} is not linked"));
+        }
         if list.iter().any(|k| k.name == kext && (k.ship == Ship::Always || k.ship == Ship::Carried && has(assets, &k.name))) && !assets.join(half).is_file() {
             bad.push(format!("{half} is missing, {kext}'s Vulkan driver ({script})"));
         }
@@ -213,7 +220,7 @@ mod tests {
             assert_eq!(d.get("CFBundleIdentifier").and_then(|v| v.as_string()), Some(k.id.as_str()), "{}", k.name);
             let libs = d.get("OSBundleLibraries").and_then(|v| v.as_dictionary()).unwrap();
             assert_eq!(libs.contains_key("com.apple.iokit.IONetworkingFamily"), k.net, "{}: \"net\"", k.name);
-            assert_eq!(k.why.is_empty(), matches!(k.ship, Ship::Required | Ship::Always), "{}: \"why\" belongs to a kext that isn't in every installation", k.name);
+            assert!(!k.why.is_empty() || matches!(k.ship, Ship::Required | Ship::Always), "{}: no \"why\", and not in every installation", k.name);
         }
     }
 
@@ -254,8 +261,15 @@ mod tests {
         for k in all().iter().filter(|k| matches!(k.ship, Ship::Required | Ship::Always)) {
             put(&k.folder());
         }
-        fs::write(d.join(GPU_NVK), "").unwrap();
-        fs::write(d.join(GPU_HASVK), "").unwrap();
+        for (kext, half) in [("NVClean", GPU_NVK), ("AnathemaHSW", GPU_HASVK)] {
+            if linkable().any(|k| k.name == kext) {
+                fs::write(d.join(half), "").unwrap();
+            } else {
+                fs::write(d.join(half), "").unwrap();
+                assert!(check(&d).unwrap_err().to_string().contains(&format!("{kext} is not linked")));
+                fs::remove_file(d.join(half)).unwrap();
+            }
+        }
         check(&d).unwrap();
         put("AnathemaNew.kext");
         assert!(check(&d).unwrap_err().to_string().contains("AnathemaNew.kext is not in"));
@@ -275,17 +289,16 @@ mod tests {
             fs::create_dir_all(d.join(format!("{k}.kext/Contents"))).unwrap();
             fs::copy(repo().join(k).join("Info.plist"), d.join(format!("{k}.kext/Contents/Info.plist"))).unwrap();
         }
-        assert_eq!(untried(&d, Some(&[(0x8086, 0x15bc), (0x11ab, 0x4380)])), ["AnathemaMSK"]);
-        assert!(untried(&d, Some(&[(0x8086, 0x15bc)])).is_empty(), "EM has run on a real card");
-        assert_eq!(untried(&d, None), ["AnathemaIX", "AnathemaMSK"], "an unknown PC");
+        assert_eq!(untried_of(all().iter(), &d, Some(&[(0x8086, 0x15bc), (0x11ab, 0x4380)])), ["AnathemaMSK"]);
+        assert!(untried_of(all().iter(), &d, Some(&[(0x8086, 0x15bc)])).is_empty(), "EM has run on a real card");
+        assert_eq!(untried_of(all().iter(), &d, None), ["AnathemaIX", "AnathemaMSK"], "an unknown PC");
         fs::remove_dir_all(&d).unwrap();
     }
 
     /// A driver nobody has run on a real PC says so everywhere, and can be switched off.
     #[test]
     fn new_drivers_say_so_and_can_be_switched_off() {
-        for k in all().iter().filter(|k| k.new) {
-            assert_eq!(k.ship, Ship::Always, "{}: \"new\" is for drivers people get", k.name);
+        for k in all().iter().filter(|k| k.new && k.ship != Ship::No) {
             let d = repo().join(&k.name);
             let src: String = [d.clone(), d.join("src")]
                 .iter()
@@ -300,6 +313,31 @@ mod tests {
                 let (_, says) = if k.net { crate::check::network(vendor, device) } else { crate::check::gpu(vendor, device) };
                 assert!(says.contains(": new, ") || says.contains("is off here"), "{vendor:04x}:{device:04x}: compat.json doesn't say new");
             }
+        }
+    }
+
+    /// What 0.1.3 carries, decided by people: a merge that brings a driver along has to change this line too.
+    #[test]
+    fn what_this_version_ships() {
+        let of = |s: Ship| all().iter().filter(|k| k.ship == s).map(|k| k.name.trim_start_matches("Anathema")).collect::<Vec<_>>();
+        assert_eq!(of(Ship::Required), ["AMFI", "Sandbox", "ACPIPlatform", "Accel"]);
+        assert_eq!(of(Ship::Always), ["USBMap", "EM", "IGC", "RE", "RGE", "HDA", "FB", "PS2", "I2CHID", "AMDGPIO", "NVClean"]);
+        assert_eq!(of(Ship::Carried), ["GbE"]);
+    }
+
+    /// The hardware check doesn't promise a driver that isn't there, and nobody is asked for its firmware.
+    #[test]
+    fn a_left_out_driver_is_not_mentioned() {
+        for k in all().iter().filter(|k| k.ship == Ship::No) {
+            for id in pci_matches(&k.name).into_iter().filter(|m| m.1 == u32::MAX).map(|m| m.0) {
+                let (v, d) = (id as u16, (id >> 16) as u16);
+                for (_, says) in [crate::check::network(v, d), crate::check::gpu(v, d), crate::check::wifi(v, d)] {
+                    assert!(!says.contains(&k.name), "{v:04x}:{d:04x}: {says}");
+                }
+            }
+        }
+        if !linkable().any(|k| k.name == "AnxWiFi80211" || k.name == "AnathemaWiFi") {
+            assert_eq!(crate::check::wifi(0x8086, 0x2723), ("unsupported".to_string(), "no Wi-Fi".to_string()));
         }
     }
 

@@ -19,7 +19,7 @@
     {"match": {"vendor": 32902, "device": [752, 1776, 9510, 10011, 10012, 10019, 10021, 10025, 12508, 12764, 13552, 15856, 17392, 19952, 20976, 20977, 21744, 31344, 31472, 32320, 32624, 40432, 41200, 41840]}, "status": "partial", "detail": "Intel Wi-Fi 5, 6 and 6E (AnxWiFi80211): new, no real PC has run it yet, please report"},
     {"match": {"vendor": 5315, "device": [1544, 1558, 31010, 31073]}, "status": "partial", "detail": "MediaTek MT7921 and MT7922 Wi-Fi (AnxWiFi80211): new, only tried on an emulated card, please report"},
     {"match": {"vendor": 6091, "device": [4353, 4355]}, "status": "partial", "detail": "Qualcomm WCN6855 and QCA6390 Wi-Fi (AnxWiFi80211): new, only tried on an emulated card, please report"},
-    {"match": {"class": 640}, "status": "unsupported", "detail": "no driver for this Wi-Fi card"},
+    {"match": {"class": 640}, "status": "unsupported", "detail": "no Wi-Fi"},
     {"match": {"vendor": 4697, "device": [49415]}, "status": "partial", "detail": "Realtek RTL8111/8168 family (AnathemaRE): works on a user's A520 board (RTL8168H), not tried on every board"},
     {"match": {"vendor": 4486, "device": [17152, 17154]}, "status": "partial", "detail": "Realtek RTL8111/8168 family (AnathemaRE): works on a user's A520 board (RTL8168H), not tried on every board"},
     {"match": {"vendor": 4332, "device": [9474, 9728, 33078, 33121, 33127, 33128, 33129]}, "status": "partial", "detail": "Realtek RTL8111/8168 family (AnathemaRE): works on a user's A520 board (RTL8168H), not tried on every board"},
@@ -41,6 +41,7 @@
     {"match": {"vendor": 32902, "device": 1042}, "status": "partial", "detail": "Intel HD 4600 (AnathemaHSW): new, only tried in virtual machines with a real chip, please report"},
     {"match": {"vendor": 32902, "device": [1046, 1050, 2582, 3346]}, "status": "partial", "detail": "Works, but graphics will be slow. The new driver (AnathemaHSW) has only been tried on the HD 4600 of desktop processors and is off here."},
     {"match": {"vendor": 32902}, "status": "partial", "detail": "Works, but graphics will be slow."},
+    {"match": {"pci": ["10de:2480-24ff", "10de:2580-25ff", "10de:2b80-2bff", "10de:2c00-2c7f", "10de:2d00-2dff", "10de:2f00-2fff"]}, "status": "partial", "detail": "NVIDIA RTX 30 and RTX 50 (NVClean): new, draws the desktop with the card once its firmware from NVIDIA is there (the installation asks); without it graphics will be slow"},
     {"match": {"vendor": 4318}, "status": "partial", "detail": "framebuffer only, no acceleration yet"},
     {"match": {"vendor": 4098}, "status": "partial", "detail": "framebuffer only, not tried"}
   ],
@@ -56,7 +57,7 @@
     {"match": {"laptop": true}, "status": "partial", "detail": "should work, not tried on every laptop: keep a USB keyboard and mouse at hand"}
   ],
   "not_working": [
-    "No GPU acceleration",
+    "Graphics are slow without a driver for the card: only some NVIDIA RTX 30 and RTX 50 cards have one",
     "No Wi-Fi or Bluetooth",
     "Some Ethernet controllers have no driver, and most of the drivers have not met a real card yet",
     "Sound works on some boards; programs may record silence",
