@@ -2,7 +2,7 @@
 
 ## What works, in short
 
-For the installer after 0.1.2 (0.1.3). Problems and what to try are in [troubleshooting](troubleshooting.md).
+For the installer of 0.2.0. Problems and what to try are in [troubleshooting](troubleshooting.md).
 
 - **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 12th to 14th generation Intel and low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
 - **BIOS:** if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then: UEFI, Secure Boot off, Resize BAR off.
@@ -10,7 +10,7 @@ For the installer after 0.1.2 (0.1.3). Problems and what to try are in [troubles
 - **Network:** a cable is the safe choice. Realtek 2.5 and 5 Gbit ports (RTL8125, RTL8126) have a driver now, and five more kinds of wired cards. Built-in Wi-Fi is a first, slow version that no real PC has run yet.
 - **Laptops:** built-in keyboards and touchpads have drivers now. Keep a USB keyboard and mouse at hand.
 - **Drivers marked "New"** in the installer have not run on a real PC yet. If three starts in a row fail, the PC starts without them and says so.
-- Systems installed with 0.1.2 or earlier do not get these drivers by themselves. They need a new installation, which erases the drive you choose.
+- Systems installed with 0.1.3 or earlier do not get these drivers by themselves. They need a new installation, which erases the drive you choose.
 
 ## What the installer carries, by kind
 
