@@ -7,7 +7,7 @@
 use super::svg;
 use anathema_icondraw::{Color, Gradient, Group, Icon, Layer, Paint, Shadow};
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The parts of a picture's key this module looks at.
 const APPEARANCE: u32 = 7;
@@ -26,6 +26,9 @@ const LAYERS: usize = 0x3f4;
 const FILLS: usize = 0x3fc;
 const LIGHT: usize = 0x3fd;
 const LENS: usize = 0x3fe;
+/// The same in every icon of macOS 27.3; TYPE names the kind of file.
+const FIXED: [(usize, &[u8]); 2] = [(0x3ec, &[0, 0, 0, 0, 0, 0, 0x80, 0x3f]), (0x3ee, &[1, 0, 0, 0])];
+const TYPE: usize = 0x3ed;
 
 /// A picture with 8 or 16 bits a channel as four numbers a pixel: red, green, blue (already multiplied by it) and alpha.
 pub struct Picture {
@@ -158,18 +161,34 @@ impl<'a> Item<'a> {
     fn data(&self) -> Result<&'a [u8]> {
         part(self.v, 184 + le32(self.v, 168)?, le32(self.v, 180)?)
     }
-    /// One of the lists that describe it.
-    fn list(&self, want: usize) -> Result<&'a [u8]> {
+    /// The lists that describe it, by their number.
+    fn lists(&self) -> Result<Vec<(usize, &'a [u8])>> {
         let mut b = part(self.v, 184, le32(self.v, 168)?)?;
+        let mut out = vec![];
         while !b.is_empty() {
             let (tag, len) = (le32(b, 0)?, le32(b, 4)?);
-            let list = part(b, 8, len)?;
-            if tag == want {
-                return Ok(list);
-            }
+            out.push((tag, part(b, 8, len)?));
             b = &b[8 + len..];
         }
-        bail!("no list {want:#x} in the catalogue")
+        Ok(out)
+    }
+
+    fn list(&self, want: usize) -> Result<&'a [u8]> {
+        self.lists()?.into_iter().find(|l| l.0 == want).map(|l| l.1).with_context(|| format!("no list {want:#x} in the catalogue"))
+    }
+
+    /// Refuses a stack or a group that says something nobody has a name for yet. Light and lens belong to groups, so for the
+    /// layers in one they have to say nothing.
+    fn nothing_unknown(&self) -> Result<()> {
+        for (tag, list) in self.lists()? {
+            match tag {
+                LAYERS | FILLS | TYPE => {}
+                LIGHT | LENS if self.kind == GROUP => ensure!(list.iter().skip(8).all(|b| *b == 0), "light or lens of a single layer"),
+                LIGHT | LENS => {}
+                _ => ensure!(FIXED.contains(&(tag, list)), "a list {tag:#x} that isn't known"),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -179,8 +198,10 @@ struct Entry {
     frame: [f32; 4],
     blend: u32,
     opacity: f32,
-    /// Another number, whose meaning differs, and the name of a fill.
+    /// Of a layer: 1 if it's glass. Of a group: 2 if light falls on each of its elements, 0 if on the group as a whole.
     kind: usize,
+    blur: f32,
+    /// The name of a colour or a gradient.
     fill: String,
 }
 
@@ -209,6 +230,7 @@ fn entries(item: &Item) -> Result<Vec<Entry>> {
             blend: n(5)? as u32,
             opacity: float(layers, o + 24)?,
             kind: le32(fills, p)?,
+            blur: float(fills, p + 4)?,
             fill: text(fill)?.into(),
         });
         o += 32 + key.len();
@@ -298,6 +320,7 @@ impl<'a> Items<'a> {
 
     fn layer(&self, e: &Entry) -> Result<Layer> {
         ensure!(e.kind <= 1, "a layer of kind {}", e.kind);
+        ensure!(e.blur == 0.0, "a blurred layer");
         let item = self.one(e.name, &[DRAWING, 10, 11, 12], 0)?;
         let fill = if e.fill.is_empty() { None } else { Some(self.paint(&e.fill)?) };
         let mut l = Layer { glass: e.kind == 1, frame: e.frame, view: [1.0; 2], blend: e.blend, opacity: e.opacity, fill, paths: vec![], picture: None };
@@ -335,25 +358,82 @@ fn from_p3(c: [f64; 3], alpha: f64) -> Color {
     [r, g, b, alpha as f32]
 }
 
+/// What an icon can ask for that `anathema_icondraw` doesn't do, or does without anybody having compared it with a real Mac.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unhandled {
+    /// Made for iPhone and Mac alike; those for the Mac alone are platform 1.
+    Platform2,
+    /// Glass without edge lines (hasSpecular=0). It gets some.
+    NoSpecular,
+    /// Edge lines at a third place (specularPlacement 2). They are drawn like those at the second.
+    SpecularPlacement2,
+    /// What is behind a group shows through blurred (blurStrength). It isn't blurred.
+    Blur,
+    /// Light on a group as a whole (gathersSpecularByElement=0). It falls on each element.
+    SpecularByGroup,
+}
+
+impl std::fmt::Display for Unhandled {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Unhandled::Platform2 => "platform 2",
+            Unhandled::NoSpecular => "hasSpecular=0",
+            Unhandled::SpecularPlacement2 => "specularPlacement 2",
+            Unhandled::Blur => "blurred group",
+            Unhandled::SpecularByGroup => "gathersSpecularByElement=0",
+        })
+    }
+}
+
 /// The layers of the icon `name` in its light look, for `anathema_icondraw::draw`. None if there is no layered icon under
-/// this name; an error if there is something in it that isn't known, so that macOS has to draw it.
+/// this name; an error if there is something in it that isn't known or isn't handled, so that macOS has to draw it.
 pub fn layered(b: &[u8], name: &str) -> Result<Option<Icon>> {
+    let Some((icon, not)) = layered_and_unhandled(b, name)? else { return Ok(None) };
+    let not: Vec<String> = not.iter().map(|n| n.to_string()).collect();
+    ensure!(not.is_empty(), "not drawn like macOS does yet: {}", not.join(", "));
+    Ok(Some(icon))
+}
+
+/// The same for a caller who knows better which pictures are good enough: with what will be drawn differently from macOS.
+pub fn layered_and_unhandled(b: &[u8], name: &str) -> Result<Option<(Icon, BTreeSet<Unhandled>)>> {
     let all = Items::new(&Car::new(b)?)?;
     let Some(&id) = all.ids.get(name.as_bytes()) else { return Ok(None) };
     // the look for the Mac before the common one; the others are dark or have one colour
     let has = |look: u16| all.items.get(&id).is_some_and(|i| i.iter().any(|i| i.kind == STACK && i.look == look));
     let Some(look) = [8, 4, 0].into_iter().find(|&l| has(l)) else { return Ok(None) };
+    let mut not = BTreeSet::new();
+    if look != 8 {
+        not.insert(Unhandled::Platform2);
+    }
     let stack = all.one(id, &[STACK], look)?;
+    stack.nothing_unknown()?;
     let (light, lens) = (stack.list(LIGHT)?, stack.list(LENS)?);
     let mut groups = entries(stack)?.into_iter();
     let first = groups.next().context("an icon without layers")?;
     let mut icon = Icon { background: Some(all.gradient(all.one(first.name, &[GRADIENT], 0)?)?), groups: vec![] };
     for (i, e) in groups.enumerate() {
         let (l, b) = (8 + 20 * (i + 1), 8 + 12 * (i + 1));
+        let group = all.one(e.name, &[GROUP], look)?;
+        group.nothing_unknown()?;
+        let (specular, placement) = (le32(light, l)?, le32(light, l + 16)?);
+        ensure!(specular <= 1 && placement <= 2, "light of kind {specular}, {placement}");
+        ensure!(le32(lens, b + 8)? == 0, "a lens of another kind");
+        ensure!(matches!(e.kind, 0 | 2), "a group of kind {}", e.kind);
+        for (is, what) in [
+            (specular == 0, Unhandled::NoSpecular),
+            (placement == 2, Unhandled::SpecularPlacement2),
+            (e.blur != 0.0, Unhandled::Blur),
+            (e.kind == 0, Unhandled::SpecularByGroup),
+        ] {
+            if is {
+                not.insert(what);
+            }
+        }
         icon.groups.push(Group {
             blend: e.blend,
             opacity: e.opacity,
-            translucency: if le32(light, l)? != 0 { float(light, l + 4)? } else { 0.0 },
+            // macOS has a translucency without specular light too: part of what NoSpecular stands for
+            translucency: if specular != 0 { float(light, l + 4)? } else { 0.0 },
             shadow: match le32(light, l + 8)? {
                 0 => Shadow::None,
                 2 => Shadow::Colored,
@@ -361,12 +441,12 @@ pub fn layered(b: &[u8], name: &str) -> Result<Option<Icon>> {
                 n => bail!("a shadow of kind {n}"),
             },
             shadow_opacity: float(light, l + 12)?,
-            dark_inside: le32(light, l + 16)? != 0,
+            dark_inside: placement != 0,
             lens: [float(lens, b)?, float(lens, b + 4)?],
-            layers: entries(all.one(e.name, &[GROUP], look)?)?.iter().map(|e| all.layer(e)).collect::<Result<_>>()?,
+            layers: entries(group)?.iter().map(|e| all.layer(e)).collect::<Result<_>>()?,
         });
     }
-    Ok(Some(icon))
+    Ok(Some((icon, not)))
 }
 
 fn picture(width: usize, height: usize, v: &[u8]) -> Result<Vec<[f32; 4]>> {
@@ -535,8 +615,14 @@ mod tests {
         assert!(icon(b"BOMStore", "AppIcon").is_err() && icon(b"", "AppIcon").is_err());
     }
 
-    /// A layered icon: a grey background and one group with a red square from a drawing and a picture above it.
     fn made_layers(look: u16, svg: &str, locale: u16) -> Vec<u8> {
+        made_with(look, svg, locale, |_, _| ())
+    }
+
+    type Lists = Vec<(usize, Vec<u8>)>;
+    /// A layered icon: a grey background and one group with a red square from a drawing and a picture above it. `change` may
+    /// change what describes the stack and the group.
+    fn made_with(look: u16, svg: &str, locale: u16, change: impl Fn(&mut Lists, &mut Lists)) -> Vec<u8> {
         let le = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         let f = |v: f32| v.to_bits();
         // the number of a name, a frame, how to blend, how opaque
@@ -553,13 +639,22 @@ mod tests {
             (FILLS, v)
         };
         let all = [0, 0, 1024, 1024];
-        let stack = [
+        let mut stack = vec![
             layers(&[entry(2, all, 0, 1.0), entry(3, all, 27, 0.5)]),
             fills(&[(0, ""), (2, "")]),
             (LIGHT, le(&[1, 2, 0, 0, 0, 0, 0, 1, f(0.25), 3, f(0.75), 1])),
             (LENS, le(&[1, 2, 0, 0, 0, f(0.125), f(0.5), 0])),
         ];
-        let group = [layers(&[entry(4, all, 0, 1.0), entry(5, [1, 2, 3, 4], 1, 0.5)]), fills(&[(1, "red\0"), (0, "")])];
+        let mut group = vec![
+            layers(&[entry(4, all, 0, 1.0), entry(5, [1, 2, 3, 4], 1, 0.5)]),
+            fills(&[(1, "red\0"), (0, "")]),
+            (LIGHT, le(&[2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+        ];
+        for (tag, list) in FIXED {
+            stack.push((tag, list.to_vec()));
+            group.push((tag, list.to_vec()));
+        }
+        change(&mut stack, &mut group);
         let color = |space: u32, v: &[f64]| {
             let numbers: Vec<u8> = v.iter().flat_map(|v| v.to_le_bytes()).collect();
             made_item(COLOR, 0, &[], &[b"RLOC".to_vec(), le(&[0, space, v.len() as u32]), numbers].concat())
@@ -603,12 +698,60 @@ mod tests {
 
     #[test]
     fn which_icons_have_layers() {
-        assert!(layered(&made_layers(4, SQUARE, 0), "AppIcon").unwrap().is_some());
+        assert!(layered_and_unhandled(&made_layers(4, SQUARE, 0), "AppIcon").unwrap().is_some());
         assert!(layered(&made_layers(2, SQUARE, 0), "AppIcon").unwrap().is_none(), "only a dark look");
         assert!(layered(&made_layers(8, SQUARE, 0), "Other").unwrap().is_none());
         assert!(layered(&made("AppIcon", 128, 0, |_, _| [0; 4]), "AppIcon").unwrap().is_none(), "only a finished picture");
         assert!(layered(&made_layers(8, SQUARE, 3), "AppIcon").is_err(), "differs by language");
         assert!(layered(&made_layers(8, "<svg viewBox='0 0 1 1'><text/></svg>", 0), "AppIcon").is_err());
+    }
+
+    /// The place of a number in the list `tag` of the stack or the group.
+    fn set(lists: &mut Lists, tag: usize, at: usize, v: u32) {
+        lists.iter_mut().find(|l| l.0 == tag).unwrap().1[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// A picture that differs from macOS' has to have a reason somebody can read.
+    #[test]
+    fn what_isnt_handled_has_a_name() {
+        let not = |look, change: fn(&mut Lists, &mut Lists)| {
+            let car = made_with(look, SQUARE, 0, change);
+            let not: Vec<_> = layered_and_unhandled(&car, "AppIcon").unwrap().unwrap().1.into_iter().collect();
+            match layered(&car, "AppIcon") {
+                Ok(i) => assert!(i.is_some() && not.is_empty()),
+                Err(e) => assert!(!not.is_empty() && not.iter().all(|n| e.to_string().contains(&n.to_string())), "{e}"),
+            }
+            not
+        };
+        assert_eq!(not(8, |_, _| ()), []);
+        assert_eq!(not(4, |_, _| ()), [Unhandled::Platform2]);
+        assert_eq!(not(8, |s, _| set(s, LIGHT, 28, 0)), [Unhandled::NoSpecular]);
+        assert_eq!(not(8, |s, _| set(s, LIGHT, 44, 2)), [Unhandled::SpecularPlacement2]);
+        // the second entry of the fills, after one without a name
+        assert_eq!(not(8, |s, _| set(s, FILLS, 24, 0.01f32.to_bits())), [Unhandled::Blur]);
+        assert_eq!(not(8, |s, _| set(s, FILLS, 20, 0)), [Unhandled::SpecularByGroup]);
+        let two = not(4, |s, _| (set(s, LIGHT, 44, 2), set(s, FILLS, 24, 0.5f32.to_bits())).0);
+        assert_eq!(two, [Unhandled::Platform2, Unhandled::SpecularPlacement2, Unhandled::Blur]);
+    }
+
+    #[test]
+    fn what_isnt_known_is_refused() {
+        let changes: [(&str, fn(&mut Lists, &mut Lists)); 11] = [
+            ("a new list", |s, _| s.push((0x3f0, vec![1, 0, 0, 0]))),
+            ("a new list of a group", |_, g| g.push((0x3f0, vec![1, 0, 0, 0]))),
+            ("another value in a fixed list", |s, _| set(s, 0x3ee, 0, 0)),
+            ("another value in a group's fixed list", |_, g| set(g, 0x3ec, 4, 0)),
+            ("another light", |s, _| set(s, LIGHT, 28, 2)),
+            ("another place of light", |s, _| set(s, LIGHT, 44, 3)),
+            ("another shadow", |s, _| set(s, LIGHT, 36, 1)),
+            ("another lens", |s, _| set(s, LENS, 28, 1)),
+            ("another kind of group", |s, _| set(s, FILLS, 20, 1)),
+            ("light of a single layer", |_, g| set(g, LIGHT, 32, 1)),
+            ("a blurred layer", |_, g| set(g, FILLS, 12, 1)),
+        ];
+        for (what, change) in changes {
+            assert!(layered_and_unhandled(&made_with(8, SQUARE, 0, change), "AppIcon").is_err(), "{what} was dropped without a word");
+        }
     }
 
     #[test]
