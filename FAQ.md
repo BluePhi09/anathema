@@ -90,7 +90,7 @@ The experimental installer can erase an internal disk and copy the system to it.
 
 ### Is it safe to run?
 
-Use test accounts with unique, disposable passwords. Rebuild older sticks to pick up the [keyboard privacy fix](ARCHITECTURE.md#security-limitations). Signatures and sandbox rules still lack normal enforcement. Keep personal accounts, secrets and valuable data off the test system.
+Use test accounts with unique, disposable passwords. Rebuild older sticks to pick up the [keyboard privacy fix](ARCHITECTURE.md#security-limitations). Since 0.1.3, programs that put a sandbox on themselves, such as browsers' page processes and Electron apps, are held to it. The app sandbox, privacy permissions and signature checks still don't protect you as on a Mac. Keep personal accounts, secrets and valuable data off the test system.
 
 The kernel has storage drivers and can see internal disks. Writing USB media and installing to a target are separate destructive operations. Back up your data and disconnect drives you want to protect.
 

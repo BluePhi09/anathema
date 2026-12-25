@@ -1,6 +1,6 @@
 # How the PC decides what starts
 
-This page is about version 0.1.2 and the small start menu the installer puts on a PC that has another system.
+This page is about version 0.1.3 and the small start menu the installer puts on a PC that has another system.
 
 ## What the PC does on its own
 
@@ -32,7 +32,7 @@ With another system, the Anathema entry starts the start menu, not macOS. The sa
 flowchart TD
     on([You turn on the PC]) --> firmware{"Firmware: which entry is first,<br/>or which did you pick?"}
     firmware -- your other system --> other[Your other system starts]
-    firmware -- Anathema --> menu{"Anathema start menu<br/>counts down 5 seconds"}
+    firmware -- Anathema --> menu{"Anathema start menu<br/>counts down 10 seconds"}
     menu -- "macOS (chosen by you,<br/>or macOS first)" --> loader[Anathema loader] --> macos[macOS starts]
     menu -- "other system (the default<br/>unless macOS is first)" --> once["Ask the firmware for one start<br/>of the other system, then restart"]
     once --> other
@@ -47,7 +47,7 @@ flowchart TD
 
 ## Changing your mind
 
-Make a USB drive with the 0.1.2 app and start your PC from it. Go on until "Choose a drive". At the drive with macOS, click "Change which system starts first…". This erases nothing.
+Make a USB drive with the newest app and start your PC from it. Go on until "Choose a drive". At the drive with macOS, click "Change which system starts first…". This erases nothing.
 
 For what to do when the wrong system starts, see [troubleshooting](troubleshooting.md#which-system-starts).
 

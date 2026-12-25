@@ -2,7 +2,7 @@
 
 Find what your screen shows. In each list, try the first thing first.
 
-These pages are about the Anathema installer 0.1.2 (beta 1). The website has the same answers with pictures: [anathema.summyt.net/help](https://anathema.summyt.net/help/).
+These pages are about the Anathema installer 0.1.3 (beta). The website has the same answers with pictures: [anathema.summyt.net/help](https://anathema.summyt.net/help/).
 
 - [Making the USB drive](#making-the-usb-drive)
 - [While you install](#while-you-install)
@@ -75,7 +75,7 @@ How this works is explained in [the start menu](start-menu.md).
 Your other system is still there.
 
 1. To start it now, open the boot menu while the PC starts and choose Windows Boot Manager, or your other system's drive. The key is usually F12, F11, F9, F8 or Esc.
-2. To make it start first again, make a new USB drive with the 0.1.2 app and start your PC from it. Go on until "Choose a drive". At the drive with macOS, click "Change which system starts first…". Choose your other system and click "Change". This erases nothing.
+2. To make it start first again, make a new USB drive with the newest app and start your PC from it. Go on until "Choose a drive". At the drive with macOS, click "Change which system starts first…". Choose your other system and click "Change". This erases nothing.
 3. Or put your other system first in the boot order in the BIOS.
 
 If your other system isn't listed, don't erase or reinstall anything. Ask us on Discord.
@@ -86,7 +86,7 @@ That is what happens unless you chose macOS first.
 
 1. Restart and open the boot menu while the PC starts.
 2. Choose "Anathema".
-3. Choose "macOS" before the five seconds are over. Pressing any key stops the countdown.
+3. Choose "macOS" before the ten seconds are over. Pressing any key stops the countdown.
 
 If you chose macOS first and the other system starts all the same, change the drive order in the BIOS.
 
@@ -113,7 +113,7 @@ It asks instead of guessing. Choose your system.
 
 ### The keyboard or mouse does nothing
 
-Keyboards and touchpads built into laptops don't work in macOS yet.
+Drivers for many built-in laptop keyboards and touchpads are included in 0.1.3. So far we have tried them only on simulated laptops, so keep a USB keyboard and mouse ready.
 
 1. Plug in a USB keyboard and mouse.
 2. Only have a USB mouse? macOS has an on-screen keyboard, called the Accessibility Keyboard. Nobody has confirmed yet that it works here.
@@ -160,38 +160,22 @@ Save your work before you do. With a test build this once ended the session on o
 
 ## Apps, files and settings
 
-### A .dmg doesn't open: error 150
+### A .dmg or .zip doesn't open
 
-Disk images don't open yet, and there is no way round it. Most apps from the internet can't be installed the usual way. The App Store doesn't install apps either.
+They open since 0.1.3. With 0.1.2 a .dmg stops with error 150. In the first minutes after the first login the icons in a disk image's window can be missing: wait until they are drawn.
 
-### A .zip doesn't open
+### The App Store doesn't install apps
 
-Open Terminal and type this, with your file's name in place of `name`:
-
-```sh
-ditto -xk ~/Downloads/name.zip ~/Downloads/name
-```
-
-The files land in a new folder in Downloads.
-
-### System Settings refuses your password
-
-Your password is right. System Settings refuses it wherever it asks for an administrator. The login window and Terminal accept it.
+That doesn't work yet. Get the app from its maker's website, if it is offered there.
 
 ### The time is wrong
 
-Open Terminal and type this, with your own time zone in place of `America/New_York`:
-
-```sh
-sudo systemsetup -settimezone America/New_York
-```
-
-Then type your password. Nothing shows while you type it. It also prints "Error:-99", which you can ignore.
+Choose your time zone in System Settings, under General, then Date & Time.
 
 ### There is no network
 
 1. Use an Ethernet cable. Built-in Wi-Fi doesn't work in macOS yet.
-2. No network with a cable either? Ethernet chips from Realtek for 2.5 Gbit (RTL8125) don't work in this version. A driver already works on one real PC and comes in a later version.
+2. No network with a cable either? Realtek 2.5 Gbit Ethernet (RTL8125) has a new driver in 0.1.3. We have seen it work on one real PC, at 1 Gbit. If yours doesn't work, use another network adapter and tell us.
 
 ### There is no sound
 
@@ -199,7 +183,7 @@ Sound has been confirmed on only a few PCs so far. The installer may say that so
 
 ### Some apps close as soon as you open them
 
-Screenshots don't work yet, and some of Apple's apps close at once, for example Weather, Books, Clock and Shortcuts. Some of Apple's app extensions may still not work. Extensions of apps you add yourself don't work yet.
+Screenshots don't work yet, and some of Apple's apps close at once, for example Weather, Shortcuts and Podcasts. Maps opens, but its map area stays blank without graphics acceleration. Some of Apple's app extensions may still not work. Extensions of apps you add yourself don't work yet.
 
 ### "About This Mac" shows an unknown chip
 

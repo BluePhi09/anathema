@@ -2,13 +2,13 @@
 
 ## What works, in short
 
-For the installer 0.1.2 (beta 1). Problems and what to try are in [troubleshooting](troubleshooting.md).
+For the installer 0.1.3 (beta). Problems and what to try are in [troubleshooting](troubleshooting.md).
 
 - **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 12th to 14th generation Intel and low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
 - **BIOS:** if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then: UEFI, Secure Boot off, Resize BAR off.
 - **Graphics:** not accelerated on most PCs. The drivers that draw with the graphics card are in development and not in this installer.
-- **Network:** use an Ethernet cable. Built-in Wi-Fi doesn't work yet. Realtek 2.5 Gbit Ethernet (RTL8125) doesn't work in 0.1.2.
-- **Laptops:** built-in keyboards and touchpads don't work yet.
+- **Network:** use an Ethernet cable. Built-in Wi-Fi doesn't work yet. Realtek 2.5 Gbit Ethernet (RTL8125) has a new driver in 0.1.3. We have seen it work on one real PC, at 1 Gbit. If yours doesn't work, use another network adapter and tell us.
+- **Laptops:** drivers for many built-in laptop keyboards and touchpads are included in 0.1.3. So far we have tried them only on simulated laptops, so keep a USB keyboard and mouse ready.
 
 ## Real PCs, December 20 to 23, 2026
 
@@ -26,7 +26,7 @@ These are reports from testers, mostly not repeated by us. They used different b
 | HP laptop from 2017, beside Windows | Desktop | 0.1.1. Built-in keyboard and touchpad dead, USB keyboard works. White wallpaper. |
 | ASUS Vivobook M513UA, Ryzen 5 5500U | Booted | No keyboard or touchpad. |
 | Lenovo ThinkPad T14s Gen 2 AMD, Ryzen 7 PRO 5850U | Desktop | Keyboard and trackpad dead. |
-| MacBook Pro 2019 (16 inch) | Booted from USB | Needs a changed loader for the T2 chip. It is on `main`, not in 0.1.2. |
+| MacBook Pro 2019 (16 inch) | Booted from USB | Needs a changed loader for the T2 chip: not in 0.1.2, but in 0.1.3. |
 | HP 14 inch laptop, Core 3 100U (Raptor Lake) | Login window and desktop with local builds | Needs loader and driver changes that are not released. |
 | ASUS ROG Flow X13 | Start menu only | 19 of 19 starts went to Linux. macOS was not installed. |
 | Acer Nitro ANV15-51, i5-13400H | Stops when the loader hands over | |
@@ -123,7 +123,7 @@ The [reported tests](../PROGRESS.md#2026-12-15) used emulated cards. Physical ra
 
 ### Laptops and sleep
 
-A laptop's own keyboard and touchpad should work, but have not been tried on every laptop: keep a USB keyboard and mouse at hand. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
+Drivers for many built-in laptop keyboards and touchpads are included in 0.1.3. So far we have tried them only on simulated laptops, so keep a USB keyboard and mouse ready. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
 
 Portable step 70 offers `M27_LAPTOP=1` for battery, lid and backlight. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. In S3 tests, opening the lid woke the guest. Closing it did not trigger sleep. Record the display driver and wake source.
 
