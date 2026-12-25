@@ -469,6 +469,8 @@ fn after_the_loader_took_the_new_drivers_out() {
     assert!(has_new(&joined(added::KEPT)));
 
     put_file(s.img(), USUAL, &less);
+    // the list of our drivers is still the one written with the new driver in it
+    assert!(!ours().contains(&"AnathemaNew".to_string()), "{:?}", ours());
     assert_eq!(s.restart(false), None);
     let st = s.state();
     assert_eq!((st["ready"].clone(), s.states(), st["notice"]["code"].clone()), (json!(true), vec!["1.0 kept false".to_string()], json!("rejoined")));
