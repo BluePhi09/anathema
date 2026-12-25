@@ -13,8 +13,8 @@ export UBSAN_OPTIONS=print_stacktrace=1
 # one file, one program: folder, source, more compiler flags
 one() {
   echo "== $1/$2"
-  (cd "$K/$1" && $CXX -std=gnu++17 -Wall -Wextra -Werror "${@:3}" -pthread $SAN -o "$T/t" "$2")
-  "$T/t"
+  # started in its folder too: AnathemaAccel's reads the Info.plist beside it
+  (cd "$K/$1" && $CXX -std=gnu++17 -Wall -Wextra -Werror "${@:3}" -pthread $SAN -o "$T/t" "$2" && "$T/t")
 }
 
 # the two copies of the display pipe's contract (AnathemaFB is built from its folder alone)

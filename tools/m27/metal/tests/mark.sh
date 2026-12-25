@@ -6,8 +6,11 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "mark: $*" >&2; exit 1; }
 cd "$repo"
 mapfile -t dirs < <(bash tools/m27/metal/mark.sh --dirs)
-git ls-files -- "${dirs[@]}" | grep -vE '\.md$|AnathemaAccel/test\.cpp$' | LC_ALL=C sort >"$T/git"
-bash tools/m27/metal/mark.sh --list | while IFS= read -r f; do ! git ls-files --error-unmatch "$f" >/dev/null 2>&1 || echo "$f"; done >"$T/list"
+# the drivers are a submodule: without --recurse-submodules git names none of their files
+git ls-files --recurse-submodules -- "${dirs[@]}" | LC_ALL=C sort >"$T/tracked"
+grep -q '^tools/m27/kext/AnathemaAccel/' "$T/tracked" || fail "git names no file of the drivers"
+grep -vE '\.md$|AnathemaAccel/test\.cpp$' "$T/tracked" >"$T/git"
+bash tools/m27/metal/mark.sh --list | grep -Fxf "$T/tracked" >"$T/list"
 diff "$T/git" "$T/list" || fail "a source is not covered (or a kind of file is new: add it in mark.sh)"
 while IFS= read -r f; do mkdir -p "$T/r/$(dirname "$f")"; cp "$f" "$T/r/$f"; done <"$T/git"
 cp tools/m27/metal/mark.sh "$T/r/tools/m27/metal/"
