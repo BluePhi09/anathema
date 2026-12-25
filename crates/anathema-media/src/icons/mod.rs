@@ -12,6 +12,7 @@
 mod catalog;
 mod icns;
 mod index;
+mod svg;
 
 use crate::apfs_tree_write::{Data, Ent, Ino, Kind, Tree};
 use crate::plist::Value;

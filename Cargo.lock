@@ -164,6 +164,7 @@ name = "anathema-media"
 version = "0.1.0"
 dependencies = [
  "aes 0.9.4",
+ "anathema-icondraw",
  "anathema-rootapply",
  "anyhow",
  "base64 0.23.1",
