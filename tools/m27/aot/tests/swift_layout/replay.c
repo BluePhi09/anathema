@@ -71,6 +71,14 @@ int main(int argc, char **argv) {
     expect("the nil of a record in the program's memory", nil[0] == 1 && swl_get_single(record, nil, 1, SWL_ARM) == 1);
     swl_store_single(record, nil, 1, 1, SWL_X86);
     expect("the nil of a record in native memory", nil[0] == 2 && swl_get_single(record, nil, 1, SWL_X86) == 1);
+    const swl_type *deep = layout("(s 24 0 (o 1 (o 1 (h))) 8 (i 8) 16 (i 8))");
+    expect("a record's nil can be written into a task's memory, that of one with a T?? inside can't", swl_in_task(record) && !swl_in_task(deep));
+    swl_store_in_task(record, nil, 1, 2);
+    expect("its nil there is the program's", nil[0] == 1 && swl_get_single(record, nil, 2, SWL_X86) == 1);
+    swl_store_in_task(record, nil, 2, 2);
+    expect("the next one x86_64's, so a 2 is never that", nil[0] == 4 && swl_get_single(record, nil, 2, SWL_X86) == 2);
+    nil[0] = 2;
+    expect("native code's nil there is read as well", swl_get_single(record, nil, 2, SWL_X86) == 1);
     v = 0;
     expect("T? is the same on both", swl_is_same(layout("(o 1 (h))")) && !swl_is_same(layout("(o 1 (o 1 (h)))")));
     v = 0x100001000;

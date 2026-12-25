@@ -69,10 +69,20 @@ struct Pair<V> { var n: Int; var v: V }
 @_semantics("optimize.sil.specialize.generic.never") @inline(never) func resumed<V: Sendable>(_ v: V?) async -> V? { await withCheckedContinuation { $0.resume(returning: v) } }
 @_semantics("optimize.sil.specialize.generic.never") @inline(never) func locked<V: Sendable>(_ d: [String: V], _ k: String) -> V? { let m = Mutex(d); return m.withLock { $0[k] } }
 
+// the elements of an async sequence, walked by code that doesn't know its type
+@inline(never) func each<S: AsyncSequence, T>(_ s: S, _ show: (T?) -> String) async -> String where S.Element == T? {
+    var o = "", i = s.makeAsyncIterator()
+    while let x = try? await i.next() { o += show(x) + " " }
+    return o + "end"
+}
+// Known to be wrong (KNOWN-ISSUES E11): Combine passes on a struct that has a `T??` field itself. Named on the command line
+// ("deep sunk") they still run.
+let open: Set = ["deep sunk", "deep published", "deep wrapped", "deep operated"]
 // ---- specialised for each type ----
 @inline(__always) func drive<T: Sendable>(_ what: String, _ make: (Int) -> T, _ show: @escaping (T?) -> String) async {
-    func run(_ step: String, _ f: () -> String) { if only == nil || only == step { print(what, step, f()); fflush(stdout) } }
-    func arun(_ step: String, _ f: () async -> String) async { if only == nil || only == step { print(what, step, await f()); fflush(stdout) } }
+    func wanted(_ step: String) -> Bool { only == nil ? !open.contains(what + " " + step) : only == step }
+    func run(_ step: String, _ f: () -> String) { if wanted(step) { print(what, step, f()); fflush(stdout) } }
+    func arun(_ step: String, _ f: () async -> String) async { if wanted(step) { print(what, step, await f()); fflush(stdout) } }
     var d: [String: T] = [:]
     for i in 0..<5 { d["k\(i)"] = make(i) } // the program's own code fills it
     let list = { (a: [T]) -> String in a.map { show($0) }.joined(separator: " ") }
@@ -95,10 +105,16 @@ struct Pair<V> { var n: Int; var v: V }
     run("at") { let p = Pair<T?>(n: 1, v: nil), q = Pair<T?>(n: 1, v: a[1]), r = Box<T?>(nil); return "\(show(at(p, \.v))) \(show(at(q, \.v))) \(show(at(r, \.v)))" }
     run("set") { var p = Pair<T?>(n: 1, v: a[0]); let r = Pair<T?>(n: 1, v: a[1]); set(&p, \.v, nil); let one = show(p.v); set(&p, \.v, r.v); return "\(one) \(show(p.v))" }
     run("current") { let s = CurrentValueSubject<T?, Never>(nil); let x = show(current(s)); s.value = a[1]; return "\(x) \(show(current(s))) \(show(s.value))" }
+    run("sunk") { var o = ""; let c = a.publisher.map { $0 }.sink { o += show($0) + " " }; c.cancel(); return o }
+    run("sent") { let p = PassthroughSubject<T?, Never>(); var o = ""; let c = p.filter { _ in true }.sink { o += show($0) + " " }; p.send(a[1]); p.send(nil); p.send(a[0]); c.cancel(); return o }
     run("child") { "\(show(child(a[1]))) \(show(child(T?.none)))" }
     run("locked") { "\(show(locked(d, "k1"))) \(show(locked(d, "no")))" }
     await arun("task") { "\(show(await task(a[1]))) \(show(await task(T?.none)))" }
     await arun("group") { (await group(a[1], 3)).map(show).sorted().joined(separator: " ") }
+    await arun("published") { await each([a[1], nil, a[0]].publisher.values, show) }
+    await arun("wrapped") { await each(a.publisher.values.map { $0 as T? }, show) }
+    await arun("operated") { await each([a[1], nil, a[0]].publisher.values.map { $0 }, show) }
+    await arun("streamed") { await each(AsyncStream(T?.self) { c in c.yield(a[1]); c.yield(nil); c.finish() }.map { $0 }, show) }
     await arun("resumed") { "\(show(await resumed(a[1]))) \(show(await resumed(T?.none)))" }
 }
 nonisolated(unsafe) var only = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : nil

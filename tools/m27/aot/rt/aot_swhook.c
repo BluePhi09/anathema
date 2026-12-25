@@ -181,7 +181,7 @@ static void trial(int on) { CTRY(aot_cpu()) = (u64)on; }
 // for each type anew. So where one of the libraries below works for the program, with no other native code in between, their
 // memory is the program's too. Libraries that look at the fields of a type (SwiftUI) or keep values to themselves (Combine)
 // have the x86_64 layout. The way back to the program's call is on the stack: Apple's libraries keep frame pointers.
-enum { C_NEW, C_CONTAINERS, C_THREADS, C_XCALL, C_PROGRAM, C_NATIVE };
+enum { C_NEW, C_CONTAINERS, C_TASKS, C_THREADS, C_XCALL, C_PROGRAM, C_NATIVE };
 extern const u8 aot_xcall_ret[];
 static int code_of(const void *at, int ret) { // ret: a return address
     static u64 known[1024]; // address | class << 56; code stays where it is, but for bundles that are unloaded
@@ -193,28 +193,32 @@ static int code_of(const void *at, int ret) { // ret: a return address
         const char *n = strrchr(i.dli_fname, '/');
         n = n ? n + 1 : i.dli_fname;
         if (translated(at)) k = ret && !memcmp(at, aot_xcall_ret, 14) ? C_XCALL : C_PROGRAM;
-        else if (!strcmp(n, "libswiftCore.dylib") || !strcmp(n, "libswift_Concurrency.dylib") || !strcmp(n, "libswiftSynchronization.dylib")) k = C_CONTAINERS;
-        else if (!strcmp(n, "libdispatch.dylib") || !strcmp(n, "libsystem_pthread.dylib")) k = C_THREADS;
+        else if (!strcmp(n, "libswiftCore.dylib") || !strcmp(n, "libswiftSynchronization.dylib")) k = C_CONTAINERS;
+        else if (!strcmp(n, "libswift_Concurrency.dylib")) k = C_TASKS;
+        else if (!strcmp(n, "libdispatch.dylib") || !strcmp(n, "libsystem_pthread.dylib") || !strcmp(n, "CoreFoundation")) k = C_THREADS;
     }
     __atomic_store_n(slot, (u64)at | (u64)k << 56, __ATOMIC_RELAXED);
     return k;
 }
 // fr: the frame of the function that native code called: the caller's frame pointer, then the return address
-static int whose_call(const u64 *fr) {
+static int whose_call_past(const u64 *fr, int tasks) { // tasks: also by way of Concurrency?
     for (int depth = 0; depth < 64; depth++) {
         int k = code_of((const void *)fr[1], 1);
+        if (k == C_TASKS && !tasks) return SWL_X86;
         const u64 *up = (const u64 *)(fr[0] & ~(1ull << 60)); // the bit marks a frame of an async function
         if (k == C_NATIVE) return SWL_X86;
-        if (k == C_THREADS || k == C_PROGRAM) return SWL_ARM; // where a job of a task starts; a direct call
+        if (k == C_THREADS || k == C_PROGRAM) return SWL_ARM; // where a job of a task starts (the main actor's: in the run loop); a direct call
         if (up <= fr || (u64)up - (u64)fr > 1 << 23 || (u64)up & 7) return SWL_X86;
         if (k == C_XCALL) { // a library's function can also have jumped here at its end: what did the program call?
             k = code_of((const void *)((const xframe *)up[-6])->target, 0);
-            return k == C_CONTAINERS || k == C_PROGRAM ? SWL_ARM : SWL_X86;
+            return k == C_CONTAINERS || k == C_TASKS || k == C_PROGRAM ? SWL_ARM : SWL_X86;
         }
         fr = up;
     }
     return SWL_X86;
 }
+
+static int whose_call(const u64 *fr) { return whose_call_past(fr, 1); }
 
 static int off(void) {
     const char *e = getenv("M27AOT_SWIFT_LAYOUT");
@@ -330,6 +334,12 @@ static void value_witness(vcall *k, int op) {
     int two = op == D_IB || op == D_IC || op == D_AC || op == D_IT || op == D_AT, own = swl_own_is_arm(t);
     int arm = IN_ARM_STACK(v), from = two && IN_ARM_STACK(k->a[1]);
     if (!(arm && (from || !two)) && whose_call(k->frame) == SWL_ARM) arm = from = 1;
+    if (arm && (op == D_GS || op == D_SS) && !IN_ARM_STACK(v) && whose_call_past(k->frame, 0) == SWL_X86 && swl_in_task(t)) {
+        if (op == D_GS) k->ret = swl_get_single(t, v, (u32)k->a[1], SWL_X86);
+        else swl_store_in_task(t, v, (u32)k->a[1], (u32)k->a[2]);
+        count(N_CONVERTED);
+        return;
+    }
     if (arm && own && (from || !two)) { count(N_SKIPPED); k->go(k); return; }
     count(N_CONVERTED);
     int side = arm ? SWL_ARM : SWL_X86;
@@ -502,14 +512,19 @@ static put_tag_t *nil_put[NIL_TYPES];
 // In the program's memory the n-th nil is n - 1, not twice that: read so and, for the program, written so (Dictionary's subscript
 // with values String? writes the second one). A 1 can only be the program's, wherever it is.
 #define NILS 8
-static int nil_program(const void *v, const u64 *frame) { return IN_ARM_STACK(v) || whose_call(frame) == SWL_ARM; }
+// Reading a 2 is a guess, the program's third or a native second one: an operator of an async sequence gets what Combine wrote.
+static int nil_program(const void *v, const u64 *frame, int tasks) { return IN_ARM_STACK(v) || whose_call_past(frame, tasks) == SWL_ARM; }
 static void nil_written(u64 *ref, u32 tag, const u64 *frame) {
-    if (*ref == 2 * (u64)(tag - 1) && nil_program(ref, frame)) *ref = tag - 1;
+    // Called by our own runtime, of whichever image: witness_rule wants to see the library's rule. The program comes by aot_xcall.
+    if (code_of((const void *)frame[1], 1) == C_PROGRAM) return;
+    // Concurrency's memory can hold a 2 that Combine wrote, x86_64's second nil. So the program's third one, a 2 as well, isn't
+    // written there: next_call makes it from x86_64's.
+    if (*ref == 2 * (u64)(tag - 1) && nil_program(ref, frame, tag == 2)) *ref = tag - 1;
 }
 #define NIL_FN(i) static u32 nil_tag_##i(const void *v, u32 empties, const void *md) { \
         u64 ref; \
         memcpy(&ref, (const u8 *)v + nil_types[i].at, 8); \
-        if (ref - 1 < NILS && (ref == 1 || (ref < empties && nil_program(v, __builtin_frame_address(0))))) return (u32)ref + 1; \
+        if (ref - 1 < NILS && (ref == 1 || (ref < empties && nil_program(v, __builtin_frame_address(0), 0)))) return (u32)ref + 1; \
         return nil_was[i](v, empties, md); \
     } \
     static void nil_store_##i(void *v, u32 tag, u32 empties, const void *md) { \
@@ -615,10 +630,12 @@ static const void *next_type(cpu_t *c, u32 how) {
 }
 
 static void next_call(cpu_t *c, u64 target, u32 how) {
+    // whose function will write the element? The first two kinds go by the iterator's witness table (its first word: the conformance)
+    const void *code = (how >> 4 & 7) <= NX_ITERATOR ? *(const void *const *)c->x[(how >> 8 & 7) + 1] : (const void *)target;
     const void *opt = started() ? next_type(c, how) : NULL;
     if (!opt) { aot_call_generic(c, target); return; }
     // where the program's witnesses have written into its memory, they knew (whose_call)
-    int form = code_of((const void *)target, 0) == C_CONTAINERS || (!(how & NX_ASYNC) && IN_ARM_STACK(c->x[8])) ? SWL_OUTER : SWL_ALL;
+    int k = code_of(code, 0), form = k == C_TASKS ? SWL_TASK : k == C_CONTAINERS || (!(how & NX_ASYNC) && IN_ARM_STACK(c->x[8])) ? SWL_OUTER : SWL_ALL;
     if (!(how & NX_ASYNC)) {
         void *out = (void *)c->x[8];
         aot_call_generic(c, target);

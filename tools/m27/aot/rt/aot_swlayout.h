@@ -76,6 +76,8 @@ size_t swl_size(const swl_type *t);
 int swl_wrapped(const swl_type *t);
 unsigned swl_get_single(const swl_type *t, const void *v, unsigned nempty, int side);          // getEnumTagSinglePayload
 void swl_store_single(const swl_type *t, void *v, unsigned tag, unsigned nempty, int side);    // storeEnumTagSinglePayload
+int swl_in_task(const swl_type *t); // can it be read (swl_get_single with SWL_X86) and written this way?
+void swl_store_in_task(const swl_type *t, void *v, unsigned tag, unsigned nempty);
 unsigned swl_case(const swl_type *t, const void *v, int side);                                 // getEnumTag
 void swl_project(const swl_type *t, void *v, int side);                                        // destructiveProjectEnumData
 void swl_inject(const swl_type *t, void *v, unsigned c, int side);                             // destructiveInjectEnumTag
@@ -84,8 +86,9 @@ int swl_own_is_arm(const swl_type *t); // is the form that its own witnesses tak
 // What rewriting the value at v to the other side's layout would do: SWL_SAME (nothing, its bytes are right for both),
 // SWL_CONVERTED or SWL_REFUSED; and doing it, after a look said SWL_CONVERTED. own SWL_OWN: to or from the form that the
 // wrapped witnesses take, instead of the arm64 one. SWL_OUTER: what belongs to a program type stays as it is (its own bytes,
-// and the nil of an Optional of it, which only its witnesses write and read); all around it is converted.
-enum { SWL_ALL, SWL_OWN, SWL_OUTER };
+// and the nil of an Optional of it, which only its witnesses write and read); all around it is converted. SWL_TASK: the same,
+// from memory of Concurrency, where the third nil of a reference is x86_64's (swl_store_in_task).
+enum { SWL_ALL, SWL_OWN, SWL_OUTER, SWL_TASK };
 int swl_look(swl_env *e, const swl_type *t, const void *v, int from, int own);
 void swl_write(swl_env *e, const swl_type *t, void *v, int from, int own);
 // Rewrite the value at v from one side's layout to the other, in place. On SWL_REFUSED the bytes are untouched.

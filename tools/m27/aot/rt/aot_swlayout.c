@@ -191,13 +191,30 @@ static void multi_put_empty(const swl_type *t, uint8_t *v, u32 c, int sd) {
 // ---- the rewriter. With write = 0 it only looks. Returns the reason it can't, 0 if the value has the same bytes on both sides
 // (most have: only empty cases differ, and tags in spare bits), else DIFFERS. ----
 #define DIFFERS (-1)
-enum { LOOK, WRITE, OUTER }; // `write`: 0, or WRITE, and OUTER for SWL_OUTER
-static int of_program(const swl_env *e, const swl_type *t) { // or of a type whose table has our functions about its nils
-    while (t->kind == K_OPT && !t->wrapped) t = t->kids[0].t;
-    return t->wrapped || (e->knows_nils && e->knows_nils(t->md));
+enum { LOOK, WRITE, OUTER, TASK = 4 }; // `write`: 0, or WRITE, and OUTER for SWL_OUTER, both others for SWL_TASK
+static int how(int own) { return own == SWL_OUTER ? OUTER : own == SWL_TASK ? OUTER | TASK : LOOK; }
+// The reference whose impossible values are the nils of a type: where it is in the value, or -1. Also -1 if the type has used
+// up more than the first of them itself (a struct with a T?? in it).
+static int64_t nil_ref(const swl_type *t) {
+    int64_t at = 0;
+    int nils = 0;
+    while (t->kind == K_OPT && !t->wrapped) t = t->kids[0].t; // around the type
+    for (; t->kind == K_PROD || t->kind == K_OPT; ) {
+        const kid_t *k = &t->kids[t->kind == K_OPT ? 0 : t->s[eff(t, SWL_X86)].provider];
+        nils += t->kind == K_OPT, at += k->off, t = k->t;
+    }
+    return t->xmode == X_REF && (t->kind == K_LEAF || t->kind == K_ANY) && nils < 2 ? at + t->xoff : -1;
+}
+static int of_program(const swl_env *e, const swl_type *t, int write) {
+    int nils = 0;
+    for (; t->kind == K_OPT && !t->wrapped; t = t->kids[0].t) nils++;
+    // Or of a type whose table has our functions about its nils. Only from the third one on: until then a 2 can't be the
+    // program's, and code that knows the type doesn't ask the table.
+    return t->wrapped || (!(write & TASK) && nils > 2 && e->knows_nils && e->knows_nils(t->md));
 }
 static int rewrite(swl_env *e, const swl_type *t, uint8_t *v, int from, int to, int write, int depth) {
-    if (t->same || (write & OUTER && of_program(e, t))) return 0;
+    if (t->same) return 0;
+    if (write & OUTER && of_program(e, t, write) && !(write & TASK && t->kind == K_OPT && !t->wrapped && nil_ref(t) >= 0)) return 0;
     if (depth > MAX_DEPTH) return SWL_DEEP;
     int f = eff(t, from), g = eff(t, to), r, all = 0;
     const side_t *sf = &t->s[f], *sg = &t->s[g];
@@ -317,12 +334,12 @@ void swl_defined(swl_env *e, const swl_type *t, const void *val, int side, uint8
 static int rewrite_own(swl_env *e, const swl_type *t, uint8_t *v, int from, int to, int write, int depth);
 int swl_look(swl_env *e, const swl_type *t, const void *v, int from, int own) {
     if (t->same) return SWL_SAME;
-    int r = own == SWL_OWN && t->kind == K_BAD ? t->reason : (own == SWL_OWN ? rewrite_own : rewrite)(e, t, (uint8_t *)v, from, !from, own == SWL_OUTER ? OUTER : LOOK, 0);
+    int r = own == SWL_OWN && t->kind == K_BAD ? t->reason : (own == SWL_OWN ? rewrite_own : rewrite)(e, t, (uint8_t *)v, from, !from, how(own), 0);
     if (r > 0) __atomic_fetch_add(&e->refused[r], 1, __ATOMIC_RELAXED);
     return r > 0 ? SWL_REFUSED : r ? SWL_CONVERTED : SWL_SAME;
 }
 void swl_write(swl_env *e, const swl_type *t, void *v, int from, int own) {
-    (own == SWL_OWN ? rewrite_own : rewrite)(e, t, v, from, !from, own == SWL_OUTER ? WRITE | OUTER : WRITE, 0);
+    (own == SWL_OWN ? rewrite_own : rewrite)(e, t, v, from, !from, WRITE | how(own), 0);
 }
 int swl_convert(swl_env *e, const swl_type *t, void *v, int from, int to) {
     if (t->same || from == to) return SWL_SAME;
@@ -387,6 +404,14 @@ void swl_store_single(const swl_type *t, void *v, unsigned tag, unsigned nempty,
     as_payload(&o, &k, t, nempty, side);
     if (tag) opt_put_empty(&o, v, tag - 1, side);
     else if (o.s[side].xbytes) wr((uint8_t *)v + t->size, 0, o.s[side].xbytes);
+}
+// The same in memory of Concurrency, which Combine writes too: a reference's second nil is 1 (the program's) or 2 (x86_64's)
+// there, all others are x86_64's. So a 2 is never the program's third nil.
+int swl_in_task(const swl_type *t) { return nil_ref(t) >= 0; }
+void swl_store_in_task(const swl_type *t, void *v, unsigned tag, unsigned nempty) {
+    uint8_t *ref = (uint8_t *)v + nil_ref(t);
+    swl_store_single(t, v, tag, nempty, SWL_X86);
+    if (tag && rd(ref, 8) == 2) wr(ref, 1, 8);
 }
 unsigned swl_case(const swl_type *t, const void *v, int side) {
     const side_t *s = &t->s[side];
