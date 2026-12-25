@@ -14,6 +14,9 @@ static inline bool anaListed(const char *const *list, const char *me)
 
 // Programs with a visible fault without a Metal device that work with this one. Everything else goes on without Metal there: it
 // would only get slower. By the name of the program's file.
+// Not iconservicesagent: its folders, documents and System Settings icons were empty while Core Image drew with OpenCL's CPU
+// device; since that is fixed they are complete without Metal, and the Dock of a first login is there sooner (34 to 46 s, not 59 to 65).
+// Without Metal the agent crashes once in most first logins, in macOS's own picture unpacking; launchd starts it again.
 static const char *const kOnProcessor[] = {
 	"Maps",    // no map
 	"Weather", // crashes when it opens
@@ -22,7 +25,6 @@ static const char *const kOnProcessor[] = {
 	"Preview", // pictures stay empty
 	"FindMy",  // no map
 	"Freeform", // crashes when a board opens (PencilKit)
-	"iconservicesagent", // draws every icon: folders and documents without their body, empty squares in System Settings
 	0};
 
 // Of these, the ones too heavy for a small PC. Weather's sky lets WindowServer, which composites in software here, use one whole
