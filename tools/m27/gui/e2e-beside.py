@@ -73,9 +73,11 @@ def make_gpt(path, size, parts, disk_guid=None):
         f.write(bytes(ent) + header(sectors - 1, 1, sectors - 33))
 
 
-def make_other_system(path, gib):
+def make_other_system(path, gib, known=None):
     """A drive somebody else's PC starts from: an EFI system partition with a boot loader file, a Linux partition with
-    data in it (ext4's magic number and random data in several places), and the rest free."""
+    data in it (ext4's magic number and random data in several places), and the rest free. The installer knows no
+    system by its loader EFI/other/loader.efi, so it sets up no start menu; `known` (--other-loader) is a program put
+    where Ubuntu has its loader, for the start menu."""
     size = gib << 30
     esp = (2048, 2048 + (300 << 20) // 512 - 1)
     root = (esp[1] + 1, esp[1] + (16 << 30) // 512)
@@ -86,6 +88,9 @@ def make_other_system(path, gib):
     note = Path(str(path) + ".note")
     note.write_bytes(os.urandom(150000))
     subprocess.run(["mcopy", "-i", fat, str(note), "::EFI/other/loader.efi"], check=True, env=ENV)
+    if known:
+        subprocess.run(["mmd", "-i", fat, "::EFI/ubuntu"], check=True, env=ENV)
+        subprocess.run(["mcopy", "-i", fat, str(known), "::EFI/ubuntu/shimx64.efi"], check=True, env=ENV)
     note.unlink()
     with open(path, "r+b") as f:
         f.seek(root[0] * 512 + 1080)
@@ -253,11 +258,13 @@ class Run:
         d.wait(test=lambda s: s["network"]["phase"] == "Online" and s["network"]["apple"] == "Ok", timeout=180)
         d.click("Begin")
         d.wait(test=lambda s: s["ui"]["screen"] == "ThisPc" and s["hardware"]["done"])
+        self.shot("check")
         d.click("Next")
         st = d.wait(test=lambda s: s["ui"]["screen"] == "Licence" and s["licence"]["status"] == "ready", timeout=120)
         if st["licence"]["sha256"] != a.license_sha256.lower():
             raise SystemExit(f"the licence on the screen has sha256 {st['licence']['sha256']}, not the one given")
         d.click("Agree")
+        self.firmware_pages = e2e.without_firmware(d, self.shot)
         return d.wait(test=lambda s: s["ui"]["screen"] == "Disk" and len(s["disks"]) > 0)
 
     def pick_drive(self, serial):
@@ -299,7 +306,7 @@ def region_tick(d, word):
 def beside(a):
     out = a.out
     other, bystander = out / "other.raw", out / "bystander.raw"
-    parts = make_other_system(other, a.size_gib)
+    parts = make_other_system(other, a.size_gib, a.other_loader)
     e2e.make_bystander(bystander, a.size_gib)
     before = {"sector0": sha_range(other, 0, 0), "parts": [sha_range(other, *p) for p in parts], "table": read_table(other),
               "bystander": digest_whole(bystander), "whole": digest_whole(other)}
@@ -313,6 +320,7 @@ def beside(a):
     result = {"ok": False}
     try:
         run.to_disk_screen()
+        result["firmware_pages"] = run.firmware_pages
         st = d.state()
         offered = {x["serial"]: x["refusal"] for x in st["disks"]}
         result["offered"] = offered
@@ -324,6 +332,11 @@ def beside(a):
         run.shot("disk-beside-chosen")
         d.click("Install…")
         time.sleep(2.8)
+        if d.state()["ui"].get("dialog") == "Which":      # a system the installer knows: it stays the one that starts first
+            run.shot("which-first")
+            result["which_first"] = [w["label"] for w in d.widgets()][-4:]
+            d.click("Continue")
+            time.sleep(2.8)
         run.shot("beside-confirm")
         asked = d.state()["ui"].get("dialog_drive") or {}
         if asked.get("serial") != "OTHEROS000001" or asked.get("replaces_partition") is not None:
@@ -627,6 +640,7 @@ def main():
     ap.add_argument("disk", nargs="?", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--license-sha256", required=True)
+    ap.add_argument("--other-loader", type=Path, help="beside: an EFI program that stands where Ubuntu has its loader, so that the installer finds another system")
     ap.add_argument("--size-gib", type=int, default=150)
     ap.add_argument("--mem", type=int, default=6144)
     ap.add_argument("--smp", type=int, default=4)

@@ -82,7 +82,13 @@ tar -xzf "$bundle" -C "$stage/bundle" --strip-components=1
 assets=$stage/ours/opt/anathema/assets
 mkdir -p "$assets"
 for f in BOOTX64.EFI Anathema.app; do cp -a "$stage/bundle/assets/$f" "$assets/"; done
-cp -a "$stage/bundle"/assets/Anathema*.kext "$assets/"
+cp -a "$stage/bundle"/assets/*.kext "$assets/"
+# the Vulkan drivers of NVClean and AnathemaHSW (payload.rs GPU_NVK, GPU_HASVK), checked with the kexts below
+for f in anathema-nvk-macos-x86_64.tar.gz anathema-hasvk-macos-x86_64.tar.gz; do
+	for d in "$metal" "$stage/bundle/assets"; do
+		if [ -n "$d" ] && [ -f "$d/$f" ]; then cp -a "$d/$f" "$assets/"; break; fi
+	done
+done
 # the Metal layer (crates/anathema-core payload.rs: GPU_VULKAN, GPU_METAL)
 [ -n "$metal" ] || metal=$stage/bundle/assets
 if [ -f "$metal/anathema-vulkan-macos-x86_64.tar.gz" ] && [ -f "$metal/AnathemaMetal.bundle/Contents/Info.plist" ]; then
@@ -95,6 +101,10 @@ else
 	echo "          Build it with tools/m27/metal/assets.sh DIR and pass --metal DIR, or say --no-metal" >&2
 	exit 1
 fi
+# a driver of ours that the bundle lacks would only be missed by the user whose card it drives, and so would a Metal
+# layer that is not whole or not of one build with AnathemaAccel.kext
+"$work/target-core/$t/release/anathema-core" assets --assets "$assets" ${nometal:+--no-metal} ||
+	{ echo "build.sh: not with these parts (the lines above): tools/release/parts.sh builds kexts and Metal layer from one checkout" >&2; exit 1; }
 [ ! -d "$stage/bundle/LICENSES" ] || cp -a "$stage/bundle/LICENSES" "$stage/ours/opt/anathema/"
 # this checkout's programs, the installer too; a bundle can carry an older list
 install -D -m 644 "$repo/THIRD_PARTY_CRATES.txt" "$stage/ours/opt/anathema/LICENSES/THIRD_PARTY_CRATES.txt"

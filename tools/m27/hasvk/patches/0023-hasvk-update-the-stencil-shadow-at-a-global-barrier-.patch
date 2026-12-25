@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anathema <noreply@example.invalid>
+Date: Thu, 24 Dec 2026 12:49:40 -0700
+Subject: [PATCH] hasvk: update the stencil shadow at a global barrier inside a
+ rendering
+
+With dynamicRenderingLocalRead the attachments are read back in the same
+rendering after a barrier that need not name the image.  Gfx7 can't sample
+stencil itself but only its shadow, which was updated for image barriers and
+at the end of a rendering in the general layout: subpassLoad() of what the
+rendering had just written to stencil gave the old value.
+
+Fixes dEQP-VK.renderpasses.dynamic_rendering.*.local_read.* cases that read
+stencil: depth_stencil_mapping_to_{no,same,large}_index, max_input_attachments,
+max_attachments_remapped_repeatedly, unused_writen_discarded.
+---
+ src/intel/vulkan_hasvk/genX_cmd_buffer.c | 50 ++++++++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index 1386d55..64b0a97 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -1961,6 +1961,44 @@ genX(cmd_buffer_apply_pipe_flushes)(struct anv_cmd_buffer *cmd_buffer)
+    }
+ }
+ 
++#if GFX_VER == 7
++/* With dynamicRenderingLocalRead, what was drawn to the attachments is read
++ * back as input attachments inside the same rendering, after a barrier which
++ * may be a global one and so doesn't name the image.  Gfx7 reads stencil from
++ * the shadow, which has to follow then.
++ *
++ * In a secondary command buffer that inherits its rendering the attachment is
++ * not known, and nothing is copied.
++ */
++static void
++cmd_buffer_update_stencil_shadow(struct anv_cmd_buffer *cmd_buffer)
++{
++   const struct anv_cmd_graphics_state *gfx = &cmd_buffer->state.gfx;
++   const struct anv_image_view *iview = gfx->stencil_att.iview;
++
++   if (!gfx->samples || iview == NULL)
++      return;
++
++   const struct anv_image *image = iview->image;
++   const uint32_t plane =
++      anv_image_aspect_to_plane(image, VK_IMAGE_ASPECT_STENCIL_BIT);
++
++   if (!anv_surface_is_valid(&image->planes[plane].shadow_surface) ||
++       !(image->vk.stencil_usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) ||
++       (gfx->stencil_att.layout != VK_IMAGE_LAYOUT_GENERAL &&
++        gfx->stencil_att.layout != VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ))
++      return;
++
++   const uint32_t layers =
++      gfx->view_mask ? util_last_bit(gfx->view_mask) : gfx->layer_count;
++
++   anv_image_copy_to_shadow(cmd_buffer, image, VK_IMAGE_ASPECT_STENCIL_BIT,
++                            iview->planes[plane].isl.base_level, 1,
++                            iview->planes[plane].isl.base_array_layer,
++                            layers);
++}
++#endif
++
+ static void
+ cmd_buffer_barrier(struct anv_cmd_buffer *cmd_buffer,
+                    uint32_t n_dep_infos,
+@@ -1973,6 +2011,7 @@ cmd_buffer_barrier(struct anv_cmd_buffer *cmd_buffer,
+     */
+    VkAccessFlags2 src_flags = 0;
+    VkAccessFlags2 dst_flags = 0;
++   UNUSED bool update_stencil_shadow = false;
+ 
+    for (uint32_t d = 0; d < n_dep_infos; d++) {
+       const VkDependencyInfo *dep_info = &dep_infos[d];
+@@ -1980,6 +2019,11 @@ cmd_buffer_barrier(struct anv_cmd_buffer *cmd_buffer,
+       for (uint32_t i = 0; i < dep_info->memoryBarrierCount; i++) {
+          src_flags |= dep_info->pMemoryBarriers[i].srcAccessMask;
+          dst_flags |= dep_info->pMemoryBarriers[i].dstAccessMask;
++
++         if (dep_info->pMemoryBarriers[i].dstAccessMask &
++             (VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT |
++              VK_ACCESS_2_MEMORY_READ_BIT))
++            update_stencil_shadow = true;
+       }
+ 
+       for (uint32_t i = 0; i < dep_info->bufferMemoryBarrierCount; i++) {
+@@ -2058,6 +2102,11 @@ cmd_buffer_barrier(struct anv_cmd_buffer *cmd_buffer,
+       }
+    }
+ 
++#if GFX_VER == 7
++   if (update_stencil_shadow)
++      cmd_buffer_update_stencil_shadow(cmd_buffer);
++#endif
++
+    enum anv_pipe_bits bits =
+       anv_pipe_flush_bits_for_access_flags(cmd_buffer->device, src_flags) |
+       anv_pipe_invalidate_bits_for_access_flags(cmd_buffer->device, dst_flags);
+@@ -5753,6 +5802,7 @@ void genX(CmdEndRendering)(
+ 
+       if (anv_surface_is_valid(&image->planes[plane].shadow_surface) &&
+           (gfx->stencil_att.layout == VK_IMAGE_LAYOUT_GENERAL ||
++           gfx->stencil_att.layout == VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ ||
+            gfx->stencil_att.layout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT)) {
+          anv_image_copy_to_shadow(cmd_buffer, image,
+                                   VK_IMAGE_ASPECT_STENCIL_BIT,
+-- 
+2.56.1
+

@@ -444,7 +444,7 @@ public struct UpdateStager: Sendable {
 
 public enum HelperAction: String, Codable, Sendable { case apply, rollback, confirm, applyApp = "apply-app", stageDrivers = "stage-drivers",
     unstageDrivers = "unstage-drivers", wantBuild = "want-build", cancelBuild = "cancel-build",
-    exportLogs = "export-logs" }
+    exportLogs = "export-logs", retryGraphics = "retry-graphics" }
 
 public enum HelperState: String, Sendable {
     case idle, working, done, failed, rolledBack = "rolled-back", confirmed, relaunch, unknown

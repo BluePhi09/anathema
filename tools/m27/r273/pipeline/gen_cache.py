@@ -52,7 +52,9 @@ ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateE
 # old covers the patched instruction, for short patches also a neighbour, so a changed function can't match by chance.
 # unwind273 and opencl273 are not in this list: they are data, located by cie_site() and opencl_site().
 PATCHES = [
-    (CD, '__ZN11CoreDisplay16UseIOPresentmentEv', 0x0, '803d16', '31c0c3', 'fix40 CoreDisplay UseIOPresentment() -> false'),
+    # An unknown framebuffer counts as an integrated GPU's, so CoreDisplay looks for display pipes; where no driver of ours
+    # offers one it goes back to the framebuffer by itself, at every start.
+    (CD, '_GetGPUVendorForFramebufferService', 0x1bb, '4883f8ff0f94c0b90100000041bf08000000440f44f9', '4883f8ff0f94c0b90200000041bf08000000440f44f9', 'fix273gv CoreDisplay vendor of an unknown framebuffer: integrated'),
     (CD, '_CoreDisplay_CreateDisplayForCGXDisplayDevice', 0xb1d, '80b84c01000001740a', '80b84c010000019090', 'fix42 MetalDevice assert'),
     (SL, DISPLAY_STATE, 0x4dc, 'e8c030faff41807c243401', '0f1f44000041807c243401', 'fix43 SkyLight display-state header decode'),
     (SL, DISPLAY_STATE, 0xd1b, '83bdf0fcffff05', '83bdf0fcffff7f', 'fix45 mode gate'),

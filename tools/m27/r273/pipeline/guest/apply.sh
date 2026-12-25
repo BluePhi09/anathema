@@ -139,11 +139,6 @@ for d in $LD $LA; do for f in $d/com.apple.mediaremoted*.plist $d/com.apple.medi
 say "== fix37"
 fix37
 
-say "== fix39: CoreDisplay IOPresentment off (can't map the IONDRV framebuffer)"
-P=$MP/Library/Preferences/com.apple.CoreDisplay
-/usr/bin/defaults write $P useIOP -bool NO; /usr/bin/defaults write $P useIOP_onIG -bool NO
-/bin/chmod 644 $P.plist; /usr/sbin/chown root:wheel $P.plist
-
 say "== no screen saver at the login window (nothing to lock there; in a session it is the only idle lock and stays on)"
 P=$MP/Library/Preferences/com.apple.screensaver
 /usr/bin/defaults write $P loginWindowIdleTime -int 0

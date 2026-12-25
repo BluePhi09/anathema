@@ -11,6 +11,8 @@
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <math.h>
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -35,6 +37,33 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
 	"  uint x = gid; for (uint i = 0; i < iters; i++) x = x * 1664525u + 1013904223u; out[gid] = x; }\n"
 	"kernel void append(device atomic_uint *cnt [[buffer(0)]], device uint *log [[buffer(1)]], constant uint &idx [[buffer(2)]]) {\n"
 	"  uint i = atomic_fetch_add_explicit(cnt, 1u, memory_order_relaxed); log[i] = idx; }\n"
+	"struct Odd { half d; uchar q[4]; ushort h; };\n" // a uint at an address that is only even, as in llama.cpp's q5_0 blocks
+	"kernel void odd_mem(device const Odd *in [[buffer(0)]], device uint *out [[buffer(1)]], device Odd *back [[buffer(2)]], threadgroup uint *shm [[threadgroup(0)]],\n"
+	"                    uint i [[thread_index_in_threadgroup]], uint gid [[thread_position_in_grid]]) {\n"
+	"  threadgroup uint *two[2] = {shm, shm + 64}; two[in[gid].h & 1][i] = gid + 1; two[~in[gid].h & 1][i] = 7;\n" // pointers to threadgroup memory in an array
+	"  threadgroup_barrier(mem_flags::mem_threadgroup); out[gid] = *(device const uint *)in[gid].q + two[in[gid].h & 1][i] * 3 + two[~in[gid].h & 1][i];\n"
+	"  *(device uint *)back[gid].q = out[gid]; }\n"
+	"kernel void brain(device const bfloat *a [[buffer(0)]], device const float *f [[buffer(1)]], device bfloat *o [[buffer(2)]], device float *g [[buffer(3)]],\n"
+	"                  uint i [[thread_position_in_grid]]) {\n"
+	"  bfloat x = a[i], y = bfloat(f[i]); o[i] = y; o[i + 64] = x * y + 1.5bf; o[i + 128] = as_type<bfloat>(ushort(i * 517)); o[i + 192] = bfloat(int(i) * 257);\n"
+	"  g[i] = float(x); g[i + 64] = float(half(y)); bfloat4 v = bfloat4(x, y, x, y); g[i + 128] = dot(float4(v), float4(1, 2, 4, 8)); g[i + 192] = float(as_type<ushort>(-x)); g[i + 256] = float(as_type<half>(ushort(i * 37))) * 16777216.0f; }\n"
+	"kernel void sg_ways(device uint *out [[buffer(0)]], constant uint &mode [[buffer(1)]], uint i [[thread_index_in_threadgroup]], uint g [[threadgroup_position_in_grid]],\n"
+	"                    uint s [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {\n"
+	"  uint n = g * 4 + s, r = 0, o = (g * 128 + i) * 16; if (n == 5) return;\n" // one SIMD-group leaves early, the others go round 1 to 4 times
+	"  for (uint k = 0; k <= n % 4; k++) r = r * 3 + simd_sum(i + k) + simd_shuffle_xor(i, 1 << k);\n"
+	"  out[o] = r; out[o + 1] = simd_prefix_exclusive_sum(l + 1); out[o + 2] = simd_prefix_inclusive_sum(n + 1); out[o + 3] = uint(simd_prefix_exclusive_product(l < 5 ? 2.0f : 1.0f));\n"
+	"  out[o + 4] = uint(ulong(simd_vote::vote_t(simd_active_threads_mask()))); out[o + 5] = simd_max(i) * 1000 + simd_min(i); out[o + 6] = simd_any(l == 31 && (n & 1)) * 2 + simd_all(l < 32 - (n & 1));\n"
+	"  out[o + 7] = simd_broadcast(i, 7) * 1000 + simd_broadcast_first(i); out[o + 8] = simd_is_first(); out[o + 9] = quad_sum(i) * 2 + quad_all(i % 8 < 4); out[o + 10] = simd_shuffle_and_fill_up(i, i + 1000, 3);\n"
+	"  out[o + 11] = uint(simd_sum(float(i))) + simd_xor(i * 7); out[o + 12] = simd_shuffle_down(i, 2) * (l < 30) + 1; int v = simd_min(int(l) - int(n)); out[o + 13] = uint(v);\n"
+	"  if (l & 1) out[o + 14] = simd_sum(l) * 100 + simd_broadcast_first(l); out[o + 15] = 1; }\n"
+	"kernel void sat(device uint4 *o [[buffer(0)]], uint i [[thread_position_in_grid]]) { uint a = i * 0x01234567u, b = i * 0x89abcdefu; ushort2 h = ushort2(a, b >> 7), k = ushort2(b, a >> 9);\n"
+	"  o[i] = uint4(a > b ? a - b : 0, a > ~b ? ~0u : a + b, as_type<uint>(select(ushort2(0), h - k, h > k)), uint(clamp(int(short(h.x)) + int(short(k.x)), -32768, 32767))); }\n"
+	"kernel void small_scratch(device uint *o [[buffer(0)]], constant uint &n [[buffer(1)]], uint i [[thread_position_in_grid]]) { uint a[64]; for (uint k = 0; k < 64; k++) a[k] = k * i;\n"
+	"  for (uint j = 0; j < n; j++) a[(j * 7 + i) & 63] += a[(j * 13) & 63] ^ j; uint s = 0; for (uint k = 0; k < 64; k++) s = s * 31 + a[k]; o[i] = s; }\n"
+	"kernel void large_scratch(device uint *o [[buffer(0)]], constant uint &n [[buffer(1)]], uint i [[thread_position_in_grid]]) { uint a[2048]; for (uint k = 0; k < 2048; k++) a[k] = k ^ i; for (uint j = 0; j < n; j++) a[(j * 7 + i) & 2047] += a[(j * 13) & 2047]; o[i] = a[i & 2047] + a[n & 2047]; }\n"
+	"kernel void unal(device char *o [[buffer(0)]], device const char *a [[buffer(1)]], constant uint &off [[buffer(2)]], uint i [[thread_position_in_grid]]) { uint n = i * 100 + off;\n"
+	"  *(device float4 *)(o + n) = *(device const float4 *)(a + n) * 2; *(device half4 *)(o + n + 18) = *(device const half4 *)(a + n + 18); *(device int2 *)(o + n + 28) = *(device const int2 *)(a + n + 28) + 1;\n"
+	"  *(device ulong *)(o + n + 36) = *(device const ulong *)(a + n + 36) + 1; *(device float3 *)(o + n + 48) = *(device const float3 *)(a + n + 48); *(device float2x4 *)(o + n + 64) = *(device const float2x4 *)(a + n + 64); }\n"
 	"kernel void inc(device uint *p [[buffer(0)]], uint gid [[thread_position_in_grid]]) { p[gid] += 1; }\n"
 	"kernel void tg_initial(device uint *out [[buffer(0)]], device const uint *never [[buffer(1)]], uint l [[thread_index_in_threadgroup]]) {\n"
 	"  threadgroup uint t[256]; if (l == never[0]) t[l] = 5; threadgroup_barrier(mem_flags::mem_threadgroup); out[l] = t[l]; }\n"
@@ -109,12 +138,15 @@ static void calibrate(void)
 	(void)pso(@"busy"); // the pipeline is made before the timing
 	uint32_t it = 1 << 16;
 	for (;;) {
-		id<MTLCommandBuffer> cb = [queue commandBuffer];
-		encodeBusy(cb, o, it);
-		CFTimeInterval t0 = CACurrentMediaTime();
-		[cb commit];
-		[cb waitUntilCompleted];
-		double t = CACurrentMediaTime() - t0;
+		double t = 1e9;
+		for (int k = 0; k < 3; k++) { // the shortest: lavapipe compiles in the first run, and a busy machine makes one long (cases 38 and 41 then got far too little work)
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			encodeBusy(cb, o, it);
+			CFTimeInterval t0 = CACurrentMediaTime();
+			[cb commit];
+			[cb waitUntilCompleted];
+			t = MIN(t, CACurrentMediaTime() - t0);
+		}
 		if (t > 0.02 || it >= (1u << 30)) { // times 4 once more is 0: without an end on a card that does nothing
 			busyIters = (uint32_t)(it * (0.05 / t));
 			printf("busy kernel: %u iterations for ~50 ms\n", busyIters);
@@ -274,8 +306,12 @@ static int childMain(int argc, char **argv)
 		return cb.status == MTLCommandBufferStatusError && cb.error.code == MTLCommandBufferErrorTimeout && handler &&
 		               work.status == MTLCommandBufferStatusCompleted && o[0] == 0x5a && o[4095] == 0x5a ? 0 : 1;
 	}
-	if ([mode isEqualToString:@"--child43"]) { // ~2 s of GPU work in flight, then exit at once
+	if ([mode isEqualToString:@"--child43"] || [mode isEqualToString:@"--child43s"]) { // GPU work in flight, then exit at once
 		uint32_t iters = (uint32_t)strtoul(argv[2], NULL, 10);
+		id<MTLCommandBuffer> first = [queue commandBuffer]; // lavapipe compiles at the first use, with an LLVM of its own that is destroyed at exit
+		encodeBusy(first, buf(64), 1);
+		[first commit];
+		[first waitUntilCompleted];
 		id<MTLCommandBuffer> cb = [queue commandBuffer];
 		encodeBusy(cb, buf(64), iters);
 		[cb commit];
@@ -291,8 +327,13 @@ static int childMain(int argc, char **argv)
 
 static BOOL want(NSSet *only, int n) { return !only.count || [only containsObject:@(n)]; }
 
+// work that ends while the process is in its exit handlers: this one is registered before Metal is loaded, so it runs last,
+// after the static objects of every library are gone
+static void lastHandler(void) { usleep(1500000); }
+
 int main(int argc, char **argv)
 {
+	if (argc > 1 && !strcmp(argv[1], "--child43s")) atexit(lastHandler);
 	@autoreleasepool {
 		NSMutableSet *only = [NSMutableSet set];
 		for (int i = 1; i < argc; i++) [only addObject:@(atoi(argv[i]))];
@@ -1006,23 +1047,281 @@ int main(int argc, char **argv)
 			int st = 0, st2 = 0;
 			double secs = 0, secs2 = 0;
 			NSString *o1 = child(@[@"--child41"], @{@"ANATHEMA_METAL_TEST_LOSE": @"lose"}, 20, &st, &secs);
-			NSString *o2 = child(@[@"--child41w", [NSString stringWithFormat:@"%u", busyIters * 40]], @{@"ANATHEMA_METAL_WATCHDOG_MS": @"500"}, 20, &st2, &secs2);
+			NSString *o2 = child(@[@"--child41w", [NSString stringWithFormat:@"%u", busyIters * 40]], @{@"ANATHEMA_METAL_WATCHDOG_MS": [dev.name hasPrefix:@"Processor"] ? @"80" : @"500"}, 20, &st2, &secs2); // the processor gets six times as long
 			BOOL ok = WIFEXITED(st) && !WEXITSTATUS(st) && secs < 10 && WIFEXITED(st2) && !WEXITSTATUS(st2) && secs2 < 10;
 			result(41, ok, @"loss (test hook): %.1f s, %@; watchdog 500 ms on a ~2 s kernel: %.1f s, %@", secs,
 			       [o1 stringByReplacingOccurrencesOfString:@"\n" withString:@" "], secs2, [o2 stringByReplacingOccurrencesOfString:@"\n" withString:@" "]);
 		}
 		if (want(only, 43)) {
+			if (!busyIters) calibrate(); // the case by itself
 			NSUInteger before = crashReports();
 			int st = 0, st2 = 0;
 			double secs = 0, secs2 = 0;
 			NSString *o1 = child(@[@"--child43", [NSString stringWithFormat:@"%u", busyIters * 40]], @{}, 30, &st, &secs);
+			int st3 = 0;
+			double secs3 = 0;
+			(void)child(@[@"--child43s", [NSString stringWithFormat:@"%u", busyIters * 10]], @{}, 30, &st3, &secs3);
 			sleep(3); // crash reports are written after the fact
 			NSUInteger after = crashReports();
 			(void)child(@[@"--child43b"], @{}, 30, &st2, &secs2);
-			BOOL ok = WIFEXITED(st) && !WEXITSTATUS(st) && secs < 5 && after == before && WIFEXITED(st2) && !WEXITSTATUS(st2);
-			result(43, ok, @"exit with ~2 s in flight: %s after %.2f s (%@), crash reports %lu -> %lu; next process %s",
-			       WIFEXITED(st) ? "exited" : "killed/signalled", secs, [o1 stringByReplacingOccurrencesOfString:@"\n" withString:@" "],
+			BOOL ok = WIFEXITED(st) && !WEXITSTATUS(st) && secs < 5 && WIFEXITED(st3) && !WEXITSTATUS(st3) && after == before && WIFEXITED(st2) && !WEXITSTATUS(st2);
+			result(43, ok, @"exit with ~2 s in flight: %s after %.2f s, with work that ends in the last exit handler: %s (%@), crash reports %lu -> %lu; next process %s",
+			       WIFEXITED(st) ? "exited" : "killed/signalled", secs, WIFEXITED(st3) ? "exited" : "killed/signalled", [o1 stringByReplacingOccurrencesOfString:@"\n" withString:@" "],
 			       (unsigned long)before, (unsigned long)after, WIFEXITED(st2) && !WEXITSTATUS(st2) ? "works" : "FAILS");
+		}
+		if (want(only, 60)) { // buffers over the program's own memory: pages it may only read, and both sides at work in one buffer
+			const size_t len = 4 << 20, n = len / 4;
+			char path[] = "/tmp/rttest60.XXXXXX";
+			int fd = mkstemp(path);
+			uint32_t *v = malloc(len);
+			for (size_t i = 0; i < n; i++) v[i] = (uint32_t)i * 7;
+			BOOL made = write(fd, v, len) == (ssize_t)len;
+			close(fd);
+			fd = open(path, O_RDONLY);
+			unlink(path);
+			uint32_t *ro = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0), *priv = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+			int bad[4] = {0};
+			for (int k = 0; k < 2; k++) { // as llama.cpp gives its model; twice, since the first run may copy
+				id<MTLBuffer> b = [dev newBufferWithBytesNoCopy:k ? priv : ro length:len options:MTLResourceStorageModeShared deallocator:nil], y = buf(len), kk = buf(4);
+				*(uint32_t *)kk.contents = 5;
+				for (int r = 0; r < 2; r++) {
+					memset(y.contents, 0, len);
+					id<MTLCommandBuffer> cb = run1(@"affine", @[b, y, kk], MTLSizeMake(n, 1, 1), MTLSizeMake(256, 1, 1), YES);
+					id<MTLBuffer> want5 = buf(len);
+					run1(@"affine", @[({ id<MTLBuffer> c = buf(len); memcpy(c.contents, v, len); c; }), want5, kk], MTLSizeMake(n, 1, 1), MTLSizeMake(256, 1, 1), YES);
+					bad[k] += cb.status != MTLCommandBufferStatusCompleted || memcmp(y.contents, want5.contents, len) || !*(uint32_t *)((char *)y.contents + 4);
+				}
+			}
+			// two command buffers one after the other without a wait, and the program writes to the other half meanwhile
+			uint32_t *rw = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+			id<MTLBuffer> b = [dev newBufferWithBytesNoCopy:rw length:len options:MTLResourceStorageModeShared deallocator:nil];
+			for (int r = 0; r < 20; r++) {
+				id<MTLCommandBuffer> last = nil;
+				for (int c = 0; c < 4; c++) {
+					id<MTLCommandBuffer> cb = last = [queue commandBuffer];
+					id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+					[e setComputePipelineState:pso(@"inc")];
+					[e setBuffer:b offset:0 atIndex:0];
+					[e dispatchThreads:MTLSizeMake(n / 2, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+					[e endEncoding];
+					[cb commit];
+					for (size_t i = n / 2 + c; i < n; i += 4) rw[i] = (uint32_t)(r * 4 + c);
+				}
+				[last waitUntilCompleted];
+			}
+			for (size_t i = 0; i < n / 2; i++) bad[2] += rw[i] != 80;
+			for (size_t i = n / 2; i < n; i++) bad[3] += rw[i] != 76 + i % 4;
+			result(60, made && !bad[0] && !bad[1] && !bad[2] && !bad[3], @"read-only pages: shared %d, private %d wrong; four command buffers in a row: %d of the GPU's, %d of the program's values wrong",
+			       bad[0], bad[1], bad[2], bad[3]);
+		}
+		if (want(only, 61)) { // memory and types llama.cpp needs
+			struct { uint16_t d; uint8_t q[4]; uint16_t h; } __attribute__((packed)) *in;
+			id<MTLBuffer> a = buf(8 * 256), o = buf(4 * 256), back = buf(8 * 256);
+			in = a.contents;
+			for (uint32_t i = 0; i < 256; i++) { uint32_t q = i * 0x01020305u; in[i].d = 0; memcpy(in[i].q, &q, 4); in[i].h = i * 3; }
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+			[e setComputePipelineState:pso(@"odd_mem")];
+			[e setBuffer:a offset:0 atIndex:0];
+			[e setBuffer:o offset:0 atIndex:1];
+			[e setBuffer:back offset:0 atIndex:2];
+			[e setThreadgroupMemoryLength:512 atIndex:0];
+			[e dispatchThreads:MTLSizeMake(256, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+			[e endEncoding];
+			[cb commit];
+			[cb waitUntilCompleted];
+			int bad = 0, badB = 0, small = 0;
+			for (uint32_t i = 0; i < 256; i++) {
+				uint32_t w = i * 0x01020305u + (i + 1) * 3 + 7, g;
+				memcpy(&g, (char *)back.contents + 8 * i + 2, 4);
+				bad += ((uint32_t *)o.contents)[i] != w || g != w;
+			}
+			id<MTLBuffer> x = buf(128), f = buf(256), bo = buf(512), g = buf(1280);
+			uint16_t *xs = x.contents, *bs = bo.contents;
+			float *fs = f.contents, *gs = g.contents;
+			uint16_t (^brain)(float) = ^(float y) { uint32_t u; memcpy(&u, &y, 4); return (uint16_t)(isnan(y) ? u >> 16 | 0x40 : (u + 0x7fff + (u >> 16 & 1)) >> 16); };
+			float (^wide)(uint16_t) = ^(uint16_t h) { uint32_t u = (uint32_t)h << 16; float y; memcpy(&y, &u, 4); return y; };
+			for (uint32_t i = 0; i < 64; i++) {
+				xs[i] = brain((i - 31.f) * 0.37f);
+				uint32_t u = 0x3f800000 + i * 0x1357 + (i & 8 ? 0x8000 : 0);
+				if (i >= 48) u = 0x40000000 + (i - 48) * 0x8000; // halfway: to the even one
+				memcpy(&fs[i], &u, 4);
+			}
+			run1(@"brain", @[x, f, bo, g], MTLSizeMake(64, 1, 1), MTLSizeMake(32, 1, 1), YES);
+			for (uint32_t i = 0; i < 64; i++) {
+				float vx = wide(xs[i]), vy = wide(brain(fs[i]));
+				badB += bs[i] != brain(fs[i]) || (bs[i + 64] != brain(wide(brain(vx * vy)) + 1.5f) && bs[i + 64] != brain(vx * vy + 1.5f)) || bs[i + 128] != (uint16_t)(i * 517) || bs[i + 192] != brain((float)(i * 257)) ||
+				        gs[i] != vx || gs[i + 64] != (float)(__fp16)vy || fabsf(gs[i + 128] - (5 * vx + 10 * vy)) > 1e-4f || gs[i + 192] != (float)(xs[i] ^ 0x8000);
+				if (i * 37 < 1024) small += gs[i + 256] != i * 37; // halves below the smallest normal one (llama.cpp's fp4 types)
+			}
+			result(61, !bad && !badB && !small, @"%d of 256 values at odd places wrong, %d of 64 bfloats, %d of 28 smallest halves", bad, badB, small);
+		}
+		if (want(only, 62)) { // SIMD-groups that go different ways in one threadgroup: each sees its own 32 lanes only
+			enum { G = 6, T = 128 };
+			id<MTLBuffer> o = buf(G * T * 64), m = buf(4);
+			memset(o.contents, 0xff, o.length);
+			run1(@"sg_ways", @[o, m], MTLSizeMake(G, 1, 1), MTLSizeMake(T, 1, 1), NO);
+			int bad[16] = {0}, odd = 0;
+			for (uint32_t g = 0; g < G; g++)
+				for (uint32_t i = 0; i < T; i++) {
+					const uint32_t *v = (uint32_t *)o.contents + (g * T + i) * 16, l = i % 32, b = i - l, n = g * 4 + i / 32, all = b * 32 + 496;
+					uint32_t w[16] = {0}, x = 0;
+					for (uint32_t k = 0; k <= n % 4; k++) w[0] = w[0] * 3 + all + 32 * k + (i ^ 1u << k);
+					for (uint32_t k = 0; k < 32; k++) x ^= (b + k) * 7;
+					w[1] = l * (l + 1) / 2; w[2] = (n + 1) * (l + 1); w[3] = 1u << MIN(l, 5u); w[4] = 0xffffffff; w[5] = (b + 31) * 1000 + b; w[6] = n & 1 ? 2 : 1;
+					w[7] = (b + 7) * 1000 + b; w[8] = !l; w[9] = ((i & ~3u) * 4 + 6) * 2 + (i % 8 < 4); w[10] = l < 3 ? b + 29 + l + 1000 : i - 3; w[11] = all + x; w[12] = l < 30 ? i + 3 : 1;
+					w[13] = -n; w[14] = l & 1 ? 25601 : 0xffffffff; w[15] = 1;
+					for (int k = 0; k < 16; k++) if (v[k] != (n == 5 ? 0xffffffff : w[k])) k == 14 ? odd++ : bad[k]++;
+				}
+			NSMutableString *s = [NSMutableString string];
+			int sum = 0;
+			for (int k = 0; k < 16; k++) [s appendFormat:@" %d", bad[k]], sum += bad[k];
+			result(62, !sum, @"wrong by function:%@; in a branch that half of the lanes take: %d of 368%@", s, odd, odd ? @" (known where SIMD-groups are emulated)" : @"");
+		}
+		if (want(only, 63)) { // pointers to functions as values: from a table and to the library's own, chosen, stored and handed on
+			NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\nusing fn_t = float(float, float); using fp_t = fn_t *;\n"
+				"[[visible]] float add2(float a, float b) { return a + 2 * b; }\n[[visible]] float mul3(float a, float b) { return a * b * 3; }\n[[visible]] float sub(float a, float b) { return a - b; }\n"
+				"struct Ops { fp_t f, g; int n; };\n"
+				"static float fold(Ops o, float x) { for (int i = 0; i < o.n; i++) x = i & 1 ? o.g(x, i) : o.f(x, i); return x; }\n"
+				"kernel void fnp(device float4 *o [[buffer(0)]], visible_function_table<fn_t> t [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+				"  fp_t a = t[i % 3], own = i % 5 < 2 ? &sub : &add2; fp_t all[3] = {a, own, t[1]}; Ops s = {a, own, int(i % 4)};\n"
+				"  o[i] = float4(fold(s, i), all[i % 3](i, 2), a == nullptr ? 100 : 200, (i & 1 ? a : own)(1, i)); }\n";
+			NSError *e = nil;
+			id<MTLLibrary> l = [dev newLibraryWithSource:src options:nil error:&e];
+			MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
+			cd.computeFunction = [l newFunctionWithName:@"fnp"];
+			MTLLinkedFunctions *lf = [MTLLinkedFunctions new];
+			id<MTLFunction> f1 = [l newFunctionWithName:@"add2"], f2 = [l newFunctionWithName:@"mul3"];
+			if (l) lf.functions = @[ f1, f2, [l newFunctionWithName:@"sub"] ]; // (a pointer to a visible function needs it linked, too)
+			cd.linkedFunctions = lf;
+			id<MTLComputePipelineState> p = l ? [dev newComputePipelineStateWithDescriptor:cd options:0 reflection:nil error:&e] : nil;
+			int bad = 0;
+			if (p) {
+				MTLVisibleFunctionTableDescriptor *td = [MTLVisibleFunctionTableDescriptor new];
+				td.functionCount = 3;
+				id<MTLVisibleFunctionTable> t = [p newVisibleFunctionTableWithDescriptor:td];
+				[t setFunction:[p functionHandleWithFunction:f1] atIndex:0];
+				[t setFunction:[p functionHandleWithFunction:f2] atIndex:1];
+				[t setFunction:[p functionHandleWithFunction:f2] atIndex:2];
+				id<MTLBuffer> o = buf(64 * 16);
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLComputeCommandEncoder> en = [cb computeCommandEncoder];
+				[en setComputePipelineState:p];
+				[en setBuffer:o offset:0 atIndex:0];
+				[en setVisibleFunctionTable:t atBufferIndex:1];
+				[en dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+				[en endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+				float (^call)(int, float, float) = ^(int k, float a, float b) { return k == 0 ? a + 2 * b : k == 1 ? a * b * 3 : a - b; };
+				for (int i = 0; i < 64; i++) {
+					const int a = i % 3 ? 1 : 0, own = i % 5 < 2 ? 2 : 0, all[3] = {a, own, 1};
+					float x = i, *g = (float *)o.contents + 4 * i;
+					for (int k = 0; k < i % 4; k++) x = call(k & 1 ? own : a, x, k);
+					bad += g[0] != x || g[1] != call(all[i % 3], i, 2) || g[2] != 200 || g[3] != call(i & 1 ? a : own, 1, i);
+				}
+			}
+			result(63, p && !bad, @"%d of 64 wrong%@", bad, p ? @"" : [@", no pipeline: " stringByAppendingString:e.localizedDescription]);
+		}
+		if (want(only, 64)) { // a linked function that takes less than its caller hands over
+			NSError *e = nil;
+			id<MTLLibrary> a = [dev newLibraryWithSource:@"[[visible]] float outer(float a) { return a * a + 7; }" options:nil error:&e],
+			               b = [dev newLibraryWithSource:@"[[visible]] float outer(float a, float b);\nkernel void user(device float *o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = outer(i, 3 - float(i)) + 1; }" options:nil error:&e];
+			MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
+			MTLLinkedFunctions *lf = [MTLLinkedFunctions new];
+			if (a && b) lf.privateFunctions = @[ [a newFunctionWithName:@"outer"] ];
+			cd.computeFunction = [b newFunctionWithName:@"user"];
+			cd.linkedFunctions = lf;
+			id<MTLComputePipelineState> p = a && b ? [dev newComputePipelineStateWithDescriptor:cd options:0 reflection:nil error:&e] : nil;
+			id<MTLBuffer> o = buf(64 * 4);
+			int bad = 0;
+			if (p) {
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLComputeCommandEncoder> en = [cb computeCommandEncoder];
+				[en setComputePipelineState:p];
+				[en setBuffer:o offset:0 atIndex:0];
+				[en dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+				[en endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+				for (int i = 0; i < 64; i++) bad += ((float *)o.contents)[i] != i * i + 8;
+			}
+			result(64, p && !bad, @"%d of 64 wrong%@", bad, p ? @"" : [@", no pipeline: " stringByAppendingString:e.localizedDescription]);
+		}
+		if (want(only, 65)) { // saturating arithmetic the compiler recognizes in ordinary code
+			id<MTLBuffer> o = buf(1024 * 16);
+			id<MTLCommandBuffer> cb = run1(@"sat", @[o], MTLSizeMake(1024, 1, 1), MTLSizeMake(64, 1, 1), YES);
+			int bad = 0;
+			for (uint32_t i = 0; i < 1024; i++) {
+				uint32_t *v = (uint32_t *)o.contents + 4 * i, a = i * 0x01234567u, b = i * 0x89abcdefu;
+				uint16_t h0 = a, h1 = b >> 7, k0 = b, k1 = a >> 9;
+				int s = (int16_t)h0 + (int16_t)k0;
+				bad += v[0] != (a > b ? a - b : 0) || v[1] != (a > ~b ? ~0u : a + b) || v[2] != ((h0 > k0 ? h0 - k0 : 0) | (uint32_t)(h1 > k1 ? h1 - k1 : 0) << 16) ||
+				       v[3] != (uint32_t)MAX(-32768, MIN(32767, s));
+			}
+			result(65, !bad && cb.status == MTLCommandBufferStatusCompleted, @"%d of 1024 wrong", bad);
+		}
+		if (want(only, 66)) { // vectors at addresses that keep only their components' alignment: llama.cpp's norms of a view. NVIDIA's cards end the channel for it
+			id<MTLBuffer> o = buf(25616), a = buf(25616), k = buf(4);
+			int bad = 0, dead = 0;
+			for (uint32_t off = 0; off < 16; off += 4) {
+				for (int i = 0; i < 6404; i++) ((float *)a.contents)[i] = i + 1;
+				memset(o.contents, 0, 25616);
+				*(uint32_t *)k.contents = off;
+				dead += run1(@"unal", @[o, a, k], MTLSizeMake(256, 1, 1), MTLSizeMake(64, 1, 1), YES).status != MTLCommandBufferStatusCompleted;
+				for (int i = 0; i < 256; i++) {
+					char w[100] = {0}, *x = (char *)a.contents + i * 100 + off, *y = (char *)o.contents + i * 100 + off;
+					memcpy(w, x, 16);
+					for (int j = 0; j < 4; j++) ((float *)w)[j] *= 2;
+					memcpy(w + 18, x + 18, 8);
+					memcpy(w + 28, x + 28, 32);
+					((int *)w)[7]++, ((int *)w)[8]++;
+					uint64_t l;
+					memcpy(&l, x + 36, 8), l++, memcpy(w + 36, &l, 8);
+					memset(w + 44, 0, 4);
+					memcpy(w + 48, x + 48, 12), memcpy(w + 60, "\0\0\0", 4), memcpy(w + 64, x + 64, 32);
+					bad += memcmp(w, y, 60) || memcmp(w + 64, y + 64, 32);
+				}
+			}
+			result(66, !bad && !dead, @"%d of 1024 wrong, %d of 4 command buffers failed", bad, dead);
+		}
+		if (want(only, 67)) { // a kernel that needs more private memory than any before it is submitted while an earlier one still works on its own
+			enum { N = 4096 };
+			id<MTLBuffer> o = buf(4 * N), ref = buf(4 * N), big = buf(4 * N), n = buf(4);
+			double t0 = 0;
+			for (*(uint32_t *)n.contents = 1000; t0 < 0.02 && *(uint32_t *)n.contents < 1u << 26; *(uint32_t *)n.contents *= 4) { // alone: how long it takes
+				double a = CACurrentMediaTime();
+				run1(@"small_scratch", @[ref, n], MTLSizeMake(N, 1, 1), MTLSizeMake(64, 1, 1), YES);
+				t0 = CACurrentMediaTime() - a;
+			}
+			run1(@"small_scratch", @[ref, n], MTLSizeMake(N, 1, 1), MTLSizeMake(64, 1, 1), YES);
+			id<MTLComputePipelineState> ps[2];
+			for (int k = 0; k < 2; k++) ps[k] = pso(k ? @"large_scratch" : @"small_scratch");
+			id<MTLBuffer> few = buf(4);
+			*(uint32_t *)few.contents = 5000;
+			id<MTLCommandBuffer> cb[2];
+			for (int k = 0; k < 2; k++) {
+				cb[k] = [queue commandBuffer];
+				id<MTLComputeCommandEncoder> c = [cb[k] computeCommandEncoder];
+				[c setComputePipelineState:ps[k]];
+				[c setBuffer:k ? big : o offset:0 atIndex:0];
+				[c setBuffer:k ? few : n offset:0 atIndex:1];
+				[c dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+				[c endEncoding];
+				[cb[k] commit];
+				if (!k) usleep(5000);
+			}
+			for (int k = 0; k < 2; k++) [cb[k] waitUntilCompleted];
+			int bad = 0, bigBad = 0;
+			for (uint32_t i = 0; i < N; i++) {
+				bad += ((uint32_t *)o.contents)[i] != ((uint32_t *)ref.contents)[i];
+				uint32_t a[2048];
+				for (uint32_t k = 0; k < 2048; k++) a[k] = k ^ i;
+				for (uint32_t j = 0; j < 5000; j++) a[(j * 7 + i) & 2047] += a[(j * 13) & 2047];
+				bigBad += ((uint32_t *)big.contents)[i] != a[i & 2047] + a[5000 & 2047];
+			}
+			result(67, !bad && !bigBad && cb[0].status == MTLCommandBufferStatusCompleted && cb[1].status == MTLCommandBufferStatusCompleted,
+			       @"the small one (%.0f ms alone): %d of 4096 wrong, status %d; the large one: %d wrong, status %d", t0 * 4000, bad, (int)cb[0].status, bigBad, (int)cb[1].status);
 		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;

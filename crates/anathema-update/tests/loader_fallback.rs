@@ -1,7 +1,7 @@
 //! The helper and the loader agree on the ESP: the real loader check runs on the image the real helper wrote.
 mod common;
 use anathema_update::updater::{Outcome, Updater};
-use anathema_xboot::update::{take_back, undo_damaged, Esp, Outcome as Loader};
+use anathema_xboot::update::{on_screen, take_back, undo_damaged, Esp, Outcome as Loader};
 use common::image::{start, Image};
 use common::*;
 
@@ -31,6 +31,7 @@ fn an_update_that_never_boots_is_undone_and_reported() {
         assert_eq!(start(&mut esp), Loader::Counted(n));
     }
     assert_eq!(start(&mut esp), Loader::RolledBack);
+    assert!(on_screen(&mut esp).starts_with("The last system update did not start"));
 
     let u = updater(&env, &op, "after-fallback");
     assert_eq!(u.confirm(), Outcome::Done);
@@ -109,4 +110,56 @@ fn the_spare_copy_of_a_fresh_install_is_not_an_earlier_version() {
     assert_eq!(env.status()["message"], "A startup file was damaged, so Anathema put its spare copy back.");
     assert_eq!(env.install()["system"], v.as_str());
     assert_eq!(esp.read("anathema/xkc.bin").unwrap(), good);
+}
+
+/// A fresh installation with drivers that no real PC has run: the installer writes the pending file, no update does.
+fn with_new_drivers() -> (Env, Mem, Vec<u8>) {
+    let (env, mem) = (Env::new(), standard_image());
+    let v = env.install()["system"].as_str().unwrap().to_string();
+    let mut esp = Image(mem.clone());
+    assert!(esp.write("anathema/xkc.bin.prev", b"without the new drivers"));
+    let pending = format!("version={v}\nprevious={v}\ntries=0\ntarget=anathema/xkc.bin\nnew-drivers=AnathemaALC,AnathemaMSK\nend\n");
+    assert!(esp.write("anathema/update-pending", pending.as_bytes()));
+    let all = esp.read("anathema/xkc.bin").unwrap();
+    (env, mem, all)
+}
+
+#[test]
+fn new_drivers_that_do_not_start_go_and_the_user_is_told() {
+    let (env, mem, _) = with_new_drivers();
+    let (op, install) = (Opener::new(mem.clone()), env.install());
+    let mut esp = Image(mem.clone());
+    for n in 1..=3 {
+        assert_eq!(start(&mut esp), Loader::Counted(n));
+    }
+    assert_eq!(start(&mut esp), Loader::RolledBack);
+    let marker = String::from_utf8(esp.read("anathema/update-rolled-back").unwrap()).unwrap();
+    assert!(marker.contains("\nnew-drivers=AnathemaALC,AnathemaMSK\n"), "{marker}");
+    assert_eq!(on_screen(&mut esp), "macOS did not start with a new driver, so Anathema goes on without its new\ndrivers.");
+    assert_eq!(updater(&env, &op, "after").confirm(), Outcome::Done);
+    assert_eq!(env.status()["message"], "This PC didn't start with a new driver, so Anathema went on without its new drivers. The network port may not work.");
+    assert_eq!(env.install(), install);
+    let files = snapshot(&mem);
+    assert_eq!(files["anathema/xkc.bin"], b"without the new drivers");
+    assert!(!files.keys().any(|k| k.contains("update-") || k.contains(".prev")), "{:?}", files.keys());
+    assert_eq!(updater(&env, &op, "after").confirm(), Outcome::Nothing);
+}
+
+#[test]
+fn new_drivers_that_start_are_kept_without_a_message() {
+    let (env, mem, all) = with_new_drivers();
+    let (op, install) = (Opener::new(mem.clone()), env.install());
+    let mut esp = Image(mem.clone());
+    assert_eq!(start(&mut esp), Loader::Counted(1));
+    assert_eq!(updater(&env, &op, "after").confirm(), Outcome::Done);
+    assert!(!env.root().join("Library/Anathema/Updates/status.json").exists());
+    assert_eq!((env.install(), start(&mut esp)), (install.clone(), Loader::Nothing));
+    // from now on the smaller collection is the spare
+    assert_eq!(esp.read("anathema/xkc.bin").unwrap(), all);
+    assert_eq!(undo_damaged(&mut esp, |kc| kc == b"without the new drivers", &mut String::new()), Loader::RolledBack);
+    assert!(on_screen(&mut esp).starts_with("The files macOS starts from were damaged"));
+    assert!(take_back(&mut esp, &mut String::new()));
+    assert_eq!(updater(&env, &op, "later").confirm(), Outcome::Done);
+    assert_eq!(env.status()["message"], "A startup file was damaged, so Anathema put its spare copy back. It has no new drivers, so the network port may not work.");
+    assert_eq!(env.install(), install);
 }

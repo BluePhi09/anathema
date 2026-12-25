@@ -2,10 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>AnathemaMetalMark</key>
+	<string>@MARK@</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
-	<string>AnathemaMetal</string>
+	<string>AnathemaMetalGate</string>
 	<key>CFBundleIdentifier</key>
 	<string>net.summyt.anathema.metal</string>
 	<key>CFBundleInfoDictionaryVersion</key>

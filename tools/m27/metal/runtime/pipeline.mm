@@ -3,6 +3,9 @@
 // (PROBE.md §2); air2spv translates it once per pipeline state; Vulkan pipelines are made per threadgroup size and
 // threadgroup memory lengths (specialization constants, air2spv/abi.h) and cached.
 #import "runtime.h"
+#import "recorder.h"
+#include "shared.h"
+#import "fntable.h"
 #import "texture.h"
 #include <atomic>
 #include <map>
@@ -30,18 +33,38 @@ std::vector<uint8_t> anaFunctionAIR(id<MTLFunction> fn)
 air2spv::Options anaTranslatorOptions(AnaVk *vk)
 {
 	air2spv::Options opt;
-	opt.subgroupSize = vk->subgroup.subgroupSize;
+	// always 64: two SIMD-groups each. 1: emulated
+	const VkSubgroupFeatureFlags need = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT |
+	                                    VK_SUBGROUP_FEATURE_SHUFFLE_BIT | VK_SUBGROUP_FEATURE_CLUSTERED_BIT;
+	const bool simd64 = vk->minSubgroup == 64 && vk->maxSubgroup == 64 && (vk->subgroup.supportedOperations & need) == need;
+	opt.subgroupSize = vk->simd32 ? 32 : simd64 ? 64 : 1;
 	opt.float16 = vk->float16;
 	opt.int8 = vk->int8;
 	opt.float64 = vk->float64;
 	opt.int16 = vk->int16;
 	opt.storage8 = vk->storage8;
 	opt.storage16 = vk->storage16;
+	// Apple's and AMD's GPUs read a float4 at any multiple of 4, and programs count on it (llama.cpp's norms of a view, MPSGraph's
+	// reductions). NVIDIA's end the channel instead (Xid 13, "Misaligned Address"), and Mesa's NVK believes the Aligned of
+	// SPIR-V (nak_mem_access_size_align in nak_nir.c)
+	opt.splitUnaligned = vk->props.vendorID == 0x10de;
 	opt.minLod = vk->features.shaderResourceMinLod;
 	opt.gatherExtended = vk->features.shaderImageGatherExtended;
+	opt.geometry = vk->features.geometryShader;
+	opt.layerOutput = vk->layerOutput;
+	opt.viewportOutput = vk->viewportOutput && vk->features.multiViewport;
+	opt.clipDistance = vk->features.shaderClipDistance;
+	opt.stencilExport = vk->stencilExport;
+	opt.stencilBits = !vk->stencilExport;
+	opt.nullGuard = vk->props.vendorID == 0x10de;
+	opt.barycentric = vk->barycentric;
+	opt.fragmentSubgroups = (vk->subgroup.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) && (vk->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT);
+	opt.fixedBindings = vk->fixedBindings;
+	opt.framebufferFetch = vk->localRead;
+	opt.storageRead = !vk->fixedBindings || vk->features.shaderStorageImageReadWithoutFormat;
 	// debug (plist TranslatorOff = array of "float16", "int8", "int16", "float64"): translate as if the device lacked
 	// them (wider types instead), to find driver differences in the code we generate; "bounds": no range checks on
-	// buffer accesses
+	// buffer accesses; "unaligned": the other choice for vectors that aren't aligned
 	static NSArray *off = [] {
 		NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
 		return [pl[@"TranslatorOff"] isKindOfClass:[NSArray class]] ? (NSArray *)pl[@"TranslatorOff"] : @[];
@@ -50,6 +73,7 @@ air2spv::Options anaTranslatorOptions(AnaVk *vk)
 	if ([off containsObject:@"int8"]) opt.int8 = false;
 	if ([off containsObject:@"int16"]) opt.int16 = false;
 	if ([off containsObject:@"float64"]) opt.float64 = false;
+	if ([off containsObject:@"unaligned"]) opt.splitUnaligned = !opt.splitUnaligned;
 	if ([off containsObject:@"bounds"]) opt.boundsChecks = false;
 	return opt;
 }
@@ -92,16 +116,26 @@ static std::vector<uint8_t> bytesOf(id bc)
 	return v;
 }
 
+void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, const std::vector<uint32_t> &spv); // render.mm
+
 @implementation AnaComputePipeline {
 	air2spv::KernelInfo _info;
 	AnaMemRef _const;
 	VkShaderModule _module;
+	AnaHash _moduleHash;
+	uint64_t _air;
 	std::string _entry;
 	NSUInteger _maxThreads;
 	std::mutex _lock;
 	std::map<std::vector<uint32_t>, VkPipeline> _variants;
+	std::string _spvHash; // names the pipeline from run to run
 	NSArray *_samplers; // constexpr samplers
 	std::vector<uint32_t> _samplerSlots;
+	std::vector<std::string> _linked; // the functions its tables may hold, in the translator's order
+#ifdef ANA_RECORDER
+	std::string _recipe;
+#endif
+	VkPipelineLayout _layout;
 }
 
 - (instancetype)initWithDevice:(AnaDevice *)d function:(id<MTLFunction>)fn descriptor:(MTLComputePipelineDescriptor *)desc
@@ -122,22 +156,45 @@ static std::vector<uint8_t> bytesOf(id bc)
 	}
 	air2spv::Options opt = anaTranslatorOptions(vk);
 	opt.linked = anaLinkedFunctions(desc.linkedFunctions, "compute");
+	for (auto &l : opt.linked) _linked.push_back(l.name);
+	if (MTLStageInputOutputDescriptor *si = desc.stageInputDescriptor)
+		for (NSUInteger i = 0; i < 31; i++) {
+			MTLAttributeDescriptor *a = si.attributes[i];
+			if (a.format == MTLAttributeFormatInvalid) continue;
+			MTLBufferLayoutDescriptor *l = si.layouts[a.bufferIndex];
+			opt.stageIn.push_back({(uint32_t)i, (uint32_t)a.format, (uint32_t)a.offset, (uint32_t)a.bufferIndex, (uint32_t)l.stride, (uint32_t)l.stepFunction,
+			                       (uint32_t)l.stepRate, (uint32_t)si.indexBufferIndex, si.indexType == MTLIndexTypeUInt32});
+		}
 	std::vector<uint32_t> spv;
 	std::string err;
 	_entry = fn.name.UTF8String;
 	NSDate *t0 = [NSDate date];
+#ifdef ANA_RECORDER
+	_recipe = anaFunctionRecipe(fn) + (opt.linked.empty() ? "" : " linked") + (opt.stageIn.empty() ? "" : " stagein");
+#endif
 	if (!air2spv::translate(air.data(), air.size(), _entry, opt, spv, _info, err)) {
 		// Metal's normal failure path, naming what is unsupported (spec 03 §1.3)
+		anaLog("compute pipeline: %s: %s (%zu linked functions)", _entry.c_str(), err.c_str(), opt.linked.size());
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorUnsupported, @"%@: %s", fn.name, err.c_str());
 		return nil;
 	}
+	anaDumpShader(_entry, air, spv);
+	anaNameless(spv);
 	if (!(_samplers = anaConstSamplers(d, _info, _samplerSlots))) {
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorInternal, @"%@: constexpr samplers", fn.name);
 		return nil;
 	}
+	if (!(_layout = vk->layoutFor(_info.bindings, {}))) {
+		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorUnsupported, @"%@: too many textures and samplers for this device", fn.name);
+		return nil;
+	}
+	if (vk->fixedBindings) _spvHash = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
 	VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
 	smi.codeSize = spv.size() * 4;
 	smi.pCode = spv.data();
+	_moduleHash = anaHash(spv.data(), spv.size() * 4);
+	const uint64_t options[] = {opt.linked.size(), opt.stageIn.size()};
+	_air = anaRough(anaRough(anaRough(1, air.data(), air.size()), _entry.data(), _entry.size()), options, sizeof options);
 	if (vk->vkCreateShaderModule(vk->dev, &smi, nullptr, &_module) != VK_SUCCESS) {
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorInternal, @"%@: vkCreateShaderModule failed", fn.name);
 		return nil;
@@ -172,13 +229,31 @@ static std::vector<uint8_t> bytesOf(id bc)
 
 - (air2spv::KernelInfo)info { return _info; }
 - (AnaMemRef)constData { return _const; }
+- (const std::vector<air2spv::BufferArg> &)bufferArgs { return _info.buffers; }
+- (VkPipelineLayout)layout { return _layout; }
+- (AnaVk::StageBindings)stageBindings:(const ana_args *)a { return {&_info.bindings, a, &_samplerSlots}; }
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return _maxThreads; }
 - (NSUInteger)threadExecutionWidth { return 32; } // R4.9.10
 - (NSUInteger)staticThreadgroupMemoryLength { return (_info.staticThreadgroupBytes + 15) & ~15u; }
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { return 0; }
+- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)f { return anaFunctionHandle(self.anaDevice, _linked, f.name); }
+- (id<MTLFunctionHandle>)functionHandleWithName:(NSString *)n { return anaFunctionHandle(self.anaDevice, _linked, n); }
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)d
+{
+	return [[AnaFunctionTable alloc] initWithDevice:self.anaDevice count:d.functionCount];
+}
 - (BOOL)supportIndirectCommandBuffers { return NO; }
 - (BOOL)shaderValidationEnabled { return NO; }
 - (MTLShaderValidation)shaderValidation { return MTLShaderValidationDefault; }
+
+// shaderjob.mm: the lengths in the order of the kernel's threadgroup arguments, as recorder.mm writes them (at most 31)
+- (void)anaMakeSize:(MTLSize)tg tgmem:(const uint32_t *)lengths
+{
+	uint32_t byIndex[31] = {};
+	for (size_t i = 0; i < _info.threadgroupArgs.size() && i < 31; i++)
+		if (_info.threadgroupArgs[i].index < 31) byIndex[_info.threadgroupArgs[i].index] = lengths[i];
+	[self variantForSize:tg tgmem:byIndex error:nil];
+}
 
 - (VkPipeline)variantForSize:(MTLSize)tg tgmem:(const uint32_t *)lengths error:(NSString **)err
 {
@@ -241,16 +316,46 @@ static std::vector<uint8_t> bytesOf(id bc)
 		ents.push_back({ANA_SPEC_CONST_SAMPLER + k, (uint32_t)data.size() * 4, 4});
 		data.push_back(_samplerSlots[k]);
 	}
-	VkSpecializationInfo spec{(uint32_t)ents.size(), ents.data(), data.size() * 4, data.data()};
-	VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-	ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-	ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-	ci.stage.module = _module;
-	ci.stage.pName = _entry.c_str();
-	ci.stage.pSpecializationInfo = &spec;
-	ci.layout = vk->layout;
+	auto create = [self, vk, ents, data](VkPipeline *out) { // on a compiler thread, perhaps after everybody stopped waiting
+		VkSpecializationInfo spec{(uint32_t)ents.size(), ents.data(), data.size() * 4, data.data()};
+		VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+		ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+		ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+		ci.stage.module = self->_module;
+		ci.stage.pName = "main";
+		ci.stage.pSpecializationInfo = &spec;
+		VkPipelineShaderStageRequiredSubgroupSizeCreateInfo lanes{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
+		lanes.requiredSubgroupSize = 32;
+		if (self->_info.usesSimdgroup && !self->_info.simdEmulated && vk->simd32 && vk->subgroupSizeControl && vk->minSubgroup != vk->maxSubgroup)
+			ci.stage.pNext = &lanes;
+		ci.layout = self->_layout;
+		if (!vk->fixedBindings) // the shared list knows only the one layout
+			return anaMakePipeline(vk, nullptr, &ci, &self->_moduleHash, &self->_air, out, self->_entry.c_str());
+		return vk->vkCreateComputePipelines(vk->dev, vk->pipelineCache, 1, &ci, nullptr, out);
+	};
 	VkPipeline p = VK_NULL_HANDLE;
-	VkResult r = vk->compile([&] { return vk->vkCreateComputePipelines(vk->dev, vk->pipelineCache, 1, &ci, nullptr, &p); }, _entry.c_str());
+	VkResult r;
+	if (!vk->fixedBindings) {
+#ifdef ANA_RECORDER
+		const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#endif
+		r = create(&p);
+#ifdef ANA_RECORDER
+		std::string what;
+		for (uint32_t k : key) what += std::to_string(k) + " ";
+		anaRecord("c", clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0, what + "| " + _recipe);
+#endif
+	} else {
+		std::string id = AnaVk::pipelineKey({{_spvHash.data(), _spvHash.size()}, {data.data(), data.size() * 4}, {ents.data(), ents.size() * sizeof ents[0]}});
+		r = vk->compileLimited(create, _entry, id, &p, [self, key](VkPipeline late) {
+			std::lock_guard<std::mutex> g2(self->_lock);
+			VkPipeline &v = self->_variants[key];
+			if (v) // asked for again meanwhile
+				self.anaDevice.vk->vkDestroyPipeline(self.anaDevice.vk->dev, late, nullptr);
+			else
+				v = late;
+		});
+	}
 	if (r != VK_SUCCESS) {
 		if (err) *err = [NSString stringWithFormat:@"vkCreateComputePipelines: %d", r];
 		return VK_NULL_HANDLE;

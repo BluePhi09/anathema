@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Everything of a release that runs in macOS' kernel or belongs to the Metal layer, built from this checkout into one
+# folder for engine-bundle.sh --parts: every kext an installation gets, the Metal layer with its drivers for virtual machines
+# (Venus) and for the processor (lavapipe), NVIDIA's (NVK) and the HD 4600's (hasvk).
+#
+#   tools/release/parts.sh OUT_DIR        an empty folder, not in /tmp (the drivers' build is about 15 GB, in WORK)
+#
+# Needs what tools/m27/kext/portable/build.sh, tools/m27/metal/assets.sh, NVClean/tools/nvk/build.sh and tools/m27/hasvk/build.sh need (SDK, KEXTLD, WORK,
+# JOBS). Hours on a small machine; what the four scripts keep in WORK makes the next run short.
+set -euo pipefail
+out=$(mkdir -p "${1:?usage: parts.sh OUT_DIR}" && realpath "$1")
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+W=${WORK:-$HOME/m27}
+[ -z "$(ls -A "$out")" ] || { echo "parts.sh: $out is not empty" >&2; exit 1; }
+[ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] || { echo "parts.sh: the checkout has changes" >&2; exit 1; }
+bash "$repo/tools/m27/kext/build-all.sh" "$out/assets"
+mkdir -p "$out/logs" && mv "$out/assets"/*.log "$out/logs/"
+bash "$repo/tools/m27/metal/assets.sh" "$out/assets"
+bash "$repo/tools/m27/kext/NVClean/tools/nvk/build.sh" "$W/nvk"
+nvk=$W/nvk/out/anathema-nvk-macos-x86_64.tar.gz
+(cd "$W/nvk/out" && grep "$(basename "$nvk")" SHA256SUMS | sha256sum -c -)
+cp "$nvk" "$out/assets/"
+bash "$repo/tools/m27/hasvk/build.sh" "$W/hasvk"
+hasvk=$W/hasvk/out/anathema-hasvk-macos-x86_64.tar.gz
+(cd "$W/hasvk/out" && grep "$(basename "$hasvk")" SHA256SUMS | sha256sum -c -)
+cp "$hasvk" "$out/assets/"
+cargo run --manifest-path "$repo/Cargo.toml" -q --release -p anathema-core -- assets --assets "$out/assets"
+git -C "$repo" rev-parse HEAD >"$out/commit"
+echo "parts.sh: $(ls "$out/assets" | wc -l) parts of $(cut -c1-12 "$out/commit"), Metal layer $(bash "$repo/tools/m27/metal/mark.sh")"

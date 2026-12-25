@@ -107,7 +107,16 @@ struct Preferences {
         get { defaults.object(forKey: "toldUpdateResult") as? Date }
         nonmutating set { defaults.set(newValue, forKey: "toldUpdateResult") }
     }
+
+    /// When the graphics record the user was told about was written.
+    var toldGraphics: Date? {
+        get { defaults.object(forKey: "toldGraphics") as? Date }
+        nonmutating set { defaults.set(newValue, forKey: "toldGraphics") }
+    }
 }
+
+/// The button that lets a graphics card that is switched off be tried again.
+enum GraphicsRetry: Equatable, Sendable { case none, offered, working, ready, needsApproval, failed }
 
 /// The sheet with the list of logs. A new value each time, so `.sheet(item:)` shows it fresh.
 struct LogSheet: Identifiable {
@@ -139,6 +148,12 @@ final class CompanionModel {
     var busy: Bool { install.busy || appInstall.busy || driversPhase.busy || buildPhase.busy }
     /// Something that went wrong while the app was closed, shown on the Updates screen.
     var notice: String?
+    /// The desktop is drawn without the graphics card, shown on the first screen.
+    var graphicsNotice: String?
+    /// "Try again" under it: only when the card stays off.
+    var graphicsRetry: GraphicsRetry = .none
+    var graphicsHint = GraphicsRecord.retryHint
+    @ObservationIgnored var graphicsRecord = GraphicsRecord.file
     @ObservationIgnored private var readLastResult = false
     let prefs: Preferences
     /// AppKit: SwiftUI has no "show this file in Finder" action (openURL only opens). Replaceable in tests.
@@ -283,6 +298,7 @@ final class CompanionModel {
         // only now is the app known to work, which is what the helper is waiting to hear
         confirmLaunch()
         showLastResult()
+        showGraphics()
         resetBuild()
         if autoCheck { await checkForUpdates(manual: false) }
     }
@@ -303,10 +319,42 @@ final class CompanionModel {
         // an undo the user asked for is "rolled-back" too
         case .rolledBack where s.message.contains("did not start"):
             tell(info.install.map { "The last update did not start, so Anathema went back to version \(InstallInfo.shown($0.system))." } ?? s.message, at: at)
+        // the loader went on without the new drivers, or a startup file was damaged: the helper says which
+        case .rolledBack where !s.message.isEmpty && !s.message.hasPrefix("Went back to"):
+            tell(s.message, at: at)
         case .done where s.action == .apply && !version.isEmpty && install == .idle:
             if let boot = services.bootTime(), at > boot { install = .installed(version: version) }
         default:
             break
+        }
+    }
+
+    /// Said once per change, not at every start while basic graphics stay on.
+    private func showGraphics() {
+        guard let r = GraphicsRecord(contentsOf: graphicsRecord) else { return }
+        // a card that stays off is a state with a way out, so it is shown as long as it lasts
+        guard r.state == .off || prefs.toldGraphics != r.changed else { return }
+        prefs.toldGraphics = r.changed
+        graphicsNotice = r.message
+        graphicsHint = r.hint
+        if r.state == .off && services != nil { graphicsRetry = .offered }
+    }
+
+    /// Asks the helper to forget that the card failed. The driver looks at the next start.
+    func retryGraphics() async {
+        guard let services, !busy, graphicsRetry != .none, graphicsRetry != .working, graphicsRetry != .ready else { return }
+        graphicsRetry = .working
+        switch services.helper.prepare() {
+        case .ready: break
+        case .needsApproval: graphicsRetry = .needsApproval; return
+        case .unavailable: graphicsRetry = .failed; return
+        }
+        do {
+            let (_, at) = try services.channel.write(HelperRequest(action: .retryGraphics))
+            let end = try await services.channel.wait(for: .retryGraphics, since: at) { _ in }
+            graphicsRetry = end.state == .done ? .ready : .failed
+        } catch {
+            graphicsRetry = .failed
         }
     }
 

@@ -923,10 +923,6 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
         t.say("== fix89: kcpassword (autologin, test build)");
         t.put("private/etc/kcpassword", &c.kcpassword, 0o600)?;
     }
-    t.say("== fix39: CoreDisplay IOPresentment off");
-    for k in ["useIOP", "useIOP_onIG"] {
-        t.defaults_write("Library/Preferences/com.apple.CoreDisplay.plist", k, Value::Bool(false), 0o644)?;
-    }
     t.say("== fix56");
     if t.remove("System/Installation")? {
         t.say("removed System/Installation");
@@ -1595,7 +1591,7 @@ mod tests {
         }
         let h = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
         let p: [(&str, u64, &str); 9] = [
-            ("", 127225696, "31c0c3"), ("", 127452759, "9090"), ("", 96375315, "0f1f440000"), ("", 96377432, "7f"), ("", 96378832, "7f"),
+            ("", 128084084, "02"), ("", 127452759, "9090"), ("", 96375315, "0f1f440000"), ("", 96377432, "7f"), ("", 96378832, "7f"),
             ("", 287489933, "660f1f440000"),
             ("", 239422004, "c3"), ("", 133768190, "eb10"), ("", 84627536, "0f1f840000000000"),
         ];

@@ -3,6 +3,9 @@
 #import "runtime.h"
 #import "texture.h"
 #include <atomic>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <mutex>
 #include "calltimes.h"
 
 bool gRecycle = [] {
@@ -12,6 +15,25 @@ bool gRecycle = [] {
 	return on;
 }();
 
+// may the program write to these pages? 1 all, 0 none, -1 some or not mapped. ever: may it ever (the highest protection they can get)?
+static int anaPagesAllow(const void *p, size_t len, bool ever)
+{
+	mach_vm_address_t at = (mach_vm_address_t)p, end = at + len;
+	int yes = 0, no = 0;
+	while (at < end) {
+		mach_vm_size_t size = 0;
+		vm_region_basic_info_data_64_t info;
+		mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
+		mach_port_t obj = MACH_PORT_NULL;
+		mach_vm_address_t start = at;
+		if (mach_vm_region(mach_task_self(), &start, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n, &obj) != KERN_SUCCESS || start > at)
+			return -1;
+		((ever ? info.max_protection : info.protection) & VM_PROT_WRITE ? yes : no)++;
+		at = start + size;
+	}
+	return yes && no ? -1 : yes ? 1 : 0;
+}
+
 @implementation AnaBuffer {
 	AnaMemRef _mem;
 	NSUInteger _length;
@@ -20,6 +42,10 @@ bool gRecycle = [] {
 	void *_client;
 	void (^_dealloc)(void *, NSUInteger);
 	std::atomic<bool> _needsZero;
+	std::mutex _copyLock;
+	std::vector<uint8_t> _agreed; // what the program's pages and ours last had in common, once the GPU may write
+	bool _fixed;                  // the program can never write there: its pages were copied when the buffer was made
+	bool _saidReadOnly;
 }
 
 - (instancetype)initWithDevice:(AnaDevice *)d length:(NSUInteger)len options:(MTLResourceOptions)opt bytes:(const void *)bytes
@@ -41,41 +67,42 @@ bool gRecycle = [] {
 	bool host = sm != MTLStorageModePrivate || noCopy;
 	AnaAlloc a;
 	std::string why;
-	const bool rec = noCopy && gRecycle;
-	if (rec ? !d.vk->takeRecycled(len, a) : !d.vk->alloc(len, host, a, &why)) {
+	if (noCopy && d.vk->importHost(noCopy, len, a)) {
+		_mem = std::make_shared<AnaMem>(a);
+		if (dealloc) _mem->gone = ^{ dealloc(noCopy, len); };
+		return self;
+	}
+	_fixed = noCopy && anaPagesAllow(noCopy, len, true) == 0;
+	const bool vram = _fixed && !d.hasUnifiedMemory && len > (1 << 20); // the GPU's own memory is faster for it
+	const bool rec = noCopy && gRecycle && !vram;
+	if (vram ? !d.vk->alloc(len, false, a) && !d.vk->alloc(len, true, a, &why) : rec ? !d.vk->takeRecycled(len, a) : !d.vk->alloc(len, host, a, &why)) {
 		anaLog("newBuffer(%lu): %s", (unsigned long)len, rec ? "out of memory" : why.c_str());
 		return nil;
 	}
 	_mem = std::make_shared<AnaMem>(a);
 	_mem->recycled = rec;
 	if (noCopy) {
-		// no host-memory import on Venus (R4.3.10): the client's pages are copied in at each commit that uses
-		// the buffer and back when the command buffer completes
+		// no host-memory import on Venus and NVK (R4.3.10): the client's pages are copied in at each commit that uses
+		// the buffer, and what the GPU wrote back when the command buffer completes
 		_client = noCopy;
 		_dealloc = dealloc;
 		ANA_STEP("noCopy buffer: first copy in");
-		memcpy(a.map, noCopy, len);
+		if (a.map)
+			memcpy(a.map, noCopy, len);
+		else if (![self fill:d.vk from:(const uint8_t *)noCopy])
+			return nil;
 	} else if (host) {
 		if (bytes)
 			memcpy(a.map, bytes, len);
 		else
 			memset(a.map, 0, len); // new buffers read as zero (R4.3.6)
 	} else {
-		VkBuffer vb = a.buf;
 		AnaVk *vk = d.vk;
 		// zeroed by the first command buffer that uses it (R4.3.6; a fill and a wait here cost a host round trip per
 		// buffer on Venus); with initial bytes the copy below covers it all
 		_needsZero = !bytes;
 		if (bytes) { // Private with initial bytes: no CPU pointer, so through a staging buffer
-			AnaAlloc st;
-			if (vk->alloc(len, true, st)) {
-				memcpy(st.map, bytes, len);
-				vk->immediate([&](VkCommandBuffer cb) {
-					VkBufferCopy c{0, 0, len};
-					vk->vkCmdCopyBuffer(cb, st.buf, vb, 1, &c);
-				});
-				vk->free(st);
-			}
+			[self fill:vk from:(const uint8_t *)bytes];
 		}
 	}
 	return self;
@@ -85,6 +112,69 @@ bool gRecycle = [] {
 {
 	if (_dealloc)
 		_dealloc(_client, _length);
+}
+
+// memory the CPU doesn't see, through a staging buffer of at most 32 MiB
+- (BOOL)fill:(AnaVk *)vk from:(const uint8_t *)p
+{
+	const uint64_t step = 32ull << 20;
+	AnaAlloc st;
+	if (!vk->alloc(std::min<uint64_t>(_length, step), true, st))
+		return NO;
+	for (uint64_t at = 0; at < _length; at += step) {
+		const uint64_t n = std::min<uint64_t>(_length - at, step);
+		memcpy(st.map, p + at, n);
+		vk->immediate([&](VkCommandBuffer cb) {
+			VkBufferCopy c{0, at, n};
+			vk->vkCmdCopyBuffer(cb, st.buf, _mem->a.buf, 1, &c);
+		});
+	}
+	vk->free(st);
+	return YES;
+}
+
+// Program and GPU may use different parts of one buffer at the same time, and a second command buffer is often committed while the
+// first still computes in it. So neither direction copies everything: `_agreed` is what both sides last had in common, and only bytes
+// that differ from it are news. Without a GPU that writes there is no need for it.
+static void anaTakeNews(uint8_t *to, const uint8_t *from, uint8_t *agreed, size_t n)
+{
+	for (size_t i = 0; i < n; i += 64) {
+		const size_t m = std::min<size_t>(64, n - i);
+		if (!memcmp(from + i, agreed + i, m)) continue;
+		for (size_t k = i; k < i + m; k++)
+			if (from[k] != agreed[k]) to[k] = agreed[k] = from[k];
+	}
+}
+- (void)copyIn:(BOOL)gpuWrites
+{
+	if (_fixed) return;
+	std::lock_guard<std::mutex> g(_copyLock);
+	uint8_t *ours = (uint8_t *)_mem->a.map;
+	const uint8_t *theirs = (const uint8_t *)_client;
+	if (!_agreed.empty())
+		return anaTakeNews(ours, theirs, _agreed.data(), _length);
+	if (!gpuWrites) {
+		memcpy(ours, theirs, _length);
+		return;
+	}
+	_agreed.assign(theirs, theirs + _length);
+	memcpy(ours, _agreed.data(), _length);
+}
+- (void)copyOut
+{
+	std::lock_guard<std::mutex> g(_copyLock);
+	if (_agreed.empty()) return;
+	if (anaPagesAllow(_client, _length, false) != 1) { // a file mapped for reading, bound where the shader could write but doesn't
+		if (!_saidReadOnly) anaLog("buffer over read-only memory: nothing is written back");
+		_saidReadOnly = true;
+		return;
+	}
+	uint8_t part[16384];
+	for (size_t i = 0; i < _length; i += sizeof part) {
+		const size_t n = std::min(sizeof part, (size_t)_length - i);
+		AnaVk::readMapped(part, (const uint8_t *)_mem->a.map + i, n);
+		anaTakeNews((uint8_t *)_client + i, part, _agreed.data() + i, n);
+	}
 }
 
 - (AnaMemRef)mem { return _mem; }
@@ -113,10 +203,10 @@ bool gRecycle = [] {
 	return (MTLHazardTrackingMode)((_options & MTLResourceHazardTrackingModeMask) >> MTLResourceHazardTrackingModeShift);
 }
 - (NSUInteger)allocatedSize { return (_length + 15) & ~(NSUInteger)15; }
-- (id<MTLHeap>)heap { return nil; }
-- (NSUInteger)heapOffset { return 0; }
-- (BOOL)isAliasable { return NO; }
-- (void)makeAliasable {}
+- (id<MTLHeap>)heap { return anaHeapOf(self); }
+- (NSUInteger)heapOffset { return anaHeapOffset(self); }
+- (BOOL)isAliasable { return anaIsAliasable(self); }
+- (void)makeAliasable { anaMakeAliasable(self); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state
 {
 	MTLPurgeableState old = _purgeable ? _purgeable : MTLPurgeableStateNonVolatile;

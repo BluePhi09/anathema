@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // insts.cpp: LLVM instructions to SPIR-V, and memory access (spec 03 §2, §3, §5).
 #include "internal.h"
+#include <set>
 
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/GetElementPtrTypeIterator.h>
@@ -45,6 +46,95 @@ Id Translator::sextOdd(Id v, Type *t)
 
 // ---- memory ------------------------------------------------------------------------------------------------
 
+// i16 (or its vector) for half (or its vector)
+static Type *halfBits(Type *t)
+{
+	Type *i16 = Type::getInt16Ty(t->getContext());
+	auto *vt = dyn_cast<FixedVectorType>(t);
+	return vt ? (Type *)FixedVectorType::get(i16, vt->getNumElements()) : i16;
+}
+
+Id Translator::floatConst(Type *st, APFloat v)
+{
+	bool lost;
+	v.convert(st->getFltSemantics(), APFloat::rmNearestTiesToEven, &lost);
+	if (softHalf(st))
+		v.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven, &lost);
+	return b.cFloatBits(mapType(st), v.bitcastToAPInt().getZExtValue());
+}
+
+// `like`'s shape with components of type et
+static Type *shaped(Type *like, Type *et)
+{
+	auto *vt = dyn_cast<FixedVectorType>(like);
+	return vt ? (Type *)FixedVectorType::get(et, vt->getNumElements()) : et;
+}
+
+Id Translator::roundBrain(Type *t, Id v)
+{
+	Type *it = shaped(t, Type::getInt32Ty(t->getContext()));
+	Id u = mapType(it);
+	auto all = [&](uint32_t x) {
+		auto *vt = dyn_cast<FixedVectorType>(t);
+		return vt ? b.cComposite(u, std::vector<Id>(vt->getNumElements(), b.cU32(x))) : b.cU32(x);
+	};
+	Id x = b.op(spv::OpBitcast, u, {v});
+	Id odd = b.op(spv::OpBitwiseAnd, u, {b.op(spv::OpShiftRightLogical, u, {x, all(16)}), all(1)});
+	Id r = b.op(spv::OpIAdd, u, {b.op(spv::OpIAdd, u, {x, all(0x7fff)}), odd});
+	Id nan = b.op(spv::OpUGreaterThan, mapType(CmpInst::makeCmpResultType(it)), {b.op(spv::OpBitwiseAnd, u, {x, all(0x7fffffff)}), all(0x7f800000)});
+	r = b.op(spv::OpSelect, u, {nan, b.op(spv::OpBitwiseOr, u, {x, all(0x400000)}), r});
+	return b.op(spv::OpBitcast, mapType(t), {b.op(spv::OpBitwiseAnd, u, {r, all(0xffff0000)})});
+}
+
+Id Translator::bitcast(Id v, Type *from, Type *to)
+{
+	if (brain(from) && brain(to))
+		return v;
+	if (brain(from) || brain(to)) { // its bits are a float's upper half
+		Type *t = brain(from) ? from : to, *i16 = shaped(t, Type::getInt16Ty(t->getContext()));
+		Id u = mapType(shaped(t, Type::getInt32Ty(t->getContext())));
+		auto *vt = dyn_cast<FixedVectorType>(t);
+		Id sixteen = vt ? b.cComposite(u, std::vector<Id>(vt->getNumElements(), b.cU32(16))) : b.cU32(16);
+		if (brain(from)) {
+			v = b.op(spv::OpUConvert, mapType(i16), {b.op(spv::OpShiftRightLogical, u, {b.op(spv::OpBitcast, u, {v}), sixteen})});
+			return i16 == to ? v : bitcast(v, i16, to);
+		}
+		if (i16 != from) v = bitcast(v, from, i16);
+		return b.op(spv::OpBitcast, mapType(to), {b.op(spv::OpShiftLeftLogical, u, {b.op(spv::OpUConvert, u, {v}), sixteen})});
+	}
+	// a soft half's bits: packHalf2x16 of (x, 0), and back, element by element
+	auto each = [&](Type *t, Id x, Id rt, auto fn) {
+		auto *vt = dyn_cast<FixedVectorType>(t);
+		if (!vt)
+			return fn(x);
+		std::vector<uint32_t> parts;
+		for (unsigned i = 0; i < vt->getNumElements(); i++)
+			parts.push_back(fn(b.op(spv::OpCompositeExtract, mapType(vt->getElementType()), {x, i})));
+		return b.op(spv::OpCompositeConstruct, rt, parts);
+	};
+	Id f32 = b.tFloat(32), v2 = b.tVec(f32, 2);
+	if (softHalf(from) && softHalf(to))
+		return v;
+	if (softHalf(from)) {
+		Type *it = halfBits(from);
+		v = each(from, v, mapType(it), [&](Id x) {
+			Id p = b.op(spv::OpExtInst, tU32, {b.glsl450(), 58 /* PackHalf2x16 */, b.op(spv::OpCompositeConstruct, v2, {x, b.cFloatBits(f32, 0)})});
+			return b.op(spv::OpUConvert, b.tInt(16), {p});
+		});
+		return it == to ? v : b.op(spv::OpBitcast, mapType(to), {v});
+	}
+	if (softHalf(to)) {
+		Type *it = halfBits(to);
+		if (it != from)
+			v = b.op(spv::OpBitcast, mapType(it), {v});
+		return each(it, v, mapType(to), [&](Id x) {
+			Id u = b.op(spv::OpExtInst, v2, {b.glsl450(), 62 /* UnpackHalf2x16 */, b.op(spv::OpUConvert, tU32, {x})});
+			return b.op(spv::OpCompositeExtract, f32, {u, 0});
+		});
+	}
+	return b.op(spv::OpBitcast, mapType(to), {v});
+}
+
 Id Translator::wordPtr(unsigned as, Id idx)
 {
 	// out-of-range indices are clamped (spec 03 §3.3, §5.4: never corrupt other memory or fault)
@@ -57,6 +147,13 @@ Id Translator::wordPtr(unsigned as, Id idx)
 		throw Unsupported("thread memory access with no stack");
 	idx = b.op(spv::OpExtInst, tU32, {b.glsl450(), 38, idx, b.cU32(privWords - 1)});
 	return b.op(spv::OpAccessChain, b.tPtr(spv::StorageClassFunction, tU32), {privVar, idx});
+}
+
+// a pointer to threadgroup or thread memory is a 32-bit offset here, but takes the 8 bytes in memory that AIR gives a pointer
+// (llama.cpp's matrix kernels keep an array of them)
+bool Translator::narrowPointer(Type *t)
+{
+	return t->isPointerTy() && !wide(t->getPointerAddressSpace());
 }
 
 // a scalar or vector of the stored width, from the word array at a byte offset (spec 03 §2.4)
@@ -85,6 +182,8 @@ Id Translator::loadWords(Type *t, unsigned as, Id off)
 			parts.push_back(loadWords(at->getElementType(), as, b.op(spv::OpIAdd, tU32, {off, b.cU32((uint32_t)(i * es))})));
 		return b.op(spv::OpCompositeConstruct, mapType(t), parts);
 	}
+	if (narrowPointer(t))
+		return b.op(spv::OpUConvert, tU32, {loadWords(Type::getInt64Ty(t->getContext()), as, off)});
 	unsigned bits = (unsigned)DL.getTypeStoreSizeInBits(t);
 	Id idx = b.op(spv::OpShiftRightLogical, tU32, {off, b.cU32(2)});
 	Id w = b.op(spv::OpLoad, tU32, {wordPtr(as, idx)});
@@ -103,6 +202,8 @@ Id Translator::loadWords(Type *t, unsigned as, Id off)
 	if (t->isIntegerTy(1))
 		return b.op(spv::OpINotEqual, tBool, {raw, b.cInt(b.tInt(8), 0)});
 	Id ty = mapType(t);
+	if (softHalf(t))
+		return bitcast(raw, Type::getInt16Ty(t->getContext()), t);
 	return ty == b.tInt(bits) ? raw : b.op(spv::OpBitcast, ty, {raw});
 }
 
@@ -130,10 +231,16 @@ void Translator::storeWords(Type *t, unsigned as, Id off, Id v)
 			           b.op(spv::OpCompositeExtract, mapType(at->getElementType()), {v, (uint32_t)i}));
 		return;
 	}
+	if (narrowPointer(t)) {
+		storeWords(Type::getInt64Ty(t->getContext()), as, off, b.op(spv::OpUConvert, tU64, {v}));
+		return;
+	}
 	unsigned bits = (unsigned)DL.getTypeStoreSizeInBits(t);
 	Id raw = v;
 	if (t->isIntegerTy(1))
 		raw = b.op(spv::OpSelect, b.tInt(8), {v, b.cInt(b.tInt(8), 1), b.cInt(b.tInt(8), 0)});
+	else if (softHalf(t))
+		raw = bitcast(v, t, Type::getInt16Ty(t->getContext()));
 	else if (mapType(t) != b.tInt(bits))
 		raw = b.op(spv::OpBitcast, b.tInt(bits), {v});
 	Id idx = b.op(spv::OpShiftRightLogical, tU32, {off, b.cU32(2)});
@@ -162,44 +269,74 @@ void Translator::storeWords(Type *t, unsigned as, Id off, Id v)
 		throw Unsupported("memory access of " + typeName(t));
 }
 
-// the bound buffer argument a pointer comes from, through GEPs, casts, selects and phis that all agree
-int Translator::slotOf(const Value *p)
+// the bound buffer argument a pointer comes from, through GEPs, casts, selects and phis that all agree (-1: none, not
+// checked); kConstSlot for the program's own constant data. An undefined value is no address, only a path that never uses
+// it (mergeCalls leaves such), and a null pointer (a table that a function constant left out) is outside every buffer:
+// they have no say, and where there is nothing else no access is in range (kNullSlot).
+// The whole web of phis is looked at for each pointer: one inside a cycle depends on all of the cycle's others
+int Translator::slotOf(const Value *ptr)
 {
-	auto it = slotCache.find(p);
+	auto it = slotCache.find(ptr);
 	if (it != slotCache.end())
 		return it->second;
-	slotCache[p] = -2; // in progress (phi cycles)
-	int r = -1;
-	if (auto *a = dyn_cast<Argument>(p)) {
-		const ArgRole &role = roles[a->getArgNo()];
-		if ((role.role == "air.buffer" || role.role == "air.indirect_buffer") && role.has("air.location_index")) {
-			auto *c = dyn_cast<ConstantAsMetadata>(role.keys.at("air.location_index")[0]);
-			uint32_t slot = c ? (uint32_t)cast<ConstantInt>(c->getValue())->getZExtValue() : ~0u;
-			if (slotBaseLen.count(slot))
-				r = (int)slot;
+	int r = -2;
+	std::set<const Value *> seen{ptr};
+	std::vector<const Value *> work{ptr};
+	auto from = [&](const Value *v) {
+		if (seen.insert(v).second)
+			work.push_back(v);
+	};
+	while (!work.empty() && r != -1) {
+		const Value *p = work.back();
+		work.pop_back();
+		int slot = -1;
+		if (isa<UndefValue>(p) || isa<ConstantPointerNull>(p))
+			continue;
+		if (auto *g = dyn_cast<GEPOperator>(p)) {
+			from(g->getPointerOperand());
+			continue;
 		}
-	} else if (auto *g = dyn_cast<GEPOperator>(p))
-		r = slotOf(g->getPointerOperand());
-	else if (auto *c = dyn_cast<CastInst>(p)) {
-		if (c->getOpcode() == Instruction::BitCast || c->getOpcode() == Instruction::AddrSpaceCast)
-			r = slotOf(c->getOperand(0));
-	} else if (auto *ce = dyn_cast<ConstantExpr>(p)) {
-		if (ce->getOpcode() == Instruction::BitCast || ce->getOpcode() == Instruction::AddrSpaceCast)
-			r = slotOf(ce->getOperand(0));
-	} else if (auto *sl = dyn_cast<SelectInst>(p)) {
-		int x = slotOf(sl->getTrueValue()), y = slotOf(sl->getFalseValue());
-		r = x == y || y == -2 ? x : x == -2 ? y : -1;
-	} else if (auto *phi = dyn_cast<PHINode>(p)) {
-		r = -2;
-		for (Value *in : phi->incoming_values()) {
-			int x = slotOf(in);
-			if (x == -2) continue;
-			if (r == -2) r = x;
-			else if (r != x) { r = -1; break; }
+		if (unsigned op = Operator::getOpcode(p); op == Instruction::BitCast || op == Instruction::AddrSpaceCast) {
+			from(cast<Operator>(p)->getOperand(0));
+			continue;
 		}
-		if (r == -2) r = -1;
+		if (auto *sl = dyn_cast<SelectInst>(p)) {
+			from(sl->getTrueValue());
+			from(sl->getFalseValue());
+			continue;
+		}
+		if (auto *phi = dyn_cast<PHINode>(p)) {
+			for (const Value *in : phi->incoming_values())
+				from(in);
+			continue;
+		}
+		if (auto *a = dyn_cast<Argument>(p)) {
+			const ArgRole &role = roles[a->getArgNo()];
+			if ((role.role == "air.buffer" || role.role == "air.indirect_buffer") && role.has("air.location_index")) {
+				auto *c = dyn_cast<ConstantAsMetadata>(role.keys.at("air.location_index")[0]);
+				uint32_t n = c ? (uint32_t)cast<ConstantInt>(c->getValue())->getZExtValue() : ~0u;
+				if (slotBaseLen.count(n))
+					slot = (int)n;
+			}
+		}
+		if (auto *g = dyn_cast<GlobalVariable>(p); g && constGlobalOff.count(g) && slotBaseLen.count(kConstSlot))
+			slot = kConstSlot;
+		r = r == -2 || r == slot ? slot : -1;
 	}
-	slotCache[p] = r;
+	if (r == -2)
+		r = opt.boundsChecks ? (int)kNullSlot : -1;
+	return slotCache[ptr] = r;
+}
+
+// addr + off, remembering an offset from a buffer argument's start that is known now (inRange needs one compare for it)
+Id Translator::addOff(Id addr, uint64_t off)
+{
+	if (!off)
+		return addr;
+	Id r = b.op(spv::OpIAdd, tU64, {addr, b.cU64(off)});
+	auto k = knownOff.find(addr);
+	if (k != knownOff.end())
+		knownOff[r] = k->second + off;
 	return r;
 }
 
@@ -207,28 +344,69 @@ int Translator::slotOf(const Value *p)
 // len >= size && off <= len - size (03 §3.8)
 Id Translator::inRange(Id addr, uint64_t size)
 {
-	if (curSlot < 0 || !slotBaseLen.count((uint32_t)curSlot))
+	if (curSlot == (int)kNullSlot) {
+		info.checkedAccesses++;
+		return b.cBool(false);
+	}
+	if (curSlot < 0 || !slotBaseLen.count((uint32_t)curSlot)) {
+		info.uncheckedAccesses++;
 		return 0;
-	auto bl = slotBaseLen.at((uint32_t)curSlot);
-	Id off = b.op(spv::OpISub, tU64, {addr, bl.first});
-	Id fits = b.op(spv::OpUGreaterThanEqual, tBool, {bl.second, b.cU64(size)});
-	Id inside = b.op(spv::OpULessThanEqual, tBool, {off, b.op(spv::OpISub, tU64, {bl.second, b.cU64(size)})});
+	}
+	info.checkedAccesses++;
+	auto &sl = slotBaseLen.at((uint32_t)curSlot);
+	auto k = knownOff.find(addr);
+	if (curSlot == (int)kConstSlot && k != knownOff.end() && k->second + size <= info.constantData.size())
+		return 0; // checked here and now
+	if (k != knownOff.end() && k->second < 1u << 31) // the same test with the offset known: one compare
+		return b.op(spv::OpUGreaterThanEqual, tBool, {sl.len32, b.cU32((uint32_t)(k->second + size))});
+	Id off = b.op(spv::OpISub, tU64, {addr, sl.base});
+	Id fits = b.op(spv::OpUGreaterThanEqual, tBool, {sl.len, b.cU64(size)});
+	Id inside = b.op(spv::OpULessThanEqual, tBool, {off, b.op(spv::OpISub, tU64, {sl.len, b.cU64(size)})});
 	return b.op(spv::OpLogicalAnd, tBool, {fits, inside});
 }
 
-// atomics: an address that is safe to access `size` bytes at: itself when inside its buffer, else the argument
-// block's zero (loads) or sink (stores) area
-Id Translator::checked(Id addr, uint64_t size, bool isStore)
+// Options::nullGuard: an address out of the program's memory (an argument buffer's entry nobody set) that is no buffer: near 0
+Id Translator::guarded(Id addr, uint64_t size, bool isStore)
 {
-	if (curSlot < 0 || !slotBaseLen.count((uint32_t)curSlot) || size > 64)
+	if (!opt.nullGuard || curSlot != -1 || size > 64)
 		return addr;
-	auto bl = slotBaseLen.at((uint32_t)curSlot);
-	Id off = b.op(spv::OpISub, tU64, {addr, bl.first});
-	Id fits = b.op(spv::OpUGreaterThanEqual, tBool, {bl.second, b.cU64(size)});
-	Id inside = b.op(spv::OpULessThanEqual, tBool, {off, b.op(spv::OpISub, tU64, {bl.second, b.cU64(size)})});
-	Id ok = b.op(spv::OpLogicalAnd, tBool, {fits, inside});
-	Id safe = b.op(spv::OpIAdd, tU64, {argsAddr, b.cU64(isStore ? ANA_ARGS_OFF_SINK : ANA_ARGS_OFF_ZEROS)});
-	return b.op(spv::OpSelect, tU64, {ok, addr, safe});
+	Id ok = b.op(spv::OpUGreaterThanEqual, tBool, {addr, b.cU64(1 << 16)});
+	return b.op(spv::OpSelect, tU64, {ok, addr, isStore ? b.op(spv::OpIAdd, tU64, {argsAddr, b.cU64(ANA_ARGS_OFF_SINK)}) : zerosAddr});
+}
+
+// atomics, and loads of vertex and fragment functions: an address that is safe to access `size` bytes at: itself when
+// inside its buffer, else the argument block's zero (loads) or sink (stores) area
+Id Translator::checked(Id addr, uint64_t size, bool isStore, Id *inside)
+{
+	Id ok = size > 64 ? 0 : inRange(addr, size);
+	if (inside)
+		*inside = ok;
+	if (!ok)
+		return guarded(addr, size, isStore);
+	return b.op(spv::OpSelect, tU64, {ok, addr, isStore ? b.op(spv::OpIAdd, tU64, {argsAddr, b.cU64(ANA_ARGS_OFF_SINK)}) : zerosAddr});
+}
+
+// an access whose components are wider than its alignment goes in pieces of this many bytes; 0: whole
+unsigned Translator::pieceOf(unsigned scalarBits, uint64_t align)
+{
+	const unsigned n = (unsigned)std::max<uint64_t>(1, align);
+	if (n >= scalarBits / 8)
+		return 0;
+	b.capability(n == 1 ? spv::CapabilityStorageBuffer8BitAccess : n == 2 ? spv::CapabilityStorageBuffer16BitAccess : spv::CapabilityShader);
+	return n;
+}
+
+// kernels on cards that end the program's channel when a vector isn't aligned to its size (Options::splitUnaligned): whether
+// the address keeps the alignment the code promises; 0: nothing to ask. unit: the bytes a piece has when it doesn't. The constant
+// address space keeps its promise by Metal's own rule for bind offsets (Metal Feature Set Tables, "minimum constant buffer offset alignment")
+Id Translator::keepsAlign(Type *t, unsigned as, Id addr, uint64_t align, unsigned &unit)
+{
+	const uint64_t size = DL.getTypeStoreSize(t);
+	unit = std::min<unsigned>(4, (unsigned)DL.getTypeStoreSize(t->getScalarType()));
+	const uint64_t need = std::min<uint64_t>({align, 16, PowerOf2Ceil(size)});
+	if (!opt.splitUnaligned || stage != Stage::Kernel || as == 2 || t->isPtrOrPtrVectorTy() || need <= unit)
+		return 0;
+	return b.op(spv::OpIEqual, tBool, {b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpUConvert, tU32, {addr}), b.cU32((uint32_t)need - 1)}), b.cU32(0)});
 }
 
 // device/constant memory: typed PhysicalStorageBuffer access at the address; aggregates are split
@@ -236,12 +414,16 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 {
 	if (!wide(as))
 		return loadWords(t, as, addr);
+	if (narrowPointer(t))
+		return b.op(spv::OpUConvert, tU32, {load(Type::getInt64Ty(t->getContext()), as, addr, align)});
+	if (softHalf(t))
+		return bitcast(load(halfBits(t), as, addr, align), halfBits(t), t);
 	if (auto *st = dyn_cast<StructType>(t)) {
 		const StructLayout *sl = DL.getStructLayout(st);
 		std::vector<uint32_t> parts;
 		for (unsigned i = 0; i < st->getNumElements(); i++) {
 			uint64_t o = sl->getElementOffset(i);
-			parts.push_back(load(st->getElementType(i), as, b.op(spv::OpIAdd, tU64, {addr, b.cU64(o)}),
+			parts.push_back(load(st->getElementType(i), as, addOff(addr, o),
 			                     MinAlign(align, o)));
 		}
 		return b.op(spv::OpCompositeConstruct, mapType(t), parts);
@@ -250,7 +432,7 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 		uint64_t es = DL.getTypeAllocSize(at->getElementType());
 		std::vector<uint32_t> parts;
 		for (uint64_t i = 0; i < at->getNumElements(); i++)
-			parts.push_back(load(at->getElementType(), as, b.op(spv::OpIAdd, tU64, {addr, b.cU64(i * es)}), MinAlign(align, i * es)));
+			parts.push_back(load(at->getElementType(), as, addOff(addr, i * es), MinAlign(align, i * es)));
 		return b.op(spv::OpCompositeConstruct, mapType(t), parts);
 	}
 	if (isBoolish(t)) {
@@ -264,21 +446,60 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 	if (es == 8) b.capability(spv::CapabilityStorageBuffer8BitAccess);
 	if (es == 16) b.capability(spv::CapabilityStorageBuffer16BitAccess);
 	Id ty = mapType(t);
-	Id ok = inRange(addr, DL.getTypeStoreSize(t));
-	auto doLoad = [&] {
+	bool select = stage != Stage::Kernel && DL.getTypeStoreSize(t) <= 64 && !opt.branchChecks;
+	if (select)
+		addr = checked(addr, DL.getTypeStoreSize(t), false);
+	Id ok = select ? 0 : inRange(addr, DL.getTypeStoreSize(t));
+	if (!select && !ok)
+		addr = guarded(addr, DL.getTypeStoreSize(t), false);
+	auto loadAs = [&](uint64_t align) {
+		if (const unsigned piece = pieceOf(es, align)) { // Vulkan wants every access aligned to its component (VUID 06314): two uchar4 behind a half, say
+			auto *vt = dyn_cast<FixedVectorType>(t);
+			const Id it = b.tInt(es), pt = b.tInt(piece * 8), ptr = b.tPtr(spv::StorageClassPhysicalStorageBuffer, pt), et = mapType(t->getScalarType());
+			std::vector<uint32_t> parts;
+			for (unsigned i = 0; i < (vt ? vt->getNumElements() : 1); i++) {
+				Id x = 0;
+				for (unsigned k = 0; k < es / 8; k += piece) {
+					Id y = b.op(spv::OpLoad, pt, {b.op(spv::OpConvertUToPtr, ptr, {addOff(addr, i * es / 8 + k)}), spv::MemoryAccessAlignedMask, piece});
+					y = b.op(spv::OpUConvert, it, {y});
+					x = k ? b.op(spv::OpBitwiseOr, it, {x, b.op(spv::OpShiftLeftLogical, it, {y, b.cU32(k * 8)})}) : y;
+				}
+				parts.push_back(et == it ? x : b.op(spv::OpBitcast, et, {x}));
+			}
+			return vt ? b.op(spv::OpCompositeConstruct, ty, parts) : parts[0];
+		}
 		Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
 		return b.op(spv::OpLoad, ty, {p, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
 	};
+	auto doLoad = [&]() -> Id {
+		unsigned unit;
+		const Id whole = keepsAlign(t, as, addr, align, unit);
+		if (!whole) return loadAs(align);
+		Id yes = b.newId(), no = b.newId(), done = b.newId();
+		b.opNoResult(spv::OpSelectionMerge, {done, spv::SelectionControlMaskNone});
+		b.opNoResult(spv::OpBranchConditional, {whole, yes, no});
+		b.label(yes);
+		Id v = loadAs(align);
+		b.opNoResult(spv::OpBranch, {done});
+		b.label(no);
+		Id w = loadAs(unit);
+		b.opNoResult(spv::OpBranch, {done});
+		b.label(done);
+		curLabel = done;
+		return b.op(spv::OpPhi, ty, {v, yes, w, no});
+	};
 	if (!ok)
 		return doLoad();
-	// a branch, not a select on the address: a selected address kept lavapipe from vectorizing the access (9x
-	// slower vector add); out of range reads 0
+	// kernels: a branch, not a select on the address: a selected address kept lavapipe from vectorizing the access (9x
+	// slower vector add); out of range reads 0. Vertex and fragment functions read constants, one here and one there, and
+	// in CoreAnimation's largest a thousand of them: there a block and a phi each cost the drivers seconds
 	Id doIt = b.newId(), after = b.newId(), before = curLabel;
 	b.opNoResult(spv::OpSelectionMerge, {after, spv::SelectionControlMaskNone});
 	b.opNoResult(spv::OpBranchConditional, {ok, doIt, after});
 	b.label(doIt);
 	curLabel = doIt;
 	Id v = doLoad();
+	doIt = curLabel;
 	b.opNoResult(spv::OpBranch, {after});
 	b.label(after);
 	curLabel = after;
@@ -293,11 +514,19 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 		storeWords(t, as, addr, v);
 		return;
 	}
+	if (narrowPointer(t)) {
+		store(Type::getInt64Ty(t->getContext()), as, addr, b.op(spv::OpUConvert, tU64, {v}), align);
+		return;
+	}
+	if (softHalf(t)) {
+		store(halfBits(t), as, addr, bitcast(v, t, halfBits(t)), align);
+		return;
+	}
 	if (auto *st = dyn_cast<StructType>(t)) {
 		const StructLayout *sl = DL.getStructLayout(st);
 		for (unsigned i = 0; i < st->getNumElements(); i++) {
 			uint64_t o = sl->getElementOffset(i);
-			store(st->getElementType(i), as, b.op(spv::OpIAdd, tU64, {addr, b.cU64(o)}),
+			store(st->getElementType(i), as, addOff(addr, o),
 			      b.op(spv::OpCompositeExtract, mapType(st->getElementType(i)), {v, i}), MinAlign(align, o));
 		}
 		return;
@@ -305,7 +534,7 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 	if (auto *at = dyn_cast<ArrayType>(t)) {
 		uint64_t es = DL.getTypeAllocSize(at->getElementType());
 		for (uint64_t i = 0; i < at->getNumElements(); i++)
-			store(at->getElementType(), as, b.op(spv::OpIAdd, tU64, {addr, b.cU64(i * es)}),
+			store(at->getElementType(), as, addOff(addr, i * es),
 			      b.op(spv::OpCompositeExtract, mapType(at->getElementType()), {v, (uint32_t)i}), MinAlign(align, i * es));
 		return;
 	}
@@ -326,6 +555,8 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 	if (es == 16) b.capability(spv::CapabilityStorageBuffer16BitAccess);
 	Id ty = mapType(t);
 	Id ok = inRange(addr, DL.getTypeStoreSize(t));
+	if (!ok)
+		addr = guarded(addr, DL.getTypeStoreSize(t), true);
 	Id doIt = 0, after = 0;
 	if (ok) { // out of range: dropped
 		doIt = b.newId();
@@ -335,8 +566,39 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 		b.label(doIt);
 		curLabel = doIt;
 	}
-	Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
-	b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
+	auto storeAs = [&](uint64_t align) {
+		if (const unsigned piece = pieceOf(es, align)) {
+			auto *vt = dyn_cast<FixedVectorType>(t);
+			const Id it = b.tInt(es), pt = b.tInt(piece * 8), ptr = b.tPtr(spv::StorageClassPhysicalStorageBuffer, pt), et = mapType(t->getScalarType());
+			for (unsigned i = 0; i < (vt ? vt->getNumElements() : 1); i++) {
+				Id x = vt ? b.op(spv::OpCompositeExtract, et, {v, i}) : v;
+				if (et != it) x = b.op(spv::OpBitcast, it, {x});
+				for (unsigned k = 0; k < es / 8; k += piece) {
+					Id y = b.op(spv::OpUConvert, pt, {k ? b.op(spv::OpShiftRightLogical, it, {x, b.cU32(k * 8)}) : x});
+					b.opNoResult(spv::OpStore, {b.op(spv::OpConvertUToPtr, ptr, {addOff(addr, i * es / 8 + k)}), y, spv::MemoryAccessAlignedMask, piece});
+				}
+			}
+		} else {
+			Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
+			b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
+		}
+	};
+	unsigned unit;
+	if (const Id whole = keepsAlign(t, as, addr, align, unit)) {
+		Id yes = b.newId(), no = b.newId(), done = b.newId();
+		b.opNoResult(spv::OpSelectionMerge, {done, spv::SelectionControlMaskNone});
+		b.opNoResult(spv::OpBranchConditional, {whole, yes, no});
+		b.label(yes);
+		storeAs(align);
+		b.opNoResult(spv::OpBranch, {done});
+		b.label(no);
+		storeAs(unit);
+		b.opNoResult(spv::OpBranch, {done});
+		b.label(done);
+		curLabel = done;
+	} else {
+		storeAs(align);
+	}
 	if (ok) {
 		b.opNoResult(spv::OpBranch, {after});
 		b.label(after);
@@ -380,7 +642,9 @@ Id Translator::gep(GEPOperator *g)
 		Id scaled = es == 1 ? iv : b.op(spv::OpIMul, it, {iv, b.cInt(it, es)});
 		addr = b.op(spv::OpIAdd, it, {addr, scaled});
 	}
-	if (constOff)
+	if (constOff && w)
+		addr = addOff(addr, constOff);
+	else if (constOff)
 		addr = b.op(spv::OpIAdd, it, {addr, b.cInt(it, constOff)});
 	return addr;
 }
@@ -441,6 +705,16 @@ Id Translator::castInst(CastInst *c, Id src)
 		return convertInt(src, from, to, true);
 	case Instruction::FPTrunc:
 	case Instruction::FPExt:
+		if (brain(from) && brain(to))
+			return src;
+		if (brain(from) || brain(to)) { // a bfloat is a 32-bit float here
+			const bool half = opt.float16 && (from->getScalarType()->isHalfTy() || to->getScalarType()->isHalfTy());
+			if (brain(from))
+				return half ? b.op(spv::OpFConvert, ty, {src}) : softHalf(to) ? b.op(spv::OpQuantizeToF16, ty, {src}) : src;
+			return roundBrain(to, half ? b.op(spv::OpFConvert, ty, {src}) : src);
+		}
+		if (softHalf(from) && !softHalf(to))
+			return src; // it is one already; rounding it again would make zeros of the smallest halves
 		return b.op(spv::OpFConvert, ty, {src});
 	case Instruction::FPToUI:
 	case Instruction::FPToSI: {
@@ -454,7 +728,7 @@ Id Translator::castInst(CastInst *c, Id src)
 			APFloat af(d);
 			bool lost;
 			af.convert(st->getFltSemantics(), APFloat::rmTowardZero, &lost);
-			Id sc = b.cFloatBits(mapType(st), af.bitcastToAPInt().getZExtValue());
+			Id sc = floatConst(st, af);
 			if (auto *vt = dyn_cast<FixedVectorType>(from))
 				return b.cComposite(ft, std::vector<Id>(vt->getNumElements(), sc));
 			return sc;
@@ -492,7 +766,7 @@ Id Translator::castInst(CastInst *c, Id src)
 			return src;
 		if (from->isPointerTy() && to->isPointerTy())
 			return src;
-		return b.op(spv::OpBitcast, ty, {src});
+		return bitcast(src, from, to);
 	case Instruction::PtrToInt:
 	case Instruction::IntToPtr: {
 		unsigned fw = from->isPointerTy() ? (wide(from->getPointerAddressSpace()) ? 64 : 32) : from->getIntegerBitWidth();
@@ -614,7 +888,25 @@ Id Translator::binaryInt(unsigned opc, Type *t, Id x, Id y)
 
 Id Translator::instruction(Instruction *in)
 {
+	Id r = instructionRaw(in);
+	if (!r || !softHalf(in->getType()))
+		return r;
+	switch (in->getOpcode()) {
+	case Instruction::FAdd: case Instruction::FSub: case Instruction::FMul: case Instruction::FDiv: case Instruction::FRem:
+	case Instruction::UIToFP: case Instruction::SIToFP: case Instruction::Call:
+		if (brain(in->getType())) return roundBrain(in->getType(), r);
+		return b.op(spv::OpQuantizeToF16, mapType(in->getType()), {r});
+	default:
+		return r;
+	}
+}
+
+Id Translator::instructionRaw(Instruction *in)
+{
 	Type *t = in->getType();
+	auto laneIndex = [&](Value *x) { // a one-bit index is a bool here, and SPIR-V takes only integers
+		return x->getType()->isIntegerTy(1) ? b.op(spv::OpSelect, tU32, {value(x), b.cU32(1), b.cU32(0)}) : value(x);
+	};
 	switch (in->getOpcode()) {
 	case Instruction::Add: case Instruction::Sub: case Instruction::Mul:
 	case Instruction::Shl: case Instruction::LShr: case Instruction::AShr:
@@ -758,13 +1050,13 @@ Id Translator::instruction(Instruction *in)
 		Id v = value(in->getOperand(0));
 		if (auto *ci = dyn_cast<ConstantInt>(in->getOperand(1)))
 			return b.op(spv::OpCompositeExtract, mapType(t), {v, (uint32_t)ci->getZExtValue()});
-		return b.op(spv::OpVectorExtractDynamic, mapType(t), {v, value(in->getOperand(1))});
+		return b.op(spv::OpVectorExtractDynamic, mapType(t), {v, laneIndex(in->getOperand(1))});
 	}
 	case Instruction::InsertElement: {
 		Id v = value(in->getOperand(0)), e = value(in->getOperand(1));
 		if (auto *ci = dyn_cast<ConstantInt>(in->getOperand(2)))
 			return b.op(spv::OpCompositeInsert, mapType(t), {e, v, (uint32_t)ci->getZExtValue()});
-		return b.op(spv::OpVectorInsertDynamic, mapType(t), {v, e, value(in->getOperand(2))});
+		return b.op(spv::OpVectorInsertDynamic, mapType(t), {v, e, laneIndex(in->getOperand(2))});
 	}
 	case Instruction::ShuffleVector: {
 		auto *sv = llvm::cast<ShuffleVectorInst>(in);
