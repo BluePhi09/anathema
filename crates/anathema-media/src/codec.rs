@@ -68,7 +68,13 @@ fn vn_match(out: &mut Vec<u8>, dist: usize, n: usize) -> Result<()> {
 }
 
 pub fn lzvn_raw(data: &[u8], raw: usize) -> Result<Vec<u8>> {
-    let mut out: Vec<u8> = Vec::with_capacity(raw);
+    lzvn_raw_used(data, raw).map(|(out, _)| out)
+}
+
+/// As lzvn_raw, and says how many bytes of `data` made the `raw` bytes: the end marker is not among them.
+pub fn lzvn_raw_used(data: &[u8], raw: usize) -> Result<(Vec<u8>, usize)> {
+    // one command makes at most 271 bytes, so a stream that goes past `raw` is refused before this has to grow
+    let mut out: Vec<u8> = Vec::with_capacity(raw + 271);
     let mut p = 0usize;
     let mut dist = 0usize;
     while out.len() < raw {
@@ -139,7 +145,7 @@ pub fn lzvn_raw(data: &[u8], raw: usize) -> Result<Vec<u8>> {
     if out.len() != raw {
         bail!("lzvn: produced {} bytes, expected {raw}", out.len());
     }
-    Ok(out)
+    Ok((out, p))
 }
 
 pub fn has_bvx_magic(data: &[u8]) -> bool {

@@ -601,10 +601,22 @@ pub fn run(a: &Args) -> Result<()> {
         // the first login shows the Dock without waiting for hundreds of icon drawings; without them it is only slower
         let language = system_language(&region_stamp);
         let account = anathema_media::icons::Account { uuid: fixed.uuid.as_deref().unwrap_or_default(), uid: 501, gid: 20 };
+        let free = root::mem_available();
+        let drawn = match anathema_media::icons::at_once(free) {
+            0 => "too little to draw icons".to_string(),
+            n => format!("drawing {n} at once"),
+        };
+        ev::log(format!("icons: built {}; {} MB of memory free, {drawn}", anathema_media::icons::PACKED, free.map_or("unknown".into(), |b| (b >> 20).to_string())));
         let t0 = std::time::Instant::now();
-        match anathema_media::icons::add(&mut t, &account, fetch::BUILD, &language, BUILD_TIME_NS) {
-            // the release checks look for these two lines
-            Ok(r) => ev::log(format!("icon preparation: {} programs, {} entries, {} pictures, {} MB in {:.1} s; {} left to macOS: {} | accepted with: {}", r.containers, r.entries, r.pictures, r.bytes >> 20, t0.elapsed().as_secs_f32(), r.left.len(), r.left.join("; "), r.accepted.join("; "))),
+        match anathema_media::icons::add(&mut t, &account, fetch::BUILD, &language, BUILD_TIME_NS, free) {
+            // the release checks look for these lines
+            Ok(r) => {
+                let seconds = t0.elapsed().as_secs_f32();
+                for (what, m) in [("icon preparation", &r.containers), ("app icons", &r.apps)] {
+                    let of = if what == "app icons" { "apps" } else { "programs" };
+                    ev::log(format!("{what}: {} {of}, {} entries, {} pictures, {} MB in {seconds:.1} s; {} left to macOS: {}", m.icons, m.entries, m.pictures, m.bytes >> 20, m.left.len(), m.left.join("; ")));
+                }
+            }
             Err(e) => ev::log(format!("icon preparation FAILED, macOS draws all icons itself: {e:#}")),
         }
         // before the files are compressed. Without a list nothing on the volume is a platform program, so Apple's own

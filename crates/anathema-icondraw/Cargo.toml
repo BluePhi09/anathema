@@ -5,3 +5,7 @@ edition = "2021"
 license = "MIT"
 publish = false
 description = "Draws layered glass app icons on the processor"
+
+[features]
+# Draws what isn't like macOS' yet instead of refusing it: only for comparing pictures with a real Mac's.
+unproven = []

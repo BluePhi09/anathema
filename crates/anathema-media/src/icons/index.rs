@@ -26,6 +26,8 @@ pub struct Question {
     /// 1 or 2 pixels a point
     pub scale: u8,
     pub dark: bool,
+    /// with the empty margin around the square
+    pub margin: bool,
     /// the smallest and the largest size, in points, one picture serves
     pub from: u16,
     to: f64,
@@ -38,6 +40,8 @@ const LOOKS: [[Id; 2]; 2] = [
     [0xD2EB4B7A_1417_3A4A_A4E0_A68C5EE018EC_u128.to_be_bytes(), 0x0E9F1465_D40D_34F0_9E65_ACE20C6F10F7_u128.to_be_bytes()],
     [0x658A1966_93E7_3384_B205_9C02FC2329D4_u128.to_be_bytes(), 0x153442CF_E122_388E_8184_D109DEE67BBE_u128.to_be_bytes()],
 ];
+/// Without the margin, light, at scale 2: the look and the coarser look. The only ones of this kind anybody was seen to ask for.
+const BARE: [Id; 2] = [0x018AB341_F65A_3DAE_A934_10CDAC48C8CB_u128.to_be_bytes(), 0x8A1934F2_0BED_395D_A913_B9FA07CE69FB_u128.to_be_bytes()];
 /// The coarser look, light and dark alike, at scale 1 and 2.
 const COARSE: [Id; 2] = [0xB1F40BA3_44EB_394D_9A78_D2443C88F0ED_u128.to_be_bytes(), 0x46160FAA_75DD_3348_A1E1_81ACF55A94EF_u128.to_be_bytes()];
 
@@ -49,25 +53,29 @@ impl Question {
             for scale in [1, 2] {
                 // nothing is finer than the last step
                 let to = if size == 512 && scale == 2 { f64::MAX } else { size as f64 };
-                q.extend([false, true].map(|dark| Question { size, scale, dark, from, to }));
+                q.extend([false, true].map(|dark| Question { size, scale, dark, margin: true, from, to }));
             }
         }
         q
     }
-    /// 128 points at scale 1: the one picture the Dock and Finder's icon view take at scale 1 from 33 points on.
-    pub fn dock() -> Question {
-        Question { size: 128, scale: 1, dark: false, from: 33, to: 128.0 }
+    /// What a first login wants of an app it shows: from 33 points on the Dock, the Apps window and Finder's icons all take
+    /// the 128 points of the screen's scale, and Screen Time's agent takes 32 points without the margin of every app.
+    pub fn shown() -> [Question; 3] {
+        let q = Question { size: 128, scale: 1, dark: false, margin: true, from: 33, to: 128.0 };
+        [q, Question { scale: 2, ..q }, Question { size: 32, scale: 2, margin: false, from: 25, to: 32.0, ..q }]
     }
     pub fn pixels(&self) -> usize {
         self.size as usize * self.scale as usize
     }
-    fn bytes(&self) -> [u8; 44] {
+    /// The question as it stands in the index.
+    pub fn bytes(&self) -> [u8; 44] {
         let (from, to, size) = (f64::from(self.from).to_le_bytes(), self.to.to_le_bytes(), f64::from(self.size).to_le_bytes());
-        let look = &LOOKS[self.scale as usize - 1][self.dark as usize];
+        let look = if self.margin { &LOOKS[self.scale as usize - 1][self.dark as usize] } else { &BARE[0] };
         [&from[..], &to, &size, &u32::from(self.scale).to_le_bytes(), look].concat().try_into().unwrap()
     }
     fn coarse(&self) -> [u8; 20] {
-        [&[1], &COARSE[self.scale as usize - 1][..], &[0; 3]].concat().try_into().unwrap()
+        let look = if self.margin { &COARSE[self.scale as usize - 1] } else { &BARE[1] };
+        [&[1], &look[..], &[0; 3]].concat().try_into().unwrap()
     }
 }
 
@@ -221,7 +229,7 @@ mod tests {
         [n.to_le_bytes(), [0; 8]].concat().try_into().unwrap()
     }
     fn entry(n: u64, picture: u8) -> Entry {
-        Entry { name: id(n), question: Question::dock(), picture: [picture; 16] }
+        Entry { name: id(n), question: Question::shown()[0], picture: [picture; 16] }
     }
 
     /// Every name is found again, also several in one place of the table; the file is as large as macOS's own new one.
@@ -233,7 +241,7 @@ mod tests {
         for e in &all {
             assert_eq!(find(&b, &e.name, &e.question), Some(e.picture));
         }
-        assert_eq!(find(&b, &id(16001), &Question::dock()), None);
+        assert_eq!(find(&b, &id(16001), &Question::shown()[0]), None);
         // more than fit are left out, never written past the end, and never as many as the table has places
         let many: Vec<Entry> = (0..5000).map(|n| entry(n, 1)).collect();
         assert_eq!(write(&many).len(), 720896);
@@ -253,7 +261,11 @@ mod tests {
         assert_eq!(hex(&get(512, 2, false).bytes()), "0000000000107040ffffffffffffef7f000000000000804002000000658a196693e73384b2059c02fc2329d4");
         assert_eq!(hex(&get(512, 2, false).coarse()), "0146160faa75dd3348a1e181acf55a94ef000000");
         assert_eq!(hex(&get(128, 1, true).coarse()), "01b1f40ba344eb394d9a78d2443c88f0ed000000");
-        assert_eq!(*get(128, 1, false), Question::dock());
+        // and what the Dock and Screen Time's agent asked for at a first login; the wide screen's is the one secinitd wants too
+        let [dock, dock2, list] = Question::shown();
+        assert_eq!((dock, dock2), (*get(128, 1, false), *get(128, 2, false)));
+        assert_eq!(hex(&list.bytes()), "00000000000039400000000000004040000000000000404002000000018ab341f65a3daea93410cdac48c8cb");
+        assert_eq!(hex(&list.coarse()), "018a1934f20bed395da913b9fa07ce69fb000000");
         // one name, 28 answers, all in one place of the table
         let entries: Vec<Entry> = all.iter().enumerate().map(|(i, q)| Entry { name: id(5), question: *q, picture: [i as u8; 16] }).collect();
         let b = write(&entries);

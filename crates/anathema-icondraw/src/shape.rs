@@ -38,6 +38,44 @@ impl Map {
     }
 }
 
+/// What the parts of a path are given to, in its own coordinates. An arc comes as cubics.
+pub trait Pen {
+    fn start(&mut self, _at: [f64; 2]) {}
+    fn line(&mut self, a: [f64; 2], b: [f64; 2]);
+    fn cubic(&mut self, p: [[f64; 2]; 4]);
+    /// What follows was a `<circle>` or `<ellipse>`, written as arcs. macOS doesn't draw those as it draws paths.
+    fn round(&mut self) {}
+    /// From where the pen is back to the start; `closed` when the path says so itself.
+    fn end(&mut self, at: [f64; 2], start: [f64; 2], closed: bool);
+}
+
+struct Filled<'a>(&'a mut Shape, &'a Map);
+
+impl Filled<'_> {
+    fn at(&mut self, p: [f64; 2]) -> Pt {
+        let p = self.1.at(p[0], p[1]);
+        self.0.lost |= !(p.x.abs() <= FAR && p.y.abs() <= FAR);
+        p
+    }
+}
+
+impl Pen for Filled<'_> {
+    fn line(&mut self, a: [f64; 2], b: [f64; 2]) {
+        let (a, b) = (self.at(a), self.at(b));
+        self.0.line(a, b);
+    }
+    fn cubic(&mut self, p: [[f64; 2]; 4]) {
+        let [a, b, c, d] = p.map(|p| self.at(p));
+        self.0.cubic(a, b, c, d);
+    }
+    fn round(&mut self) {
+        self.0.pixel = 0.0;
+    }
+    fn end(&mut self, at: [f64; 2], start: [f64; 2], _closed: bool) {
+        self.line(at, start);
+    }
+}
+
 pub struct Shape {
     pub edges: Vec<Edge>,
     /// Which edges touch a row: `item[first[y - top]..first[y - top + 1]]`.
@@ -48,14 +86,37 @@ pub struct Shape {
     /// Left, top, right, bottom in pixels; left is right of right when there is nothing.
     pub bounds: [f32; 4],
     pub even_odd: bool,
+    /// How many lines it may have. With more it is `full`, and what was read is of no use.
+    pub most: usize,
+    pub full: bool,
+    /// A point is so far away, or no number at all, that nothing after this can count on it.
+    pub lost: bool,
+    /// How wide a pixel of the finished picture is, to cut curves as coarsely as macOS does; 0 cuts them finely, for what
+    /// macOS draws by other means.
+    pub pixel: f32,
 }
+
+/// The farthest a point may lie from the canvas, in pixels.
+const FAR: f32 = 1e9;
 
 /// Room for the crossings of a line with the outline, kept between rows.
 pub type Crossings = Vec<(f32, i32)>;
 
 impl Shape {
     pub fn new() -> Self {
-        Shape { edges: vec![], first: vec![], item: vec![], top: 0, bottom: 0, bounds: [1e9, 1e9, -1e9, -1e9], even_odd: false }
+        Shape {
+            edges: vec![],
+            first: vec![],
+            item: vec![],
+            top: 0,
+            bottom: 0,
+            bounds: [1e9, 1e9, -1e9, -1e9],
+            even_odd: false,
+            most: usize::MAX,
+            full: false,
+            lost: false,
+            pixel: 0.0,
+        }
     }
 
     pub fn line(&mut self, a: Pt, b: Pt) {
@@ -64,159 +125,67 @@ impl Shape {
         if a.y == b.y {
             return;
         }
+        if self.edges.len() >= self.most {
+            self.full = true;
+            return;
+        }
         let (a, b, dir) = if a.y < b.y { (a, b, 1) } else { (b, a, -1) };
         self.edges.push(Edge { x0: a.x, y0: a.y, y1: b.y, dx: (b.x - a.x) / (b.y - a.y), dir });
     }
 
     pub fn cubic(&mut self, a: Pt, b: Pt, c: Pt, d: Pt) {
-        let m = (a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y).max((b.x - 2.0 * c.x + d.x).hypot(b.y - 2.0 * c.y + d.y));
-        let n = ((0.75 * m / 0.01).sqrt().ceil() as usize).clamp(1, 200);
+        let [u, v] = [[a.x - 2.0 * b.x + c.x, a.y - 2.0 * b.y + c.y], [b.x - 2.0 * c.x + d.x, b.y - 2.0 * c.y + d.y]];
+        let n = if self.pixel > 0.0 {
+            // macOS: equal steps, a quarter of a picture's pixel off at most (measured on 27.3 at 16 to 512 pixels)
+            let m = u[0].abs().max(v[0].abs()).hypot(u[1].abs().max(v[1].abs()));
+            (3.0 * m / self.pixel).sqrt() as usize + 1
+        } else {
+            (0.75 * u[0].hypot(u[1]).max(v[0].hypot(v[1])) / 0.01).sqrt().ceil() as usize
+        }
+        .clamp(1, 200);
         let mut p = a;
+        if self.full {
+            return;
+        }
         for i in 1..=n {
             let t = i as f32 / n as f32;
             let u = 1.0 - t;
             let k = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-            let q = if i == n {
-                d
-            } else {
-                Pt { x: k[0] * a.x + k[1] * b.x + k[2] * c.x + k[3] * d.x, y: k[0] * a.y + k[1] * b.y + k[2] * c.y + k[3] * d.y }
-            };
+            let q = if i == n { d } else { Pt { x: k[0] * a.x + k[1] * b.x + k[2] * c.x + k[3] * d.x, y: k[0] * a.y + k[1] * b.y + k[2] * c.y + k[3] * d.y } };
             self.line(p, q);
             p = q;
         }
     }
 
-    /// An arc from end point to end point (SVG 1.1, appendix F.6), as cubics of a quarter turn at most.
-    #[allow(clippy::too_many_arguments)]
-    fn arc(&mut self, m: &Map, x0: f64, y0: f64, rx: f64, ry: f64, angle: f64, large: bool, sweep: bool, x1: f64, y1: f64) {
-        use std::f64::consts::PI;
-        if rx == 0.0 || ry == 0.0 {
-            return self.line(m.at(x0, y0), m.at(x1, y1));
-        }
-        if x0 == x1 && y0 == y1 {
-            return;
-        }
-        let (mut rx, mut ry) = (rx.abs(), ry.abs());
-        let (sin, cos) = angle.to_radians().sin_cos();
-        let (dx, dy) = ((x0 - x1) / 2.0, (y0 - y1) / 2.0);
-        let (x, y) = (cos * dx + sin * dy, cos * dy - sin * dx);
-        let l = x * x / (rx * rx) + y * y / (ry * ry);
-        if l > 1.0 {
-            rx *= l.sqrt();
-            ry *= l.sqrt();
-        }
-        let q = rx * rx * y * y + ry * ry * x * x;
-        let k = ((rx * rx * ry * ry - q) / q).max(0.0).sqrt() * if large == sweep { -1.0 } else { 1.0 };
-        let (cx, cy) = (k * rx * y / ry, -k * ry * x / rx);
-        let start = ((y - cy) / ry).atan2((x - cx) / rx);
-        let mut turn = ((-y - cy) / ry).atan2((-x - cx) / rx) - start;
-        if sweep && turn < 0.0 {
-            turn += 2.0 * PI;
-        }
-        if !sweep && turn > 0.0 {
-            turn -= 2.0 * PI;
-        }
-        let (mx, my) = (cos * cx - sin * cy + (x0 + x1) / 2.0, sin * cx + cos * cy + (y0 + y1) / 2.0);
-        let n = ((turn.abs() / (PI / 2.0) - 1e-6).ceil() as usize).clamp(1, 4);
-        let h = turn / n as f64;
-        let z = 4.0 / 3.0 * (h / 4.0).tan();
-        let p = |u: f64, v: f64| m.at(mx + cos * rx * u - sin * ry * v, my + sin * rx * u + cos * ry * v);
-        for i in 0..n {
-            let (s0, c0) = (start + i as f64 * h).sin_cos();
-            let (s1, c1) = (start + (i + 1) as f64 * h).sin_cos();
-            let from = if i == 0 { m.at(x0, y0) } else { p(c0, s0) };
-            let to = if i == n - 1 { m.at(x1, y1) } else { p(c1, s1) };
-            self.cubic(from, p(c0 - z * s0, s0 + z * c0), p(c1 + z * s1, s1 - z * c1), to);
-        }
-    }
-
     /// Adds the outline `d`; None when it isn't a path.
     pub fn path(&mut self, d: &str, m: &Map) -> Option<()> {
-        let mut r = Reader { b: d.as_bytes(), at: 0 };
-        // where the pen is, where the outline began, the last control point
-        let (mut x, mut y, mut x0, mut y0, mut cx, mut cy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        let (mut cmd, mut last, mut open) = (0u8, 0u8, false);
-        while let Some(c) = r.peek() {
-            if c.is_ascii_alphabetic() {
-                cmd = c;
-                r.at += 1;
-            } else if matches!(cmd, 0 | b'z' | b'Z') {
-                return None;
-            }
-            let (ox, oy) = if cmd.is_ascii_lowercase() { (x, y) } else { (0.0, 0.0) };
-            let kind = cmd.to_ascii_uppercase();
-            // the control point a smooth curve goes on with
-            let smooth = |a: u8, b: u8| if last == a || last == b { (2.0 * x - cx, 2.0 * y - cy) } else { (x, y) };
-            match kind {
-                b'M' => {
-                    let to = (r.number()? + ox, r.number()? + oy);
-                    if open {
-                        self.line(m.at(x, y), m.at(x0, y0));
-                    }
-                    (x, y) = to;
-                    (x0, y0) = to;
-                    open = true;
-                    cmd = if cmd == b'm' { b'l' } else { b'L' };
-                }
-                b'L' | b'H' | b'V' => {
-                    let to = match kind {
-                        b'L' => (r.number()? + ox, r.number()? + oy),
-                        b'H' => (r.number()? + ox, y),
-                        _ => (x, r.number()? + oy),
-                    };
-                    self.line(m.at(x, y), m.at(to.0, to.1));
-                    (x, y) = to;
-                    open = true;
-                }
-                b'C' | b'S' => {
-                    let a = if kind == b'C' { (r.number()? + ox, r.number()? + oy) } else { smooth(b'C', b'S') };
-                    let b = (r.number()? + ox, r.number()? + oy);
-                    let to = (r.number()? + ox, r.number()? + oy);
-                    self.cubic(m.at(x, y), m.at(a.0, a.1), m.at(b.0, b.1), m.at(to.0, to.1));
-                    (cx, cy) = b;
-                    (x, y) = to;
-                    open = true;
-                }
-                b'Q' | b'T' => {
-                    let a = if kind == b'Q' { (r.number()? + ox, r.number()? + oy) } else { smooth(b'Q', b'T') };
-                    let to = (r.number()? + ox, r.number()? + oy);
-                    let near = |x: f64, y: f64| m.at(x + 2.0 * (a.0 - x) / 3.0, y + 2.0 * (a.1 - y) / 3.0);
-                    self.cubic(m.at(x, y), near(x, y), near(to.0, to.1), m.at(to.0, to.1));
-                    (cx, cy) = a;
-                    (x, y) = to;
-                    open = true;
-                }
-                b'A' => {
-                    let (rx, ry, angle) = (r.number()?, r.number()?, r.number()?);
-                    let (large, sweep) = (r.flag()?, r.flag()?);
-                    let to = (r.number()? + ox, r.number()? + oy);
-                    self.arc(m, x, y, rx, ry, angle, large, sweep, to.0, to.1);
-                    (x, y) = to;
-                    open = true;
-                }
-                b'Z' => {
-                    if open {
-                        self.line(m.at(x, y), m.at(x0, y0));
-                    }
-                    (x, y) = (x0, y0);
-                }
-                _ => return None,
-            }
-            last = kind;
-        }
-        if open {
-            self.line(m.at(x, y), m.at(x0, y0));
-        }
-        Some(())
+        walk(d, &mut Filled(self, m))
+    }
+
+    /// The rows it touches on a canvas of `side` pixels, and what gives the same for one line, counted from the first of them.
+    fn rows(&self, side: usize) -> (usize, usize, impl Fn(&Edge) -> std::ops::Range<usize>) {
+        let row = move |v: f32| (v.max(0.0) as usize).min(side);
+        let top = row(self.bounds[1]);
+        let bottom = row(self.bounds[3].ceil()).max(top);
+        let one = move |e: &Edge| if e.y1 < top as f32 { 0..0 } else { row(e.y0) - top..(row(e.y1) + 1).min(bottom).max(top) - top };
+        (top, bottom, one)
+    }
+
+    /// How many rows and columns it touches, and how many rows all its lines together.
+    pub fn size(&self, side: usize) -> (usize, usize, usize) {
+        let (top, bottom, rows) = self.rows(side);
+        let (a, b) = self.columns(side);
+        (bottom - top, b.saturating_sub(a), self.edges.iter().map(|e| rows(e).len()).sum())
+    }
+
+    fn columns(&self, side: usize) -> (usize, usize) {
+        (self.bounds[0].max(0.0) as usize, ((self.bounds[2].ceil().max(0.0) as usize).saturating_add(1)).min(side))
     }
 
     /// Sorts the lines by row, for a canvas of `side` pixels.
     pub fn finish(&mut self, side: usize) {
-        let row = |v: f32| (v.max(0.0) as usize).min(side);
-        self.top = row(self.bounds[1]);
-        self.bottom = row(self.bounds[3].ceil()).max(self.top);
-        let (top, bottom) = (self.top, self.bottom);
-        let rows = |e: &Edge| if e.y1 < top as f32 { 0..0 } else { row(e.y0) - top..(row(e.y1) + 1).min(bottom).max(top) - top };
+        let (top, bottom, rows) = self.rows(side);
+        (self.top, self.bottom) = (top, bottom);
         self.first = vec![0; bottom - top + 1];
         for e in &self.edges {
             for y in rows(e) {
@@ -245,7 +214,7 @@ impl Shape {
             return None;
         }
         let edges = &self.item[self.first[y - self.top] as usize..self.first[y - self.top + 1] as usize];
-        let (a, b) = (self.bounds[0].max(0.0) as usize, ((self.bounds[2].ceil().max(0.0) as usize).saturating_add(1)).min(side));
+        let (a, b) = self.columns(side);
         if edges.is_empty() || b <= a {
             return None;
         }
@@ -257,10 +226,11 @@ impl Shape {
                 let e = &self.edges[i as usize];
                 if line >= e.y0 && line < e.y1 {
                     let x = (e.x0 + (line - e.y0) * e.dx).max(a as f32).min(b as f32);
-                    let at = hits.iter().rposition(|h| h.0 <= x).map_or(0, |i| i + 1);
-                    hits.insert(at, (x, e.dir));
+                    hits.push((x, e.dir));
                 }
             }
+            // stable: lines that cross in one place stay in their order
+            hits.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
             let mut wind = 0;
             for i in 1..hits.len() {
                 wind += hits[i - 1].1;
@@ -282,6 +252,143 @@ impl Shape {
         }
         Some((a, b))
     }
+}
+
+/// An arc from end point to end point (SVG 1.1, appendix F.6), as cubics of a quarter turn at most.
+#[allow(clippy::too_many_arguments)]
+fn arc(pen: &mut impl Pen, x0: f64, y0: f64, rx: f64, ry: f64, angle: f64, large: bool, sweep: bool, x1: f64, y1: f64) {
+    use std::f64::consts::PI;
+    if rx == 0.0 || ry == 0.0 {
+        return pen.line([x0, y0], [x1, y1]);
+    }
+    if x0 == x1 && y0 == y1 {
+        return;
+    }
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let (dx, dy) = ((x0 - x1) / 2.0, (y0 - y1) / 2.0);
+    let (x, y) = (cos * dx + sin * dy, cos * dy - sin * dx);
+    let l = x * x / (rx * rx) + y * y / (ry * ry);
+    if l > 1.0 {
+        rx *= l.sqrt();
+        ry *= l.sqrt();
+    }
+    let q = rx * rx * y * y + ry * ry * x * x;
+    let k = ((rx * rx * ry * ry - q) / q).max(0.0).sqrt() * if large == sweep { -1.0 } else { 1.0 };
+    let (cx, cy) = (k * rx * y / ry, -k * ry * x / rx);
+    let start = ((y - cy) / ry).atan2((x - cx) / rx);
+    let mut turn = ((-y - cy) / ry).atan2((-x - cx) / rx) - start;
+    if sweep && turn < 0.0 {
+        turn += 2.0 * PI;
+    }
+    if !sweep && turn > 0.0 {
+        turn -= 2.0 * PI;
+    }
+    let (mx, my) = (cos * cx - sin * cy + (x0 + x1) / 2.0, sin * cx + cos * cy + (y0 + y1) / 2.0);
+    let n = ((turn.abs() / (PI / 2.0) - 1e-6).ceil() as usize).clamp(1, 4);
+    let h = turn / n as f64;
+    let z = 4.0 / 3.0 * (h / 4.0).tan();
+    let p = |u: f64, v: f64| [mx + cos * rx * u - sin * ry * v, my + sin * rx * u + cos * ry * v];
+    for i in 0..n {
+        let (s0, c0) = (start + i as f64 * h).sin_cos();
+        let (s1, c1) = (start + (i + 1) as f64 * h).sin_cos();
+        let from = if i == 0 { [x0, y0] } else { p(c0, s0) };
+        let to = if i == n - 1 { [x1, y1] } else { p(c1, s1) };
+        pen.cubic([from, p(c0 - z * s0, s0 + z * c0), p(c1 + z * s1, s1 - z * c1), to]);
+    }
+}
+
+/// Gives the parts of the path `d` to `pen`; None when it isn't a path.
+pub fn walk(d: &str, pen: &mut impl Pen) -> Option<()> {
+    let mut r = Reader { b: d.as_bytes(), at: 0 };
+    // where the pen is, where the outline began, the last control point
+    let (mut x, mut y, mut x0, mut y0, mut cx, mut cy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let (mut cmd, mut last, mut open) = (0u8, 0u8, false);
+    while let Some(c) = r.peek() {
+        if c.is_ascii_alphabetic() {
+            cmd = c;
+            r.at += 1;
+        } else if matches!(cmd, 0 | b'z' | b'Z') {
+            return None;
+        }
+        let (ox, oy) = if cmd.is_ascii_lowercase() { (x, y) } else { (0.0, 0.0) };
+        let kind = cmd.to_ascii_uppercase();
+        // the control point a smooth curve goes on with
+        let smooth = |a: u8, b: u8| if last == a || last == b { (2.0 * x - cx, 2.0 * y - cy) } else { (x, y) };
+        if !open && !matches!(kind, b'M' | b'Z' | b'O') {
+            // goes on where the last one was closed
+            pen.start([x, y]);
+            (x0, y0) = (x, y);
+        }
+        match kind {
+            // only the reader of drawings writes it, before all of such an outline
+            b'O' if r.at == 1 => {
+                pen.round();
+                cmd = 0;
+                continue;
+            }
+            b'M' => {
+                let to = (r.number()? + ox, r.number()? + oy);
+                if open {
+                    pen.end([x, y], [x0, y0], false);
+                }
+                pen.start([to.0, to.1]);
+                (x, y) = to;
+                (x0, y0) = to;
+                open = true;
+                cmd = if cmd == b'm' { b'l' } else { b'L' };
+            }
+            b'L' | b'H' | b'V' => {
+                let to = match kind {
+                    b'L' => (r.number()? + ox, r.number()? + oy),
+                    b'H' => (r.number()? + ox, y),
+                    _ => (x, r.number()? + oy),
+                };
+                pen.line([x, y], [to.0, to.1]);
+                (x, y) = to;
+                open = true;
+            }
+            b'C' | b'S' => {
+                let a = if kind == b'C' { (r.number()? + ox, r.number()? + oy) } else { smooth(b'C', b'S') };
+                let b = (r.number()? + ox, r.number()? + oy);
+                let to = (r.number()? + ox, r.number()? + oy);
+                pen.cubic([[x, y], [a.0, a.1], [b.0, b.1], [to.0, to.1]]);
+                (cx, cy) = b;
+                (x, y) = to;
+                open = true;
+            }
+            b'Q' | b'T' => {
+                let a = if kind == b'Q' { (r.number()? + ox, r.number()? + oy) } else { smooth(b'Q', b'T') };
+                let to = (r.number()? + ox, r.number()? + oy);
+                let near = |x: f64, y: f64| [x + 2.0 * (a.0 - x) / 3.0, y + 2.0 * (a.1 - y) / 3.0];
+                pen.cubic([[x, y], near(x, y), near(to.0, to.1), [to.0, to.1]]);
+                (cx, cy) = a;
+                (x, y) = to;
+                open = true;
+            }
+            b'A' => {
+                let (rx, ry, angle) = (r.number()?, r.number()?, r.number()?);
+                let (large, sweep) = (r.flag()?, r.flag()?);
+                let to = (r.number()? + ox, r.number()? + oy);
+                arc(pen, x, y, rx, ry, angle, large, sweep, to.0, to.1);
+                (x, y) = to;
+                open = true;
+            }
+            b'Z' => {
+                if open {
+                    pen.end([x, y], [x0, y0], true);
+                }
+                (x, y) = (x0, y0);
+                open = false;
+            }
+            _ => return None,
+        }
+        last = kind;
+    }
+    if open {
+        pen.end([x, y], [x0, y0], false);
+    }
+    Some(())
 }
 
 struct Reader<'a> {
@@ -381,6 +488,30 @@ mod tests {
         let p = b.at(p.x as f64, p.y as f64);
         assert!((p.x - 3.0).abs() < 1e-5 && (p.y - 4.0).abs() < 1e-5);
         assert!(Map([1.0, 2.0, 2.0, 4.0, 0.0, 0.0]).back().is_none());
+    }
+
+    #[test]
+    fn a_curve_is_cut_as_macos_cuts_it() {
+        // pixels of the picture are 4 wide; a curve with second differences (0, h) pixels
+        let edges = |h: f32, pixel: f32| {
+            let mut s = Shape::new();
+            s.pixel = pixel;
+            let d = format!("M0 100C40 {0} 80 {0} 120 100", 100.0 - 4.0 * h);
+            s.path(&d, &ONE).unwrap();
+            s.edges.len()
+        };
+        // macOS draws the first as its chord alone and the second with a corner in the middle
+        assert!(edges(0.3, 4.0) < edges(0.36, 4.0));
+        assert_eq!((edges(0.36, 4.0), edges(9.0, 4.0)), (2, 6));
+        // a <circle> stays round
+        let round = |d: &str| {
+            let mut s = Shape::new();
+            s.pixel = 8.0;
+            s.path(d, &ONE).unwrap();
+            s.edges.len()
+        };
+        let d = "M10 50A40 40 0 1 1 90 50A40 40 0 1 1 10 50z";
+        assert!(round(&format!("O{d}")) > 2 * round(d));
     }
 
     #[test]
