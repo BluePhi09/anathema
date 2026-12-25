@@ -71,6 +71,8 @@ assets/AnathemaWiFi.kext/Contents/MacOS/AnathemaWiFi	built tools/m27/kext/Anathe
 assets/AnxWiFi80211.kext/Contents/Info.plist	built tools/m27/kext/AnxWiFi80211
 assets/AnxWiFi80211.kext/Contents/MacOS/AnxWiFi80211	built tools/m27/kext/AnxWiFi80211
 assets/AnathemaRGE.kext/Contents/Resources/rge-license	built tools/m27/kext/AnathemaRGE
+assets/AnathemaSandbox.kext/Contents/Info.plist	built tools/m27/kext/AnathemaSandbox
+assets/AnathemaSandbox.kext/Contents/MacOS/AnathemaSandbox	built tools/m27/kext/AnathemaSandbox
 layer/Library/Anathema/Vulkan-{MARK}/lib/libvulkan.1.4.363.dylib	built tools/m27/virtio3d
 layer/Library/Anathema/Vulkan-{MARK}/lib/libvulkan_virtio.dylib	built tools/m27/virtio3d
 layer/Library/Anathema/Vulkan-{MARK}/lib/libVkLayer_MESA_device_select.dylib	built tools/m27/virtio3d
