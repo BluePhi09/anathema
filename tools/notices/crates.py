@@ -15,6 +15,8 @@ BINARIES = [
     ("tools/m27/aot/Cargo.toml", "m27aot", "x86_64-unknown-linux-musl", "cranelift"),
     # in the companion app, on installed systems
     ("Cargo.toml", "anathema-update", "aarch64-apple-darwin", ""),
+    # the driver manager, in the companion app and beside it on installed systems
+    ("Cargo.toml", "anathema-driver", "aarch64-apple-darwin", ""),
     # the USB apps' helper, which is also the terminal version
     ("Cargo.toml", "anathema-flash", "x86_64-unknown-linux-gnu", ""),
     ("Cargo.toml", "anathema-flash", "x86_64-pc-windows-msvc", ""),
