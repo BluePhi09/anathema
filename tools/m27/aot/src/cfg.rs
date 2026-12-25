@@ -778,8 +778,9 @@ impl Program {
     /// branches: every instruction starts unknown-yet (not visited), values meet at joins (equal or unknown), and the
     /// loop runs to a fixpoint, so a value that goes round a loop through copies stays known if nothing else reaches.
     /// Chiri keeps a table base in x27 and parks it in x21 inside the loop (`mov x21, x27 ... mov x27, x21`), KeyEcho
-    /// in x17 and x28: the walk above loses those at the loop head. Entries (the start, jumps from other ranges,
-    /// landing pads) start with nothing known; a call that never returns has no successor, other calls clobber what
+    /// in x17 and x28: the walk above loses those at the loop head. Entries (the start, jumps from other ranges)
+    /// start with nothing known, a landing pad with x19..x28 as they were at the calls that unwind to it (the unwinder
+    /// restores those; a base parked there across a `try` comes back in the catch); a call that never returns has no successor, other calls clobber what
     /// `calls` says. A dispatch whose index is bounded (`and #mask`, `ubfx`, a byte or halfword load, or `cmp #n` with
     /// `b.hi` before it) reads no more entries than that. Returns (br, cases, table start, table end).
     #[allow(clippy::too_many_arguments)]
@@ -794,12 +795,10 @@ impl Program {
         external: &BTreeSet<u64>,
         formed: &BTreeSet<u64>,
     ) -> Vec<(u64, Vec<u64>, u64, u64)> {
-        // entries: the start, branch targets from outside the range, landing pads
+        // entries: the start, branch targets from outside the range, landing pads of calls outside it
         let mut entries: BTreeSet<u64> = external.range(s..e).copied().collect();
         entries.insert(s);
-        for &p in self.eh.pads.range(s..e) {
-            entries.insert(p);
-        }
+        entries.extend(self.eh.sites.iter().filter(|&(&from, &(to, p))| p >= s && p < e && (from < s || to > e)).map(|(_, &(_, p))| p));
         let dispatches: Vec<(u64, u8)> = self
             .insns
             .range(s..e)
@@ -862,7 +861,13 @@ impl Program {
                     }
                     _ => self.transfer(m, a, ins, &mut r, calls),
                 }
-                for t in succ(a, ins) {
+                let mut next: Vec<(u64, [V; 33])> = succ(a, ins).into_iter().map(|t| (t, r)).collect();
+                if let Some(p) = self.pad_of(a).filter(|p| *p >= s && *p < e) {
+                    let mut at = [V::Unk; 33];
+                    at[19..29].copy_from_slice(&r[19..29]);
+                    next.push((p, at));
+                }
+                for (t, r) in next {
                     match st.get_mut(&t) {
                         None => {
                             st.insert(t, r);
@@ -2482,6 +2487,28 @@ pub(crate) mod tests {
         let p = Program::build(&m);
         assert_eq!(p.eh.pads.len(), sites.iter().map(|s| s.2).collect::<BTreeSet<_>>().len());
         p
+    }
+
+    #[test]
+    fn table_base_put_back_by_a_landing_pad() {
+        // Random program 91225965: the base (x20) is parked in x19 across a `try`, x20 is used for something else, and the
+        // catch puts the base back and goes round. The unwinder restores x19..x28 to what they were at the call.
+        //   0: adrp x20  1: add x20, x20, #0x100  2: and x8, x8, #1  3: adr x9, 7  4: ldrb w10, [x20, x8]
+        //   5: add x9, x9, x10, lsl #2  6: br x9  7: mov x19, x20  8: bl 16  9: mov x20, x0  10: bl 16
+        //  11: mov x20, x19  12: b 2  13: mov x20, x19 (pad of 8 and 10)  14: b 2  15: ret      16: ret
+        let mut code = [
+            0x9000_0034, 0x9104_0294, 0x9240_0108, 0x1000_0089, 0x3868_6a8a, 0x8b0a_0929, 0xd61f_0120, 0xaa14_03f3, 0x9400_0008, 0xaa00_03f4, 0x9400_0006,
+            0xaa13_03f4, b(-10), 0xaa13_03f4, b(-12), RET, RET,
+        ];
+        let p = with_pads(&code, 16, &[(8, 11, 13)], &[0, 8]);
+        assert!(p.unresolved_tables().is_empty());
+        match p.resolved.get(&(CODE + 24)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 60]),
+            other => panic!("br x9 not resolved: {:?}", other.is_some()),
+        }
+        // x19 holds something else at the second call: the pad may bring either, so nobody knows the cases   9: mov x19, x0
+        code[9] = 0xaa00_03f3;
+        assert_eq!(with_pads(&code, 16, &[(8, 11, 13)], &[0, 8]).unresolved_tables(), vec![CODE + 24]);
     }
 
     #[test]
