@@ -604,7 +604,7 @@ pub fn run(a: &Args) -> Result<()> {
         let t0 = std::time::Instant::now();
         match anathema_media::icons::add(&mut t, &account, fetch::BUILD, &language, BUILD_TIME_NS) {
             // the release checks look for these two lines
-            Ok(r) => ev::log(format!("icon preparation: {} programs, {} entries, {} pictures, {} MB in {:.1} s; {} left to macOS: {}", r.containers, r.entries, r.pictures, r.bytes >> 20, t0.elapsed().as_secs_f32(), r.left.len(), r.left.join("; "))),
+            Ok(r) => ev::log(format!("icon preparation: {} programs, {} entries, {} pictures, {} MB in {:.1} s; {} left to macOS: {} | accepted with: {}", r.containers, r.entries, r.pictures, r.bytes >> 20, t0.elapsed().as_secs_f32(), r.left.len(), r.left.join("; "), r.accepted.join("; "))),
             Err(e) => ev::log(format!("icon preparation FAILED, macOS draws all icons itself: {e:#}")),
         }
         // before the files are compressed. Without a list nothing on the volume is a platform program, so Apple's own

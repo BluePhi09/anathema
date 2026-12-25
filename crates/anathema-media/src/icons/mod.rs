@@ -249,27 +249,35 @@ fn own_icon(t: &Tree, c: &Children, app: usize) -> Result<Option<(String, Vec<u8
     Ok(Some((name.to_string(), read(&t.inodes[*car])?)))
 }
 
-/// The picture file for each question about an icon. Light and dark are the same picture in the usual style.
-fn answers(t: &Tree, c: &Children, source: &Source, build: &str) -> Result<Vec<(Question, Vec<u8>)>> {
+/// The picture file for each question about an icon, and what in them isn't drawn like macOS does.
+struct Made {
+    files: Vec<(Question, Vec<u8>)>,
+    not: String,
+}
+
+/// Light and dark are the same picture in the usual style.
+fn answers(t: &Tree, c: &Children, source: &Source, build: &str) -> Result<Made> {
     let missing = |path: &str| format!("{path} is missing");
     match source {
         Source::File(path) => {
             let file = read(&t.inodes[find(c, path).with_context(|| missing(path))?])?;
-            Question::all()
+            let files = Question::all()
                 .into_iter()
                 .map(|q| {
                     let p = icns::picture(&file, q.pixels())?;
                     let px = if p.side == q.pixels() { p.px } else { scaled(&p, q.pixels()) };
                     Ok((q, picture_file(&q, false, &px.iter().flatten().map(|v| (v * 255.0).round() as u8).collect::<Vec<_>>())))
                 })
-                .collect()
+                .collect::<Result<_>>()?;
+            Ok(Made { files, not: String::new() })
         }
         Source::App(path) => {
             let (name, car) = own_icon(t, c, find(c, path).with_context(|| missing(path))?)?.context("the app names no icon")?;
+            let mut not = String::new();
             let icon = match catalog::layered_and_unhandled(&car, &name)? {
-                Some((icon, not)) => {
-                    let names = || not.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
-                    ensure!(close_enough(path, build, &not), "not drawn like macOS does yet: {}", names());
+                Some((icon, reasons)) => {
+                    not = reasons.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+                    ensure!(close_enough(path, build, &reasons), "not drawn like macOS does yet: {not}");
                     icon
                 }
                 None => {
@@ -287,14 +295,15 @@ fn answers(t: &Tree, c: &Children, source: &Source, build: &str) -> Result<Vec<(
                 }
             }
             let drawn = anathema_icondraw::draw(&icon, &wanted)?;
-            Question::all()
+            let files = Question::all()
                 .into_iter()
                 .map(|q| {
                     let px = wanted.iter().position(|x| *x == size(&q)).and_then(|i| drawn.get(i)).context("a size wasn't drawn")?;
                     ensure!(px.len() == q.pixels() * q.pixels() * 4, "a picture of another size");
                     Ok((q, picture_file(&q, false, px)))
                 })
-                .collect()
+                .collect::<Result<_>>()?;
+            Ok(Made { files, not })
         }
     }
 }
@@ -304,7 +313,7 @@ fn answers(t: &Tree, c: &Children, source: &Source, build: &str) -> Result<Vec<(
 const AT_ONCE: usize = 4;
 
 /// `answers` for every row of CONTAINERS, several at once.
-fn all_answers(t: &Tree, c: &Children, build: &str) -> Vec<Result<Vec<(Question, Vec<u8>)>>> {
+fn all_answers(t: &Tree, c: &Children, build: &str) -> Vec<Result<Made>> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let made = std::sync::Mutex::new((0..CONTAINERS.len()).map(|_| Err(anyhow::anyhow!("not made"))).collect::<Vec<_>>());
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(AT_ONCE);
@@ -377,6 +386,8 @@ pub struct Report {
     pub bytes: usize,
     /// icons macOS has to draw, each with the reason
     pub left: Vec<String>,
+    /// Icons that are used although macOS draws something in them differently, and what.
+    pub accepted: Vec<String>,
 }
 
 /// Puts the store and the account's index into a tree that is complete otherwise. `build` and `language` ("en") must be
@@ -459,15 +470,18 @@ fn make(t: &mut Tree, account: &Account, build: &str, language: &str, time: u64,
 
     let mut report = Report::default();
     let (mut pictures, mut entries) = (std::collections::BTreeMap::new(), vec![]);
-    for ((_, programs), made) in CONTAINERS.iter().zip(all_answers(t, &c, build)) {
+    for ((source, programs), made) in CONTAINERS.iter().zip(all_answers(t, &c, build)) {
         let there: Vec<(Id, &str)> = programs.iter().filter_map(|p| Some((index::by_url(&format!("{}/", index::file_url(p)?), t.inodes[find(&c, p)?].mtime), *p))).collect();
         report.left.extend(programs.iter().filter(|p| there.iter().all(|(_, x)| x != *p)).map(|p| format!("{p}: missing")));
         if there.is_empty() {
             continue;
         }
         match made {
-            Ok(files) => {
+            Ok(Made { files, not }) => {
                 report.containers += there.len();
+                if let (Source::App(path), false) = (source, not.is_empty()) {
+                    report.accepted.push(format!("{path}: {not}"));
+                }
                 for (question, file) in files {
                     let picture = index::uuid(&file);
                     entries.extend(there.iter().map(|(name, _)| Entry { name: *name, question, picture }));
@@ -690,12 +704,15 @@ mod tests {
         };
         let programs = |app: &str| CONTAINERS.iter().find(|(s, _)| matches!(s, Source::App(a) if a.ends_with(&format!("/{app}.app")))).unwrap().1;
         // look 8 has nothing special, look 4 is an icon for iPhone and Mac alike
-        assert_eq!(add_with("Notes", 8, "26C62").left.len(), 0);
-        assert_eq!(add_with("News", 4, "26C62").left.len(), 0);
+        let r = add_with("Notes", 8, "26C62");
+        assert_eq!((r.left.len(), r.accepted.len()), (0, 0));
+        let r = add_with("News", 4, "26C62");
+        assert_eq!((r.left.len(), r.accepted), (0, vec!["/System/Applications/News.app: platform 2".to_string()]));
         for (app, build) in [("Notes", "26C62"), ("Calendar", "26C62"), ("Home", "26C62"), ("News", "26C63")] {
-            let left = add_with(app, 4, build).left;
+            let r = add_with(app, 4, build);
+            assert_eq!(r.accepted.len(), 0);
             let expected: Vec<String> = programs(app).iter().map(|p| format!("{p}: not drawn like macOS does yet: platform 2")).collect();
-            assert_eq!(left, expected, "{app} in {build}");
+            assert_eq!(r.left, expected, "{app} in {build}");
         }
         // every line of the table is about an icon that is drawn here
         for (app, not) in LOOKED_AT.1 {
