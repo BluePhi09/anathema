@@ -90,6 +90,7 @@ git -C "$src" merge-base --is-ancestor "$cut_from" "$head_commit" || { echo "pac
 [ -f "$b/assets/rt/rt.manifest" ] || { echo "pack-from-bundle.sh: the bundle's runtime has no manifest (a test runtime)" >&2; exit 1; }
 # each of these would only show on the user's PC: at the download, at the first program, or as a panic at launchd
 for k in AnathemaAMFI AnathemaSandbox; do [ -f "$b/assets/$k.kext/Contents/MacOS/$k" ] || { echo "pack-from-bundle.sh: the bundle has no $k.kext; macOS does not start without it" >&2; exit 1; }; done
+[ -f "$b/assets/AnathemaDriveGuard.kext/Contents/MacOS/AnathemaDriveGuard" ] || { echo "pack-from-bundle.sh: the bundle has no AnathemaDriveGuard.kext; macOS would write on the member drives of a firmware RAID" >&2; exit 1; }
 grep -aq 'license-sha256' "$b/anathema-core" || { echo "pack-from-bundle.sh: this core cannot bind a download to the reviewed licence" >&2; exit 1; }
 "$b/assets/m27aot" --backends | grep -qx cranelift || { echo "pack-from-bundle.sh: the bundle's m27aot has no cranelift backend (build it with --features cranelift)" >&2; exit 1; }
 "$b/assets/m27aot" --check-rt "$b/assets/rt" || { echo "pack-from-bundle.sh: the bundle's runtime does not go with its m27aot: build both from the same commit (tools/m27/rt-manifest.sh)" >&2; exit 1; }
