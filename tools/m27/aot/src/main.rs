@@ -155,7 +155,7 @@ fn find_cc() -> Result<(String, PathBuf), String> {
 /// `--sdkfree` (the default off macOS, or M27AOT_SDKFREE=1) only clang plus rt/sdkfree. The C++ part
 /// (aot_cxx.cpp) additionally needs libc++ headers: M27AOT_LIBCXX_INC (see rt/sdkfree/README).
 fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), String> {
-    let rtdir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("rt");
+    let rtdir = PathBuf::from(env!("M27AOT_SOURCE_DIR")).join("rt");
     let free = if sdkfree { Some(find_cc()?) } else { None };
     let out = PathBuf::from(outdir);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -813,7 +813,7 @@ fn real_main() -> Result<(), String> {
     let name = name_arg.unwrap_or_else(|| Path::new(&input).file_name().unwrap().to_string_lossy().into_owned());
     let work = PathBuf::from(work.unwrap_or_else(|| format!("work/{name}")));
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let rtdir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("rt");
+    let rtdir = PathBuf::from(env!("M27AOT_SOURCE_DIR")).join("rt");
 
     let mut tm = Timer::new();
     let data = std::fs::read(&input).map_err(|e| format!("{input}: {e}"))?;

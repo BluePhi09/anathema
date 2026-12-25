@@ -39,6 +39,11 @@ fn scan(dir: &Path, names: &mut BTreeSet<String>) {
 
 fn main() {
     println!("cargo:rerun-if-changed=src");
+    // The folder m27aot looks for rt/ in when nothing else names one: this checkout. --remap-path-prefix does not reach
+    // env!, so a program that is handed out would carry its builder's folder; its build names a neutral one instead.
+    println!("cargo:rerun-if-env-changed=M27AOT_SOURCE_DIR");
+    let source = std::env::var("M27AOT_SOURCE_DIR").unwrap_or_else(|_| std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    println!("cargo:rustc-env=M27AOT_SOURCE_DIR={source}");
     let mut names = BTreeSet::new();
     scan(Path::new("src"), &mut names);
     let out = Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("aot_names.rs");
