@@ -1155,6 +1155,26 @@ fn a_drive_without_enough_free_space_is_only_offered_as_a_whole_drive() {
 }
 
 #[test]
+fn a_free_space_just_too_small_is_said_with_both_sizes() {
+    let mut st = tall_stage("speed=900,tight");
+    to_disk_screen(&mut st);
+    assert!(st.click("500 GB Samsung drive"));
+    st.wait("the look for other systems", |s| !matches!(s.other, OtherSystem::Looking)).unwrap();
+    st.settle();
+    let d = st.app.chosen_disk().unwrap();
+    assert!(d.regions().is_empty(), "{:?}", d.regions());
+    assert!(d.short_of_room().is_some_and(|f| f > 104 * GIB && f < REGION_MIN), "{:?}", d.short_of_room());
+    let said = page(&st);
+    assert!(said.contains("The free space on this drive is 112 GB, but installing next to Windows needs 113 GB."), "{said}");
+    // a drive with no free space worth naming says nothing of it
+    let mut st = tall_stage("speed=900");
+    to_disk_screen(&mut st);
+    assert!(st.click("500 GB Samsung drive"));
+    st.settle();
+    assert!(!page(&st).contains("The free space on this drive"), "{}", page(&st));
+}
+
+#[test]
 fn an_unfinished_installation_can_be_erased_after_a_confirmation_and_nothing_else_is() {
     let mut st = tall_stage("speed=900,unfinished");
     to_disk_screen(&mut st);

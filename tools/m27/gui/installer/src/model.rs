@@ -640,6 +640,16 @@ impl Disk {
     /// Stretches of this drive an installation can go in without touching anything: free space, and empty
     /// partitions of installable size. Empty unless the drive is internal, has a plain GPT and nothing refuses it.
     pub fn regions(&self) -> Vec<Region> {
+        self.stretches(REGION_MIN)
+    }
+
+    /// The largest free stretch of a drive that has one worth naming and none big enough to install into.
+    pub fn short_of_room(&self) -> Option<u64> {
+        let largest = self.stretches(10 * GIB).iter().map(|r| r.size).max()?;
+        (largest < REGION_MIN).then_some(largest)
+    }
+
+    fn stretches(&self, min: u64) -> Vec<Region> {
         if self.table != "GPT" || self.beside_refusal().is_some() || !matches!(self.bus, Bus::Nvme | Bus::Sata) {
             return vec![];
         }
@@ -652,13 +662,13 @@ impl Disk {
         for p in parts.iter().copied().chain(std::iter::once(&end_mark)) {
             let lo = cur.div_ceil(MIB) * MIB;
             let hi = p.start.min(hi_limit) / MIB * MIB;
-            if hi > lo && hi - lo >= REGION_MIN {
+            if hi > lo && hi - lo >= min {
                 out.push(Region { start: lo, size: hi - lo, partition: None });
             }
             cur = cur.max(p.start + p.size);
         }
         for p in &self.parts {
-            if !p.reserved && p.blank && p.size >= REGION_MIN && p.number > 0 {
+            if !p.reserved && p.blank && p.size >= min && p.number > 0 {
                 out.push(Region { start: p.start, size: p.size, partition: Some(p.number) });
             }
         }
