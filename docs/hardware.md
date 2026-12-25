@@ -14,11 +14,14 @@ For the installer after 0.1.2 (0.1.3). Problems and what to try are in [troubles
 
 ## What the installer carries, by kind
 
-Every driver below is in every installation and loads by itself when its card is there. The three states mean:
+Every driver below is in every installation and loads by itself when its card is there. The states mean:
 
 - **Works on a real PC**: somebody ran it on a real card or board and told us. It does not mean every chip of the family works.
-- **Tried on a model only**: it ran on an emulated card in a virtual machine (or, for one Wi-Fi card, a real card handed to a virtual machine), never on a real PC. Reports are welcome.
+- **Tried on a real card in a virtual machine**: the card was real, the PC around it was not. Reports are welcome.
+- **Tried on a model only**: it ran on an emulated card in a virtual machine, never on a real one. Reports are welcome.
 - **Not supported**: no driver in the installer.
+
+"An earlier version" means that the driver has changed since that run, and the version in this installer has only met emulated cards.
 
 This list is checked by a test against `crates/anathema-core/data/kexts.json`, the one list of our drivers: a driver that is missing here, or listed with another state, fails the build.
 
@@ -26,9 +29,9 @@ This list is checked by a test against `crates/anathema-core/data/kexts.json`, t
 
 | Cards | Driver | State | What we know |
 | --- | --- | --- | --- |
-| Intel gigabit: 82540EM, 82574L, I217 to I219, I210, I350 and more | AnathemaEM | Works on a real PC | Reported on a Z390 board. Not every chip of the list has been seen. |
-| Realtek gigabit: RTL8111, RTL8168 | AnathemaRE | Works on a real PC | Reported on an A520 board (RTL8168H). |
-| Realtek 2.5 and 5 gigabit: RTL8125, RTL8126, Killer E3000 | AnathemaRGE | Works on a real PC | One RTL8125B board, at 1 gigabit. 2.5 gigabit and the other chips only on models. |
+| Intel gigabit: 82540EM, 82574L, I217 to I219, I210, I350 and more | AnathemaEM | Works on a real PC | An earlier version, on a Z390 board. Not every chip of the list has been seen. |
+| Realtek gigabit: RTL8111, RTL8168 | AnathemaRE | Works on a real PC | An earlier version, on an A520 board (RTL8168H). The changes since then ran on a real RTL8111G in a virtual machine. |
+| Realtek 2.5 and 5 gigabit: RTL8125, RTL8126, Killer E3000 | AnathemaRGE | Works on a real PC | An earlier version, on one RTL8125B board, at 1 gigabit. 2.5 gigabit and the other chips only on models. |
 | Intel 2.5 gigabit: I225, I226 | AnathemaIGC | Tried on a model only | |
 | Killer E2200 to E2500, Atheros AR816x, AR817x | AnathemaALC | Tried on a model only | Marked "New". |
 | Broadcom BCM57765 family | AnathemaBGE | Tried on a model only | Marked "New". |
@@ -43,7 +46,7 @@ Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the 
 
 | Cards | Driver | State | What we know |
 | --- | --- | --- | --- |
-| Intel AC 9260, 9560, AX200, AX201, AX203, AX210, AX211 | AnxWiFi80211 | Tried on a model only | One real AX201, handed to a virtual machine, joined networks at 12 to 15 Mbit/s. No real PC yet. |
+| Intel AC 9260, 9560, AX200, AX201, AX203, AX210, AX211 | AnxWiFi80211 | Tried on a real card in a virtual machine | An earlier version, on one AX201: it joined a WPA2 network from System Settings, at 12 to 15 Mbit/s. The other cards only on models. |
 | MediaTek MT7921, MT7922 (AMD RZ608, RZ616) | AnxWiFi80211 | Tried on a model only | |
 | Qualcomm WCN6855 | AnxWiFi80211 | Tried on a model only | |
 | Realtek RTL8852CE | AnxWiFi80211 | Tried on a model only | |

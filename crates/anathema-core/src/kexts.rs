@@ -228,8 +228,8 @@ mod tests {
     /// kexts.json gives it, fails here. (Platform kexts and developer tools have no row on purpose.)
     #[test]
     fn the_hardware_page_has_every_driver_with_its_true_state() {
-        const NO_ROW: [&str; 7] = [
-            "AnathemaAMFI", "AnathemaACPIPlatform", "AnathemaAccel", // the platform, not hardware users choose
+        const NO_ROW: [&str; 8] = [
+            "AnathemaAMFI", "AnathemaSandbox", "AnathemaACPIPlatform", "AnathemaAccel", // the platform, not hardware users choose
             "AnathemaGbE", "AnathemaWiFi", // carried older variants of EM and AnxWiFi80211
             "AnathemaMetalNub", "AnathemaUSBConsole", // test routes and developer tools
         ];
@@ -238,13 +238,17 @@ mod tests {
         for k in all().iter().filter(|k| !NO_ROW.contains(&k.name.as_str())) {
             let mine: Vec<_> = rows.iter().filter(|r| r.contains(&k.name.as_str())).collect();
             assert!(!mine.is_empty(), "{} is not in a table of docs/hardware.md", k.name);
-            let state = match (k.ship, k.tested.as_str()) {
-                (Ship::No, _) => "Not supported",
-                (_, "pc") => "Works on a real PC",
-                _ => "Tried on a model only",
+            // one driver can have several rows (Wi-Fi: one per maker): the best state belongs to one of them, the others may only be worse
+            const MODEL: &str = "Tried on a model only";
+            let (state, worse) = match (k.ship, k.tested.as_str()) {
+                (Ship::No, _) => ("Not supported", "Not supported"),
+                (_, "pc") => ("Works on a real PC", "Works on a real PC"),
+                (_, "card") => ("Tried on a real card in a virtual machine", MODEL),
+                _ => (MODEL, MODEL),
             };
+            assert!(mine.iter().any(|r| r.contains(&state)), "docs/hardware.md: no row of {} says {state}, as kexts.json does", k.name);
             for r in mine {
-                assert!(r.contains(&state), "docs/hardware.md shows {} as {:?}, kexts.json says {state}", k.name, r);
+                assert!(r.contains(&state) || r.contains(&worse), "docs/hardware.md shows {} as {:?}, kexts.json says {state}", k.name, r);
             }
         }
     }
