@@ -1314,6 +1314,14 @@ fn read_exact_at(f: &File, buf: &mut [u8], off: u64) -> Result<()> {
     Ok(())
 }
 
+/// The number an inode of a tree gets on the volume.
+pub fn inode_number(index: usize) -> u64 {
+    match index {
+        0 => ROOT_INO,
+        i => MIN_USER_INO + i as u64 - 1,
+    }
+}
+
 fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64, comp: Option<usize>, placed: Option<&Placed>) -> Result<(Report, Option<InPlace>, crate::compress::Stats)> {
     let out_path = std::path::Path::new("the volume");
     ensure!(!tree.inodes.is_empty() && tree.inodes[0].is_dir(), "tree has no root directory");
@@ -1322,13 +1330,8 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64, comp: 
 
     // ---- ids, links, children
     let ni = tree.inodes.len();
-    let mut ino_id = vec![0u64; ni];
-    ino_id[0] = ROOT_INO;
-    let mut next_obj = MIN_USER_INO;
-    for id in ino_id.iter_mut().skip(1) {
-        *id = next_obj;
-        next_obj += 1;
-    }
+    let ino_id: Vec<u64> = (0..ni).map(inode_number).collect();
+    let mut next_obj = MIN_USER_INO + ni as u64 - 1;
     let mut links: Vec<Vec<usize>> = vec![vec![]; ni];
     let mut children: Vec<Vec<usize>> = vec![vec![]; ni];
     for (e, ent) in tree.ents.iter().enumerate() {

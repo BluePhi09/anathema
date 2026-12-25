@@ -576,7 +576,7 @@ pub fn run(a: &Args) -> Result<()> {
     // compress::compressible allows (text the system never maps); --no-compress writes them all plain
     let compress = !a.flag("no-compress");
     // "auto5": sized from the writer's block estimate + HEADROOM (3.25 GiB since auto5); no clock or random values
-    let apfs_params = format!("trust-cache1 {}{}{}", size_arg.as_deref().unwrap_or("auto5"), match (compress, target.is_some()) { (true, true) => " compress-lzvn8 allowlist2 fused", (true, false) => " compress-lzvn8 allowlist2", _ => "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
+    let apfs_params = format!("trust-cache1 icons1 {}{}{}", size_arg.as_deref().unwrap_or("auto5"), match (compress, target.is_some()) { (true, true) => " compress-lzvn8 allowlist2 fused", (true, false) => " compress-lzvn8 allowlist2", _ => "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
     steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
@@ -589,6 +589,14 @@ pub fn run(a: &Args) -> Result<()> {
             ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
             t
         };
+        // the first login shows the Dock's and Applications' icons without drawing them; without them it is only slower
+        let language = region_stamp.rsplit_once(',').map_or("en", |(_, l)| if l.is_empty() { "en" } else { l });
+        let account = anathema_media::icons::Account { uuid: fixed.uuid.as_deref().unwrap_or_default(), uid: 501, gid: 20 };
+        let t0 = std::time::Instant::now();
+        match anathema_media::icons::add(&mut t, &account, fetch::BUILD, language, BUILD_TIME_NS) {
+            Ok(r) => ev::log(format!("icons of {} apps prepared in {:.1} s, {} left to macOS: {}", r.apps, t0.elapsed().as_secs_f32(), r.left.len(), r.left.join("; "))),
+            Err(e) => ev::log(format!("no icons prepared, macOS draws them at the first login: {e:#}")),
+        }
         // before the files are compressed. Without a list nothing on the volume is a platform program, so Apple's own
         // daemons would lose the keys AnathemaAMFI keeps for platform code: no list, no install
         trust_cache(&ctx, &inputs, &aot_dir, &t, &volume_opts(&account_stamp, deterministic, 0).vol_uuid)

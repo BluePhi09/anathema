@@ -17,6 +17,7 @@ pub mod dsc;
 pub mod feed;
 pub mod hash;
 pub mod http;
+pub mod icons;
 pub mod im4p;
 pub mod kdk;
 pub mod m27_apply;
