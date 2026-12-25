@@ -52,6 +52,16 @@ fn main() {
             _ => usage(),
         }
     }
+    // the driver manager writes to the same partition: one of the two at a time, for as long as this runs
+    // root's own file: anybody who can open it can hold it
+    #[cfg(unix)]
+    let _held = (root == std::path::Path::new("/")).then(|| {
+        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open("/Library/Anathema/boot-partition.lock").ok()?;
+        // SAFETY: an open descriptor
+        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
+        Some(f)
+    });
     // a test root has no accounts of its own
     #[cfg(unix)]
     if root == std::path::Path::new("/") {

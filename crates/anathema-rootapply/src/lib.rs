@@ -56,6 +56,28 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 "#;
+/// The driver manager (crates/anathema-driver): launchd starts it for whoever connects to its socket, and once at every
+/// start to see what became of a driver on trial. Everybody may connect; it asks for an administrator itself.
+const DRIVER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>net.summyt.anathema.driver</string>
+  <key>ProgramArguments</key>
+  <array><string>/Library/Anathema/anathema-driver</string><string>serve</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>Sockets</key>
+  <dict>
+    <key>Listener</key>
+    <dict>
+      <key>SockPathName</key><string>/var/run/net.summyt.anathema.driver.sock</string>
+      <key>SockPathMode</key><integer>438</integer>
+    </dict>
+  </dict>
+  <key>StandardErrorPath</key><string>/Library/Logs/Anathema/driver.err</string>
+</dict>
+</plist>
+"#;
 /// The version of the whole system, written into every new installation. This is its only place: the pipeline
 /// (45-companion.sh), the companion app (generate-xcodeproj.py) and the release scripts read it here. A release is an
 /// installer with this very version (installer-release.yml, pack-from-bundle.sh). An older number would offer a fresh
@@ -1142,6 +1164,31 @@ impl Applier {
         if self.t.key_exists(&key) {
             let bytes = self.t.read(&helper)?;
             self.t.write_bytes("/Library/Anathema/anathema-update-helper", &bytes, 0o755, 0, Some(0))?;
+        }
+        let driver = format!("{dir}/Contents/MacOS/anathema-driver");
+        let key = self.t.resolve(&driver, false);
+        if self.t.key_exists(&key) {
+            let bytes = self.t.read(&driver)?;
+            self.t.write_bytes("/Library/Anathema/anathema-driver", &bytes, 0o755, 0, Some(0))?;
+            self.t.write_bytes("/Library/LaunchDaemons/net.summyt.anathema.driver.plist", DRIVER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+            for d in ["/usr/local", "/usr/local/bin"] {
+                self.t.mkdir_p(d)?;
+                self.t.chown(d, 0, 0);
+                self.t.chmod(d, 0o755);
+            }
+            self.t.symlink("/usr/local/bin/anathema-driver", "/Library/Anathema/anathema-driver")?;
+        }
+        // what the kernel collection was linked from: with it the driver manager can link it again with one more driver
+        let parts = self.pay.join("drivers");
+        if parts.is_dir() {
+            for d in ["/Library/Anathema/Drivers", "/Library/Anathema/Drivers/parts"] {
+                self.t.mkdir_p(d)?;
+                self.t.chown(d, 0, 0);
+                self.t.chmod(d, 0o755);
+            }
+            for f in ["parts.tgz", "parts.json"] {
+                self.t.place(&format!("/Library/Anathema/Drivers/parts/{f}"), 0o644, 0, Some(0), Content::Copy(parts.join(f)))?;
+            }
         }
         self.t.write_bytes("/Library/Anathema/install.json", info.as_bytes(), 0o644, 0, Some(0))?;
         self.t.write_bytes("/Library/LaunchDaemons/net.summyt.anathema.updater.plist", UPDATER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;

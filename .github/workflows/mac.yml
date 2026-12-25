@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p anathema-bootlog
-          cargo test --locked -p anathema-update
+          cargo test --locked -p anathema-update -p anathema-driver
           cargo test -p anathema-media
           cargo test -p anathema-kc
           cargo test -p anathema-xboot
