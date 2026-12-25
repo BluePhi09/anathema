@@ -2,7 +2,7 @@
 # build-macos.sh: the Metal layer for x86_64 macOS, cross-built on Linux with LLVM clang and ld64.lld.
 #   out/AnathemaMetal.bundle (the gate) with Contents/Frameworks/libanametal.dylib (translator + LLVM's bitcode reader
 #   and the passes it uses, statically, + the Vulkan runtime; Vulkan itself is loaded at run time),
-#   out/mtltest (the test runner), out/airgen (fixture generator), out/vkrun (the native Vulkan baseline)
+#   out/mtltest (the test runner), out/mtlref (compared with a Mac by tests/refdiff.py), out/airgen (fixture generator), out/vkrun (the native Vulkan baseline)
 # Inputs (environment):
 #   SDK            macOS SDK (default ~/m27/sdk/MacOSX.sdk, the full one: tools/m27 fetches it)
 #   LLVM_MACOS     static LLVM 23 for x86_64-apple-macos: the llvm/ folder tools/m27/virtio3d/build-vulkan.sh makes
@@ -11,6 +11,7 @@
 #                  against its SHA-256; MIT)
 #   VULKAN_HEADERS Vulkan-Headers include dir (build-vulkan.sh's: <its OUT>/build/hdr/include)
 #   LLVM_LICENSE   LLVM's LICENSE.TXT, shipped in the bundle (default $LLVM_MACOS/LICENSE.TXT, which build-vulkan.sh puts there)
+#   RECORD=1       a layer that writes down the pipelines programs make (runtime/recorder.mm); never for users
 #   OUT            output folder (default ./out-macos); ONLY=compile stops after compiling (no LLVM needed)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +31,12 @@ if [ -z "${SPIRV_HEADERS:-}" ]; then
 	SPIRV_LICENSE=$OUT/SPIRV-Headers-$SPV/LICENSE
 fi
 mkdir -p "$OUT/obj"
-T="-target x86_64-apple-macos15 -isysroot $SDK"
+MARK=$(bash "$here/mark.sh")
+T="-target x86_64-apple-macos15 -isysroot $SDK -DANA_METAL_MARK=\"$MARK\""
+# headers with assertions put their own path into the program: no folder of the builder's in what people get
+[ -z "${SHARED_TEST:-}" ] || T="$T -DANA_SHARED_TEST" # the shared file on the processor's driver too, short stages (tests of its checks); never for users
+[ -z "${RECORD:-}" ] || T="$T -DANA_RECORDER" # writes down every pipeline (runtime/recorder.mm); never for users
+T="$T -ffile-prefix-map=$here=metal -ffile-prefix-map=$OUT=out -ffile-prefix-map=$VULKAN_HEADERS=vulkan ${LLVM_MACOS:+-ffile-prefix-map=$LLVM_MACOS=llvm}"
 CXXF="$T -O2 -g0 -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wno-unused-variable -Wno-unused-function -Wno-protocol \
  -Wno-objc-protocol-property-synthesis -Wno-deprecated-declarations -I$SPIRV_HEADERS -I$VULKAN_HEADERS -I$OUT"
 glslc --target-env=vulkan1.3 -O -mfmt=num "$here/runtime/fillbytes.comp" -o "$OUT/fill.num"
@@ -43,23 +49,24 @@ else
 	LLVMF="-I${LLVM_INC:?LLVM_INC=<a folder with only llvm/ and llvm-c/ headers>}" # compile check only
 fi
 objs=()
-for s in spvbuilder translate passes cfg insts intrinsics air_intrinsics simd graphics textures; do
+for s in spvbuilder translate passes shrink cfg insts intrinsics air_intrinsics simd graphics textures fntables stitch; do
 	clang++ $CXXF $LLVMF -c "$here/air2spv/$s.cpp" -o "$OUT/obj/$s.o" &
 	objs+=("$OUT/obj/$s.o")
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n
 done
-for s in calltimes twin vk object device buffer pipeline queue sync reflection formats texture render; do
+for s in calltimes twin warm recorder shared vk object device buffer argenc pipeline queue sync reflection stitchrefl formats astc texture fntable render; do
 	clang++ -x objective-c++ -fobjc-arc $CXXF -c "$here/runtime/$s.mm" -o "$OUT/obj/$s.o" &
 	objs+=("$OUT/obj/$s.o")
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n
 done
 clang $T -O2 -fobjc-arc -Wall -I$VULKAN_HEADERS -c "$here/runtime/gate.m" -o "$OUT/obj/gate.o"
+clang++ -x objective-c++ -fobjc-arc $CXXF -c "$here/runtime/shaderjob.mm" -o "$OUT/obj/shaderjob.o"
 wait
 [ -n "${ONLY:-}" ] && { echo "compiled"; exit 0; }
 LD="ld64.lld -arch x86_64 -platform_version macos 15.0 27.2 -syslibroot $SDK -adhoc_codesign -dead_strip"
 B=$OUT/AnathemaMetal.bundle/Contents
 rm -rf "$OUT/AnathemaMetal.bundle" && mkdir -p "$B/MacOS" "$B/Frameworks"
-cp "$here/runtime/Info.plist" "$B/"
+sed "s/@MARK@/$MARK/" "$here/runtime/Info.plist" >"$B/Info.plist"
 # what the bundle carries of others (THIRD_PARTY.md): LLVM is linked into libanametal.dylib, SPIRV-Headers compiled in
 mkdir -p "$B/Resources/LICENSES"
 LLVM_LICENSE=${LLVM_LICENSE:-$LLVM_MACOS/LICENSE.TXT}
@@ -68,7 +75,12 @@ cp "$LLVM_LICENSE" "$B/Resources/LICENSES/LLVM-LICENSE.TXT"
 SPIRV_LICENSE=${SPIRV_LICENSE:-$SPIRV_HEADERS/../LICENSE}
 [ -f "$SPIRV_LICENSE" ] || { echo "no SPIRV-Headers licence at $SPIRV_LICENSE (SPIRV_LICENSE=...)" >&2; exit 1; }
 cp "$SPIRV_LICENSE" "$B/Resources/LICENSES/SPIRV-Headers-LICENSE"
-$LD -bundle -o "$B/MacOS/AnathemaMetal" "$OUT/obj/gate.o" -framework Foundation -framework Metal -framework IOKit -lobjc -lSystem
+$LD -bundle -o "$B/MacOS/AnathemaMetalGate" "$OUT/obj/gate.o" -framework Foundation -framework Metal -framework IOKit -lobjc -lSystem
+# root's job that has macOS's own pipelines compiled ahead, its list and launchd's file; the installer puts them into /Library/Anathema/Metal-MARK
+mkdir -p "$B/Resources/Metal"
+$LD -o "$B/Resources/Metal/metalshaders" "$OUT/obj/shaderjob.o" -framework Foundation -framework IOKit -framework Metal -lobjc -lc++ -lSystem
+cp "$here/runtime/pipelines.txt" "$B/Resources/Metal/"
+sed "s/@MARK@/$MARK/" "$here/runtime/net.summyt.anathema.metalshaders.plist" >"$B/Resources/Metal/net.summyt.anathema.metalshaders.plist"
 LLVMLIBS=$("$LLVM_MACOS/bin/llvm-config" --link-static --libs bitreader core linker passes transformutils scalaropts ipo analysis support)
 LLVMSYS=$("$LLVM_MACOS/bin/llvm-config" --link-static --system-libs | sed 's/-lz//; s/-lzstd//; s/-lxml2//')
 : >"$OUT/exports.txt" # nothing exported: the ObjC classes register through their metadata; LLVM stays private
@@ -82,14 +94,23 @@ for p in mtltest; do
 done
 clang $T -O2 -fobjc-arc -Wall -c "$here/harness/rttest.m" -o "$OUT/obj/rttest.o"
 $LD -execute -o "$OUT/rttest" "$OUT/obj/rttest.o" -framework Foundation -framework Metal -framework QuartzCore -lobjc -lSystem
+clang $T -O2 -fobjc-arc -Wall -c "$here/harness/exittest.m" -o "$OUT/obj/exittest.o"
+$LD -execute -o "$OUT/exittest" "$OUT/obj/exittest.o" -framework Foundation -framework Metal -lobjc -lSystem
 clang $T -O2 -fobjc-arc -Wall -c "$here/harness/r2test.m" -o "$OUT/obj/r2test.o"
 $LD -execute -o "$OUT/r2test" "$OUT/obj/r2test.o" -framework Foundation -framework Metal -framework MetalPerformanceShaders -framework QuartzCore -framework IOSurface -lobjc -lSystem
+clang $T -O2 -fobjc-arc -Wall -Wno-deprecated-declarations -c "$here/harness/stitchtest.m" -o "$OUT/obj/stitchtest.o"
+$LD -execute -o "$OUT/stitchtest" "$OUT/obj/stitchtest.o" -framework Foundation -framework Metal -framework CoreImage -framework CoreGraphics -lobjc -lSystem
 clang $T -O2 -fobjc-arc -Wall -c "$here/harness/mtlwin.m" -o "$OUT/obj/mtlwin.o"
 $LD -execute -o "$OUT/mtlwin" "$OUT/obj/mtlwin.o" -framework Foundation -framework AppKit -framework Metal -framework QuartzCore -framework IOSurface -framework CoreGraphics -lobjc -lSystem
 clang $T -O2 -fobjc-arc -Wall -c "$here/harness/mtldevs.m" -o "$OUT/obj/mtldevs.o"
 $LD -execute -o "$OUT/mtldevs" "$OUT/obj/mtldevs.o" -framework Foundation -framework Metal -lobjc -lSystem
 clang $T -O2 -fobjc-arc -Wall -c "$here/harness/sevtest.m" -o "$OUT/obj/sevtest.o"
 $LD -execute -o "$OUT/sevtest" "$OUT/obj/sevtest.o" -framework Foundation -framework Metal -framework QuartzCore -lobjc -lSystem
+clang++ $CXXF $LLVMF -x objective-c++ -fobjc-arc -c "$here/harness/mlscan.mm" -o "$OUT/obj/mlscan.o"
+AIRO=(); for s in spvbuilder translate passes shrink cfg insts intrinsics air_intrinsics simd graphics textures fntables; do AIRO+=("$OUT/obj/$s.o"); done
+$LD -execute -o "$OUT/mlscan" "$OUT/obj/mlscan.o" "${AIRO[@]}" -L"$("$LLVM_MACOS/bin/llvm-config" --libdir)" $LLVMLIBS $LLVMSYS -framework Foundation -framework Metal -lobjc -lc++ -lSystem
+for p in mtlref mtlref_tex mtlref_draw mtlref_comp mtlref_ci; do clang $T -O1 -fobjc-arc -c "$here/harness/$p.m" -o "$OUT/obj/$p.o"; done
+$LD -execute -o "$OUT/mtlref" "$OUT"/obj/mtlref.o "$OUT"/obj/mtlref_{tex,draw,comp,ci}.o -framework Foundation -framework Metal -framework CoreImage -framework CoreGraphics -framework CoreVideo -framework IOSurface -lobjc -lSystem
 clang $T -O2 -fobjc-arc -c "$here/fixtures/airgen.m" -o "$OUT/obj/airgen.o"
 $LD -execute -o "$OUT/airgen" "$OUT/obj/airgen.o" -framework Foundation -framework Metal -lobjc -lSystem
 if [ -n "${VULKAN_LOADER_DIR:-}" ]; then

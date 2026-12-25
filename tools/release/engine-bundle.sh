@@ -3,17 +3,27 @@
 # list of Rust crates is this checkout's, and every other file is carried over byte for byte. It lists what differs, and stops if the sources of anything it carries over
 # have changed since the old bundle.
 #
-#   tools/release/engine-bundle.sh OLD.tar.gz NAME OUT_DIR      for example: bundle17.tar.gz bundle19 /tmp/b19
+#   tools/release/engine-bundle.sh OLD.tar.gz NAME OUT_DIR [--parts DIR]      for example: bundle17.tar.gz bundle19 /tmp/b19
+#
+# --parts: the folder tools/release/parts.sh made: its kexts, Metal layer and drivers replace the old bundle's. Without it
+# they are carried over, and that is refused as soon as one source of theirs has changed.
 #
 # Needs: a clean checkout, rust with x86_64-unknown-linux-musl and x86_64-unknown-uefi, and a musl C compiler named by
 # CC_x86_64_unknown_linux_musl (Buildroot's x86_64-linux-gcc does).
 set -euo pipefail
 old=$(realpath "${1:?usage: engine-bundle.sh OLD.tar.gz NAME OUT_DIR}") name=${2:?} out=$(mkdir -p "${3:?}" && realpath "$3")
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+parts=
+case ${4:-} in
+--parts) parts=$(realpath "${5:?--parts DIR}") ;;
+'') ;;
+*) echo "engine-bundle.sh: unknown option $4" >&2; exit 2 ;;
+esac
 t=x86_64-unknown-linux-musl
 [ -z "$(git -C "$repo" status --porcelain)" ] || { echo "engine-bundle.sh: the checkout has changes" >&2; exit 1; }
 commit=$(git -C "$repo" rev-parse HEAD)
 [ -f "$repo/tools/m27/kext/README.md" ] || { echo "The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init" >&2; exit 1; }
+branch=$(git -C "$repo" branch --show-current)
 rm -rf "$out/old" "$out/new"
 mkdir -p "$out/old" "$out/new"
 tar -xzf "$old" -C "$out/old" --no-same-owner
@@ -23,7 +33,22 @@ b=$out/new/$top
 was=$(head -1 "$b/BUILD-INFO.txt" | grep -o 'cut from [^ ]* [0-9a-f]\{40\}' | awk '{print $4}')
 [ -n "$was" ] || { echo "engine-bundle.sh: the old bundle does not say which commit it was cut from" >&2; exit 1; }
 # what is carried over must not have changed: the translator, its runtime, the kexts and the apps
-changed=$(git -C "$repo" diff --name-only "$was" "$commit" -- tools/m27/aot tools/m27/kext apps/companion tools/m27/r273/usb/app)
+# (the Metal layer and AnathemaAccel are of one build or Metal is off: mark.sh names the sources of both)
+mapfile -t own < <(bash "$repo/tools/m27/metal/mark.sh" --dirs)
+own+=(tools/m27/kext)
+changed=$(git -C "$repo" diff --name-only "$was" "$commit" -- tools/m27/aot apps/companion tools/m27/r273/usb/app)
+if [ -n "$parts" ]; then
+	from=$(cat "$parts/commit")
+	late=$(git -C "$repo" diff --name-only "$from" "$commit" -- "${own[@]}")
+	[ -z "$late" ] || { printf 'engine-bundle.sh: these sources changed since the parts were made (%s):\n%s\n' "$from" "$late" >&2; exit 1; }
+	for p in "$parts"/assets/*; do
+		n=$(basename "$p")
+		rm -rf "${b:?}/assets/$n"
+		cp -R "$p" "$b/assets/$n"
+	done
+else
+	changed+=$(git -C "$repo" diff --name-only "$was" "$commit" -- "${own[@]}")
+fi
 [ -z "$changed" ] || { printf 'engine-bundle.sh: these sources changed since %s and this script does not build them:\n%s\n' "$was" "$changed" >&2; exit 1; }
 
 export RUSTFLAGS="--remap-path-prefix=$repo=/anathema --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup --remap-path-prefix=$out=/work"
@@ -33,6 +58,8 @@ CARGO_TARGET_DIR=$out/target nice -n 15 "$repo/tools/build-loader.sh" -j2 --lock
 [ ! -d "$b/LICENSES" ] || cp "$repo/THIRD_PARTY_CRATES.txt" "$b/LICENSES/THIRD_PARTY_CRATES.txt"
 install -m 755 "$out/target/$t/release/anathema-core" "$b/anathema-core"
 cp "$out/target/x86_64-unknown-uefi/release/anathema-xboot.efi" "$b/assets/BOOTX64.EFI"
+# every kext, and a Metal layer that fits AnathemaAccel: what is missing here is only missed by users
+"$b/anathema-core" assets --assets "$b/assets"
 (cd "$repo/tools/m27/gui/chooser" && CARGO_TARGET_DIR=$out/target-menu nice -n 15 cargo build -j2 --release --locked --target x86_64-unknown-uefi)
 
 # the updater and the installer must still know the loader as ours, and never take the start menu for it
@@ -52,8 +79,8 @@ PY
 
 sums=$(cd "$b" && { echo anathema-core; find assets -type f | sort; } | xargs sha256sum)
 {
-    echo "Anathema beta1 core bundle, $name, cut from release/0.1.1 $commit (from $(basename "$old"): anathema-core and the boot loader built again). Not yet published."
-    echo "Built with path remapping, $(rustc -V). Files that differ are listed in CHANGED.txt; all others are the old bundle's, byte for byte."
+    echo "Anathema beta1 core bundle, $name, cut from ${branch:-detached} $commit (from $(basename "$old"): anathema-core and the boot loader built again${parts:+, kexts and Metal layer from tools/release/parts.sh}). Not yet published."
+    echo "Built with path remapping, $(cd "$repo" && rustc -V). Files that differ are listed in CHANGED.txt; all others are the old bundle's, byte for byte."
     echo
     echo "$sums"
 } > "$out/BUILD-INFO.txt"
@@ -66,11 +93,19 @@ cp "$out/BUILD-INFO.txt" "$b/BUILD-INFO.txt"
         ./anathema-core) why="sources: $(git -C "$repo" log --format=%h "$was..$commit" -- crates/anathema-core crates/anathema-media crates/anathema-rootapply crates/anathema-kc crates/anathema-setup crates/anathema-mediapack tools/m27/r273/pipeline | tr '\n' ' ')" ;;
         ./assets/BOOTX64.EFI) why="sources: $(git -C "$repo" log --format=%h "$was..$commit" -- crates/anathema-xboot | tr '\n' ' ')" ;;
         ./LICENSES/THIRD_PARTY_CRATES.txt) why="this checkout's list" ;;
+        ./assets/*.kext/* | ./assets/AnathemaMetal.bundle/* | ./assets/anathema-vulkan-macos-x86_64.tar.gz | ./assets/anathema-nvk-macos-x86_64.tar.gz | ./assets/anathema-hasvk-macos-x86_64.tar.gz)
+            [ -n "$parts" ] && why="built from this checkout (parts.sh)" || why="UNEXPECTED" ;;
         *) why="UNEXPECTED" ;;
         esac
         echo "  ${f#./}  ($why)"
     done
-    (cd "$out/old/$top" && find . -type f) | while read -r f; do [ -e "$b/$f" ] || echo "  removed: ${f#./}"; done
+    (cd "$out/old/$top" && find . -type f) | while read -r f; do
+        [ -e "$b/$f" ] && continue
+        case $parts:$f in
+        ?*:./assets/*.kext/* | ?*:./assets/AnathemaMetal.bundle/*) echo "  gone with its new build: ${f#./}" ;;
+        *) echo "  removed: ${f#./}" ;;
+        esac
+    done
 } | tee "$out/CHANGED.txt"
 ! grep -q -e UNEXPECTED -e removed: "$out/CHANGED.txt" || { echo "engine-bundle.sh: a file differs that should not" >&2; exit 1; }
 tar --owner=0 --group=0 --numeric-owner --sort=name -czf "$out/$name.tar.gz" -C "$out/new" "$top"

@@ -38,13 +38,16 @@ was run and seen.
 ```sh
 tools/m27/gui/e2e.py anathema-installer.img target.raw --license-sha256 HEX --out /path/to/results
 tools/m27/gui/e2e.py anathema-installer.img target.raw --license-sha256 HEX --out /path/to/results2 --stop-test
+tools/m27/gui/e2e.py anathema-installer.img target.raw --out /path/to/results --boot-only --card-only --card venus
 ```
 
 The first boots the stick image, clicks through the installer by the labels on its screen (through the debug
 port, which it switches on in its copy of the stick), waits for "Done", then starts the installed disk twice,
 typing the password at the login window each time. A second drive is attached during the installation and must
 come out unchanged. The second run stops the installation during the download and checks what the installer says
-and that the other drive was left alone. "Desktop" in the results means that the Dock
+and that the other drive was left alone. The third (or `--card venus` in the first one) starts the installed
+disk in a PC with a graphics card our drivers know, and fails when the desktop was drawn by the processor there: it needs a QEMU
+with Venus and an AMD or Intel card in this host. "Desktop" in the results means that the Dock
 is on the screen (`desktop_s`; `menu_bar_s` is the menu bar, which can come later); a system with Remote Login on is asked
 over ssh as well. `python3 tools/m27/gui/test_e2e.py` tests how pictures are read. `--license-sha256` is the digest of Apple's license as the installer
 shows it: giving it says that you read that text and accept it; any other text stops the run. Needs KVM, OVMF and

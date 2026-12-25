@@ -1,0 +1,377 @@
+//! The one list of our kexts, data/kexts.json: `kc` links from it, `anathema-core assets` checks a bundle against it
+//! before an installer image is made of it, and the tests below hold it against tools/m27/kext and compat.json. Before
+//! it, six finished network drivers and the laptop input drivers were in the repository and in no installer, and only
+//! users noticed.
+
+use crate::payload::{GPU_HASVK, GPU_NVK};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::OnceLock;
+
+const LIST: &str = include_str!("../data/kexts.json");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ship {
+    /// `kc::build` asks for it by name, macOS does not start without it
+    Required,
+    /// in every installation
+    Always,
+    /// linked when the assets have it, no bundle needs it
+    Carried,
+    /// never linked
+    No,
+}
+
+#[derive(Debug)]
+pub struct Kext {
+    /// without .kext
+    pub name: String,
+    pub id: String,
+    pub ship: Ship,
+    /// sits on Apple's networking stack
+    pub net: bool,
+    /// no real PC has run it yet
+    pub new: bool,
+    /// why it is not in every installation
+    pub why: String,
+}
+
+impl Kext {
+    pub fn folder(&self) -> String {
+        format!("{}.kext", self.name)
+    }
+}
+
+fn parse(text: &str) -> Result<Vec<Kext>> {
+    let v: Value = serde_json::from_str(text)?;
+    let s = |e: &Value, k: &str| e[k].as_str().unwrap_or_default().to_string();
+    v["kexts"].as_array().context("no \"kexts\"")?.iter().map(|e| {
+        let name = s(e, "kext");
+        ensure!(!name.is_empty() && !s(e, "id").is_empty(), "an entry without kext or id: {e}");
+        let ship = match e["ship"].as_str() {
+            Some("required") => Ship::Required,
+            Some("always") => Ship::Always,
+            Some("carried") => Ship::Carried,
+            Some("no") => Ship::No,
+            o => bail!("{name}: ship is {o:?}"),
+        };
+        Ok(Kext { id: s(e, "id"), ship, net: e["net"] == true, new: e["new"] == true, why: s(e, "why"), name })
+    }).collect()
+}
+
+pub fn all() -> &'static [Kext] {
+    static ALL: OnceLock<Vec<Kext>> = OnceLock::new();
+    ALL.get_or_init(|| parse(LIST).expect("data/kexts.json, checked by the tests"))
+}
+
+/// What the collection takes from the assets when it is there.
+pub fn linkable() -> impl Iterator<Item = &'static Kext> {
+    all().iter().filter(|k| matches!(k.ship, Ship::Always | Ship::Carried))
+}
+
+/// Is this kext (named without .kext) in the assets?
+pub fn has(assets: &Path, name: &str) -> bool {
+    assets.join(format!("{name}.kext")).join("Contents/Info.plist").is_file()
+}
+
+/// Whether the collection made from these assets has the kext.
+pub fn linked(assets: &Path, name: &str) -> bool {
+    linkable().any(|k| k.name == name && has(assets, name))
+}
+
+/// The kexts in the assets that no collection gets, and why: said aloud, a kext used to be ignored without a word.
+pub fn left_out(list: &[Kext], assets: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(assets).with_context(|| assets.display().to_string())? {
+        let n = e?.file_name().to_string_lossy().into_owned();
+        let Some(name) = n.strip_suffix(".kext") else { continue };
+        match list.iter().find(|k| k.name == name) {
+            None => out.push(format!("{n} is not in crates/anathema-core/data/kexts.json")),
+            Some(k) if k.ship == Ship::No => out.push(format!("{n} is not linked: {}", k.why)),
+            Some(_) => {}
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The cards a kext in the assets matches by PCI id, (vendor, device).
+fn cards(assets: &Path, k: &Kext) -> Vec<(u16, u16)> {
+    let Ok(p) = plist::Value::from_file(assets.join(k.folder()).join("Contents/Info.plist")) else { return Vec::new() };
+    let people = p.as_dictionary().and_then(|d| d.get("IOKitPersonalities")).and_then(|v| v.as_dictionary());
+    let keys = |q: &plist::Dictionary| ["IOPCIMatch", "IOPCIPrimaryMatch"].iter().filter_map(|m| q.get(*m)?.as_string().map(str::to_string)).collect::<Vec<_>>();
+    people
+        .into_iter()
+        .flat_map(|d| d.values())
+        .filter_map(|q| q.as_dictionary())
+        .flat_map(keys)
+        .flat_map(|m| m.split_whitespace().filter_map(|i| u32::from_str_radix(i.trim_start_matches("0x"), 16).ok()).collect::<Vec<_>>())
+        .map(|i| (i as u16, (i >> 16) as u16))
+        .collect()
+}
+
+/// The new drivers that will start on this PC, whose cards are `pci`; on a PC nobody could ask (None) that is all of
+/// them. Only cards count: a USB adapter that stops the start can be pulled out.
+pub fn untried(assets: &Path, pci: Option<&[(u16, u16)]>) -> Vec<&'static str> {
+    untried_of(linkable(), assets, pci)
+}
+
+fn untried_of<'a>(list: impl Iterator<Item = &'a Kext>, assets: &Path, pci: Option<&[(u16, u16)]>) -> Vec<&'a str> {
+    let here = |k: &Kext| cards(assets, k).iter().any(|c| pci.is_none_or(|p| p.contains(c)));
+    list.filter(|k| k.new && has(assets, &k.name) && here(k)).map(|k| k.name.as_str()).collect()
+}
+
+/// `assets --assets DIR`: may an installer image be made with these? For the scripts that package one.
+pub fn check(assets: &Path) -> Result<()> {
+    check_against(all(), assets)
+}
+
+fn check_against(list: &[Kext], assets: &Path) -> Result<()> {
+    let mut bad: Vec<String> = list
+        .iter()
+        .filter(|k| matches!(k.ship, Ship::Required | Ship::Always) && !has(assets, &k.name))
+        .map(|k| format!("{} is missing", k.folder()))
+        .collect();
+    bad.extend(left_out(list, assets)?);
+    // a graphics driver without its Vulkan half: a card that is driven and draws nothing, and only its owner would notice
+    for (kext, half, script) in [("NVClean", GPU_NVK, "tools/m27/kext/NVClean/tools/nvk/build.sh"), ("AnathemaHSW", GPU_HASVK, "tools/m27/hasvk/build.sh")] {
+        if list.iter().any(|k| k.name == kext && k.ship == Ship::No) && assets.join(half).is_file() {
+            bad.push(format!("{half} is there, but {kext} is not linked"));
+        }
+        if list.iter().any(|k| k.name == kext && (k.ship == Ship::Always || k.ship == Ship::Carried && has(assets, &k.name))) && !assets.join(half).is_file() {
+            bad.push(format!("{half} is missing, {kext}'s Vulkan driver ({script})"));
+        }
+    }
+    ensure!(bad.is_empty(), "the bundle's kexts are not those of data/kexts.json:\n  {}", bad.join("\n  "));
+    Ok(())
+}
+
+/// Two drivers for one card: which of them macOS starts would be left to chance.
+pub fn no_rivals(have: &BTreeSet<&str>) -> Result<()> {
+    for (a, b) in [("AnathemaEM", "AnathemaGbE"), ("AnxWiFi80211", "AnathemaWiFi")] {
+        ensure!(!(have.contains(a) && have.contains(b)), "{a} and {b} drive the same cards: the assets may carry one of them");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn repo() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/m27/kext")
+    }
+
+    fn plist_of(name: &str) -> plist::Value {
+        let d = repo().join(name);
+        let p = [d.join("Info.plist"), d.join("src/kext/Info.plist")].into_iter().find(|p| p.is_file()).unwrap_or_else(|| panic!("{name}: no Info.plist"));
+        plist::Value::from_file(p).unwrap()
+    }
+
+    /// What a kext's personalities match: (device and vendor as config space has them, the bits that count).
+    fn pci_matches(name: &str) -> BTreeSet<(u32, u32)> {
+        let p = plist_of(name);
+        let hex = |x: &str| u32::from_str_radix(x.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{name}: {x}: {e}"));
+        let mut out = BTreeSet::new();
+        for q in p.as_dictionary().unwrap().get("IOKitPersonalities").and_then(|v| v.as_dictionary()).into_iter().flat_map(|d| d.values()) {
+            for key in ["IOPCIMatch", "IOPCIPrimaryMatch"] {
+                for m in q.as_dictionary().and_then(|d| d.get(key)).and_then(|v| v.as_string()).unwrap_or_default().split_whitespace() {
+                    let (id, mask) = m.split_once('&').unwrap_or((m, "ffffffff"));
+                    out.insert((hex(id), hex(mask)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Every (vendor, device) a kext's personalities name one by one.
+    fn pci_ids(name: &str) -> BTreeSet<(u16, u16)> {
+        let all = pci_matches(name).into_iter();
+        all.inspect(|(id, mask)| assert_eq!(*mask, u32::MAX, "{name}: {id:08x}: this test reads whole ids only")).map(|(id, _)| (id as u16, (id >> 16) as u16)).collect()
+    }
+
+    #[test]
+    fn every_kext_of_the_repository_is_in_the_list() {
+        let mut have = BTreeSet::new();
+        for e in fs::read_dir(repo()).unwrap() {
+            let e = e.unwrap();
+            // a folder with an Info.plist is a kext; shared, portable and thirdparty-net have none
+            if e.path().join("Info.plist").is_file() || e.path().join("src/kext/Info.plist").is_file() {
+                have.insert(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+        let listed: BTreeSet<String> = all().iter().map(|k| k.name.clone()).collect();
+        assert_eq!(listed.len(), all().len(), "a kext is listed twice");
+        let new: Vec<_> = have.difference(&listed).collect();
+        assert!(new.is_empty(), "{new:?}: in tools/m27/kext, but data/kexts.json doesn't say whether the installer gets it");
+        let gone: Vec<_> = listed.difference(&have).collect();
+        assert!(gone.is_empty(), "{gone:?}: in data/kexts.json, but not in tools/m27/kext");
+    }
+
+    #[test]
+    fn the_list_says_what_the_kexts_say() {
+        for k in all() {
+            let p = plist_of(&k.name);
+            let d = p.as_dictionary().unwrap();
+            assert_eq!(d.get("CFBundleIdentifier").and_then(|v| v.as_string()), Some(k.id.as_str()), "{}", k.name);
+            let libs = d.get("OSBundleLibraries").and_then(|v| v.as_dictionary()).unwrap();
+            assert_eq!(libs.contains_key("com.apple.iokit.IONetworkingFamily"), k.net, "{}: \"net\"", k.name);
+            assert!(!k.why.is_empty() || matches!(k.ship, Ship::Required | Ship::Always), "{}: no \"why\", and not in every installation", k.name);
+        }
+    }
+
+    #[test]
+    fn no_two_shipped_drivers_take_one_card() {
+        let ship: Vec<_> = all().iter().filter(|k| k.ship == Ship::Always).map(|k| (&k.name, pci_matches(&k.name))).collect();
+        for (i, (a, ids)) in ship.iter().enumerate() {
+            for (b, other) in &ship[i + 1..] {
+                let both = ids.iter().find_map(|x| other.iter().find(|y| (x.0 ^ y.0) & x.1 & y.1 == 0).map(|y| (x, y)));
+                assert!(both.is_none(), "{a} and {b} both match a card: {both:08x?}");
+            }
+        }
+    }
+
+    /// What the hardware check tells people about a wired card is what the installation does.
+    #[test]
+    fn the_hardware_check_knows_every_shipped_network_card() {
+        for k in all().iter().filter(|k| k.net) {
+            for (vendor, device) in pci_ids(&k.name) {
+                let (status, detail) = crate::check::network(vendor, device);
+                let named = detail.contains(&format!("({})", k.name));
+                if k.ship == Ship::Always {
+                    assert!(named && status != "unsupported", "{vendor:04x}:{device:04x} is {}'s, compat.json says {status}: {detail}", k.name);
+                } else {
+                    assert!(!named, "{vendor:04x}:{device:04x}: compat.json names {}, which no installation has", k.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bundle_without_a_driver_or_with_an_unknown_one_is_refused() {
+        let d = std::env::temp_dir().join(format!("anathema-kexts-{}", std::process::id()));
+        let put = |n: &str| {
+            fs::create_dir_all(d.join(n).join("Contents")).unwrap();
+            fs::write(d.join(n).join("Contents/Info.plist"), "").unwrap();
+        };
+        for k in all().iter().filter(|k| matches!(k.ship, Ship::Required | Ship::Always)) {
+            put(&k.folder());
+        }
+        for (kext, half) in [("NVClean", GPU_NVK), ("AnathemaHSW", GPU_HASVK)] {
+            if linkable().any(|k| k.name == kext) {
+                fs::write(d.join(half), "").unwrap();
+            } else {
+                fs::write(d.join(half), "").unwrap();
+                assert!(check(&d).unwrap_err().to_string().contains(&format!("{kext} is not linked")));
+                fs::remove_file(d.join(half)).unwrap();
+            }
+        }
+        check(&d).unwrap();
+        put("AnathemaNew.kext");
+        assert!(check(&d).unwrap_err().to_string().contains("AnathemaNew.kext is not in"));
+        fs::remove_dir_all(d.join("AnathemaNew.kext")).unwrap();
+        put("AnathemaPlatform.kext");
+        assert!(check(&d).unwrap_err().to_string().contains("AnathemaPlatform.kext is not linked"));
+        fs::remove_dir_all(d.join("AnathemaPlatform.kext")).unwrap();
+        fs::remove_dir_all(d.join("AnathemaIGC.kext")).unwrap();
+        assert!(check(&d).unwrap_err().to_string().contains("AnathemaIGC.kext is missing"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_new_driver_counts_only_where_its_card_is() {
+        let d = std::env::temp_dir().join(format!("anathema-untried-{}", std::process::id()));
+        for k in ["AnathemaMSK", "AnathemaIX", "AnathemaEM"] {
+            fs::create_dir_all(d.join(format!("{k}.kext/Contents"))).unwrap();
+            fs::copy(repo().join(k).join("Info.plist"), d.join(format!("{k}.kext/Contents/Info.plist"))).unwrap();
+        }
+        assert_eq!(untried_of(all().iter(), &d, Some(&[(0x8086, 0x15bc), (0x11ab, 0x4380)])), ["AnathemaMSK"]);
+        assert!(untried_of(all().iter(), &d, Some(&[(0x8086, 0x15bc)])).is_empty(), "EM has run on a real card");
+        assert_eq!(untried_of(all().iter(), &d, None), ["AnathemaIX", "AnathemaMSK"], "an unknown PC");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A driver nobody has run on a real PC says so everywhere, and can be switched off.
+    #[test]
+    fn new_drivers_say_so_and_can_be_switched_off() {
+        for k in all().iter().filter(|k| k.new && k.ship != Ship::No) {
+            let d = repo().join(&k.name);
+            let src: String = [d.clone(), d.join("src")]
+                .iter()
+                .filter_map(|d| fs::read_dir(d).ok())
+                .flat_map(|d| d.map(|f| f.unwrap().path()))
+                .filter(|f| f.extension().is_some_and(|e| e == "cpp"))
+                .map(|f| fs::read_to_string(f).unwrap())
+                .collect();
+            let off = format!("anxOff(\"{}\")", k.id.rsplit('.').next().unwrap());
+            assert!(src.contains(&off), "{} doesn't ask {off}", k.name);
+            for (vendor, device) in pci_ids(&k.name) {
+                let (_, says) = if k.net { crate::check::network(vendor, device) } else { crate::check::gpu(vendor, device) };
+                assert!(says.contains(": new, ") || says.contains("is off here"), "{vendor:04x}:{device:04x}: compat.json doesn't say new");
+            }
+        }
+    }
+
+    /// What 0.2.0 carries, decided by people: a merge that brings a driver along has to change this line too.
+    #[test]
+    fn what_this_version_ships() {
+        let of = |s: Ship| all().iter().filter(|k| k.ship == s).map(|k| k.name.trim_start_matches("Anathema")).collect::<Vec<_>>();
+        assert_eq!(of(Ship::Required), ["AMFI", "Sandbox", "ACPIPlatform", "Accel"]);
+        assert_eq!(of(Ship::Always), ["DriveGuard", "USBMap", "EM", "IGC", "RE", "RGE", "HDA", "FB", "PS2", "I2CHID", "AMDGPIO", "NVClean"]);
+        assert_eq!(of(Ship::Carried), ["GbE"]);
+    }
+
+    /// The hardware check doesn't promise a driver that isn't there, and nobody is asked for its firmware.
+    #[test]
+    fn a_left_out_driver_is_not_mentioned() {
+        for k in all().iter().filter(|k| k.ship == Ship::No) {
+            for id in pci_matches(&k.name).into_iter().filter(|m| m.1 == u32::MAX).map(|m| m.0) {
+                let (v, d) = (id as u16, (id >> 16) as u16);
+                for (_, says) in [crate::check::network(v, d), crate::check::gpu(v, d), crate::check::wifi(v, d)] {
+                    assert!(!says.contains(&k.name), "{v:04x}:{d:04x}: {says}");
+                }
+            }
+        }
+        if !linkable().any(|k| k.name == "AnxWiFi80211" || k.name == "AnathemaWiFi") {
+            assert_eq!(crate::check::wifi(0x8086, 0x2723), ("unsupported".to_string(), "no Wi-Fi".to_string()));
+        }
+    }
+
+    #[test]
+    fn a_graphics_driver_needs_its_vulkan_half() {
+        vulkan_half("NVClean", GPU_NVK, crate::payload::has_nvk);
+        vulkan_half("AnathemaHSW", GPU_HASVK, crate::payload::has_hasvk);
+    }
+
+    fn vulkan_half(kext: &str, half: &str, goes_in: fn(&Path) -> bool) {
+        let d = std::env::temp_dir().join(format!("anathema-kexts-{kext}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let list = |ship: &str| parse(&format!(r#"{{"kexts": [{{"kext": "{kext}", "id": "x", "ship": "{ship}", "why": "-"}}]}}"#)).unwrap();
+        fs::create_dir_all(&d).unwrap();
+        check_against(&list("no"), &d).unwrap();
+        check_against(&list("carried"), &d).unwrap();
+        fs::create_dir_all(d.join(format!("{kext}.kext/Contents"))).unwrap();
+        fs::write(d.join(format!("{kext}.kext/Contents/Info.plist")), "").unwrap();
+        for ship in ["always", "carried"] {
+            assert!(check_against(&list(ship), &d).unwrap_err().to_string().contains(half), "{ship}");
+        }
+        fs::write(d.join(half), "").unwrap();
+        for ship in ["always", "carried"] {
+            check_against(&list(ship), &d).unwrap();
+        }
+        // and it goes into a system exactly when the collection has the kext
+        let ships = matches!(all().iter().find(|k| k.name == kext).unwrap().ship, Ship::Always | Ship::Carried);
+        assert_eq!(goes_in(&d), ships);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn two_drivers_for_the_same_cards_are_refused() {
+        assert!(no_rivals(&BTreeSet::from(["AnathemaEM", "AnathemaGbE"])).is_err());
+        no_rivals(&BTreeSet::from(["AnathemaEM", "AnathemaIGC"])).unwrap();
+    }
+}

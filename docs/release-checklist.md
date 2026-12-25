@@ -15,7 +15,9 @@ or git.
       `installer-release.yml` is raised if older apps would write this installer wrong
 - [ ] The draft `installer-vX.Y.Z` holds the three apps, the source, `SHA256SUMS` and `installer-manifest.json`.
       `anathema-flash` is inside the apps and is not offered on its own
-- [ ] `tools/release/add-image.sh installer-vX.Y.Z FILE...` with the image, its `.zip` file and licence pack
+- [ ] `tools/m27/gui/e2e.py IMAGE.img TARGET --out DIR --card venus --license-sha256 HEX` with the installer's image
+      passes: a whole installation, two starts, and a third in which the graphics card has to draw the desktop
+- [ ] `CARD_TEST=DIR tools/release/add-image.sh installer-vX.Y.Z FILE...` with the image, its `.zip` file and licence pack
       (the pack needs this checkout's `THIRD_PARTY_CRATES.txt`; the script refuses one without it)
 - [ ] `tools/release/sign-sums.sh installer-vX.Y.Z` (refuses a draft with files that are not in `SHA256SUMS`)
 - [ ] Try the downloaded apps, then publish
@@ -57,13 +59,38 @@ Learned with 0.1.0 to 0.1.2. All of it, for the exact files that will be publish
 
 ## Image and licence archive
 
-Run on a Linux machine, from a clean checkout of the release commit. **Not run while writing this list.**
+Run on a Linux machine, from a clean checkout of the release commit. Every kext, the Metal layer and its drivers come from
+that one checkout: the kext finds only the layer of its own build (`tools/m27/metal/mark.sh` prints the mark both carry).
+
+What it needs besides Rust: clang, lld, llvm, cmake, ninja, meson, glslc, git, curl, bubblewrap, Python with mako and yaml,
+about 25 GB in `WORK`. LLVM may be any 23.1.x: the first run builds LLVM 23.1.5 for macOS
+from its sources, and its `llvm-tblgen` too when the machine has another version (half an hour on a busy PC).
 
 ```sh
-tools/release/engine-bundle.sh OLD.tar.gz NAME OUT_DIR
-tools/m27/gui/image/pack-from-bundle.sh WORK --bundle OUT_DIR/NAME.tar.gz --br-out BUILDROOT_OUTPUT
-tools/release/add-image.sh installer-vX.Y.Z IMAGE.img.zst LICENSES.tar.zst
+export WORK=/big/work SDK=/big/work/sdk/MacOSX.sdk JOBS=8     # tools/m27/kext/fetch_kernel_headers.py makes the SDK folder
+cargo build --release -p anathema-kc && export KEXTLD=$PWD/target/release/anathema-kextld
+
+# 1. every kext, the Metal layer, its drivers (Venus, lavapipe, NVK)
+tools/release/parts.sh /big/parts
+# 2. core and loader built, the parts put in
+tools/release/engine-bundle.sh OLD.tar.gz NAME /big/bundle --parts /big/parts
+# 3. the image, then the release files
+tools/m27/gui/image/pack-from-bundle.sh /big/image --bundle /big/bundle/NAME.tar.gz --br-out BUILDROOT_OUTPUT
+CARD_TEST=DIR tools/release/add-image.sh installer-vX.Y.Z IMAGE.img.zst LICENSES.tar.zst
 ```
+
+- [ ] Step 1 ends with `parts.sh: N parts of COMMIT, Metal layer MARK` and COMMIT is the release commit
+- [ ] Step 2 ends without an error, and `CHANGED.txt` says nothing you can't explain. It refuses when the translator or the
+      companion app changed since OLD: then OLD must be a new full bundle, and step 2 is repeated with it
+- [ ] The same check by hand, on any bundle or image folder: `anathema-core assets --assets DIR`. It names a missing kext, a
+      missing or incomplete Metal layer, and a layer that is of another build than `AnathemaAccel.kext`
+- [ ] No name or path of the builder in the parts, packages unpacked too (no output is good):
+      `for f in /big/parts/assets/*.tar.gz; do d=$(mktemp -d); tar xzf "$f" -C "$d"; grep -rla "$HOME" "$d"; done; grep -rla "$HOME" /big/parts/assets`
+- [ ] In a system installed from the image: `ls -d /Library/Anathema/Vulkan-* /System/Library/Extensions/AnathemaMetal-*`
+      shows one folder each, both with MARK
+
+Step 1 ran on December 23 (22 minutes on 8 threads, with the finished LLVM) and gave the same bytes as an earlier build
+on another machine. Step 2 ran with an old bundle relabelled for the test. **Step 3 was not run while writing this.**
 
 The scripts say at the top what they need and what they check. The licence list must include every Rust crate
 (`python3 tools/notices/crates.py --check`, run on December 23).

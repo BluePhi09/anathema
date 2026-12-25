@@ -132,6 +132,13 @@ fn pw() -> Proof {
 
 /// The parts of a system whose own driver has this version, and its installed collection.
 fn make_parts(d: &Path, version: &str) -> Vec<u8> {
+    collections(d, version, &[]).0
+}
+
+const NEW: &str = "net.summyt.anathema.new";
+
+/// The same with these drivers of ours that nobody has run yet (named by id), and the second collection, without them.
+fn collections(d: &Path, version: &str, new: &[String]) -> (Vec<u8>, Vec<u8>) {
     let s = d.join(format!("in-{version}"));
     fs::create_dir_all(&s).unwrap();
     let kernel = s.join("kernel");
@@ -142,11 +149,21 @@ fn make_parts(d: &Path, version: &str) -> Vec<u8> {
     slot[0x210..0x214].copy_from_slice(&256u32.to_le_bytes());
     kext(&s, "AnathemaAMFI", "net.summyt.anathema.amfi", "1.0", "", slot, "_kernel_fn");
     kext(&s, "AnathemaRE", "net.summyt.anathema.re", version, "__ZN4Ours10gMetaClassE", vec![0; 0x200], "_kernel_fn");
-    let cfg = Config { kernel, ext: vec![s], base: 0xffff_ff80_0200_0000, roots: vec!["net.summyt.anathema.re".into(), "net.summyt.anathema.amfi".into()], ..Default::default() };
+    let mut roots: Vec<String> = vec!["net.summyt.anathema.re".into(), "net.summyt.anathema.amfi".into()];
+    for id in new {
+        kext(&s, "AnathemaNew", id, "1.0", "__ZN3New10gMetaClassE", vec![4; 0x200], "_kernel_fn");
+        roots.push(id.clone());
+    }
+    let cfg = Config { kernel, ext: vec![s], base: 0xffff_ff80_0200_0000, roots, ..Default::default() };
     let to = d.join("Drivers/parts");
-    let (_, linked) = parts::pack(&cfg, &to).unwrap();
+    let (_, linked) = parts::pack_with_new(&cfg, new, &to).unwrap();
     let list = tc::encode(&[7; 16], &[tc::Entry { cdhash: [9; 20], hash_type: tc::HASH_SHA256, flags: tc::FLAG_M27AOT }]).unwrap();
-    parts::complete(linked, &list).unwrap()
+    let second = d.join("second");
+    parts::unpack(&to, &second).unwrap();
+    parts::leave_out(&second, new).unwrap();
+    let less = anathema_kc::link(&parts::config(&second).unwrap()).unwrap();
+    fs::remove_dir_all(&second).unwrap();
+    (parts::complete(linked, &list).unwrap(), parts::complete(less, &list).unwrap())
 }
 
 fn put_file(img: &Path, path: &str, data: &[u8]) {
@@ -426,6 +443,43 @@ fn an_update_joins_them_again_or_says_so() {
     assert_eq!(s.check(&s.mine("2.0"))["code"], "parts-other");
     fs::remove_file(s.d.join("Drivers/parts/parts.json")).unwrap();
     assert_eq!((s.check(&s.mine("2.0"))["code"].clone(), s.state()["why_not"].clone()), (json!("no-parts"), json!("no-parts")));
+}
+
+/// The loader went back to the collection without the new drivers: a kept driver is joined to that one, and the driver
+/// that stopped the start doesn't come back with it.
+#[test]
+fn after_the_loader_took_the_new_drivers_out() {
+    let s = system("rolled-back");
+    let (all, less) = collections(&s.d, "1.2", &[NEW.into()]);
+    assert!(all != less);
+    let has_new = |x: &[u8]| x.windows(NEW.len()).any(|w| w == NEW.as_bytes());
+    assert!(has_new(&all) && !has_new(&less));
+    let joined = |record: &str| {
+        let boot = Boot(&s.e.world.esp);
+        boot.read(&boot.record(record).unwrap().unwrap().file).unwrap().unwrap()
+    };
+    let ours = || s.state()["builtin"].as_array().unwrap().iter().map(|b| b["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    put_file(s.img(), USUAL, &all);
+    fs::remove_file(s.d.join("Drivers/builtin.json")).unwrap();
+    s.restart(false);
+    assert!(ours().contains(&"AnathemaNew".to_string()), "{:?}", ours());
+    s.try_it(&s.mine("1.0"));
+    s.restart(false);
+    assert!(s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).is_ok());
+    assert!(has_new(&joined(added::KEPT)));
+
+    put_file(s.img(), USUAL, &less);
+    assert_eq!(s.restart(false), None);
+    let st = s.state();
+    assert_eq!((st["ready"].clone(), s.states(), st["notice"]["code"].clone()), (json!(true), vec!["1.0 kept false".to_string()], json!("rejoined")));
+    assert_eq!(s.restart(false), Some(added::Kind::Kept));
+    assert_eq!(s.states(), ["1.0 kept true"]);
+    assert!(!has_new(&joined(added::KEPT)), "the driver that stopped the start is back");
+    assert!(ours().contains(&"AnathemaRE".to_string()) && !ours().contains(&"AnathemaNew".to_string()), "{:?}", ours());
+    // and another one can be tried
+    let t = s.try_it(&kext(&s.d.join("t2"), "Second", "org.example.second", "1.0", "", vec![2; 0x200], "_kernel_fn"));
+    assert_eq!(t["ok"], true, "{t}");
+    assert!(!has_new(&joined(added::TRIAL)));
 }
 
 #[test]

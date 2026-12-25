@@ -78,6 +78,10 @@ impl Paths {
     pub fn driver_manager(&self) -> PathBuf {
         self.abs("/Library/Anathema/anathema-driver")
     }
+    /// The NVIDIA driver's note that a graphics card did not work (NVClean, src/kext/accelstate.h). Without it the next start tries again.
+    pub fn graphics_record(&self) -> PathBuf {
+        self.abs("/private/var/db/nvclean.accel")
+    }
     /// There once the home of the account `uid` has been looked at (`home`).
     pub fn home_repaired(&self, uid: u32) -> PathBuf {
         self.abs(&format!("/Library/Anathema/home-repaired-{uid}"))

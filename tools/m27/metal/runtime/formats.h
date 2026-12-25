@@ -13,8 +13,10 @@ struct AnaFormat {
 	char kind = 'f';        // what a shader reads: 'f' float/unorm/snorm, 'i' sint, 'u' uint
 	bool depth = false, stencil = false, srgb = false, alpha = true;
 	MTLPixelFormat sibling = MTLPixelFormatInvalid; // the sRGB / linear twin a view may use (R4.4.4)
+	bool astc = false;      // `vk` is RGBA8: the CPU decodes the blocks on their way into the texture (astc.h)
 };
 
 // nullptr for formats the layer does not map (yet); unknown values are logged by the caller (R4.4.21)
 const AnaFormat *anaFormat(MTLPixelFormat f);
 VkFormat anaVertexFormat(MTLVertexFormat f);
+VkFormat anaScaledFormat(VkFormat f); // an 8- or 16-bit integer format whose numbers a shader reads as floats; VK_FORMAT_UNDEFINED for others

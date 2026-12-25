@@ -150,25 +150,26 @@ impl<W: World> Engine<W> {
         self.boot().read(USUAL).map_err(no_esp)?.ok_or_else(|| no_esp("it has no kernel collection".into()))
     }
 
-    fn why_not(&self) -> Option<&'static str> {
+    /// Whether a driver can be added: the drivers of the parts that the installed collection does without, or why not.
+    fn left_out(&self) -> Result<Vec<String>, &'static str> {
         let record = match parts::record(&self.dir.join("parts")) {
             Ok(Some(r)) => r,
-            Ok(None) => return Some("no-parts"),
-            Err(_) => return Some("parts-other"),
+            Ok(None) => return Err("no-parts"),
+            Err(_) => return Err("parts-other"),
         };
-        match self.installed() {
-            Err(_) => Some("no-boot-partition"),
-            Ok(x) => (parts::bare(&x).ok().as_deref() != Some(record.collection.as_str())).then_some("parts-other"),
-        }
+        let x = self.installed().map_err(|_| "no-boot-partition")?;
+        record.made(&x).map(<[String]>::to_vec).ok_or("parts-other")
     }
 
     fn builtin_names(&self) -> Vec<Value> {
         fs::read(self.dir.join("builtin.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    fn builtin(&self, s: &Store) -> Vec<Value> {
+    fn builtin(&self, s: &Store, left_out: &[String]) -> Vec<Value> {
         let used = self.world.in_use();
         let mut all = self.builtin_names();
+        // the list was written before the loader went back to the collection without the new drivers
+        all.retain(|b| !left_out.iter().any(|l| b["id"] == l.as_str()));
         for b in all.iter_mut() {
             let id = b["id"].as_str().unwrap_or("").to_string();
             let by = s.drivers.iter().find(|d| d.running && (d.id == id || d.replaces.contains(&id)));
@@ -179,7 +180,8 @@ impl<W: World> Engine<W> {
     }
 
     pub fn state_of(&self, s: &Store) -> Value {
-        let why = self.why_not();
+        let left_out = self.left_out();
+        let why = left_out.as_ref().err();
         let used = self.world.in_use();
         // in the collection is not at work: with two drivers for a device macOS takes one of them
         let in_use = |d: &Driver| used.as_ref().map(|u| d.running && u.contains(&d.id));
@@ -209,7 +211,7 @@ impl<W: World> Engine<W> {
             "v": 1, "written": now_rfc3339(), "ready": why.is_none(), "why_not": why, "restart_needed": restart,
             "this_start": if trial { "trial" } else { "normal" }, "drivers": drivers,
             "notice": s.notice, "notice_new": s.notice.is_some() && s.notice_session == s.session, "session": s.session,
-            "builtin": if why.is_none() { self.builtin(s) } else { Vec::new() },
+            "builtin": left_out.as_ref().map(|l| self.builtin(s, l)).unwrap_or_default(),
         })
     }
 
@@ -229,14 +231,13 @@ impl<W: World> Engine<W> {
             Ok(Some(r)) => r,
         };
         let installed = self.installed()?;
-        if parts::bare(&installed).ok().as_deref() != Some(record.collection.as_str()) {
-            return bad("parts-other");
-        }
+        // the loader may have gone back to the collection without the new drivers: a driver joins that one then
+        let Some(left_out) = record.made(&installed) else { return bad("parts-other") };
         let dir = self.work_dir("parts");
         let _ = fs::remove_dir_all(&dir);
         private(&dir).map_err(internal)?;
         let p = Parts { dir, installed };
-        parts::unpack(&from, &p.dir).map_err(|e| match e.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+        parts::unpack(&from, &p.dir).and_then(|_| parts::leave_out(&p.dir, left_out)).map_err(|e| match e.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
             Some(std::io::ErrorKind::StorageFull) => Bad("disk-full", json!({})),
             _ => Bad("parts-other", json!({"detail": format!("{e:#}")})),
         })?;

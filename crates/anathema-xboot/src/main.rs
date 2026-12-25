@@ -2173,8 +2173,13 @@ mod uefi_app {
             let _ = fs.write(cstr16!("\\anathema\\update.log"), &log);
         }
         if update == anathema_xboot::update::Outcome::RolledBack {
-            println!("\nThe last system update did not start, so the version from before it is being\nput back.");
-            boot::stall(core::time::Duration::from_micros(2_000_000));
+            let mut said = "";
+            with_volume(|v| {
+                said = anathema_xboot::update::on_screen(v);
+                true
+            });
+            println!("\n{said}");
+            boot::stall(core::time::Duration::from_secs(5));
             let mut why = String::new();
             if take_back(&mut why) {
                 uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
@@ -2323,6 +2328,14 @@ mod uefi_app {
         println!("{}", fwcfg_note);
         let args = anathema_xboot::update::with_started_arg(&args, started_from());
         let args = anathema_xboot::added::with_arg(&args, added.as_ref());
+        let nvidia = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0).is_some_and(|(ecam, first, last)| unsafe { rebar::nvidia_display(ecam, first, last) });
+        let args = {
+            let with = rebar::with_card_stacks(&args, nvidia);
+            if with != args {
+                println!("nvidia display card: kernel_stack_pages=8 added to the command line");
+            }
+            with
+        };
         // a graphics card that the firmware put above 4 GiB and that has no room below: macOS may leave it there
         let mut pci64_note = String::from("pci64: no MCFG, not checked");
         let mut too_large_card = false;

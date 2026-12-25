@@ -8,7 +8,7 @@ use crate::manifest::{self, Manifest};
 use crate::revoked::Channel;
 use crate::state::*;
 use crate::trustlist;
-use anathema_xboot::update::{is_ours, knows_two_places, started_from, LOADER, OWN_LOADER};
+use anathema_xboot::update::{is_ours, knows_two_places, started_from, LOADER, NEW_DRIVERS, OWN_LOADER};
 use ed25519_dalek::VerifyingKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -759,6 +759,8 @@ impl<'a> Updater<'a> {
                 return Outcome::Failed;
             }
         }
+        // the installer's file, not an update's: a collection with drivers that no real PC has run yet
+        let new_drivers = std::cell::Cell::new(false);
         let r = (|| -> Result<Option<(String, bool, bool)>, String> {
             let fs = open_fs(self.esp)?;
             let root = fs.root_dir();
@@ -774,7 +776,8 @@ impl<'a> Updater<'a> {
             let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
             let v = field("version=");
             let damaged = field("reason=") == "damaged";
-            if rolled_back {
+            new_drivers.set(!field(NEW_DRIVERS).is_empty());
+            if rolled_back && !new_drivers.get() {
                 // the record first: if this is cut short, the marker is still there next boot
                 let install = read_install(&self.paths)?;
                 if install["system"].as_str() == Some(v.as_str()) {
@@ -783,7 +786,7 @@ impl<'a> Updater<'a> {
                     }
                 }
                 let _ = fs::remove_file(self.paths.applied());
-            } else if !self.session.is_empty() && field("session=") == self.session {
+            } else if !rolled_back && !self.session.is_empty() && field("session=") == self.session {
                 return Ok(None); // no restart yet
             }
             if !rolled_back {
@@ -806,6 +809,8 @@ impl<'a> Updater<'a> {
                 self.log(&format!("update {v} {}, the loader undid it", if damaged { "has a damaged kext collection" } else { "did not start" }));
                 let old = read_install(&self.paths).ok().and_then(|i| i["system"].as_str().map(String::from)).unwrap_or_default();
                 let msg = match damaged {
+                    true if new_drivers.get() => "A startup file was damaged, so Anathema put its spare copy back. It has no new drivers, so the network port may not work.".to_string(),
+                    false if new_drivers.get() => "This PC didn't start with a new driver, so Anathema went on without its new drivers. The network port may not work.".to_string(),
                     // the installer's spare copy (anathema-core kc.rs), not an earlier version
                     true if v == old => "A startup file was damaged, so Anathema put its spare copy back.".to_string(),
                     true => format!("The startup files of {v} were damaged, so Anathema went back to {old}."),
@@ -813,6 +818,11 @@ impl<'a> Updater<'a> {
                 };
                 self.set("rolled-back", "rollback", &v, "check", 1.0, &msg);
                 self.forget_the_way_back()
+            }
+            Ok(Some((v, false, _))) if new_drivers.get() => {
+                // nothing was updated, so there is nothing to tell the user
+                self.log(&format!("{v} started with its new drivers"));
+                Outcome::Done
             }
             Ok(Some((v, false, _))) => {
                 self.log(&format!("confirmed update {v}"));
@@ -989,11 +999,28 @@ impl<'a> Updater<'a> {
                 },
                 Some("cancel-build") => self.cancel_build(),
                 Some("rollback") => self.rollback(),
+                Some("retry-graphics") => self.retry_graphics(),
                 _ => self.reject(),
             };
             out.push(o);
         }
         out
+    }
+
+    /// Removes the driver's note, nothing else: the driver looks at it at the next start.
+    fn retry_graphics(&self) -> Outcome {
+        self.log("retry-graphics requested");
+        match fs::remove_file(self.paths.graphics_record()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                self.log(&format!("retry-graphics failed: {e}"));
+                self.set("failed", "retry-graphics", "", "swap", 0.0, "The note about your graphics card could not be removed.");
+                Outcome::Failed
+            }
+            _ => {
+                self.set("done", "retry-graphics", "", "check", 1.0, "Anathema tries the graphics card again at the next start.");
+                Outcome::Done
+            }
+        }
     }
 
     fn reject(&self) -> Outcome {

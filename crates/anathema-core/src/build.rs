@@ -28,11 +28,8 @@ pub struct Ctx {
     /// `--test-vm` (test machines only): the headless kexts, the boot marker and nocry-adbd, an unauthenticated
     /// root shell (assets/nocry-adbd)
     pub test_vm: bool,
-    /// `--gpu` (opt-in, QEMU's virtio-gpu 3D only): WindowServer composites with Metal through the display pipes.
-    /// IOPresentment stays on (no fix39, no fix40) and the CoreDisplay vendor byte patch goes in; the Metal layer itself
-    /// is in every build whose assets have it. The patch changes Apple's signed shared cache (signed again ad hoc, as the
-    /// other cache patches are).
-    pub gpu: bool,
+    /// `--installed`, so this PC is the one macOS will run on: its PCI functions. None: another PC, or not known
+    pub pci: Option<Vec<(u16, u16)>>,
 }
 
 /// Every build records this instead of the clock (a file that still has Apple's own mtime keeps it).
@@ -128,9 +125,11 @@ fn system_language(region: &str) -> String {
 }
 
 /// What the kernel step is made from.
-fn kernel_params(assets: &Path, test_vm: bool) -> String {
+fn kernel_params(assets: &Path, test_vm: bool, pci: Option<&[(u16, u16)]>) -> String {
     format!("{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")) + " " + &fingerprint(&assets.join("AnathemaSandbox.kext")))
-        + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&assets.join(k))).collect::<String>()
+        + &crate::kexts::linkable().map(|k| fingerprint(&assets.join(k.folder()))).collect::<String>()
+        // a PC with the card of a new driver gets a second collection, and the parts know it
+        + &format!(" {:?} ", crate::kexts::untried(assets, pci))
 }
 
 /// What the boot partition is made from. It holds a copy of the kernel collection, and the kernel step has its own
@@ -221,7 +220,7 @@ pub fn run(a: &Args) -> Result<()> {
         aot_backend: a.opt("aot-backend").unwrap_or(root::BACKENDS[0]).to_string(),
         aot_glue: String::new(),
         test_vm: a.flag("test-vm"),
-        gpu: a.flag("gpu"),
+        pci: if a.flag("installed") { crate::check::pci() } else { None },
     };
     let mut ctx = ctx;
     ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
@@ -503,8 +502,9 @@ pub fn run(a: &Args) -> Result<()> {
     }
     // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values; 4: the disk installer; 5: the companion app; 6: the Bluetooth stub; 7 and
     // 8: app extensions, a light screen saver, the still picture for every account (numbered apart on two branches); 9: both
-    // branches in one, with the keyboard layout
-    const ROOT_REV: u32 = 9;
+    // branches in one, with the keyboard layout; 10: WindowServer draws with the graphics card wherever a driver of ours offers it;
+    // 11: that and 0.1.3 (the driver manager and the parts of the collection) in one
+    const ROOT_REV: u32 = 11;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {
@@ -520,17 +520,17 @@ pub fn run(a: &Args) -> Result<()> {
         ev::log(&format!("no Metal layer in the assets (assets/{} and assets/{}): the system gets no Metal", payload::GPU_VULKAN, payload::GPU_METAL));
     }
     let root_params = if metal { format!("{root_params} metal {} {}", fingerprint(&ctx.assets.join(payload::GPU_VULKAN)), fingerprint(&ctx.assets.join(payload::GPU_METAL))) } else { root_params };
-    let root_params = if ctx.gpu { format!("{root_params} gpu") } else { root_params };
     // the volume takes the parts of the kernel collection along, so they are made before it. The Debug Kit is long here
-    let parts_params = kernel_params(&ctx.assets, ctx.test_vm);
+    let parts_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.pci.as_deref());
     let root_params = format!("{root_params} {parts_params}");
-    if ctx.gpu {
-        for a in [payload::GPU_VULKAN, payload::GPU_METAL, "AnathemaFB.kext"] {
-            if !ctx.assets.join(a).exists() {
-                return fail("assets", format!("--gpu needs assets/{a}"), "tools/m27/metal/assets.sh puts the Metal layer in an assets folder");
-            }
+    if metal {
+        if let Err(e) = crate::metal::fits(&ctx.assets) {
+            return fail("assets", format!("the Metal layer in the assets: {e:#}"), "the installer is damaged or put together from two builds; without the layer's two files the system is built without Metal");
         }
     }
+    let root_params = if metal && payload::has_nvk(&ctx.assets) { format!("{root_params} nvk {}", fingerprint(&ctx.assets.join(payload::GPU_NVK))) } else { root_params };
+    let root_params = if metal && payload::has_hasvk(&ctx.assets) { format!("{root_params} hasvk {}", fingerprint(&ctx.assets.join(payload::GPU_HASVK))) } else { root_params };
+    let root_params = format!("{root_params}{}", crate::firmware::stamp(&ctx.cache));
     if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
         return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
     }
@@ -542,7 +542,7 @@ pub fn run(a: &Args) -> Result<()> {
         let _ = std::fs::remove_file(&manifest);
         if from_entries {
             // the root is put together in memory when the volume is written; only the payload goes to disk
-            payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, true, ctx.gpu)?;
+            payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, true)?;
             payload::collection_parts(&pay, &parts)?;
             if ctx.test_vm {
                 payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
@@ -550,14 +550,12 @@ pub fn run(a: &Args) -> Result<()> {
             if metal {
                 payload::metal_layer(&pay, &ctx.assets)?;
             }
-            if ctx.gpu {
-                payload::gpu(&pay)?;
-            }
+            crate::firmware::payload(&pay, &ctx.cache)?;
             return Ok(());
         }
         let base = ctx.out.join("base.jsonl");
         root::assemble(&inputs, &aot_dir, &tree, &base)?;
-        payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, false, ctx.gpu)?;
+        payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, false)?;
         payload::collection_parts(&pay, &parts)?;
         if ctx.test_vm {
             payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
@@ -565,9 +563,7 @@ pub fn run(a: &Args) -> Result<()> {
         if metal {
             payload::metal_layer(&pay, &ctx.assets)?;
         }
-        if ctx.gpu {
-            payload::gpu(&pay)?;
-        }
+        crate::firmware::payload(&pay, &ctx.cache)?;
         let applied = ctx.out.join("apply.jsonl");
         let mut t = anathema_rootapply::Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base)?);
         t.open_up()?;
@@ -741,7 +737,7 @@ fn placed_room(target: u64, scratch: Option<u64>) -> Option<String> {
 /// The kernel step: the kernel and the kernel collection, which carries the volume's trust list. Without a usable list
 /// it fails, and so does the build. Returns the step's parameters (the boot partition's step builds on them).
 fn kernel_step(ctx: &Ctx, steps: &mut Steps, parts: &Path, kernel: &Path) -> Result<String> {
-    let kc_params = kernel_params(&ctx.assets, ctx.test_vm) + &fingerprint(&ctx.out.join(TRUST_CACHE));
+    let kc_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.pci.as_deref()) + &fingerprint(&ctx.out.join(TRUST_CACHE));
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(ctx, parts, kernel))?;
     Ok(kc_params)
 }
@@ -859,7 +855,7 @@ mod tests {
             aot_backend: String::new(),
             aot_glue: String::new(),
             test_vm: false,
-            gpu: false,
+            pci: None,
         };
         let entry = |flags| tc::Entry { cdhash: [1; 20], hash_type: tc::HASH_SHA256, flags };
         let mut damaged = tc::encode(&[7; 16], &[entry(tc::FLAG_M27AOT)]).unwrap();
@@ -943,7 +939,7 @@ mod tests {
         let kext = d.join("assets/AnathemaAccel.kext/binary");
         let esp_runs = || {
             let assets = d.join("assets");
-            let params = esp_params(&assets, &kernel_params(&assets, false), "uuid");
+            let params = esp_params(&assets, &kernel_params(&assets, false, None), "uuid");
             let mut ran = false;
             Steps { done: d.join("done"), key: "k".into() }.run("esp", "esp", &params, || {
                 ran = true;

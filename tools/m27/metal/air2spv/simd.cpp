@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // simd.cpp: SIMD-group and quad-group functions (spec 03 §8). SIMD-groups are 32 lanes of consecutive linear
 // thread indices on every device. With 32-wide Vulkan subgroups (the runtime asks for exactly 32 and full subgroups
-// where the device allows it) they map to GroupNonUniform operations. Narrower subgroups (lavapipe: 8) are emulated
+// where the device allows it) they map to GroupNonUniform operations. A subgroup of 64 (Radeons before RDNA know no other size)
+// holds two SIMD-groups, each of which must see its own half only. Narrower subgroups (lavapipe: 8) are emulated
 // through a per-SIMD-group scratch area in threadgroup memory (simdEmulated).
 #include "internal.h"
 
@@ -22,10 +23,23 @@ Id Translator::laneId()
 	return laneCache;
 }
 
+// quad-group shuffles by distance: the source lane (of the 32) for quad_shuffle_{up,down,rotate_up,rotate_down}, and in
+// `inside` whether it is in the quad (up, down)
+Id Translator::quadLane(const std::string &op, Id lane, Id delta, Id *inside)
+{
+	Id q = b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(3)}), base = b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(~3u)});
+	bool down = op.size() > 4 && op.compare(op.size() - 4, 4, "down") == 0;
+	Id src = b.op(down ? spv::OpIAdd : spv::OpISub, tU32, {q, delta});
+	if (inside)
+		*inside = b.op(spv::OpULessThan, tBool, {src, b.cU32(4)});
+	return b.op(spv::OpBitwiseOr, tU32, {base, b.op(spv::OpBitwiseAnd, tU32, {src, b.cU32(3)})});
+}
+
 Id Translator::simdCall(CallInst *ci, const std::string &full, const std::string &op, const std::string &rest)
 {
-	if (opt.subgroupSize != 32)
+	if (!opt.nativeSimd())
 		return simdEmulated(ci, full, op, rest);
+	const bool two = opt.subgroupSize == 64;
 	Type *t = ci->getType();
 	Id ty = t->isVoidTy() ? 0 : mapType(t);
 	auto arg = [&](unsigned i) { return value(ci->getArgOperand(i)); };
@@ -39,15 +53,44 @@ Id Translator::simdCall(CallInst *ci, const std::string &full, const std::string
 		Id x = value(v);
 		return v->getType()->getIntegerBitWidth() == 32 ? x : b.op(spv::OpUConvert, tU32, {x});
 	};
+	Id upper = 0, half = 0; // two: whether this is the subgroup's second SIMD-group, and that one's first lane (0 or 32)
+	if (two) {
+		half = b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpLoad, tU32, {inLocalIndex}), b.cU32(32)});
+		upper = b.op(spv::OpINotEqual, tBool, {half, b.cU32(0)});
+	}
 	auto shuffle = [&](Id v, Id lane) {
 		b.capability(spv::CapabilityGroupNonUniformShuffle);
+		if (two) lane = b.op(spv::OpBitwiseOr, tU32, {half, b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(31)})});
 		return b.op(spv::OpGroupNonUniformShuffle, ty, {sg, v, lane});
 	};
 	auto reduce = [&](spv::GroupOperation g, spv::Op fop, spv::Op iop, spv::Op sop, spv::Op uop) {
 		b.capability(spv::CapabilityGroupNonUniformArithmetic);
 		spv::Op o = isF ? fop : (sop != spv::OpNop && sgn ? sop : (uop != spv::OpNop && !sgn ? uop : iop));
-		return b.op(o, ty, {sg, (uint32_t)g, arg(0)});
+		if (!two)
+			return b.op(o, ty, {sg, (uint32_t)g, arg(0)});
+		if (g == spv::GroupOperationReduce) {
+			b.capability(spv::CapabilityGroupNonUniformClustered);
+			return b.op(o, ty, {sg, (uint32_t)spv::GroupOperationClusteredReduce, arg(0), b.cU32(32)});
+		}
+		// scans (sums and products): the first half's lanes come first anyway; for the second half they are left out
+		Type *et = t->getScalarType();
+		auto *vt = dyn_cast<FixedVectorType>(t);
+		const bool sum = fop == spv::OpGroupNonUniformFAdd;
+		Id none = isF ? floatConst(et, sum ? APFloat::getZero(APFloat::IEEEsingle(), true) : APFloat(1.0f)) : b.cInt(mapType(et), sum ? 0 : 1);
+		if (vt) none = b.cComposite(ty, std::vector<Id>(vt->getNumElements(), none));
+		Id c = !vt ? upper : b.op(spv::OpCompositeConstruct, b.tVec(tBool, vt->getNumElements()), std::vector<uint32_t>(vt->getNumElements(), upper));
+		Id low = b.op(o, ty, {sg, (uint32_t)g, arg(0)});
+		Id high = b.op(o, ty, {sg, (uint32_t)g, b.op(spv::OpSelect, ty, {c, arg(0), none})});
+		return b.op(spv::OpSelect, ty, {c, high, low});
 	};
+	// this SIMD-group's lanes for which p holds
+	auto ballot = [&](Id p) {
+		b.capability(spv::CapabilityGroupNonUniformBallot);
+		Id v4 = b.op(spv::OpGroupNonUniformBallot, b.tVec(tU32, 4), {sg, p});
+		Id lo = b.op(spv::OpCompositeExtract, tU32, {v4, 0});
+		return two ? b.op(spv::OpSelect, tU32, {upper, b.op(spv::OpCompositeExtract, tU32, {v4, 1}), lo}) : lo;
+	};
+	auto firstOf = [&](Id bits) { return b.op(spv::OpExtInst, tU32, {b.glsl450(), 73 /* FindILsb */, bits}); };
 	std::string o = op;
 	Id lane = laneId();
 	if (o == "simd_shuffle" || o == "simd_broadcast") return shuffle(arg(0), lane32(1));
@@ -80,30 +123,45 @@ Id Translator::simdCall(CallInst *ci, const std::string &full, const std::string
 		Id dv = shuffle(arg(0), src), fv = shuffle(arg(1), src);
 		return b.op(spv::OpSelect, ty, {fromData, dv, fv});
 	}
-	if (o == "simd_ballot") {
-		b.capability(spv::CapabilityGroupNonUniformBallot);
-		Id v4 = b.op(spv::OpGroupNonUniformBallot, b.tVec(tU32, 4), {sg, arg(0)});
-		Id lo = b.op(spv::OpCompositeExtract, tU32, {v4, 0});
-		return b.op(spv::OpUConvert, tU64, {lo}); // 32 lanes: the high half is 0
-	}
-	if (o == "simd_active_threads_mask") {
-		b.capability(spv::CapabilityGroupNonUniformBallot);
-		Id v4 = b.op(spv::OpGroupNonUniformBallot, b.tVec(tU32, 4), {sg, b.cBool(true)});
-		return b.op(spv::OpUConvert, tU64, {b.op(spv::OpCompositeExtract, tU32, {v4, 0})});
+	if (o == "simd_ballot") return b.op(spv::OpUConvert, tU64, {ballot(arg(0))}); // 32 lanes: the high half is 0
+	if (o == "simd_active_threads_mask") return b.op(spv::OpUConvert, tU64, {ballot(b.cBool(true))});
+	if (two) {
+		if (o == "simd_any") return b.op(spv::OpINotEqual, tBool, {ballot(arg(0)), b.cU32(0)});
+		if (o == "simd_all") return b.op(spv::OpIEqual, tBool, {ballot(b.op(spv::OpLogicalNot, tBool, {arg(0)})), b.cU32(0)});
+		if (o == "simd_is_first") return b.op(spv::OpIEqual, tBool, {lane, firstOf(ballot(b.cBool(true)))});
+		if (o == "simd_broadcast_first") return shuffle(arg(0), firstOf(ballot(b.cBool(true))));
 	}
 	if (o == "simd_all" || o == "simd_any") {
 		b.capability(spv::CapabilityGroupNonUniformVote);
 		return b.op(o == "simd_all" ? spv::OpGroupNonUniformAll : spv::OpGroupNonUniformAny, ty, {sg, arg(0)});
 	}
 	if (o == "simd_is_first") return b.op(spv::OpGroupNonUniformElect, ty, {sg});
-	if ((o == "simd_sum" || o == "simd_product") && isF) {
-		// floats: a fixed butterfly (xor 16, 8, 4, 2, 1), the same order as the emulated path, so every device
-		// gives the same bits (03-T1-11)
-		Id v = arg(0);
-		for (uint32_t m = 16; m; m >>= 1)
-			v = b.op(o == "simd_sum" ? spv::OpFAdd : spv::OpFMul, ty, {v, shuffle(v, b.op(spv::OpBitwiseXor, tU32, {lane, b.cU32(m)}))});
-		return v;
+	if (o == "simd_broadcast_first") {
+		b.capability(spv::CapabilityGroupNonUniformBallot);
+		return b.op(spv::OpGroupNonUniformBroadcastFirst, ty, {sg, arg(0)});
 	}
+	if (o == "quad_all" || o == "quad_any" || o == "quad_ballot" || o == "quad_is_first" || o == "quad_broadcast_first" || o == "quad_active_threads_mask") {
+		// from the SIMD-group's ballot: this quad's four bits
+		Id base = b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(~3u)});
+		auto quadBits = [&](Id p) { return b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpShiftRightLogical, tU32, {ballot(p), base}), b.cU32(15)}); };
+		if (o == "quad_ballot" || o == "quad_active_threads_mask")
+			return b.op(spv::OpUConvert, ty, {quadBits(o == "quad_ballot" ? arg(0) : b.cBool(true))});
+		if (o == "quad_any") return b.op(spv::OpINotEqual, tBool, {quadBits(arg(0)), b.cU32(0)});
+		if (o == "quad_all") return b.op(spv::OpIEqual, tBool, {quadBits(b.op(spv::OpLogicalNot, tBool, {arg(0)})), b.cU32(0)});
+		Id first = b.op(spv::OpBitwiseOr, tU32, {base, firstOf(quadBits(b.cBool(true)))});
+		return o == "quad_is_first" ? b.op(spv::OpIEqual, tBool, {lane, first}) : shuffle(arg(0), first);
+	}
+	if (o == "quad_shuffle_rotate_down" || o == "quad_shuffle_rotate_up") return shuffle(arg(0), quadLane(o, lane, lane32(1), nullptr));
+	if (o == "quad_shuffle_down" || o == "quad_shuffle_up") {
+		Id in = 0, src = quadLane(o, lane, lane32(1), &in);
+		return b.op(spv::OpSelect, ty, {in, shuffle(arg(0), src), arg(0)});
+	}
+	if (o == "quad_shuffle_and_fill_down" || o == "quad_shuffle_and_fill_up") {
+		Id in = 0, src = quadLane(o, lane, lane32(2), &in);
+		Id dv = shuffle(arg(0), src), fv = shuffle(arg(1), src);
+		return b.op(spv::OpSelect, ty, {in, dv, fv});
+	}
+	// (floats too: a butterfly of our own over all 32 lanes read lanes that were not running in divergent code: NaNs)
 	if (o == "simd_sum") return reduce(spv::GroupOperationReduce, spv::OpGroupNonUniformFAdd, spv::OpGroupNonUniformIAdd, spv::OpNop, spv::OpNop);
 	if (o == "simd_product") return reduce(spv::GroupOperationReduce, spv::OpGroupNonUniformFMul, spv::OpGroupNonUniformIMul, spv::OpNop, spv::OpNop);
 	if (o == "simd_min") return reduce(spv::GroupOperationReduce, spv::OpGroupNonUniformFMin, spv::OpGroupNonUniformUMin, spv::OpGroupNonUniformSMin, spv::OpGroupNonUniformUMin);
@@ -186,7 +244,7 @@ Id Translator::simdEmulated(CallInst *ci, const std::string &full, const std::st
 		unsigned w = et->getPrimitiveSizeInBits();
 		if (et->isIntegerTy(1)) return b.op(spv::OpSelect, tU32, {v, b.cU32(1), b.cU32(0)});
 		if (w == 32) return et->isFloatingPointTy() ? b.op(spv::OpBitcast, tU32, {v}) : v;
-		if (w == 16) return b.op(spv::OpUConvert, tU32, {et->isFloatingPointTy() ? b.op(spv::OpBitcast, b.tInt(16), {v}) : v});
+		if (w == 16) return b.op(spv::OpUConvert, tU32, {et->isFloatingPointTy() ? bitcast(v, et, Type::getInt16Ty(et->getContext())) : v});
 		if (w == 8) return b.op(spv::OpUConvert, tU32, {v});
 		throw Unsupported(full + " on " + std::to_string(w) + "-bit values (emulated SIMD-groups)");
 	};
@@ -195,7 +253,7 @@ Id Translator::simdEmulated(CallInst *ci, const std::string &full, const std::st
 		if (et->isIntegerTy(1)) return b.op(spv::OpINotEqual, tBool, {u, b.cU32(0)});
 		if (w == 32) return et->isFloatingPointTy() ? b.op(spv::OpBitcast, mapType(et), {u}) : u;
 		Id n = b.op(spv::OpUConvert, b.tInt(w), {u});
-		return et->isFloatingPointTy() ? b.op(spv::OpBitcast, mapType(et), {n}) : n;
+		return et->isFloatingPointTy() ? bitcast(n, Type::getInt16Ty(et->getContext()), et) : n;
 	};
 	// applies fn(element value, element type) -> element result to each element of argument 0
 	auto perElement = [&](Value *v, std::function<Id(Id, Type *)> fn) -> Id {
@@ -244,6 +302,19 @@ Id Translator::simdEmulated(CallInst *ci, const std::string &full, const std::st
 	if (o == "quad_shuffle_xor")
 		return shuffleTo(ci->getArgOperand(0), b.op(spv::OpBitwiseXor, tU32, {lane, b.op(spv::OpBitwiseAnd, tU32, {lane32(1), b.cU32(3)})}));
 
+	if (o == "simd_broadcast_first") return shuffleTo(ci->getArgOperand(0), b.cU32(0));
+	if (o == "quad_broadcast_first") return shuffleTo(ci->getArgOperand(0), b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(~3u)}));
+	if (o == "quad_shuffle_rotate_down" || o == "quad_shuffle_rotate_up") return shuffleTo(ci->getArgOperand(0), quadLane(o, lane, lane32(1), nullptr));
+	if (o == "quad_shuffle_down" || o == "quad_shuffle_up") {
+		Id in = 0, src = quadLane(o, lane, lane32(1), &in);
+		return b.op(spv::OpSelect, mapType(t), {in, shuffleTo(ci->getArgOperand(0), src), arg(0)});
+	}
+	if (o == "quad_shuffle_and_fill_down" || o == "quad_shuffle_and_fill_up") {
+		Id in = 0, src = quadLane(o, lane, lane32(2), &in);
+		Id dv = shuffleTo(ci->getArgOperand(0), src), fv = shuffleTo(ci->getArgOperand(1), src);
+		return b.op(spv::OpSelect, mapType(t), {in, dv, fv});
+	}
+
 	// folds over lanes: all 32 (reductions), lanes below (scans), the 4 of the quad
 	auto fold = [&](Value *v, unsigned from, unsigned count, int scan /* 0 reduce, 1 inclusive, 2 exclusive */,
 	                std::function<Id(Id, Id, Type *)> combine, std::function<Id(Type *)> identity) {
@@ -271,10 +342,7 @@ Id Translator::simdEmulated(CallInst *ci, const std::string &full, const std::st
 	auto zeroOf = [&](Type *et) { return b.cNull(mapType(et)); };
 	auto oneOf = [&](Type *et) -> Id {
 		if (!et->isFloatingPointTy()) return b.cInt(mapType(et), 1);
-		APFloat one(1.0);
-		bool lost;
-		one.convert(et->getFltSemantics(), APFloat::rmNearestTiesToEven, &lost);
-		return b.cFloatBits(mapType(et), one.bitcastToAPInt().getZExtValue());
+		return floatConst(et, APFloat(1.0));
 	};
 	auto add = [&](Id a, Id c, Type *et) { return b.op(et->isFloatingPointTy() ? spv::OpFAdd : spv::OpIAdd, mapType(et), {a, c}); };
 	auto mul = [&](Id a, Id c, Type *et) { return b.op(et->isFloatingPointTy() ? spv::OpFMul : spv::OpIMul, mapType(et), {a, c}); };
@@ -282,12 +350,12 @@ Id Translator::simdEmulated(CallInst *ci, const std::string &full, const std::st
 	if (t->getScalarType()->isHalfTy() && (o == "simd_product" || o == "simd_prefix_inclusive_product" || o == "simd_prefix_exclusive_product"))
 		throw Unsupported(full + " on half (emulated)");
 	auto bigOf = [&](Type *et, bool max) -> Id {
-		if (et->isFloatingPointTy()) return b.cFloatBits(mapType(et), APFloat::getInf(et->getFltSemantics(), max).bitcastToAPInt().getZExtValue());
+		if (et->isFloatingPointTy()) return floatConst(et, APFloat::getInf(et->getFltSemantics(), max));
 		unsigned w = et->getIntegerBitWidth();
 		uint64_t v = sgn ? (max ? (1ull << (w - 1)) : ((1ull << (w - 1)) - 1)) : (max ? 0 : (w == 64 ? ~0ull : (1ull << w) - 1));
 		return b.cInt(mapType(et), v);
 	};
-	Value *v0 = ci->getArgOperand(0);
+	Value *v0 = ci->arg_size() ? ci->getArgOperand(0) : nullptr;
 	if ((o == "simd_sum" || o == "simd_product") && isF) {
 		bool sum = o == "simd_sum";
 		return perElement(v0, [&](Id e, Type *et) {
@@ -318,13 +386,28 @@ Id Translator::simdEmulated(CallInst *ci, const std::string &full, const std::st
 	if (o == "simd_product") return fold(v0, 0, 32, 0, mul, oneOf);
 	if (o == "simd_prefix_inclusive_product") return fold(v0, 0, 32, 1, mul, oneOf);
 	if (o == "simd_prefix_exclusive_product") return fold(v0, 0, 32, 2, mul, oneOf);
-	if (o == "simd_min") return fold(v0, 0, 32, 0, [&](Id a, Id c, Type *et) { return ext(et->isFloatingPointTy() ? 79 : sgn ? 39 : 38, a, c, et); }, [&](Type *et) { return bigOf(et, false); });
-	if (o == "simd_max") return fold(v0, 0, 32, 0, [&](Id a, Id c, Type *et) { return ext(et->isFloatingPointTy() ? 80 : sgn ? 42 : 41, a, c, et); }, [&](Type *et) { return bigOf(et, true); });
-	if (o == "simd_and") return fold(v0, 0, 32, 0, [&](Id a, Id c, Type *et) { return b.op(spv::OpBitwiseAnd, mapType(et), {a, c}); }, [&](Type *et) { return b.cInt(mapType(et), ~0ull); });
-	if (o == "simd_or") return fold(v0, 0, 32, 0, [&](Id a, Id c, Type *et) { return b.op(spv::OpBitwiseOr, mapType(et), {a, c}); }, zeroOf);
-	if (o == "simd_xor") return fold(v0, 0, 32, 0, [&](Id a, Id c, Type *et) { return b.op(spv::OpBitwiseXor, mapType(et), {a, c}); }, zeroOf);
+	auto minOf = [&](Id a, Id c, Type *et) { return ext(et->isFloatingPointTy() ? 79 : sgn ? 39 : 38, a, c, et); };
+	auto maxOf = [&](Id a, Id c, Type *et) { return ext(et->isFloatingPointTy() ? 80 : sgn ? 42 : 41, a, c, et); };
+	auto andOf = [&](Id a, Id c, Type *et) { return b.op(spv::OpBitwiseAnd, mapType(et), {a, c}); };
+	auto orOf = [&](Id a, Id c, Type *et) { return b.op(spv::OpBitwiseOr, mapType(et), {a, c}); };
+	auto xorOf = [&](Id a, Id c, Type *et) { return b.op(spv::OpBitwiseXor, mapType(et), {a, c}); };
+	if (o == "simd_min") return fold(v0, 0, 32, 0, minOf, [&](Type *et) { return bigOf(et, false); });
+	if (o == "simd_max") return fold(v0, 0, 32, 0, maxOf, [&](Type *et) { return bigOf(et, true); });
+	if (o == "simd_and") return fold(v0, 0, 32, 0, andOf, [&](Type *et) { return b.cInt(mapType(et), ~0ull); });
+	if (o == "simd_or") return fold(v0, 0, 32, 0, orOf, zeroOf);
+	if (o == "simd_xor") return fold(v0, 0, 32, 0, xorOf, zeroOf);
 	if (o == "quad_sum") return fold(v0, 32, 4, 0, add, zeroOf);
 	if (o == "quad_product") return fold(v0, 32, 4, 0, mul, oneOf);
+	if (o == "quad_min") return fold(v0, 32, 4, 0, minOf, [&](Type *et) { return bigOf(et, false); });
+	if (o == "quad_max") return fold(v0, 32, 4, 0, maxOf, [&](Type *et) { return bigOf(et, true); });
+	if (o == "quad_and") return fold(v0, 32, 4, 0, andOf, [&](Type *et) { return b.cInt(mapType(et), ~0ull); });
+	if (o == "quad_or") return fold(v0, 32, 4, 0, orOf, zeroOf);
+	if (o == "quad_xor") return fold(v0, 32, 4, 0, xorOf, zeroOf);
+	if (o == "quad_all" || o == "quad_any") {
+		bool all = o == "quad_all";
+		return fold(v0, 32, 4, 0, [&](Id a, Id c, Type *et) { return b.op(all ? spv::OpLogicalAnd : spv::OpLogicalOr, tBool, {a, c}); }, [&](Type *et) { return b.cBool(all); });
+	}
+	if (o == "quad_is_first") return b.op(spv::OpIEqual, tBool, {b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(3)}), b.cU32(0)});
 	if (o == "simd_ballot" || o == "simd_active_threads_mask") {
 		Value *p = o == "simd_ballot" ? v0 : nullptr;
 		Id bit = p ? b.op(spv::OpSelect, tU32, {value(p), b.cU32(1), b.cU32(0)}) : b.cU32(1);

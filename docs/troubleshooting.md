@@ -152,7 +152,7 @@ Widgets don't show up yet on a PC without a graphics driver.
 
 ### Animations are slow
 
-Graphics are not accelerated on most PCs. Only one screen works on PCs without a graphics driver.
+Graphics are not accelerated on most PCs. Some NVIDIA RTX 30 and RTX 50 cards have a driver, but only if NVIDIA's firmware was downloaded during the installation. Without it, install again and say yes to the download. Only one screen works on PCs without a graphics driver.
 
 ### You unplugged a USB keyboard or mouse
 

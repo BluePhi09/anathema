@@ -192,6 +192,18 @@ ISC: Permission to use, copy, modify, and distribute this software for any purpo
 granted, provided that the above copyright notice and this permission notice appear in all copies. (The full text,
 with its disclaimer, is in each file.)
 
+## Linux i915, as OpenBSD carries it (AnathemaFB, Intel display)
+
+`tools/m27/kext/AnathemaFB/idisp.cpp` and `idisp_gen9.h` are a rewrite of parts of Linux's i915 display driver for
+Anathema, taken from OpenBSD's copy (revision f775298, `sys/dev/pci/drm/i915`). Files used, all under `display/` unless
+noted: `intel_dpll_mgr.c`, `intel_ddi.c`, `intel_ddi_buf_trans.c`, `intel_display.c`, `intel_dp_link_training.c`,
+`i9xx_wm.c`, `intel_display_irq.c`, `intel_hotplug_irq.c`, `intel_pfit.c`, `intel_cdclk.c`, the register headers
+`*_regs.h`, and `i915_reg.h`. `hw_intel.cpp` takes the guard page counts from `i9xx_plane.c` and `intel_cursor.c`, the test
+harness (`harness/idisp_vfio.cpp`) the checksum registers from `intel_pipe_crc.c`.
+Licence: MIT, Copyright (c) 2006-2024 Intel Corporation; `i915_reg.h` also Copyright 2003 Tungsten Graphics, Inc. Each
+file's own header was checked; the notice is kept at the top of `idisp.cpp`. Nothing was taken from `i915_module.c`, the
+GVT files or the DRM core. `idisp_test.cpp` compares with values that i915 programmed on a real PC.
+
 ## OpenBSD axen(4) (AnathemaAXEN)
 
 `tools/m27/kext/AnathemaAXEN/AnathemaAXEN.cpp` is a port of OpenBSD `sys/dev/usb/if_axen.c` revision 1.34 (ISC,
@@ -457,6 +469,43 @@ translator uses; Apache-2.0 WITH LLVM-exception, the same LLVM `build-vulkan.sh`
 SPIRV-Headers vulkan-sdk-1.4.335.0 (https://github.com/KhronosGroup/SPIRV-Headers, MIT), which `build-macos.sh`
 fetches at that tag and checks against its SHA-256. The bundle carries both licence texts in
 `Contents/Resources/LICENSES`; a copy of it must keep them. The Metal layer's own code is MIT.
+
+## NVK, Mesa's Vulkan driver for NVIDIA GPUs (tools/m27/kext/NVClean/tools/nvk)
+
+`build.sh` there fetches Mesa at commit 41b693e0d018 (https://mesa3d.org) and builds `libvulkan_nouveau.dylib` with our four
+patches (`patches/`, MIT, to MIT files). No source of Mesa is in this repository except as context lines of the patches. An
+installer's bundle that ships NVClean carries the result as `anathema-nvk-macos-x86_64.tar.gz`. What the library was compiled
+from, by the compilers' own record of the files they read (`package.py licences` repeats it at every build and stops at a
+file under the GPL alone, or whose licence it doesn't know):
+
+- Mesa's files: MIT, nearly all; the Khronos Vulkan headers Apache-2.0 OR MIT; four Khronos and Android headers Apache-2.0;
+  `src/c11` (three files) BSL-1.0; `src/util/softfloat.[ch]` BSD-3-Clause; `src/util/xxhash.h` BSD-2-Clause;
+  `src/util/blake3` CC0-1.0 OR Apache-2.0; `include/GLES3/gl3ext.h` SGI-B-2.0. 43 files have no licence line; Mesa's
+  `docs/license.rst` puts them under MIT.
+- Rust crates that Mesa names: rustc-hash 2.1.1 (Apache-2.0 OR MIT) in the library; paste 1.0.14, proc-macro2 1.0.86, quote 1.0.35,
+  syn 2.0.87 (MIT OR Apache-2.0) and unicode-ident 1.0.12 ((MIT OR Apache-2.0) AND Unicode-DFS-2016) only run while it is built.
+- Rust 1.99.1's standard library (MIT OR Apache-2.0), linked in.
+- Used to build, not in the result: Debian's compilers, macOS's C headers from Apple's open source releases (APSL) and LLVM's
+  C++ headers (Apache-2.0 WITH LLVM-exception), both as Zig 0.17.1 carries them.
+
+The licence texts are in the tarball and are installed to `/Library/Anathema/Vulkan/LICENSES/nvk`; a copy of the library must
+keep them.
+
+## hasvk, Mesa's Vulkan driver for Intel's 4th generation Core processors (tools/m27/hasvk)
+
+`build.sh` there fetches Mesa at commit 6ba18dfde6c2 (https://mesa3d.org) and builds `libvulkan_intel_hasvk.dylib` with our
+23 patches (`patches/`, MIT, to MIT files) and patch 0004 of NVK's. An installer's bundle that ships AnathemaHSW carries the
+result as `anathema-hasvk-macos-x86_64.tar.gz`. What it was compiled from (the same check as NVK's):
+
+- Mesa's files: MIT, nearly all; those listed for NVK under Apache-2.0, BSL-1.0, BSD-3-Clause, BSD-2-Clause, CC0-1.0 OR Apache-2.0
+  and SGI-B-2.0; `src/intel/compiler/elk/elk_disasm.c` HPND-sell-variant; `include/drm-uapi/dma-buf.h` GPL-2.0 WITH
+  Linux-syscall-note, an interface header. 68 files have no licence line (lists of chips, registers and counters, mostly); Mesa's
+  `docs/license.rst` puts them under MIT.
+- No Rust, no crates. Used to build, not in the result: the same as for NVK.
+
+The licence texts are in the tarball and are installed to `/Library/Anathema/Vulkan/LICENSES/hasvk`; a copy of the library must
+keep them.
+
 ## NVIDIA open GPU kernel modules and GSP firmware (NVClean)
 
 `tools/m27/kext/NVClean` builds NVIDIA's open GPU kernel modules (https://github.com/NVIDIA/open-gpu-kernel-modules,
@@ -539,3 +588,14 @@ Chips that only Broadcom's `wl` driver supports are named as not supported.
 
 **Not taken:** firmware for ipw2100, ipw2200, zd1211rw and cassini is in no linux-firmware release; these four
 drivers are built but their adapters will not start (listed as known gaps by the build check).
+
+## Linux i915, as OpenBSD carries it (AnathemaHSW, Haswell 3D engine)
+
+`tools/m27/kext/AnathemaHSW/hgt.cpp` and `hgt_regs.h` are a rewrite of parts of Linux's i915 driver for Anathema, taken from
+OpenBSD's copy (openbsd/src f7752989, `sys/dev/pci/drm/i915`). Files used: `gt/intel_ring_submission.c`, `gt/gen6_ppgtt.c`,
+`gt/gen6_engine_cs.c`, `gt/intel_engine_cs.c`, `gt/intel_ggtt.c`, `gt/intel_gtt.h`, `gt/intel_gt.c`, `gt/intel_reset.c`,
+`gt/intel_workarounds.c`, `gt/intel_engine_regs.h`, `gt/intel_gt_regs.h`, `gt/intel_gpu_commands.h`, `intel_clock_gating.c`,
+`intel_uncore.c`, `gt/intel_rps.c` (clock), `gt/intel_ggtt_fencing.c` and `i915_reg.h`; `hgt_parse.cpp` follows `i915_cmd_parser.c` (Copyright (c) 2013 Intel
+Corporation) and takes command lengths from Mesa's `src/intel/genxml` (MIT, Copyright (C) 2016 Intel Corporation). Licence: MIT, Copyright (c) 2003-2023 Intel Corporation; `i915_reg.h` also Copyright 2003
+Tungsten Graphics, Inc. Each file's own header was checked; the notice is at the
+top of `hgt.cpp`. Nothing was taken from `i915_module.c` or the GVT files.

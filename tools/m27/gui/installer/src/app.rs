@@ -78,6 +78,8 @@ pub enum Act {
     Next,
     Agree,
     Disagree,
+    /// a maker's firmware licence: agreed to, or on without it
+    Firmware(bool),
     AskErase,
     SubmitAccount,
     AskStop,
@@ -142,6 +144,7 @@ pub struct Snap {
     pub net: NetState,
     pub hw: HwCheck,
     pub licence: Licence,
+    pub firmware: Vec<FirmwareTerms>,
     pub disks: Vec<Disk>,
     pub disks_loaded: bool,
     pub install: Install,
@@ -222,6 +225,10 @@ pub struct App {
     pub(crate) open_details: std::collections::HashSet<String>,
     // license
     pub agreed_sha256: Option<String>,
+    /// which page of the terms is shown: 0 is Apple's, then one for each maker of firmware
+    pub terms_page: usize,
+    /// the firmware licences agreed to
+    pub agreed_firmware: Vec<String>,
     /// the warning on "Check this PC" was read and the person chose "Try anyway"
     pub tried_anyway: bool,
     // drive
@@ -298,6 +305,8 @@ impl App {
             hidden_ssid: String::new(),
             open_details: Default::default(),
             agreed_sha256: None,
+            terms_page: 0,
+            agreed_firmware: vec![],
             tried_anyway: false,
             disk_choice: None,
             beside: None,
@@ -356,7 +365,11 @@ impl App {
                 }
             }
             Screen::Network => self.go(self.after_network(Screen::ThisPc)),
-            Screen::ThisPc => self.go(Screen::Licence),
+            Screen::ThisPc => {
+                self.terms_page = 0;
+                self.go(Screen::Licence)
+            }
+            Screen::Licence if self.terms_page < self.snap.firmware.len() => self.terms_page += 1,
             Screen::Licence => self.go(Screen::Disk),
             Screen::Disk => self.go(Screen::Region),
             Screen::Region => self.go(Screen::Account),
@@ -370,6 +383,10 @@ impl App {
         let to = match self.screen {
             Screen::Network if self.net_view != NetView::Main => {
                 self.net_view = NetView::Main;
+                return;
+            }
+            Screen::Licence if self.terms_page > 0 => {
+                self.terms_page -= 1;
                 return;
             }
             Screen::Network => self.after_network(Screen::Welcome),
@@ -391,6 +408,16 @@ impl App {
                 if let Licence::Ready { sha256, .. } = &self.snap.licence {
                     self.agreed_sha256 = Some(sha256.clone());
                     self.backend.log("info", format!("the licence was agreed to on the screen (sha256 {sha256})"));
+                    self.next();
+                }
+            }
+            Act::Firmware(yes) => {
+                if let Some(t) = self.terms_page.checked_sub(1).and_then(|n| self.snap.firmware.get(n)).cloned() {
+                    self.agreed_firmware.retain(|s| *s != t.sha256);
+                    if yes {
+                        self.agreed_firmware.push(t.sha256.clone());
+                    }
+                    self.backend.log("info", format!("{}'s firmware licence was {} on the screen (sha256 {})", t.maker, if yes { "agreed to" } else { "declined" }, t.sha256));
                     self.next();
                 }
             }
@@ -1060,7 +1087,7 @@ impl App {
                     let sha = self.agreed_sha256.clone().unwrap_or_default();
                     self.backend.log("info", format!("erasing {} ({}) was confirmed on the screen", disk.model, human_size(disk.size)));
                     let macos = self.chosen_layout().map(|l| l.macos);
-                    self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, macos, place: Place::Whole });
+                    self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, firmware: self.agreed_firmware.clone(), macos, place: Place::Whole });
                     self.dialog = Dialog::None;
                     self.go(Screen::Region);
                 } else if close {
@@ -1123,7 +1150,7 @@ impl App {
                     let sha = self.agreed_sha256.clone().unwrap_or_default();
                     self.backend.log("info", format!("installing beside what is on {} ({}), into {} at byte {}, was confirmed on the screen", disk.model, human_size(disk.size), human_size(region.size), region.start));
                     let macos = layout.map(|l| l.macos);
-                    self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, macos, place: Place::Beside(region) });
+                    self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, firmware: self.agreed_firmware.clone(), macos, place: Place::Beside(region) });
                     self.dialog = Dialog::None;
                     self.go(Screen::Region);
                 } else if close {
@@ -1520,7 +1547,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone(), firmware: s.firmware.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.
