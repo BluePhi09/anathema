@@ -17,8 +17,11 @@ pub fn picture(b: &[u8], side: usize) -> Result<Picture> {
             let len = u32::from_be_bytes(head[4..].try_into()?) as usize;
             let block = rest.get(8..len).context("the icon file ends too early")?;
             if head[..4] == kind[..] {
-                let straight = if block.starts_with(b"ARGB") { runs(&block[4..], *n)? } else { png(block, *n)? };
-                let px = straight.iter().map(|p| p.map(|v| v as f32 / 255.0)).map(|[r, g, b, a]| [r * a, g * a, b * a, a]).collect();
+                // macOS takes the colours of the small kind as multiplied by the alpha already, and none may be above it
+                let multiplied = block.starts_with(b"ARGB");
+                let px = if multiplied { runs(&block[4..], *n)? } else { png(block, *n)? };
+                let one = |[r, g, b, a]: [f32; 4]| [r, g, b].map(|v| if multiplied { v.min(a) } else { v * a });
+                let px = px.iter().map(|p| p.map(|v| v as f32 / 255.0)).map(|p| (one(p), p[3])).map(|([r, g, b], a)| [r, g, b, a]).collect();
                 return Ok(Picture { side: *n, px });
             }
             rest = &rest[len..];
@@ -164,7 +167,8 @@ mod tests {
             assert_eq!((p.side, p.px.len()), (side, side * side));
             for (i, got) in p.px.iter().enumerate() {
                 let [r, g, b, a] = colour(side, i % side, i / side).map(|v| v as f32 / 255.0);
-                assert!([r * a, g * a, b * a, a].iter().zip(got).all(|(x, y)| (x - y).abs() < 1e-6), "{asked}: pixel {i}");
+                let of = |v: f32| if side <= 32 { v.min(a) } else { v * a };
+                assert!([of(r), of(g), of(b), a].iter().zip(got).all(|(x, y)| (x - y).abs() < 1e-6), "{asked}: pixel {i}");
             }
         }
         assert!(picture(&b, 256).is_err(), "nothing is made larger");

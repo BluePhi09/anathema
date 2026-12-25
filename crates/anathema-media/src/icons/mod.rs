@@ -212,7 +212,10 @@ fn picture_file(q: &Question, wide: bool, px: &[u8]) -> Vec<u8> {
 /// Icons with a property the drawing doesn't handle that are close enough all the same: each was looked at next to the
 /// picture a genuine Mac makes of it, in every size, with exactly these properties and in this version of macOS. Any other
 /// icon with such a property is left to macOS. To take one off, delete its line.
-const LOOKED_AT: (&str, [(&str, &[Unhandled]); 12]) = {
+///
+/// Only icons of extensions, which are seen in few places. Weather's data folder is the app's own: its entries are also
+/// what the Dock asks for, so it isn't here.
+const LOOKED_AT: (&str, [(&str, &[Unhandled]); 11]) = {
     use Unhandled::*;
     (
         "26C62",
@@ -228,7 +231,6 @@ const LOOKED_AT: (&str, [(&str, &[Unhandled]); 12]) = {
             ("/System/Applications/Shortcuts.app", &[SpecularPlacement2]),
             ("/System/Applications/Stocks.app", &[Platform2, SpecularPlacement2, Blur]),
             ("/System/Applications/VoiceMemos.app", &[Platform2, SpecularPlacement2]),
-            ("/System/Applications/Weather.app", &[Platform2, SpecularPlacement2, Blur]),
         ],
     )
 };
@@ -708,14 +710,15 @@ mod tests {
         assert_eq!((r.left.len(), r.accepted.len()), (0, 0));
         let r = add_with("News", 4, "26C62");
         assert_eq!((r.left.len(), r.accepted), (0, vec!["/System/Applications/News.app: platform 2".to_string()]));
-        for (app, build) in [("Notes", "26C62"), ("Calendar", "26C62"), ("Home", "26C62"), ("News", "26C63")] {
+        for (app, build) in [("Notes", "26C62"), ("Calendar", "26C62"), ("Home", "26C62"), ("Weather", "26C62"), ("News", "26C63")] {
             let r = add_with(app, 4, build);
             assert_eq!(r.accepted.len(), 0);
             let expected: Vec<String> = programs(app).iter().map(|p| format!("{p}: not drawn like macOS does yet: platform 2")).collect();
             assert_eq!(r.left, expected, "{app} in {build}");
         }
-        // every line of the table is about an icon that is drawn here
+        // every line of the table is about an icon that is drawn here, and none about an app under its own name
         for (app, not) in LOOKED_AT.1 {
+            assert!(CONTAINERS.iter().all(|(_, programs)| !programs.contains(&app)), "the Dock shows {app}");
             assert!(CONTAINERS.iter().any(|(s, _)| matches!(s, Source::App(a) if *a == app)) && !not.is_empty() && not.is_sorted(), "{app}");
         }
     }
