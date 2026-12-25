@@ -477,8 +477,9 @@ pub fn run(a: &Args) -> Result<()> {
 
     let aot_from = a.opt("aot-from").map(PathBuf::from);
     // AOT_REV: bumped when importcheck's output changes for the same inputs (2: re-signing keeps the identifier and
-    // the entitlements; before, every weakened build lost them)
-    const AOT_REV: u32 = 2;
+    // the entitlements; before, every weakened build lost them) or the programs it takes change for the same lists
+    // (3: every program inside an app)
+    const AOT_REV: u32 = 3;
     let aot_params = format!("r{AOT_REV} {aot_mode} {} {} {} {} {} {:?}", ctx.aot_backend, ctx.aot_glue, fingerprint(&ctx.assets.join(executable("m27aot"))), fingerprint(&ctx.assets.join("rt")), fingerprint(&companion), aot_from);
     let fma = if root::x86_fma() { " x86-fma" } else { "" };
     let aot_params = format!("{aot_params}{fma}");
@@ -503,8 +504,8 @@ pub fn run(a: &Args) -> Result<()> {
     // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values; 4: the disk installer; 5: the companion app; 6: the Bluetooth stub; 7 and
     // 8: app extensions, a light screen saver, the still picture for every account (numbered apart on two branches); 9: both
     // branches in one, with the keyboard layout; 10: WindowServer draws with the graphics card wherever a driver of ours offers it;
-    // 11: that and 0.1.3 (the driver manager and the parts of the collection) in one
-    const ROOT_REV: u32 = 11;
+    // 11: that and 0.1.3 (the driver manager and the parts of the collection) in one; 12: that and aot/left.tsv, which names what is left out
+    const ROOT_REV: u32 = 12;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {
