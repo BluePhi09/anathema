@@ -74,12 +74,48 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 /// FNV-1a over the runtime sources, to notice prebuilt objects that are out of date
 fn rt_stamp(rtdir: &Path) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for f in ["aot.h", "aot_pop.h", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_spatial.s"] {
+    for f in RT_HEADERS.iter().chain(&RT_FILES) {
         for b in std::fs::read(rtdir.join(f)).unwrap_or_default() {
             h = (h ^ b as u64).wrapping_mul(0x100000001b3);
         }
     }
     format!("{h:016x}")
+}
+
+#[cfg(test)]
+mod rt_stamp_tests {
+    use super::*;
+
+    /// Objects built before a change to any runtime source are refused: a file missing from the stamp would let them pass.
+    #[test]
+    fn every_runtime_source_is_in_the_stamp() {
+        let rt = Path::new(env!("CARGO_MANIFEST_DIR")).join("rt");
+        let d = std::env::temp_dir().join(format!("m27aot-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut names = vec![];
+        for e in std::fs::read_dir(&rt).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| ["h", "c", "s", "cpp"].iter().any(|y| x == *y)) {
+                let n = p.file_name().unwrap().to_owned();
+                std::fs::copy(&p, d.join(&n)).unwrap();
+                names.push(n);
+            }
+        }
+        let before = rt_stamp(&d);
+        let missed: Vec<_> = names
+            .iter()
+            .filter(|n| {
+                let text = std::fs::read(d.join(n)).unwrap();
+                std::fs::write(d.join(n), [&text[..], b"\n"].concat()).unwrap();
+                let same = rt_stamp(&d) == before;
+                std::fs::write(d.join(n), text).unwrap();
+                same
+            })
+            .collect();
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(names.len() >= RT_FILES.len(), "{names:?}");
+        assert!(missed.is_empty(), "a change here goes unnoticed: {missed:?}");
+    }
 }
 
 /// Headers of rt/ that the generated code includes: aot.h and, recursively, any local header
@@ -123,6 +159,7 @@ fn resolve_inc_dir(rt_objs_dir: Option<&Path>, baked: &Path) -> Result<PathBuf, 
     ))
 }
 
+const RT_HEADERS: [&str; 5] = ["aot.h", "aot_pop.h", "aot_swlayout.h", "aot_swsigs.h", "aot_swtypes.h"];
 // aot_swhook.c first: it defines what aot_rt.c only has weakly, and the first definition counts (Obj::merge)
 const RT_FILES: [&str; 8] = ["aot_swhook.c", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_swlayout.c", "aot_spatial.s"];
 
