@@ -459,7 +459,10 @@ fn stick_scripts_check_the_amfi_takeover() {
         let at = script.find(&guard).unwrap_or_else(|| panic!("{name}: no sandbox check on xkc.bin"));
         assert!(at > kcbuild && script[at..].contains("# ---- 5. UEFI loader"), "{name}");
     }
-    assert!(include_str!("../../../tools/m27/kext/AnathemaSandbox/sandbox.c").contains(&text.replace('"', "\\\"")));
+    // read when the test runs: without the submodule the other tests of this file still build
+    let sandbox = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/m27/kext/AnathemaSandbox/sandbox.c");
+    let sandbox = std::fs::read_to_string(sandbox).expect("The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init");
+    assert!(sandbox.contains(&text.replace('"', "\\\"")));
     let portable = include_str!("../../../tools/m27/r273/pipeline/70-stick-portable.sh");
     assert!(!portable.contains("no AnathemaAMFI ($KEXT_HOW)"), "70-stick-portable.sh goes on without a kext compiler");
 }

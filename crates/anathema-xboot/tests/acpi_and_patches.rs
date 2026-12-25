@@ -359,8 +359,8 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
         assert_eq!(qtn_wait_ms(&kc, args), ms, "{args}");
     }
     // the same text, offset and magic on the other two sides
-    let kext = include_str!("../../../tools/m27/kext/AnathemaAMFI/launchd_wait.c");
-    assert!(kext.contains(core::str::from_utf8(QTN_SIGNAL_TEXT).unwrap()) && kext.contains("\"ANXQTNMB\"") && kext.contains("#define ANX_NOTE_OFF 0xff0"));
+    let kext = kext("AnathemaAMFI/launchd_wait.c");
+    assert!(kext.contains(core::str::from_utf8(QTN_SIGNAL_TEXT).unwrap()) && kext.contains("\"ANXQTNMB\"") && kext.contains("#define ANX_NOTE_OFF 0xff0"), "the pinned drivers (tools/m27/kext) do not match the loader: launchd_wait.c and the loader's mailbox");
     let stub = include_str!("../../../tools/xcp/loadkexts.c");
     assert!(stub.contains("#define NOTE_OFF 0xff0") && stub.contains(&format!("#define NOTE_MAGIC {:#x}ul", u64::from_le_bytes(*b"ANXQTNMB"))));
     // the shipped stub looks for the note
@@ -495,4 +495,10 @@ fn kputc_cave_and_site_point_where_they_should() {
     // the site as the 27.3 kernel has it loads PE_kputc; the literals above are the crate's constants
     assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fabb, 0xc4_d200, 0x105_c990));
     assert_eq!(rel(&KPUTC_SITE_BYTES, 3, KPUTC_SITE_PA), PE_KPUTC_PA);
+}
+
+/// A file of the pinned drivers (the submodule at tools/m27/kext).
+fn kext(rel: &str) -> String {
+    let path = format!("{}/../../tools/m27/kext/{rel}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init (no {path})"))
 }
