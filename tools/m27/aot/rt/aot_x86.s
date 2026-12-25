@@ -118,6 +118,8 @@ _aot_xcall:
 	mov r14, [rbx+72]
 	mov rax, [rbx+48]
 	call qword ptr [rbx+80]
+	.globl _aot_xcall_ret
+_aot_xcall_ret: # aot_swhook.c knows a call of translated code by the 14 bytes that follow
 	mov [rbx+240], rax
 	mov [rbx+248], rdx
 	mov [rbx+256], rcx

@@ -4,6 +4,8 @@
 // witnesses for protocols of native libraries (View.body, ==). m27aot finds those in the Swift metadata (swiftdoors.rs) and
 // marks their entries; a native call of one comes here (aot_enter_c). Values are turned into the arm64 layout on the way in
 // and back on the way out, so that native memory holds x86_64 layouts only. Calls within the program don't pass here.
+// Native code also writes into memory of the program and reads from it: a generic function of a native library returns a T, or
+// a T?, where its caller wants it (Dictionary's subscript), and that memory holds the arm64 layout. Whose it is: whose_call below.
 //
 // The other direction, a call from the program into native code, is swiftxi.rs's where the function's name tells the type of
 // its values. For the next element of a sequence only the metadata at the call does: next_call below.
@@ -166,7 +168,57 @@ static int can_wrap(const void *md) {
     return 1;
 }
 
+// Is getEnumTagSinglePayload one of ours, in a native type's table (nil_types)? Then storeEnumTagSinglePayload is too.
+static int knows_nils(const void *md) {
+    const void *fn;
+    return md && (memcpy(&fn, ((const u8 *const *)md)[-1] + 48, 8), translated(fn));
+}
 static void trial(int on) { CTRY(aot_cpu()) = (u64)on; }
+
+// ---- whose memory? ----
+// Memory on an arm stack is the program's; that shows in the address (IN_ARM_STACK). On the heap it depends on who works there:
+// the program's own code reads and writes what is in an array, a dictionary or a task's result, as the compiler makes that code
+// for each type anew. So where one of the libraries below works for the program, with no other native code in between, their
+// memory is the program's too. Libraries that look at the fields of a type (SwiftUI) or keep values to themselves (Combine)
+// have the x86_64 layout. The way back to the program's call is on the stack: Apple's libraries keep frame pointers.
+enum { C_NEW, C_CONTAINERS, C_TASKS, C_THREADS, C_XCALL, C_PROGRAM, C_NATIVE };
+extern const u8 aot_xcall_ret[];
+static int code_of(const void *at, int ret) { // ret: a return address
+    static u64 known[1024]; // address | class << 56; code stays where it is, but for bundles that are unloaded
+    u64 *slot = &known[((u64)at ^ (u64)at >> 11) & 1023], w = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    if ((w & ~0ull >> 8) == (u64)at) return (int)(w >> 56);
+    Dl_info i;
+    int k = C_NATIVE;
+    if (dladdr(at, &i) && i.dli_fname) {
+        const char *n = strrchr(i.dli_fname, '/');
+        n = n ? n + 1 : i.dli_fname;
+        if (translated(at)) k = ret && !memcmp(at, aot_xcall_ret, 14) ? C_XCALL : C_PROGRAM;
+        else if (!strcmp(n, "libswiftCore.dylib") || !strcmp(n, "libswiftSynchronization.dylib")) k = C_CONTAINERS;
+        else if (!strcmp(n, "libswift_Concurrency.dylib")) k = C_TASKS;
+        else if (!strcmp(n, "libdispatch.dylib") || !strcmp(n, "libsystem_pthread.dylib") || !strcmp(n, "CoreFoundation")) k = C_THREADS;
+    }
+    __atomic_store_n(slot, (u64)at | (u64)k << 56, __ATOMIC_RELAXED);
+    return k;
+}
+// fr: the frame of the function that native code called: the caller's frame pointer, then the return address
+static int whose_call_past(const u64 *fr, int tasks) { // tasks: also by way of Concurrency?
+    for (int depth = 0; depth < 64; depth++) {
+        int k = code_of((const void *)fr[1], 1);
+        if (k == C_TASKS && !tasks) return SWL_X86;
+        const u64 *up = (const u64 *)(fr[0] & ~(1ull << 60)); // the bit marks a frame of an async function
+        if (k == C_NATIVE) return SWL_X86;
+        if (k == C_THREADS || k == C_PROGRAM) return SWL_ARM; // where a job of a task starts (the main actor's: in the run loop); a direct call
+        if (up <= fr || (u64)up - (u64)fr > 1 << 23 || (u64)up & 7) return SWL_X86;
+        if (k == C_XCALL) { // a library's function can also have jumped here at its end: what did the program call?
+            k = code_of((const void *)((const xframe *)up[-6])->target, 0);
+            return k == C_CONTAINERS || k == C_TASKS || k == C_PROGRAM ? SWL_ARM : SWL_X86;
+        }
+        fr = up;
+    }
+    return SWL_X86;
+}
+
+static int whose_call(const u64 *fr) { return whose_call_past(fr, 1); }
 
 static int off(void) {
     const char *e = getenv("M27AOT_SWIFT_LAYOUT");
@@ -185,7 +237,7 @@ static void start(void) {
     *(void **)&env.type_by_name = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInContext");
     *(void **)&assoc_type = dlsym(RTLD_DEFAULT, "swift_getAssociatedTypeWitness");
     *(void **)&type_name = dlsym(RTLD_DEFAULT, "swift_getTypeName");
-    env.owner = owner, env.can_wrap = can_wrap, env.trial = trial, env.odd = odd, env.wrap = 1;
+    env.owner = owner, env.can_wrap = can_wrap, env.knows_nils = knows_nils, env.trial = trial, env.odd = odd, env.wrap = 1;
     int ok = env.native_object && env.unknown_object && env.bridge_object && env.type_by_name && assoc_type && type_name;
     __atomic_store_n(&state, !ok || off() ? -1 : 1, __ATOMIC_RELEASE);
 }
@@ -211,7 +263,7 @@ static int changes(const void *md, const swl_type *t, const void *v, int from, i
     if (r == SWL_CONVERTED && verbose > 1) say(from ? "converted to arm64" : "converted to x86_64", md, 0);
     return r == SWL_CONVERTED;
 }
-static void convert_as(const void *md, void *v, int from, int own) {
+static void convert_as(const void *md, void *v, int from, int own) { // own: SWL_ALL ...
     const swl_type *t = swl_type_of(&env, md);
     if (changes(md, t, v, from, own)) swl_write(&env, t, v, from, own);
 }
@@ -226,12 +278,13 @@ static u32 md_flags(const void *md) { u32 f; memcpy(&f, ((const u8 *const *)md)[
 // The arm64 form of a value that the callee only reads or consumes, in a temporary: its owner may be reading it meanwhile. A
 // value that can't be moved (weak references: their address is registered) is changed where it is and put back (undo).
 typedef struct { void *v; const void *md; int undo, own; void *at; } view;
-#define VIEW(w, m, a) VIEW_AS(w, m, a, 0)
-#define VIEW_AS(w, m, a, o) do { \
+// o: from which form (SWL_ALL ..., see aot_swlayout.h), or NO_VIEW for a value that is in the arm64 form already.
+enum { NO_VIEW = -1 };
+#define VIEW(w, m, a, o) do { \
         const swl_type *t_ = swl_type_of(&env, m); \
         view *w_ = &(w); \
         w_->v = (void *)*(a), w_->md = (m), w_->undo = 0, w_->own = (o), w_->at = w_->v; \
-        if (!changes(m, t_, w_->v, SWL_X86, o)) {} \
+        if ((o) == NO_VIEW || !changes(m, t_, w_->v, SWL_X86, o)) {} \
         else if (md_flags(m) & NOT_BITWISE_TAKABLE) swl_write(&env, t_, w_->v, SWL_X86, o), w_->undo = 1; \
         else { \
             size_t n_ = swl_size(t_); \
@@ -246,7 +299,7 @@ static void unview(view *w) {
 }
 
 // A native call of one of a type's value witnesses: its arguments, and how to go on to the witness itself.
-typedef struct vcall { u64 *a, ret; void (*go)(struct vcall *); cpu_t *c; eframe *f; const void *fn; } vcall;
+typedef struct vcall { u64 *a, ret; void (*go)(struct vcall *); cpu_t *c; eframe *f; const void *fn; const u64 *frame; } vcall;
 
 static const u8 md_at[D_NVW] = {2, 1, 2, 2, 2, 2, 2, 3, 1, 1, 2, 2, 1};
 
@@ -267,7 +320,6 @@ static void value_witness(vcall *k, int op) {
         k->go(k);
         return;
     }
-    count(N_CONVERTED);
     if (op == D_COPIES) // which of the type's witnesses is it?
         for (int i = D_IB; i <= D_AT; i++) {
             const void *fn;
@@ -277,37 +329,56 @@ static void value_witness(vcall *k, int op) {
         }
     void *v = (void *)k->a[0];
     u32 flags = md_flags(md);
+    if (op == D_IB && flags & NONINLINE) { k->go(k); return; } // the buffer holds a box
+    // The form of the value at v, and of the one it is made from. The witness takes and leaves the "own" form.
+    int two = op == D_IB || op == D_IC || op == D_AC || op == D_IT || op == D_AT, own = swl_own_is_arm(t);
+    int arm = IN_ARM_STACK(v), from = two && IN_ARM_STACK(k->a[1]);
+    if (!(arm && (from || !two)) && whose_call(k->frame) == SWL_ARM) arm = from = 1;
+    if (arm && (op == D_GS || op == D_SS) && !IN_ARM_STACK(v) && whose_call_past(k->frame, 0) == SWL_X86 && swl_in_task(t)) {
+        if (op == D_GS) k->ret = swl_get_single(t, v, (u32)k->a[1], SWL_X86);
+        else swl_store_in_task(t, v, (u32)k->a[1], (u32)k->a[2]);
+        count(N_CONVERTED);
+        return;
+    }
+    if (arm && own && (from || !two)) { count(N_SKIPPED); k->go(k); return; }
+    count(N_CONVERTED);
+    int side = arm ? SWL_ARM : SWL_X86;
     switch (op) {
-    case D_GS: k->ret = swl_get_single(t, v, (u32)k->a[1]); return;
-    case D_SS: swl_store_single(t, v, (u32)k->a[1], (u32)k->a[2]); return;
-    case D_GT: k->ret = swl_case(t, v); return;
-    case D_PJ: swl_project(t, v); return;
-    case D_IN: swl_inject(t, v, (u32)k->a[1]); return;
+    case D_GS: k->ret = swl_get_single(t, v, (u32)k->a[1], side); return;
+    case D_SS: swl_store_single(t, v, (u32)k->a[1], (u32)k->a[2], side); return;
+    case D_GT: k->ret = swl_case(t, v, side); return;
+    case D_PJ: swl_project(t, v, side); return;
+    case D_IN: swl_inject(t, v, (u32)k->a[1], side); return;
     case D_IT:
         if (flags & NOT_BITWISE_TAKABLE) break;
         memmove(v, (void *)k->a[1], swl_size(t));
+        if (arm != from) convert(md, v, from ? SWL_ARM : SWL_X86);
         k->ret = (u64)v;
         return;
-    case D_IB:
-        if (flags & NONINLINE) { k->go(k); return; } // the buffer holds a box
     }
+    // arm64 and "own" differ for some generic types only: such a value goes by way of the x86_64 form, in place
+    if (!own && from) convert(md, (void *)k->a[1], SWL_ARM);
+    if (!own && arm && (op == D_DE || op == D_AC || op == D_AT)) convert(md, v, SWL_ARM);
     view w;
     if (op == D_DE) {
-        VIEW_AS(w, md, &k->a[0], 1);
+        VIEW(w, md, &k->a[0], SWL_OWN);
         k->go(k);
         if (w.undo == 2) unview(&w); // a destroyed value isn't put back
         return;
     }
-    if (op == D_AC || op == D_AT) convert_as(md, v, SWL_X86, 1);
-    VIEW_AS(w, md, &k->a[1], 1);
+    void *src = (void *)k->a[1];
+    if ((op == D_AC || op == D_AT) && !(own && arm)) convert_as(md, v, SWL_X86, SWL_OWN);
+    VIEW(w, md, &k->a[1], own && from ? NO_VIEW : SWL_OWN);
     k->go(k);
     if (w.undo == 2 || op == D_IB || op == D_IC || op == D_AC) unview(&w); // a taken value isn't put back
-    convert_as(md, v, SWL_ARM, 1);
+    if (!(own && arm)) convert_as(md, v, SWL_ARM, SWL_OWN);
+    if (!own && arm) convert(md, v, SWL_X86);
+    if (!own && from && src != v && op != D_IT && op != D_AT) convert(md, src, SWL_X86);
 }
 
 static void go_arm(vcall *k) { aot_enter_arm(k->c, k->f), k->ret = k->f->orax; }
 static void own_witness(cpu_t *c, eframe *f, int op) {
-    vcall k = {f->gpr, 0, go_arm, c, f, NULL};
+    vcall k = {f->gpr, 0, go_arm, c, f, NULL, f->rsp - 1}; // aot_enter has saved the caller's frame pointer there
     f->exc = 0, f->pop = 0, f->or12 = f->r12, f->or13 = f->r13, f->or14 = f->r14; // for those answered without going on
     value_witness(&k, op);
     f->orax = k.ret;
@@ -316,12 +387,11 @@ static void own_witness(cpu_t *c, eframe *f, int op) {
 // The runtime's compact value witnesses, with x86_64 values around the arm64 compiler's layout strings. Translated code that
 // calls one through a table has arm64 values already; its calls come from aot_xcall.
 static int started(void);
-extern const u8 aot_xcall_end[];
 static void go_native(vcall *k) { k->ret = ((u64 (*)(u64, u64, u64, u64))k->fn)(k->a[0], k->a[1], k->a[2], k->a[3]); }
-static u64 cvw(const void **real, const char *name, int op, u64 *a, const u8 *from) {
+static u64 cvw(const void **real, const char *name, int op, u64 *a, const u64 *frame) {
     if (!*real && !(*real = dlsym(RTLD_DEFAULT, name))) abort();
-    vcall k = {a, 0, go_native, NULL, NULL, *real};
-    if ((from >= (const u8 *)aot_xcall && from < aot_xcall_end) || !started()) go_native(&k);
+    vcall k = {a, 0, go_native, NULL, NULL, *real, frame};
+    if (code_of((const void *)frame[1], 1) == C_XCALL || !started()) go_native(&k);
     else value_witness(&k, op);
     return k.ret;
 }
@@ -334,7 +404,7 @@ static u64 cvw(const void **real, const char *name, int op, u64 *a, const u8 *fr
     __attribute__((visibility("hidden"))) u64 aot_cvw_##n(u64 a, u64 b, u64 c, u64 d) { \
         static const void *real; \
         u64 v[4] = {a, b, c, d}; \
-        return cvw(&real, "swift_cvw_" #n, op, v, __builtin_return_address(0)); \
+        return cvw(&real, "swift_cvw_" #n, op, v, __builtin_frame_address(0)); \
     }
 CVWS
 #undef CVW
@@ -375,22 +445,26 @@ static void witness(cpu_t *c, eframe *f, const aot_swdoor *d) {
     }
     view w[NARGS + 1];
     u32 nw = 0;
+    // a container's or a task's: there the program's values have the arm64 form, those of other types the x86_64 one
+    int all = whose_call(f->rsp - 1) == SWL_ARM ? SWL_OUTER : SWL_ALL;
+#define FORM(p) (IN_ARM_STACK(p) ? NO_VIEW : all)
     for (u32 k = 0; k < n; k++) {
-        if (s->args[k] == 'S') { VIEW(w[nw], self, &f->gpr[k]); nw++; }
-        if (s->args[k] == 'A') { VIEW(w[nw], assoc, &f->gpr[k]); nw++; }
-        if (s->args[k] == 'I') convert(assoc, (void *)f->gpr[k], SWL_X86);
+        if (s->args[k] == 'S') { VIEW(w[nw], self, &f->gpr[k], FORM(f->gpr[k])); nw++; }
+        if (s->args[k] == 'A') { VIEW(w[nw], assoc, &f->gpr[k], FORM(f->gpr[k])); nw++; }
+        if (s->args[k] == 'I' && !IN_ARM_STACK(f->gpr[k])) convert_as(assoc, (void *)f->gpr[k], SWL_X86, all);
     }
     void *me = (void *)f->r13, *out = (void *)f->rax;
-    if (s->self == 'b') { VIEW(w[nw], self, &f->r13); nw++; }
-    if (s->self == 'm') convert(self, me, SWL_X86);
+    if (s->self == 'b') { VIEW(w[nw], self, &f->r13, FORM(f->r13)); nw++; }
+    if (s->self == 'm' && !IN_ARM_STACK(me)) convert_as(self, me, SWL_X86, all);
     u64 inout[NARGS];
     memcpy(inout, f->gpr, sizeof inout);
     aot_enter_arm(c, f);
-    if (s->self == 'm') convert(self, me, SWL_ARM);
+    if (s->self == 'm' && !IN_ARM_STACK(me)) convert_as(self, me, SWL_ARM, all);
     if (s->self == 'b') f->or13 = (u64)me; // the caller expects its register back, not our temporary
-    for (u32 k = 0; k < n; k++) if (s->args[k] == 'I') convert(assoc, (void *)inout[k], SWL_ARM);
+    for (u32 k = 0; k < n; k++) if (s->args[k] == 'I' && !IN_ARM_STACK(inout[k])) convert_as(assoc, (void *)inout[k], SWL_ARM, all);
     while (nw--) unview(&w[nw]);
-    if (s->result != '-' && !(s->result == 'S' && f->or12)) convert(s->result == 'S' ? self : assoc, out, SWL_ARM); // r12: it threw
+    if (s->result != '-' && !(s->result == 'S' && f->or12) && !IN_ARM_STACK(out)) convert_as(s->result == 'S' ? self : assoc, out, SWL_ARM, all); // r12: it threw
+#undef FORM
 }
 
 static int started(void) { // is it on?
@@ -432,16 +506,37 @@ static const struct { const char *type; u32 at; } nil_types[] = { // where the r
 #define NIL_TYPES 14
 _Static_assert(sizeof nil_types / sizeof *nil_types == NIL_TYPES, "one function for each");
 typedef u32 get_tag_t(const void *v, u32 empties, const void *md);
+typedef void put_tag_t(void *v, u32 tag, u32 empties, const void *md);
 static get_tag_t *nil_was[NIL_TYPES];
+static put_tag_t *nil_put[NIL_TYPES];
+// In the program's memory the n-th nil is n - 1, not twice that: read so and, for the program, written so (Dictionary's subscript
+// with values String? writes the second one). A 1 can only be the program's, wherever it is.
+#define NILS 8
+// Reading a 2 is a guess, the program's third or a native second one: an operator of an async sequence gets what Combine wrote.
+static int nil_program(const void *v, const u64 *frame, int tasks) { return IN_ARM_STACK(v) || whose_call_past(frame, tasks) == SWL_ARM; }
+static void nil_written(u64 *ref, u32 tag, const u64 *frame) {
+    // Called by our own runtime, of whichever image: witness_rule wants to see the library's rule. The program comes by aot_xcall.
+    if (code_of((const void *)frame[1], 1) == C_PROGRAM) return;
+    // Concurrency's memory can hold a 2 that Combine wrote, x86_64's second nil. So the program's third one, a 2 as well, isn't
+    // written there: next_call makes it from x86_64's.
+    if (*ref == 2 * (u64)(tag - 1) && nil_program(ref, frame, tag == 2)) *ref = tag - 1;
+}
 #define NIL_FN(i) static u32 nil_tag_##i(const void *v, u32 empties, const void *md) { \
         u64 ref; \
         memcpy(&ref, (const u8 *)v + nil_types[i].at, 8); \
-        return ref == 1 ? 2 : nil_was[i](v, empties, md); \
+        if (ref - 1 < NILS && (ref == 1 || (ref < empties && nil_program(v, __builtin_frame_address(0), 0)))) return (u32)ref + 1; \
+        return nil_was[i](v, empties, md); \
+    } \
+    static void nil_store_##i(void *v, u32 tag, u32 empties, const void *md) { \
+        nil_put[i](v, tag, empties, md); \
+        if (tag - 2 < NILS) nil_written((u64 *)((u8 *)v + nil_types[i].at), tag, __builtin_frame_address(0)); \
     }
 #define EACH_NIL(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13)
 EACH_NIL(NIL_FN)
 #define NIL_NAME(i) nil_tag_##i,
 static get_tag_t *const nil_tag[NIL_TYPES] = {EACH_NIL(NIL_NAME)};
+#define NIL_STORE(i) nil_store_##i,
+static put_tag_t *const nil_store[NIL_TYPES] = {EACH_NIL(NIL_STORE)};
 
 static int set_word(u64 *at, u64 v) {
     enum { READ = 1, WRITE = 2, COPY = 16 };
@@ -472,7 +567,8 @@ static void begin(void) {
         if (again) continue;
         if (translated((const void *)*slot)) return; // another image of the program has been here
         nil_was[i] = (get_tag_t *)*slot;
-        if (!set_word(slot, (u64)nil_tag[i])) nil_fault("can't write the table of", i);
+        nil_put[i] = (put_tag_t *)slot[1]; // storeEnumTagSinglePayload
+        if (!set_word(slot, (u64)nil_tag[i]) || !set_word(slot + 1, (u64)nil_store[i])) nil_fault("can't write the table of", i);
     }
 }
 __attribute__((visibility("hidden"))) void (*aot_sw_begin)(void) = begin;
@@ -501,10 +597,10 @@ static const void *element_of(int kind, const void *const *md, const void *wt) {
 }
 
 // What next_call keeps until an async call is back: where the value is, and its type.
-typedef struct { u64 out; const void *md; int throws; } element;
+typedef struct { u64 out; const void *md; int throws, form; } element;
 static void element_back(void *arg, u64 *r) {
     element *e = arg;
-    if (!e->throws || !r[AOT_BACK_ERROR]) convert(e->md, (void *)e->out, SWL_X86);
+    if (!e->throws || !r[AOT_BACK_ERROR]) convert_as(e->md, (void *)e->out, SWL_X86, e->form);
     free(e);
 }
 
@@ -534,17 +630,21 @@ static const void *next_type(cpu_t *c, u32 how) {
 }
 
 static void next_call(cpu_t *c, u64 target, u32 how) {
+    // whose function will write the element? The first two kinds go by the iterator's witness table (its first word: the conformance)
+    const void *code = (how >> 4 & 7) <= NX_ITERATOR ? *(const void *const *)c->x[(how >> 8 & 7) + 1] : (const void *)target;
     const void *opt = started() ? next_type(c, how) : NULL;
     if (!opt) { aot_call_generic(c, target); return; }
+    // where the program's witnesses have written into its memory, they knew (whose_call)
+    int k = code_of(code, 0), form = k == C_TASKS ? SWL_TASK : k == C_CONTAINERS || (!(how & NX_ASYNC) && IN_ARM_STACK(c->x[8])) ? SWL_OUTER : SWL_ALL;
     if (!(how & NX_ASYNC)) {
         void *out = (void *)c->x[8];
         aot_call_generic(c, target);
-        if (!CEXC(c)) convert(opt, out, SWL_X86);
+        if (!CEXC(c)) convert_as(opt, out, SWL_X86, form);
         return;
     }
     element *e = malloc(sizeof *e);
     if (!e) abort();
-    *e = (element){c->x[0], opt, how & NX_THROWS};
+    *e = (element){c->x[0], opt, how & NX_THROWS, form};
     aot_when_back(c, element_back, e);
     aot_call_generic(c, target);
 }
