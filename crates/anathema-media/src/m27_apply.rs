@@ -881,6 +881,23 @@ pub fn featureflags_wrapper(t: &mut Tree) -> Result<()> {
     t.put(F, FEATUREFLAGS.as_bytes(), 0o755)
 }
 
+/// The icons secinitd asks for wait behind everybody else's (tools/m27/r273/iconqueue): library and patched agent, or
+/// neither when the agent isn't the expected one.
+pub fn icon_queue(t: &mut Tree) -> Result<()> {
+    use anathema_rootapply::iconqueue::{patch, AGENT, LIBRARY, LIBRARY_BYTES};
+    t.say("== icons for new containers after everybody else's");
+    match fs::read(t.p(AGENT)).map_err(Into::into).and_then(|a| patch(&a)) {
+        Ok(p) => {
+            // the library first: a failure here ends the installation, and never leaves an agent without its library
+            t.put(&LIBRARY[1..], LIBRARY_BYTES, 0o755)?;
+            t.put(&AGENT[1..], &p, 0o755)?;
+            t.say(format!("icon queue: installed {LIBRARY}, iconservicesagent loads it"));
+        }
+        Err(e) => t.say(format!("icon queue: left out, iconservicesagent stays as it is ({e:#})")),
+    }
+    Ok(())
+}
+
 /// Everything of apply.sh after the dyld caches, in its order. `now` = creation time for the new user.
 pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     let c = Creds::load(&cfg.payload.join("creds"))?;
@@ -1004,6 +1021,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
         let (r, f) = l.split_once('\t').with_context(|| format!("bad list.tsv line {l:?}"))?;
         t.install(&pay(&format!("aot/{f}")), r, 0o755)?;
     }
+    icon_queue(t)?;
     // after the aot builds, as guest/apply.sh does: the 27.3 init_featureflags (installed just above) still aborts in
     // CarbonCore FSNode_VolumeMounted and launchd panics on that boot task, so it runs behind an exit-0 wrapper
     featureflags_wrapper(t)?;
@@ -1652,6 +1670,21 @@ mod tests {
                 assert_eq!(t.mode_of(&format!("{dir}{p}")).unwrap(), 0o755, "{p}");
             }
         }
+    }
+
+    // an agent that names a library which isn't there would not start at all
+    #[test]
+    fn the_icon_queue_stays_out_with_an_unknown_agent() {
+        use anathema_rootapply::iconqueue::{AGENT, LIBRARY};
+        let tmp = Tmp::new("iconqueue");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        icon_queue(&mut t).unwrap();
+        assert!(!t.exists(AGENT) && !t.exists(LIBRARY));
+        t.put(&AGENT[1..], b"another agent", 0o755).unwrap();
+        icon_queue(&mut t).unwrap();
+        assert_eq!(fs::read(t.p(AGENT)).unwrap(), b"another agent");
+        assert!(!t.exists(LIBRARY));
+        assert!(t.log.iter().any(|l| l.contains("icon queue: left out")));
     }
 
     #[test]

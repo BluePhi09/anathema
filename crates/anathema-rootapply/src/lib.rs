@@ -2,6 +2,7 @@
 //! macOS root tree as an unprivileged user and records the ownership a root run would have produced in a manifest.
 
 mod pl;
+pub mod iconqueue;
 pub mod region;
 pub mod tree;
 
@@ -854,6 +855,10 @@ impl Applier {
             };
             self.inst(&pay.join("aot").join(file.trim()), &format!("/{}", r.trim().trim_start_matches('/')), 0o755, 0, 0)?;
         }
+
+        say("== icons for new containers after everybody else's");
+        let done = iconqueue::install(&mut self.t)?;
+        say(&done);
 
         say("== fix273c: init_featureflags: run the 27.3 build, exit 0");
         // after the aot step, which installs the 27.3 build at this path; `mv -f` replaces an existing .real

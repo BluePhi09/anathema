@@ -8,6 +8,7 @@ tools/** text=auto eol=lf
 tools/m27/r273/pipeline/guest/anathema-btstub -text
 tools/m27/r273/pipeline/guest/anathema-sustub -text
 tools/m27/r273/pipeline/guest/libxldcpuengine.dylib -text
+tools/m27/r273/pipeline/guest/libIconQueue.dylib -text
 # embedded in anathema-core (`anathema-core licenses`)
 THIRD_PARTY.md text eol=lf
 THIRD_PARTY_CRATES.txt text eol=lf

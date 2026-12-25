@@ -1,0 +1,11 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1
+exports:
+  - targets:     [ x86_64-macos ]
+    symbols:     [ _dlopen, _dlsym, _strcmp, _strchr, _atoi, _open, _read, _syslog, _proc_pidpath, _pthread_mutex_lock, _usleep,
+                   _pthread_mutex_unlock,
+                   _clock_gettime_nsec_np, dyld_stub_binder, ___stack_chk_fail, ___stack_chk_guard, ___bzero ]
+...

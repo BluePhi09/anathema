@@ -630,7 +630,9 @@ pub fn read_aot_except(list_tsv: &Path, ours: impl Fn(&str) -> bool) -> Result<A
         let d = std::fs::read(dir.join(f)).with_context(|| format!("m27aot output {f}"))?;
         let sl = x86_64_slices(&d);
         ensure!(!sl.is_empty(), "m27aot output {f} has no x86_64 slice");
-        for s in sl {
+        // the install step puts our library into this one, or leaves it as it is: both are m27aot's output
+        let queued = if l.split('\t').next() == Some(&anathema_rootapply::iconqueue::AGENT[1..]) { anathema_rootapply::iconqueue::patch(&d).ok() } else { None };
+        for s in sl.into_iter().chain(queued.as_deref()) {
             let sig = signature(s).with_context(|| format!("m27aot output {f} is not signed"))?;
             ensure!(sig.verified() && sig.adhoc() && !sig.cms, "m27aot output {f} is not an intact ad-hoc signature");
             for cd in sig.cds {
