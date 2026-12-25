@@ -199,8 +199,7 @@ mod tests {
     /// The installed system's guard (AnathemaDriveGuard) has its marks in a file of its own language: every one is known here too
     #[test]
     fn the_guard_of_the_installed_system_knows_the_same_marks() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../kext/AnathemaDriveGuard/raid_marks.h");
-        let list = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init (no {path})"));
+        let list = include_str!("../../../kext/AnathemaDriveGuard/raid_marks.h");
         let mut n = 0;
         for l in list.lines().filter_map(|l| l.trim().strip_prefix("MARK(")) {
             let f: Vec<&str> = l.split(',').map(|x| x.trim().trim_matches('"')).collect();
