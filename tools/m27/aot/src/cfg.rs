@@ -480,6 +480,7 @@ impl Program {
                 joins.insert((a as i64 + off) as u64);
             }
         }
+        joins.extend(self.eh.pads.iter().copied());
         let mut reads: Vec<(u64, u64)> = vec![];
         for &s in &starts {
             let e = self.range_end(s);
@@ -654,7 +655,7 @@ impl Program {
                                     }
                                 }
                                 let mut seeds = vec![s];
-                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).map(|&w| w + 4));
+                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
                                 self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
                             });
                             let ok = !set.contains(&a);
@@ -685,7 +686,7 @@ impl Program {
                             let set = bad.entry((k, w0 | 1 << 63)).or_insert_with(|| {
                                 let avoid: Vec<u64> = wrote[k].iter().copied().filter(|&w| same.get(&(w, k as u8)) == Some(&V::Const(c))).collect();
                                 let mut seeds = vec![s];
-                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).map(|&w| w + 4));
+                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
                                 self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
                             });
                             // and that value gets there at all (not a place no path reaches, case 0 of the
@@ -695,7 +696,7 @@ impl Program {
                                     .entry((k, w0 | 1 << 62))
                                     .or_insert_with(|| {
                                         let (giving, others): (Vec<u64>, Vec<u64>) = wrote[k].iter().partition(|&&w| same.get(&(w, k as u8)) == Some(&V::Const(c)));
-                                        let from: Vec<u64> = giving.iter().map(|&w| w + 4).collect();
+                                        let from: Vec<u64> = giving.iter().flat_map(|&w| self.after(w)).collect();
                                         self.reach_avoiding(&from, s, e, &others, known, passed, calls)
                                     })
                                     .contains(&a);
@@ -1115,11 +1116,24 @@ impl Program {
                     }
                 }
                 Insn::Ret { .. } | Insn::Eret => {}
-                Insn::Bl { .. } if calls.noret.contains(&a) => {}
-                _ => todo.push(a + 4),
+                Insn::Bl { .. } if calls.noret.contains(&a) => todo.extend(self.pad_of(a)),
+                _ => todo.extend(self.after(a)),
             }
         }
         seen
+    }
+
+    /// The landing pad an exception out of the call at `a` goes to.
+    fn pad_of(&self, a: u64) -> Option<u64> {
+        match self.insns.get(&a) {
+            Some((_, Insn::Bl { .. } | Insn::Blr { .. })) => self.eh.site(a).pad,
+            _ => None,
+        }
+    }
+
+    /// Where the code goes on after `a`, which is no jump: the next instruction, and a call's landing pad.
+    fn after(&self, a: u64) -> impl Iterator<Item = u64> {
+        std::iter::once(a + 4).chain(self.pad_of(a))
     }
 
     /// True if the `br` at `a` leaves the function: a tail call, after the epilogue put the caller's return address back
@@ -2428,6 +2442,61 @@ pub(crate) mod tests {
             Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 44]),
             other => panic!("br x9 not resolved: {:?}", other.is_some()),
         }
+    }
+
+    /// `with_table`, where the calls of `sites` (instruction indices: first, one past the last, landing pad) unwind to a pad of
+    /// the first function, which has `len` instructions.
+    fn with_pads(code: &[u32], len: u32, sites: &[(u8, u8, u8)], table: &[u8]) -> Program {
+        let mut m = image(code);
+        let (u, l) = (0x1000usize, 0x1800usize);
+        let mut put = |p: usize, words: &[u32]| {
+            for (i, w) in words.iter().enumerate() {
+                m.data[p + 4 * i..p + 4 * i + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        };
+        put(u, &[1, 0x20, 0, 0x20, 0, 0x20, 2]);
+        put(u + 0x20, &[0x100, 0x60, 0x40, 0x100 + 4 * len, 0, 0x48]); // the function's page, and the end
+        put(u + 0x40, &[0x100, l as u32]); // its LSDA
+        put(u + 0x60, &[2, 8 | 1 << 16, 0x100, 0x0400_0000]); // a regular page with one entry
+        let mut lsda = vec![0xff, 0xff, 1, 4 * sites.len() as u8];
+        for &(from, to, pad) in sites {
+            lsda.extend([4 * from, 4 * (to - from), 4 * pad, 0]);
+        }
+        m.data[l..l + lsda.len()].copy_from_slice(&lsda);
+        m.data[0x4100..0x4100 + table.len()].copy_from_slice(table);
+        let sect = |seg: &str, name: &str, off: u64, size: u64| Sect {
+            seg: seg.into(),
+            name: name.into(),
+            addr: 0x1_0000_0000 + off,
+            size,
+            offset: off as _,
+            align: 0,
+            flags: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        };
+        m.segs[0].sects.push(sect("__TEXT", "__unwind_info", u as u64, 0x100));
+        m.segs[0].sects.push(sect("__TEXT", "__gcc_except_tab", l as u64, 0x100));
+        m.segs[1].sects.push(sect("__DATA_CONST", "__const", 0x4100, table.len().max(1) as u64));
+        let p = Program::build(&m);
+        assert_eq!(p.eh.pads.len(), sites.iter().map(|s| s.2).collect::<BTreeSet<_>>().len());
+        p
+    }
+
+    #[test]
+    fn a_landing_pad_has_the_registers_of_its_calls() {
+        // The pad comes last in the code, after x21 got another use; it has x21 as it was at the call that threw. The scan
+        // did not know that a call goes to its pad, and took what the code before the pad in address order left in x21.
+        //   0: mov x21, x2  1: bl 8  2: adrp x21, GOT page  3: ldr x21, [x21, #0x10]  4: blr x21  5: ret
+        //   6: blr x21 (pad of 1)  7: ret      8: ret
+        let code = [0xaa02_03f5, 0x9400_0007, 0x9000_0035, 0xf940_0ab5, 0xd63f_02a0, RET, 0xd63f_02a0, RET, RET];
+        let p = with_pads(&code, 8, &[(1, 2, 6)], &[]);
+        assert!(matches!(p.resolved.get(&(CODE + 16)), Some(Resolved::Import(0))));
+        assert!(p.resolved.get(&(CODE + 24)).is_none(), "the pad calls the function the other path loaded");
+        // the call that throws comes after the load: there it is that function
+        let p = with_pads(&code, 8, &[(4, 5, 6)], &[]);
+        assert!(matches!(p.resolved.get(&(CODE + 24)), Some(Resolved::Import(0))));
     }
 
     #[test]
