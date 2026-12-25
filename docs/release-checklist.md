@@ -15,7 +15,9 @@ or git.
       `installer-release.yml` is raised if older apps would write this installer wrong
 - [ ] The draft `installer-vX.Y.Z` holds the three apps, the source, `SHA256SUMS` and `installer-manifest.json`.
       `anathema-flash` is inside the apps and is not offered on its own
-- [ ] `tools/release/add-image.sh installer-vX.Y.Z FILE...` with both images, their `.zip` files and licence packs
+- [ ] `tools/m27/gui/e2e.py IMAGE.img TARGET --out DIR --card venus --license-sha256 HEX` with the graphical installer's image
+      passes: a whole installation, two starts, and a third in which the graphics card has to draw the desktop
+- [ ] `CARD_TEST=DIR tools/release/add-image.sh installer-vX.Y.Z FILE...` with both images, their `.zip` files and licence packs
       (each pack needs this checkout's `THIRD_PARTY_CRATES.txt`; the script refuses one without it)
 - [ ] `tools/release/sign-sums.sh installer-vX.Y.Z` (refuses a draft with files that are not in `SHA256SUMS`)
 - [ ] Try the downloaded apps, then publish
@@ -74,7 +76,7 @@ tools/release/parts.sh /big/parts
 tools/release/engine-bundle.sh OLD.tar.gz NAME /big/bundle --parts /big/parts
 # 3. the image, then the release files
 tools/m27/gui/image/pack-from-bundle.sh /big/image --bundle /big/bundle/NAME.tar.gz --br-out BUILDROOT_OUTPUT
-tools/release/add-image.sh installer-vX.Y.Z IMAGE.img.zst LICENSES.tar.zst
+CARD_TEST=DIR tools/release/add-image.sh installer-vX.Y.Z IMAGE.img.zst LICENSES.tar.zst
 ```
 
 - [ ] Step 1 ends with `parts.sh: N parts of COMMIT, Metal layer MARK` and COMMIT is the release commit

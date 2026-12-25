@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""looks_like of e2e.py on drawn screens (real ones show Apple's artwork, so none is kept here): python3 test_e2e.py"""
+"""looks_like of e2e.py on drawn screens (real ones show Apple's artwork, so none is kept here), and who drew them: python3 test_e2e.py"""
 import os
 import random
 import sys
@@ -89,6 +89,37 @@ class LooksLike(unittest.TestCase):
     def test_login_window_in_grey_white_and_black(self):
         for back, ink in (((170, 170, 170), (40, 40, 40)), ((228, 228, 228), (40, 40, 40)), ((0, 0, 0), (70, 70, 70))):
             self.assertEqual(Screen(colour=back).login(ink).look(), "login window")
+
+
+class CardDrew(unittest.TestCase):
+    SHOW = "2026-12-24T22:00:00.000000Z virtio_gpu_cmd_res_flush res 0x1, w 1280, h 800, x 0, y 0\n"
+    WORK = "2026-12-24T22:00:00.000000Z virtio_gpu_cmd_ctx_submit ctx 0x{:x}, size 64\n"
+
+    def test_windowserver_on_the_card(self):
+        f = e2e.card_drew((self.WORK.format(2) * 9 + self.WORK.format(14) + self.SHOW) * 30 + self.SHOW)
+        self.assertEqual((f["card"], f["pictures"], f["after_work_of_one_program"]), (True, 31, 30))
+
+    def test_the_processor_draws(self):
+        self.assertFalse(e2e.card_drew("")["card"])
+        self.assertFalse(e2e.card_drew(self.SHOW * 200)["card"])
+
+    def test_programs_use_the_card_and_the_processor_draws(self):
+        busy = (self.WORK.format(0x14) * 9 + self.SHOW * 4) * 40
+        self.assertFalse(e2e.card_drew(busy)["card"])
+        # many programs, each now and then: no one of them draws the screen
+        self.assertFalse(e2e.card_drew("".join(self.WORK.format(i % 5) + self.SHOW for i in range(100)))["card"])
+
+    def test_a_card_that_stood_still(self):
+        self.assertFalse(e2e.card_drew((self.WORK.format(2) + self.SHOW) * 3)["card"])
+
+    def test_the_card_of_this_host(self):
+        with tempfile.TemporaryDirectory() as d:
+            for node, driver in (("renderD128", "nouveau"), ("renderD129", "amdgpu")):
+                (Path(d) / "drivers" / driver).mkdir(parents=True)
+                (Path(d) / node / "device").mkdir(parents=True)
+                (Path(d) / node / "device/driver").symlink_to(Path(d) / "drivers" / driver)
+            self.assertEqual(e2e.render_node(Path(d)), "/dev/dri/renderD129")
+            self.assertIsNone(e2e.render_node(Path(d) / "drivers"))
 
 
 if __name__ == "__main__":

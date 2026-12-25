@@ -82,6 +82,15 @@ fn wanted<'a>(l: &'a List, pci: Option<&[(u16, u16)]>, driver: &dyn Fn(&str) -> 
         .collect()
 }
 
+/// The server these files come from, for the person who is asked: the maker's own for a package, else linux-firmware's.
+fn official(l: &List, packages: &[&Value]) -> String {
+    let url = match packages.first() {
+        Some(p) => p["sources"][0].as_str(),
+        None => l.0["sources"][0].as_str(),
+    };
+    url.and_then(|u| u.split('/').nth(2)).unwrap_or_default().to_string()
+}
+
 pub fn dir(cache: &Path) -> PathBuf {
     cache.join("firmware")
 }
@@ -209,7 +218,7 @@ fn fetch(l: &List, d: &Path, pci: Option<&[(u16, u16)]>, driver: &dyn Fn(&str) -
         let sizes = |v: &[&Value]| v.iter().filter_map(|f| f["size"].as_u64()).sum::<u64>();
         let bytes: u64 = sizes(&packages) + w.files.iter().filter(|f| f["package"].is_null()).filter_map(|f| f["size"].as_u64()).sum::<u64>();
         let names: Vec<&str> = w.files.iter().map(|f| s(f, "file")).collect();
-        ev::emit(json!({"event": "firmware-licence", "name": name, "sha256": sha, "text": fs::read_to_string(&file)?, "files": names, "bytes": bytes, "cards": w.cards}));
+        ev::emit(json!({"event": "firmware-licence", "name": name, "sha256": sha, "text": fs::read_to_string(&file)?, "files": names, "bytes": bytes, "from": official(l, &packages), "cards": w.cards}));
         if !accepted.contains(&sha) {
             left += 1;
             continue;
@@ -308,6 +317,8 @@ mod tests {
         let two = wanted(&l, Some(&[(0x14c3, 0x0616), (0x8086, 0x2723)]), &|_| true);
         assert_eq!(two.len(), 2, "two makers, two licences");
         assert_eq!(names(&wanted(&l, Some(&[(0x17cb, 0x1103)]), &|_| true)).len(), 4, "Qualcomm's: image, board data, rules");
+        // the person who is asked reads whose server it is
+        assert_eq!((official(&l, &[]).as_str(), official(&l, &[l.rows("packages").next().unwrap()]).as_str()), ("gitlab.com", "download.nvidia.com"));
         // an unknown PC gets the files of every generation that is on
         let off = |f: &Value| !l.rows("cards").any(|c| c["on"] != false && c["files"].as_array().unwrap().contains(&f["file"]));
         assert_eq!(names(&wanted(&l, None, &|_| true)).len(), l.rows("files").filter(|f| !off(f)).count());

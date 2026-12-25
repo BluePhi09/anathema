@@ -315,6 +315,8 @@ pub struct FirmwareTerms {
     pub text: Arc<str>,
     pub sha256: String,
     pub bytes: u64,
+    /// the server it comes from; empty with an older engine
+    pub from: String,
 }
 
 // ---- disks -----------------------------------------------------------------------------------------------

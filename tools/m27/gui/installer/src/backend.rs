@@ -968,7 +968,7 @@ fn firmware_terms(sh: &Arc<Shared>, cache: &std::path::Path) -> Vec<FirmwareTerm
     let cmd = sh.platform.core();
     let mut terms = vec![];
     let r = core::run(&cmd, &firmware_args(&cmd, cache.display().to_string()), None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
-        CoreEvent::FirmwareLicence { sha256, text, card, bytes } => {
+        CoreEvent::FirmwareLicence { sha256, text, card, bytes, from } => {
             let digest: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
             let maker = match card.split(':').next() {
                 Some("8086") => "Intel",
@@ -978,7 +978,7 @@ fn firmware_terms(sh: &Arc<Shared>, cache: &std::path::Path) -> Vec<FirmwareTerm
                 _ => "The maker",
             };
             if digest == sha256 && !text.trim().is_empty() {
-                terms.push(FirmwareTerms { maker, graphics: maker == "NVIDIA", text: text.into(), sha256, bytes });
+                terms.push(FirmwareTerms { maker, graphics: maker == "NVIDIA", text: text.into(), sha256, bytes, from });
             } else {
                 sh.log("warn", format!("firmware: {maker}'s licence does not match its checksum"));
             }

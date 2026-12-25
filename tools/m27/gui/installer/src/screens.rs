@@ -673,7 +673,8 @@ impl App {
         if let Some(t) = self.firmware_page().cloned() {
             let (card, without) = if t.graphics { ("graphics card", "Without it the desktop works, but the graphics card doesn’t help drawing it.") } else { ("Wi-Fi card", "Without it Wi-Fi won’t work. Everything else is the same.") };
             w::para(ui, Type::Title, INK, format!("The {card} in this PC needs {}’s firmware, which has a license of its own. {without}", t.maker));
-            return self.terms_box(ui, &t.text, t.maker, &format!("If you agree, the installation downloads another {} from the internet.", human_size(t.bytes)));
+            let from = if t.from.is_empty() { "the internet" } else { &t.from };
+            return self.terms_box(ui, &t.text, t.maker, &format!("If you agree, the installation downloads another {} from {from}.", human_size(t.bytes)));
         }
         match self.snap.licence.clone() {
             Licence::Idle | Licence::Loading => w::waiting(ui, "Getting Apple’s license…", "This takes a few seconds."),

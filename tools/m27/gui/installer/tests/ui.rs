@@ -51,6 +51,7 @@ fn firmware_licences_are_asked_one_by_one_and_may_be_declined() {
     assert!(st.click("Agree"));
     assert_eq!((st.app.screen, st.app.terms_page), (Screen::Licence, 1));
     assert!(st.app.agreed_firmware.is_empty(), "Apple's Agree is not Intel's");
+    assert_eq!(st.app.snap.firmware[1].from, "download.nvidia.com", "the page says where the files come from");
     assert!(st.click("Agree"));
     assert_eq!((st.app.screen, st.app.terms_page), (Screen::Licence, 2));
     assert!(st.click("Agree"));
