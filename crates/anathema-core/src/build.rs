@@ -118,6 +118,15 @@ fn with_choices(params: &str, keyboard: &str, region: &str) -> String {
     format!("{params}{keyboard}{region}")
 }
 
+/// The language the installed system really starts in, from payload::region's stamp: a language without a country is not
+/// set at all, macOS stays English then. The icon store must name that one, macOS empties it otherwise.
+fn system_language(region: &str) -> String {
+    let mut parts = region.trim_start_matches(" region ").split(',');
+    let mut next = || parts.next().unwrap_or_default();
+    let (zone, country, language) = (next(), next(), next());
+    anathema_rootapply::region::choice(zone, country, language).locale.map_or_else(|| "en".into(), |(l, _)| l)
+}
+
 /// What the kernel step is made from.
 fn kernel_params(assets: &Path, test_vm: bool) -> String {
     format!("{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")) + " " + &fingerprint(&assets.join("AnathemaSandbox.kext")))
@@ -590,10 +599,10 @@ pub fn run(a: &Args) -> Result<()> {
             t
         };
         // the first login shows the Dock without waiting for hundreds of icon drawings; without them it is only slower
-        let language = region_stamp.rsplit_once(',').map_or("en", |(_, l)| if l.is_empty() { "en" } else { l });
+        let language = system_language(&region_stamp);
         let account = anathema_media::icons::Account { uuid: fixed.uuid.as_deref().unwrap_or_default(), uid: 501, gid: 20 };
         let t0 = std::time::Instant::now();
-        match anathema_media::icons::add(&mut t, &account, fetch::BUILD, language, BUILD_TIME_NS) {
+        match anathema_media::icons::add(&mut t, &account, fetch::BUILD, &language, BUILD_TIME_NS) {
             // the release checks look for these two lines
             Ok(r) => ev::log(format!("icon preparation: {} programs, {} entries, {} pictures, {} MB in {:.1} s; {} left to macOS: {}", r.containers, r.entries, r.pictures, r.bytes >> 20, t0.elapsed().as_secs_f32(), r.left.len(), r.left.join("; "))),
             Err(e) => ev::log(format!("icon preparation FAILED, macOS draws all icons itself: {e:#}")),
@@ -948,6 +957,23 @@ mod tests {
         std::fs::write(&kext, b"two").unwrap();
         assert!(esp_runs());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_icon_store_names_the_language_the_system_starts_in() {
+        for (region, language) in [
+            ("", "en"),
+            (" region Europe/Berlin,DE,de", "de"),
+            (" region Europe/Berlin,,de", "de"),
+            (" region ,BR,pt-BR", "pt-BR"),
+            (" region Asia/Shanghai,CN,zh-Hans", "zh-Hans"),
+            (" region Europe/Berlin,,", "en"),
+            // no country to be found: the root step leaves the language out
+            (" region UTC,,de", "en"),
+            (" region ,,de", "en"),
+        ] {
+            assert_eq!(system_language(region), language, "{region:?}");
+        }
     }
 
     /// "Try again" in the same build folder with another keyboard, time zone, region or language: the root step runs
