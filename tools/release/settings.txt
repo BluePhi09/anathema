@@ -2,12 +2,14 @@
 # the whole system does about it on an installed Mac (started-set.py). A new one in the installer without a line here
 # fails the installer's tests: nobody would notice that updated Macs lack it.
 #
-#   file <TAB> key <TAB> rule      * as key: any
+#   file <TAB> key <TAB> rule      * as key: any, not with bring or there
 #
 #   bring    the update brings it: read from both installations, changed only on a Mac where the key is still as the
 #            version before left it, put back by the undo. Files that hold nothing else (FeatureFlags) belong here too: as
-#            whole files a line a person has added would refuse the whole update
-#   there    every released version has written it already
+#            whole files a line a person has added would refuse the whole update. So do the jobs that are switched off in
+#            launchd's list: one that a new version no longer switches off has to come on again on updated Macs too
+#   there    every version has written it, always the same: compared, and any difference (gone counts) refuses the kit until
+#            the line says bring
 #   person   an answer given at the installation or in System Settings
 #   test     only in test builds
 /Library/Preferences/FeatureFlags/Domain/FuseBoard.plist	enable_skybridge	bring
@@ -20,14 +22,19 @@
 /private/var/root/Library/Preferences/com.apple.duetactivityscheduler.plist	pluggedInPredictionInterval	bring
 /Library/Preferences/com.apple.CoreDisplay.plist	useIOP	there
 /Library/Preferences/com.apple.CoreDisplay.plist	useIOP_onIG	there
-/Library/Preferences/com.apple.SoftwareUpdate.plist	*	there
+/Library/Preferences/com.apple.SoftwareUpdate.plist	AutomaticCheckEnabled	there
+/Library/Preferences/com.apple.SoftwareUpdate.plist	AutomaticDownload	there
+/Library/Preferences/com.apple.SoftwareUpdate.plist	AutomaticallyInstallMacOSUpdates	there
+/Library/Preferences/com.apple.SoftwareUpdate.plist	CriticalUpdateInstall	there
+/Library/Preferences/com.apple.SoftwareUpdate.plist	ConfigDataInstall	there
+/Library/Preferences/com.apple.SoftwareUpdate.plist	CatalogURL	there
 /Library/Preferences/com.apple.commerce.plist	AutoUpdate	there
 /Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist	DADisableUnreadableNotification	there
 /Library/Preferences/com.apple.loginwindow.plist	MiniBuddyLaunch	there
-/private/var/db/com.apple.xpc.launchd/disabled.plist	com.apple.softwareupdated	there
-/private/var/db/com.apple.xpc.launchd/disabled.plist	com.apple.mobile.softwareupdated	there
-/private/var/db/com.apple.xpc.launchd/disabled.plist	com.apple.softwareupdate_firstrun_tasks	there
-/private/var/db/com.apple.xpc.launchd/disabled.plist	com.apple.modelmanagerd	there
+/private/var/db/com.apple.xpc.launchd/disabled.plist	com.apple.softwareupdated	bring
+/private/var/db/com.apple.xpc.launchd/disabled.plist	com.apple.mobile.softwareupdated	bring
+/private/var/db/com.apple.xpc.launchd/disabled.plist	com.apple.softwareupdate_firstrun_tasks	bring
+/private/var/db/com.apple.xpc.launchd/disabled.plist	com.apple.modelmanagerd	bring
 /Library/Preferences/.GlobalPreferences.plist	*	person
 /Library/Preferences/com.apple.HIToolbox.plist	*	person
 /Library/Preferences/com.apple.loginwindow.plist	GuestEnabled	person

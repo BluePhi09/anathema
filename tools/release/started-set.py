@@ -95,7 +95,7 @@ class Disk:
             if len(f) < 5 or not f[0].startswith("/"): continue
             self.started |= f[0].startswith(TRACES)
             if f[1] == "d": self.folders.add(f[0])
-            if f[0] in BRING: self.prefs[f[0]] = (f[1], int(f[2], 8), f[4]); continue
+            if f[0] in RULES: self.prefs[f[0]] = (f[1], int(f[2], 8), f[4]); continue
             if f[0].startswith(SYSTEM) and not f[0].startswith(NOT) and f[1] != "d": self.files[f[0]] = (f[1], int(f[2], 8), int(f[3]) if f[1] == "f" else 0, f[4])
 
     def get(self, path, tmp):
@@ -111,32 +111,40 @@ class Disk:
         return r.stdout if r.returncode == 0 else None
 
 
-def rules():
-    """settings.txt: file -> the keys an update brings."""
+def rules(name=os.path.join(HERE, "settings.txt")):
+    """settings.txt: file -> key -> bring or there, for what an update brings and what has to be the same in every version."""
     out = {}
-    for l in open(os.path.join(HERE, "settings.txt"), encoding="utf-8"):
+    for l in open(name, encoding="utf-8"):
         if l.startswith("#"): continue
         file, key, rule = l.rstrip("\n").split("\t")
-        if rule == "bring": out.setdefault(file, []).append(key)
+        if rule not in ("bring", "there"): continue
+        if key == "*": no(f"{file} in settings.txt: {rule} needs the names of the keys")
+        out.setdefault(file, {})[key] = rule
     return out
 
 
-BRING = rules()
+RULES = rules()
 
 
 def settings(old, new, tmp, also=()):
     """The listed settings that differ, as crates/anathema-update/src/settings.rs takes them."""
     def same(a, b): return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)  # 1 is not True, 0 not 0.0
     out = []
-    for file, keys in sorted(BRING.items()):
+    for file, keys in sorted(RULES.items()):
         have = []
         for d in (old, new, *also):
             if file in d.prefs and d.prefs[file][0] != "f": no(f"{file} of {d.disk} is not a plain file")
             v = plistlib.load(open(d.get(file, tmp), "rb")) if file in d.prefs else {}
             have.append(v)
             if file.startswith("/Library/Preferences/FeatureFlags/") and set(v) - set(keys): no(f"{sorted(set(v) - set(keys))[0]} in {file} of {d.disk} is not in settings.txt")
-        for k in keys:
+        for k, rule in keys.items():
             b = have[1].get(k); was = []
+            if rule == "there":
+                # nobody looks at these on an installed Mac: one that a new version drops would stay there for good
+                try: differs = any(k not in v or not same(v[k], have[0].get(k)) for v in have)
+                except TypeError: differs = True
+                if differs: no(f"{k} in {file} is not the same in every version (" + ", ".join(repr(v.get(k, "gone")) for v in have) + "): settings.txt says there, an updated Mac would keep the old one; make it bring")
+                continue
             try:
                 for v in (have[0], *have[2:]):
                     if not same(v.get(k), b) and not any(same(v.get(k), x) for x in was): was.append(v.get(k))
