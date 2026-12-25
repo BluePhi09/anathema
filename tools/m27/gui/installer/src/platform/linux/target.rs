@@ -1137,17 +1137,29 @@ fn holds_a_system(esp: &Path) -> bool {
     })
 }
 
-/// Looks, read only, for another system's loader on every boot partition that will still be there: not the installer's
-/// drive, not ours, and not anything on a drive that is being erased whole.
-fn scan(target: &Disk, place: &Place) -> Scan {
+/// The loaders on the drives of `all`, each with its place in KNOWN; the first drive with something that may be a system
+/// and has no name (true: an old one); and the USB drives with such a thing, which don't count. `mounted` shows a boot partition's files, false when they can't be read;
+/// `named` gives the start-up files the firmware's own entries name on a partition.
+#[allow(clippy::type_complexity)]
+fn loaders_on(all: &[Disk], target: &Disk, place: &Place, open: &dyn Fn(&Disk) -> Option<File>, mounted: &dyn Fn(&Disk, u32, &mut dyn FnMut(&Path)) -> bool, named: &dyn Fn([u8; 16]) -> Vec<(String, String)>) -> (Vec<Found>, Option<(String, bool)>, Vec<String>) {
     let mut unclear: Option<(String, bool)> = None;
-    // every loader there is, with its place in KNOWN
+    let mut left_out: Vec<String> = vec![];
     let mut found: Vec<Found> = vec![];
-    let all = disks::list();
     // two drives that would be called the same are told apart by their serial numbers
-    let name = |d: &Disk| crate::model::drive_name(&all, d);
+    let name = |d: &Disk| crate::model::drive_name(all, d);
     for d in all.iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
-        let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
+        let Some(dev) = open(d) else { continue };
+        // A USB drive is taken out again, and the menu asks at every start, for good: it is not put there for a stick on
+        // which nothing has a name (a live system, one marked active by its maker). The PC's boot menu still starts it.
+        // Not so on the drive macOS goes to: that one stays. And only when it was read: what could not be read may be a
+        // Windows on a drive that was not ejected.
+        let mut doubt = |old: bool, was_read: bool| {
+            if d.bus != Bus::Usb || d.id == target.id || !was_read {
+                unclear.get_or_insert_with(|| (name(d), old));
+            } else if !left_out.contains(&name(d)) {
+                left_out.push(name(d));
+            }
+        };
         let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
         // a drive that was changed from GPT to MBR often still has the old GPT: what its MBR says counts
         let mut first = [0u8; 512];
@@ -1155,7 +1167,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
         // 4096-byte sectors: not read in this version, and never called empty
         let large_sectors = gpt::has_4k_table(&dev);
         if starts_in_bios_mode(&entries) && d.bus != Bus::Usb {
-            unclear.get_or_insert_with(|| (name(d), true));
+            doubt(true, true);
         }
         let nothing_there = entries.is_empty();
         let mut esps: Vec<Esp> = entries
@@ -1171,47 +1183,64 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             match without_gpt(read.ok(), something && d.bus != Bus::Usb, !d.systems.is_empty() && d.bus != Bus::Usb) {
                 Looks::Nothing => {}
                 Looks::Unread => {
-                    unclear.get_or_insert_with(|| (name(d), false));
+                    doubt(false, false);
                 }
                 Looks::Old => {
-                    unclear.get_or_insert_with(|| (name(d), true));
+                    doubt(true, true);
                 }
                 Looks::Search(found) => esps = found,
             }
         }
         for e in esps {
-            let at = Path::new("/run/anathema/other-esp");
-            if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, e.number).display().to_string(), &at.display().to_string()]).is_err() {
-                unclear.get_or_insert_with(|| (name(d), false));
-                continue;
-            }
-            let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
-            let before = found.len();
-            let mut add = |rank: usize, system: &str, label: &str, path: String| {
-                let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
-                let windows = rank == efi::WINDOWS && !e.mbr;
-                let bcd = windows.then(|| fs::read(at.join("EFI/Microsoft/Boot/BCD")).ok()).flatten();
-                found.push(Found { name: format!("{system} on {}", name(d)), on: name(d), loader, rank, bcd, files_on: None, unread: false });
-            };
-            // several systems can share one boot partition
-            for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
-                add(i, system, label, format!("\\{}", path.replace('/', "\\")));
-            }
-            for (label, path) in with_efivars(|vars| efi::named_files(vars, e.unique)).unwrap_or_default() {
-                let file = path.trim_start_matches('\\').replace('\\', "/");
-                if there(&file) && !KNOWN.iter().any(|k| k.0.eq_ignore_ascii_case(&file)) {
-                    add(KNOWN.len(), &label, &label, path);
+            let mut nameless = false;
+            let read = mounted(d, e.number, &mut |at: &Path| {
+                let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
+                let before = found.len();
+                let mut add = |rank: usize, system: &str, label: &str, path: String| {
+                    let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
+                    let windows = rank == efi::WINDOWS && !e.mbr;
+                    let bcd = windows.then(|| fs::read(at.join("EFI/Microsoft/Boot/BCD")).ok()).flatten();
+                    found.push(Found { name: format!("{system} on {}", name(d)), on: name(d), loader, rank, bcd, files_on: None, unread: false });
+                };
+                // several systems can share one boot partition
+                for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
+                    add(i, system, label, format!("\\{}", path.replace('/', "\\")));
                 }
+                for (label, path) in named(e.unique) {
+                    let file = path.trim_start_matches('\\').replace('\\', "/");
+                    if there(&file) && !KNOWN.iter().any(|k| k.0.eq_ignore_ascii_case(&file)) {
+                        add(KNOWN.len(), &label, &label, path);
+                    }
+                }
+                let fallback = fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b));
+                if found.len() == before && (fallback || holds_a_system(at)) {
+                    nameless = true;
+                }
+            });
+            if !read || nameless {
+                doubt(false, read);
             }
-            let fallback = fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b));
-            if found.len() == before && (fallback || holds_a_system(at)) {
-                unclear.get_or_insert_with(|| (name(d), false));
-            }
-            let _ = run("umount", &[&at.display().to_string()]);
         }
     }
+    (found, unclear, left_out)
+}
+
+/// Looks, read only, for another system's loader on every boot partition that will still be there: not the installer's
+/// drive, not ours, and not anything on a drive that is being erased whole.
+fn scan(target: &Disk, place: &Place) -> Scan {
+    let mounted = |d: &Disk, number: u32, look: &mut dyn FnMut(&Path)| {
+        let at = Path::new("/run/anathema/other-esp");
+        if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, number).display().to_string(), &at.display().to_string()]).is_err() {
+            return false;
+        }
+        look(at);
+        let _ = run("umount", &[&at.display().to_string()]);
+        true
+    };
+    let named = |unique: [u8; 16]| with_efivars(|vars| efi::named_files(vars, unique)).unwrap_or_default();
+    let (mut found, unclear, left_out) = loaders_on(&disks::list(), target, place, &|d| File::open(dev_of_disk(&d.id)).ok(), &mounted, &named);
     found.sort_by_key(|f| f.rank);
-    let mut notes = vec![];
+    let mut notes: Vec<String> = left_out.iter().map(|d| format!("{d}: may start something, but nothing on it has a name: a USB drive like this does not count as another system")).collect();
     // Windows installations that are there: asked only when there is more than one Windows to tell apart
     let behind: Vec<Behind> = if found.iter().filter(|f| f.rank == efi::WINDOWS).count() > 1 {
         let Volumes { windows, unread, all_read } = windows_volumes(target, place);
@@ -1636,6 +1665,74 @@ mod tests {
             assert!(holds_a_system(&at), "{name}");
             fs::remove_dir_all(at).unwrap();
         }
+    }
+
+    /// What the look at one drive finds: the names, whether the menu would ask because of something unnamed, and whether a
+    /// USB drive was left out. `sectors`: the drive's first ones; `esp`: the files on its boot partition, None: unreadable.
+    fn look_at(test: &str, bus: Bus, refusal: Option<Refusal>, is_target: bool, sectors: &[u8], esp: Option<&[&str]>) -> (Vec<String>, Option<bool>, bool) {
+        let image = std::env::temp_dir().join(format!("anathema-look-{}-{test}", std::process::id()));
+        let _ = fs::remove_file(&image);
+        fs::write(&image, sectors).unwrap();
+        let files = boot_partition(&format!("look-{test}"), esp.unwrap_or_default());
+        let d = Disk { id: "sdx".into(), model: "T".into(), serial: "S".into(), size: sectors.len() as u64, bus, rotational: false, table: "GPT".into(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
+        let other = Disk { id: "nvme0n1".into(), ..d.clone() };
+        let target = if is_target { &d } else { &other };
+        let place = Place::Beside(Region { start: 0, size: 0, partition: None });
+        let mounted = |_: &Disk, _: u32, look: &mut dyn FnMut(&Path)| {
+            if esp.is_some() {
+                look(&files);
+            }
+            esp.is_some()
+        };
+        let (found, unclear, left_out) = loaders_on(std::slice::from_ref(&d), target, &place, &|_| File::open(&image).ok(), &mounted, &|_| vec![]);
+        let _ = (fs::remove_file(&image), fs::remove_dir_all(&files));
+        (found.into_iter().map(|f| f.name.split(" on ").next().unwrap_or_default().to_string()).collect(), unclear.map(|u| u.1), !left_out.is_empty())
+    }
+
+    #[test]
+    fn a_usb_drive_with_nothing_that_has_a_name_does_not_make_the_menu_ask() {
+        let sectors = 1u64 << 14;
+        let gpt_drive = || {
+            let (front, back) = gpt(sectors, [7; 16], &[GptPart { kind: ESP_GUID, unique: [9; 16], first: 2048, last: 4095, name: "EFI" }]);
+            let mut d = vec![0u8; (sectors * SECTOR) as usize];
+            d[..front.len()].copy_from_slice(&front);
+            let at = d.len() - back.len();
+            d[at..].copy_from_slice(&back);
+            d
+        };
+        let active = || {
+            let mut d = vec![0u8; (sectors * SECTOR) as usize];
+            (d[446], d[450], d[510], d[511]) = (0x80, 0x0c, 0x55, 0xaa);
+            d[454..458].copy_from_slice(&2048u32.to_le_bytes());
+            d[458..462].copy_from_slice(&4096u32.to_le_bytes());
+            d
+        };
+        let live: &[&str] = &["EFI/BOOT/BOOTX64.EFI"];
+        let windows: &[&str] = &["EFI/Microsoft/Boot/bootmgfw.efi", "EFI/BOOT/BOOTX64.EFI"];
+        let no_name: Vec<String> = vec![];
+        // an internal drive: every doubt is one, as before
+        assert_eq!(look_at("in-live", Bus::Sata, None, false, &gpt_drive(), Some(live)), (no_name.clone(), Some(false), false));
+        assert_eq!(look_at("in-folder", Bus::Nvme, None, false, &gpt_drive(), Some(&["EFI/Microsoft/bootmgfw.efi"])), (no_name.clone(), Some(false), false));
+        assert_eq!(look_at("in-unread", Bus::Sata, None, false, &gpt_drive(), None), (no_name.clone(), Some(false), false));
+        assert_eq!(look_at("in-active", Bus::Sata, None, false, &active(), None), (no_name.clone(), Some(true), false));
+        // the same on a USB drive
+        assert_eq!(look_at("usb-live", Bus::Usb, None, false, &gpt_drive(), Some(live)), (no_name.clone(), None, true));
+        assert_eq!(look_at("usb-folder", Bus::Usb, None, false, &gpt_drive(), Some(&["EFI/Microsoft/bootmgfw.efi"])), (no_name.clone(), None, true));
+        assert_eq!(look_at("usb-active", Bus::Usb, None, false, &active(), None), (no_name.clone(), None, true));
+        // but one that could not be read may hold anything: it still counts
+        assert_eq!(look_at("usb-unread", Bus::Usb, None, false, &gpt_drive(), None), (no_name.clone(), Some(false), false));
+        // and so does the one macOS goes to
+        assert_eq!(look_at("usb-target", Bus::Usb, None, true, &gpt_drive(), Some(live)), (no_name.clone(), Some(false), false));
+        // a system with a name counts on both
+        for (test, bus) in [("in-named", Bus::Sata), ("usb-named", Bus::Usb)] {
+            let (names, unclear, left_out) = look_at(test, bus, None, false, &gpt_drive(), Some(windows));
+            assert_eq!((names.len(), unclear, left_out), (1, None, false), "{test}");
+            assert!(names[0].starts_with("Windows"), "{names:?}");
+        }
+        // nothing on it, and the installer's own
+        assert_eq!(look_at("usb-empty", Bus::Usb, None, false, &vec![0; (sectors * SECTOR) as usize], None), (no_name.clone(), None, false));
+        assert_eq!(look_at("usb-no-files", Bus::Usb, None, false, &gpt_drive(), Some(&[])), (no_name.clone(), None, false));
+        assert_eq!(look_at("usb-ours", Bus::Usb, Some(Refusal::BootMedium), false, &gpt_drive(), Some(live)), (no_name, None, false));
     }
 
     #[test]

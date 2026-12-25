@@ -552,10 +552,11 @@ pub const NO_OTHER_SYSTEM: &str = "No other system was found on this PC.";
 /// Whether a drive's own list names a system, or holds something that may be one. The look for another system can
 /// miss what the list names, and leaves the drive that is being erased out altogether: `NO_OTHER_SYSTEM` is only said
 /// when neither has anything. `erased`: a drive that no longer counts. `ours`: the drive with this installation, where a
-/// macOS is our own.
+/// macOS is our own. A USB drive that starts something without a name asks for no menu, but it is not nothing either.
 pub fn lists_another_system(disks: &[Disk], erased: Option<&str>, ours: Option<&str>) -> bool {
     disks.iter().filter(|d| d.refusal != Some(Refusal::BootMedium) && erased != Some(d.id.as_str())).any(|d| {
-        d.unrecognised || d.systems.iter().any(|s| s != UNFINISHED && !(ours == Some(d.id.as_str()) && s.starts_with("macOS")))
+        let nameless = d.bus == Bus::Usb && d.loader && d.systems.is_empty() && ours != Some(d.id.as_str());
+        nameless || d.unrecognised || d.systems.iter().any(|s| s != UNFINISHED && !(ours == Some(d.id.as_str()) && s.starts_with("macOS")))
     })
 }
 
