@@ -75,6 +75,10 @@ These were in the status table before. They have been tried in QEMU and on the m
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-25
+
+- A program that draws into an OpenGL surface without any area (0x0, 480x0) is no longer ended at its first frame, and goes on drawing when the surface gets a size (fix273gl, one more place in the shared cache; no security check is changed). Telegram 7.5.3 died of it seconds after its start. An empty window gets the bits of one pixel now.
+
 ### 2026-12-24
 
 - **SECURITY: one more of Apple's programs is changed on the disk, and listed as trusted in its changed form.** Dock and Finder no longer wait for the icons of new containers. At a first login secinitd asks for about 700 icons, 28 for each new container, and `iconservicesagent` draws one at a time. A small library of our own (`tools/m27/r273/iconqueue`) lets secinitd's requests wait until nobody else is in line. What happens to checks: the install step changes the path of one library in m27aot's `iconservicesagent` (libSystem, which our library passes on whole) and renews the ad hoc signature's hash of that page, so the program has a new cdhash; the trust list of the kext collection gets this cdhash beside the unchanged one, in the same class as every other program from m27aot. Our library is in no trust list. Library and changed program go in together or not at all; an `iconservicesagent` that isn't the expected one stays as it is. 26C62 in QEMU without Metal, copies of an installation with the files copied in, one first login each: whole Dock after 62 s with it, 190 s without. A full installation has not been run yet, nor a real PC.

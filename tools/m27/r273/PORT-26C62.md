@@ -294,6 +294,7 @@ Offsets are of the first patched byte; old and new are the bytes that change.
 | fix273y libxpc `sandbox_check` trap | main | 133792766 | 133768190 | `_xpc_objc_main+0xe2` | `7510` -> `eb10` |
 | fix273cs secure cursor assertion | main | 99416983 | 99429319 | `_XSecureCursorPositionTakeAssertion+0x60` | `742e` -> `eb2e` |
 | fix273pdf refused PDF ends the program | main | - | 84627536 | `_CGPDFDocumentCreateWithProvider+0xf4e` | `4c89f7e8b61d9700` -> `0f1f840000000000` |
+| fix273gl empty OpenGL surface ends the program | main | - | 95102949 | `_SLSGetWindowBackingStoreInformation+0x111` | 82 bytes, SHA-256 `2fb06c88...1b9e65` -> see `gen_cache.py`; other code stops the build |
 | unwind273 libdispatch CIE | main | 144165337 | 144140761 | `__eh_frame`, the `zPR` CIE `+0x11` | `9b04000000` -> `1b481bbcfa` |
 
 Two places still hold 26C62 offsets and need the next build's: the fix273y byte check in `pipeline/guest/apply.sh`, and
