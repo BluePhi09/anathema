@@ -124,6 +124,7 @@ public:
 	Id simdCall(llvm::CallInst *ci, const std::string &name, const std::string &op, const std::string &rest);
 	Id simdEmulated(llvm::CallInst *ci, const std::string &name, const std::string &op, const std::string &rest);
 	Id laneId();
+	Id bitCount(Id x, llvm::Type *t);
 	Id laneCache = 0; // thread_index_in_simdgroup, computed in the entry block
 	Id tgThreadsThis = 0; // threads in this (possibly partial) threadgroup
 
