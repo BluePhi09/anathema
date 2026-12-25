@@ -195,7 +195,62 @@ pub struct Report {
 
 /// Puts the store and the account's index into a tree that is complete otherwise. `build` and `language` ("en") must be
 /// the system's own: the icon service empties an index made for others.
+///
+/// All of it or nothing. An account's folder with a part missing is worse than none (macOS takes it for complete, and
+/// the login gets no Dock), and programs crash on an index that says it is larger than its file. So what was made is
+/// read back at the end, and anything unexpected takes all of it out again.
 pub fn add(t: &mut Tree, account: &Account, build: &str, language: &str, time: u64) -> Result<Report> {
+    let before = (t.inodes.len(), t.ents.len());
+    let r = make(t, account, build, language, time).and_then(|r| {
+        if r.apps > 0 {
+            complete(t, before.0, account)?;
+        }
+        Ok(r)
+    });
+    if r.is_err() {
+        // everything new is at the end, and nothing that was there has been changed
+        t.inodes.truncate(before.0);
+        t.ents.truncate(before.1);
+    }
+    r
+}
+
+/// The four folders macOS makes in an account's own, always together.
+const PARTS: [(&str, u16); 4] = [("0", 0o755), ("C", 0o700), ("T", 0o700), ("X", 0o755)];
+
+/// What `make` put into the tree from inode `first` on is all there and fits together.
+fn complete(t: &Tree, first: usize, account: &Account) -> Result<()> {
+    let mut c = Children::new();
+    for e in &t.ents {
+        let twice = c.entry(e.parent).or_default().insert(e.name.clone(), e.ino);
+        ensure!(e.ino < first || twice.is_none(), "{} is there twice", e.name);
+    }
+    let mine = (account.uid, account.gid);
+    let get = |path: &str, owner: (u32, u32), perm: u16, dir: bool| -> Result<&Ino> {
+        let i = find(&c, path).and_then(|n| t.inodes.get(n)).with_context(|| format!("{path} is missing"))?;
+        ensure!((i.uid, i.gid) == owner && i.perm == perm && matches!(i.kind, Kind::Dir) == dir, "{path} has another owner, mode or kind");
+        Ok(i)
+    };
+    let private = user_folder(account.uuid, account.uid)?;
+    let parts = PARTS.map(|(n, perm)| (format!("{private}/{n}"), perm));
+    for (path, perm) in [(private.clone(), 0o755)].into_iter().chain(parts) {
+        ensure!(get(&path, mine, perm, true)?.flags == SF_NOUNLINK, "{path} isn't protected");
+    }
+    let own = format!("{private}/C/com.apple.iconservices");
+    get(&own, mine, 0o711, true)?;
+    get(STORE, SERVICE, 0o711, true)?;
+    for (path, owner) in [(format!("{own}/__cache_info__"), mine), (format!("{STORE}/store-info.plist"), SERVICE)] {
+        crate::plist_io::parse_any(&read(get(&path, owner, 0o644, false)?)?).with_context(|| path)?;
+    }
+    for picture in index::pictures(&read(get(&format!("{own}/store.index"), mine, 0o600, false)?)?)? {
+        let path = format!("{STORE}/{}.isdata", index::text(&picture));
+        let file = read(get(&path, SERVICE, 0o644, false)?)?;
+        ensure!(file.len() == 48 + SIDE * SIDE * 8 && index::uuid(&file) == picture, "{path} isn't the picture it is called");
+    }
+    Ok(())
+}
+
+fn make(t: &mut Tree, account: &Account, build: &str, language: &str, time: u64) -> Result<Report> {
     let mut c = Children::new();
     for e in &t.ents {
         c.entry(e.parent).or_default().insert(e.name.clone(), e.ino);
@@ -242,13 +297,15 @@ pub fn add(t: &mut Tree, account: &Account, build: &str, language: &str, time: u
     for (id, file) in pictures {
         a.file(store, &format!("{}.isdata", index::text(&id)), file, SERVICE, 0o644);
     }
-    // macOS makes an account's folder and the four in it together. One that is there it takes for complete, and a login
-    // without T doesn't get as far as the menu bar.
+    // a login without T doesn't get as far as the menu bar
     let shared = private.rsplit_once('/').context("no folder")?.0.to_string();
-    let parts = [("0", 0o755), ("C", 0o700), ("T", 0o700), ("X", 0o755)].map(|(n, perm)| (format!("{private}/{n}"), mine, perm));
+    let parts = PARTS.map(|(n, perm)| (format!("{private}/{n}"), mine, perm));
     for (path, owner, perm) in [(shared, (0, 0), 0o755), (private.clone(), mine, 0o755)].into_iter().chain(parts) {
+        let known = a.t.inodes.len();
         let n = a.folder(&path, owner, perm)?;
-        a.t.inodes[n].flags = SF_NOUNLINK;
+        if n >= known {
+            a.t.inodes[n].flags = SF_NOUNLINK;
+        }
     }
     let own = a.folder(&format!("{private}/C/com.apple.iconservices"), mine, 0o711)?;
     a.file(own, "store.index", index::write(&entries), mine, 0o600);
@@ -342,6 +399,53 @@ mod tests {
             assert_eq!(f[..8], [9, 0, 0, 0, 0, 0, 2, 0]);
         }
         assert!(add(&mut t, &ME, "26C62", "en", DATE).is_err(), "twice");
+    }
+
+    /// An account's folder with a part missing leaves the login without a Dock: whatever goes wrong halfway, the volume is
+    /// as it was.
+    #[test]
+    fn all_or_nothing() {
+        let names = |t: &Tree| t.ents.iter().map(|e| (e.parent, e.name.clone(), e.ino)).collect::<Vec<_>>();
+        // no /private/var/folders: the store is in the tree already when that shows
+        let mut t = tree();
+        let gone = t.ents.iter().position(|e| e.name == "folders").unwrap();
+        t.ents.remove(gone);
+        let (n, before) = (t.inodes.len(), names(&t));
+        assert!(add(&mut t, &ME, "26C62", "en", DATE).unwrap_err().to_string().contains("folders is missing"));
+        assert_eq!((t.inodes.len(), names(&t)), (n, before));
+
+        // one thing off in what was made, each seen by the check at the end
+        let n = tree().inodes.len();
+        let made = || {
+            let mut t = tree();
+            make(&mut t, &ME, "26C62", "en", DATE).unwrap();
+            t
+        };
+        complete(&made(), n, &ME).unwrap();
+        for name in ["0", "C", "T", "X", "com.apple.iconservices", "store.index", "__cache_info__", "com.apple.iconservices.store", "store-info.plist"] {
+            let mut t = made();
+            let e = t.ents.iter().position(|e| e.name == name && e.ino >= n).unwrap();
+            let i = t.ents[e].ino;
+            t.inodes[i].perm ^= 0o100;
+            assert!(complete(&t, n, &ME).is_err(), "mode of {name}");
+            t.inodes[i].perm ^= 0o100;
+            t.inodes[i].uid += 1;
+            assert!(complete(&t, n, &ME).is_err(), "owner of {name}");
+            t.inodes[i].uid -= 1;
+            complete(&t, n, &ME).unwrap();
+            t.ents.remove(e);
+            assert!(complete(&t, n, &ME).is_err(), "without {name}");
+        }
+        for name in ["0", "C", "T", "X"] {
+            let mut t = made();
+            let i = t.ents.iter().find(|e| e.name == name && e.ino >= n).unwrap().ino;
+            t.inodes[i].flags = 0;
+            assert!(complete(&t, n, &ME).is_err(), "{name} unprotected");
+        }
+        let mut t = made();
+        let e = t.ents.iter().position(|e| e.name.ends_with(".isdata")).unwrap();
+        t.ents.remove(e);
+        assert!(complete(&t, n, &ME).unwrap_err().to_string().contains(".isdata is missing"));
     }
 
     /// Apple's own apps from a folder that has them below /System/Applications (ICON_ROOT); the store and the index go to
