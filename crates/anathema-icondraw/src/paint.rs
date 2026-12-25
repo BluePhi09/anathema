@@ -22,6 +22,29 @@ mod look {
     pub const LENS: f32 = 1.5;
 }
 
+/// How a picture's edge lines are drawn: macOS keeps them about a pixel wide however small the picture is, and how strong they
+/// are goes by the size in points. Fitted to a real Mac's pictures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lines {
+    /// Times as wide as `look` says.
+    wide: f32,
+    /// Times as strong: bright inside, dark outside, dark inside.
+    strong: [f32; 3],
+}
+
+impl Lines {
+    pub fn of(s: &Size) -> Self {
+        let (wide, strong) = match (s.points, s.pixels()) {
+            (..=28, ..=28) => (14.0, [0.26, 0.1, 0.65]),
+            (..=28, _) => (8.0, [0.26, 0.03, 0.58]),
+            (..=64, ..=48) => (9.0, [0.67, 0.07, 0.85]),
+            (..=64, _) => (5.0, [0.66, 0.08, 0.68]),
+            _ => (1.5, [0.43, 0.31, 0.85]),
+        };
+        Lines { wide, strong }
+    }
+}
+
 /// The square's part of the canvas.
 const SQUARE: f32 = 824.0 / 1024.0;
 /// Ways to blend, numbered like Core Graphics' (CGBlendMode).
@@ -38,6 +61,7 @@ const DEPTHS: usize = 512;
 
 pub struct Canvas {
     side: usize,
+    lines: Lines,
     /// Pixels a unit.
     k: f32,
     /// How much coarser the grid for shadows and bends is.
@@ -109,7 +133,11 @@ fn color(g: &Gradient, t: f32) -> Option<Color> {
     for s in &g.stops {
         if t <= s.0 {
             let f = if s.0 > before.0 { ((t - before.0) / (s.0 - before.0)).max(0.0) } else { 1.0 };
-            return Some(std::array::from_fn(|i| before.1[i] + f * (s.1[i] - before.1[i])));
+            // mixed multiplied by alpha, as macOS does with a graphics card: a clear stop then lends no colour of its own
+            let (p, q) = (before.1, s.1);
+            let a = p[3] + f * (q[3] - p[3]);
+            let mix = |i: usize| if a > 0.0 { (p[i] * p[3] * (1.0 - f) + q[i] * q[3] * f) / a } else { p[i] };
+            return Some([mix(0), mix(1), mix(2), a]);
         }
         before = s;
     }
@@ -278,7 +306,7 @@ wide! {
     }
 }
 
-fn edge_table() -> EdgeTable {
+fn edge_table([bright, outer, inner]: [f32; 3]) -> EdgeTable {
     std::array::from_fn(|i| {
         // the softened outline is the normal distribution's integral over the depth: this is its inverse
         let v = (i as f32 / DEPTHS as f32).clamp(0.0005, 0.9995);
@@ -287,9 +315,9 @@ fn edge_table() -> EdgeTable {
         let d = if v > 0.5 { d } else { -d } * 3.0;
         let (inside, outside) = (d.max(0.0), (-d).max(0.0));
         [
-            (look::RIM[0] * (1.0 - inside / look::RIM[1]).max(0.0) + look::GLOW[0] * (-inside / look::GLOW[1]).exp()) / 255.0,
-            look::INSIDE[0] * (1.0 - inside / look::INSIDE[1]).max(0.0) / 255.0,
-            (look::CONTACT[2] - outside + 0.5).clamp(0.0, 1.0) / 255.0,
+            bright * (look::RIM[0] * (1.0 - inside / look::RIM[1]).max(0.0) + look::GLOW[0] * (-inside / look::GLOW[1]).exp()) / 255.0,
+            inner * look::INSIDE[0] * (1.0 - inside / look::INSIDE[1]).max(0.0) / 255.0,
+            outer * (look::CONTACT[2] - outside + 0.5).clamp(0.0, 1.0) / 255.0,
         ]
     })
 }
@@ -321,11 +349,12 @@ wide! {
 }
 
 impl Canvas {
-    pub fn new(side: usize) -> Self {
+    pub fn new(side: usize, lines: Lines) -> Self {
         let coarse = side / 256;
         let plane = |_| Plane::new(side);
         Canvas {
             side,
+            lines,
             k: side as f32 / 1024.0,
             coarse,
             up: Up::new(side, coarse),
@@ -647,7 +676,7 @@ impl Canvas {
     /// The bright line inside level edges and the dark one where the glass touches what is behind. A small blur of the
     /// outline gives the depth.
     fn edges(&mut self, g: &Group, b: Area) {
-        let (side, k) = (self.side, self.k);
+        let (side, k) = (self.side, self.k * self.lines.wide);
         for p in [&mut self.soft, &mut self.tmp] {
             if p.side != side {
                 *p = Plane::new(side);
@@ -659,7 +688,7 @@ impl Canvas {
             self.soft.row_mut(y)[e.x0..e.x1].copy_from_slice(&self.outline.row(y)[e.x0..e.x1]);
         }
         blur(&mut self.soft, &mut self.tmp, e, 3.0 * k);
-        let table = edge_table();
+        let table = edge_table(self.lines.strong);
         let mut row = vec![0.0; e.x1 - e.x0 - 2];
         for y in e.y0 + 1..e.y1 - 1 {
             let [p, above, below] = [y, y - 1, y + 1].map(|y| &self.soft.row(y)[e.x0..e.x1]);
@@ -784,4 +813,42 @@ fn picture(from: [&Plane; 4], size: Size) -> Vec<u8> {
         }
     }
     px
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clear_stop_lends_no_colour() {
+        let stops = |a| vec![(0.0, [0.0, 0.0, 1.0, a]), (1.0, [1.0, 0.0, 0.0, 0.8])];
+        let at = |a, t| color(&Gradient { from: [0.0; 2], to: [0.0, 1.0], stops: stops(a) }, t).unwrap();
+        let near = |a: Color, b: Color| assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-5), "{a:?} {b:?}");
+        near(at(0.0, 0.5), [1.0, 0.0, 0.0, 0.4]);
+        near(at(0.8, 0.5), [0.5, 0.0, 0.5, 0.8]);
+        near(at(0.0, 0.0), [0.0, 0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn edge_lines_stay_visible_in_small_pictures() {
+        let d = "M300 300h424v424h-424z".into();
+        let outline = crate::Outline { d, even_odd: false, transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
+        let grey = [0.4, 0.4, 0.4, 1.0];
+        let mut icon = Icon::finished(crate::Picture { width: 1, px: vec![] });
+        icon.background = Some(Gradient { from: [0.0; 2], to: [0.0, 1.0], stops: vec![(0.0, grey)] });
+        let l = &mut icon.groups[0].layers[0];
+        (l.glass, l.view, l.picture) = (true, [1024.0; 2], None);
+        l.paths = vec![crate::Path { outline, paint: Paint::Solid(grey), opacity: 1.0, clips: vec![] }];
+        let size = Size { points: 32, scale: 1, margin: true };
+        // how much brighter the brightest pixel inside the upper edge is than the middle
+        let line = |lines| {
+            let mut c = Canvas::new(256, lines);
+            c.draw(&icon).unwrap();
+            let px = &c.pictures(&[size])[0];
+            let at = |y: usize| px[4 * (32 * y + 16)] as i32;
+            (8..13).map(at).max().unwrap() - at(16)
+        };
+        let (now, thin) = (line(Lines::of(&size)), line(Lines { wide: 1.0, strong: [1.0; 3] }));
+        assert!(now >= 2 * thin.max(4), "{now} and {thin} with lines that shrink with the picture");
+    }
 }

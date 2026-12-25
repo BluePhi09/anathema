@@ -190,10 +190,22 @@ pub fn draw(icon: &Icon, sizes: &[Size]) -> Result<Vec<Vec<u8>>, Error> {
     }
     // without the margin the square gets 1024/824 times as many pixels
     let need = |s: &Size| if s.margin { s.pixels() } else { s.pixels() * 5 / 4 };
-    let side = sizes.iter().map(need).max().unwrap_or(0).next_power_of_two().clamp(256, 1024) as usize;
-    let mut canvas = paint::Canvas::new(side);
-    canvas.draw(icon)?;
-    Ok(canvas.pictures(sizes))
+    // one canvas for all sizes with the same edge lines; those for the small ones are small
+    let mut all = vec![vec![]; sizes.len()];
+    let mut left: Vec<usize> = (0..sizes.len()).collect();
+    while let Some(&first) = left.first() {
+        let lines = paint::Lines::of(&sizes[first]);
+        let (now, later): (Vec<usize>, Vec<usize>) = left.iter().partition(|&&i| paint::Lines::of(&sizes[i]) == lines);
+        let these: Vec<Size> = now.iter().map(|&i| sizes[i]).collect();
+        let side = these.iter().map(need).max().unwrap_or(0).next_power_of_two().clamp(256, 1024) as usize;
+        let mut canvas = paint::Canvas::new(side, lines);
+        canvas.draw(icon)?;
+        for (i, picture) in now.into_iter().zip(canvas.pictures(&these)) {
+            all[i] = picture;
+        }
+        left = later;
+    }
+    Ok(all)
 }
 
 #[cfg(test)]
