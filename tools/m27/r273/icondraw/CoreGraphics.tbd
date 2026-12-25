@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics'
+current-version: 1
+exports:
+  - targets:     [ x86_64-macos ]
+    symbols:       [ _CGBitmapContextCreate, _CGColorCreateCopyByMatchingToColorSpace, _CGColorGetComponents, _CGColorGetNumberOfComponents, _CGColorGetTypeID, _CGColorRelease, _CGColorSpaceCreateWithName, _CGContextDrawImage, _CGContextRelease, _CGContextSetBlendMode, _CGDataProviderCopyData, _CGDataProviderCreateWithCFData, _CGDataProviderCreateWithData, _CGDataProviderRelease, _CGImageCreate, _CGImageCreateWithContentHeadroom, _CGImageGetBitmapInfo, _CGImageGetBitsPerComponent, _CGImageGetBitsPerPixel, _CGImageGetBytesPerRow, _CGImageGetColorSpace, _CGImageGetContentHeadroom, _CGImageGetDataProvider, _CGImageGetDecode, _CGImageGetHeight, _CGImageGetRenderingIntent, _CGImageGetShouldInterpolate, _CGImageGetWidth, _CGImageIsMask, _CGImageRelease, _kCGColorSpaceExtendedSRGB ]
+...
