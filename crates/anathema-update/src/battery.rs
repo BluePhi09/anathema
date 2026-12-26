@@ -38,9 +38,26 @@ pub fn write_job(root: &Path) -> io::Result<bool> {
     put(&root.join(PLIST), BATTERY_PLIST, 0o644)
 }
 
+/// Asks launchd for the job now; a job it already has keeps its old plist until the next start. Never `bootout` first:
+/// SIP refuses it for jobs in /System/Library/LaunchDaemons, and launchd then does not start that job again once it
+/// ended. `launchctl` runs the command and says whether it succeeded.
+pub fn load(mut launchctl: impl FnMut(&[&str]) -> bool) -> bool {
+    launchctl(&["bootstrap", "system", &format!("/{PLIST}")])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_only_bootstraps() {
+        let mut calls = Vec::new();
+        assert!(!load(|args| {
+            calls.push(args.join(" "));
+            false
+        }));
+        assert_eq!(calls, [format!("bootstrap system /{PLIST}")]);
+    }
 
     #[test]
     fn writes_only_what_is_missing_or_different() {

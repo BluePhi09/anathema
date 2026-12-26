@@ -184,13 +184,13 @@ fn every_start(root: &std::path::Path) {
         // the job for an empty laptop battery, on systems installed before it (battery.rs). Before the requests: a system
         // update among them may bring the driver.
         match anathema_update::battery::write_job(root) {
-            Ok(true) => load_again(root, anathema_update::battery::LABEL, anathema_update::battery::PLIST),
+            Ok(true) => load_job(root, anathema_update::battery::LABEL, |run| anathema_update::battery::load(run)),
             Ok(false) => {}
             Err(e) => eprintln!("writing the empty battery's job: {e}"),
         }
         // the job that brings Wi-Fi back after a card has left and returned (wifi_return.rs)
         match anathema_update::wifi_return::write_job(root) {
-            Ok(true) => load_again(root, anathema_update::wifi_return::LABEL, anathema_update::wifi_return::PLIST),
+            Ok(true) => load_job(root, anathema_update::wifi_return::LABEL, |run| anathema_update::wifi_return::load(run)),
             Ok(false) => {}
             Err(e) => eprintln!("writing the job for a returning Wi-Fi card: {e}"),
         }
@@ -231,16 +231,14 @@ fn look() -> trial::Seen {
     trial::Seen { session: Some(ids), sight: trial::sight(console, windows.as_deref()), ssh, idle }
 }
 
-/// Has launchd read a job's file that was written just now.
+/// Has launchd take a job whose file was written just now. `load` must never boot it out first, see battery::load.
 #[cfg(unix)]
-fn load_again(root: &std::path::Path, label: &str, plist: &str) {
+fn load_job(root: &std::path::Path, label: &str, load: impl Fn(&dyn Fn(&[&str]) -> bool) -> bool) {
     // a test root has no launchd
     if root != std::path::Path::new("/") {
         return;
     }
-    let run = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).status();
-    let _ = run(&["bootout", &format!("system/{label}")]);
-    if !run(&["bootstrap", "system", &format!("/{plist}")]).is_ok_and(|s| s.success()) {
+    if !load(&|args| std::process::Command::new("/bin/launchctl").args(args).status().is_ok_and(|s| s.success())) {
         eprintln!("{label}: not loaded, the next start loads it");
     }
 }

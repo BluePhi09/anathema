@@ -23,9 +23,24 @@ pub fn write_job(root: &Path) -> io::Result<bool> {
     put(&root.join(PLIST), WIFI_RETURN_PLIST, 0o644)
 }
 
+/// Asks launchd for the job now, and never boots out one it has: see [`crate::battery::load`].
+pub fn load(mut launchctl: impl FnMut(&[&str]) -> bool) -> bool {
+    launchctl(&["bootstrap", "system", &format!("/{PLIST}")])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_only_bootstraps() {
+        let mut calls = Vec::new();
+        assert!(!load(|args| {
+            calls.push(args.join(" "));
+            false
+        }));
+        assert_eq!(calls, [format!("bootstrap system /{PLIST}")]);
+    }
     use std::os::unix::fs::MetadataExt;
 
     #[test]
