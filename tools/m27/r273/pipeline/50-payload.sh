@@ -35,6 +35,7 @@ cp "$P/guest/apply.sh" "$D/apply.sh"
 cp "$P/guest/anathema-bootfix.sh" "$P/guest/anathema-datavol.sh" "$P/guest/com.anathema.bootfix.plist" "$D/"
 cp "$P/guest/anathema-btstub" "$P/guest/com.anathema.btstub.plist" "$D/"
 cp "$P/guest/anathema-sustub" "$P/guest/com.anathema.sustub.plist" "$D/"
+cp "$P/guest/anathema-cltnote" "$P/guest/com.anathema.cltnote.plist" "$D/"
 stage_bootlog "$D"
 if [ "${M27_BOOTLOG:-0}" = 1 ]; then
 	python3 -IB "$P/bootlog_tools.py" / --aot "$D/aot"

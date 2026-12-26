@@ -724,7 +724,11 @@ pub fn updates_off(t: &mut Tree) -> Result<()> {
         t.defaults_write(DISABLED, j, Value::Bool(true), 0o644)?;
     }
     t.put("usr/local/sbin/anathema-sustub", SUSTUB, 0o755)?;
-    t.put(&format!("{LD}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+    t.put(&format!("{LD}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    // as root-apply: a notice instead of Apple's offer of Command Line Tools that Installer refuses on Intel
+    t.off(&format!("{LA}/com.apple.dt.CommandLineTools.installondemand.plist"))?;
+    t.put("usr/local/sbin/anathema-cltnote", anathema_rootapply::CLTNOTE, 0o755)?;
+    t.put(&format!("{LA}/com.anathema.cltnote.plist"), anathema_rootapply::CLTNOTE_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// launchd's list of switched-off jobs.
@@ -1641,8 +1645,15 @@ mod tests {
         let tmp = Tmp::new("sustub");
         let mut t = Tree::new(&tmp.0.join("root"));
         let pl = |t: &Tree, rel: &str| parse_any(&fs::read(t.p(rel)).unwrap()).unwrap().0;
+        let clt = format!("{LA}/com.apple.dt.CommandLineTools.installondemand.plist");
+        t.put(&clt, b"x", 0o644).unwrap();
         for _ in 0..2 {
             updates_off(&mut t).unwrap();
+            // the Command Line Tools' window is off, the notice in its place
+            assert!(!t.exists(&clt) && t.exists(&format!("{clt}.off")));
+            assert_eq!(fs::read(t.p("usr/local/sbin/anathema-cltnote")).unwrap(), anathema_rootapply::CLTNOTE);
+            assert_eq!(t.mode_of("usr/local/sbin/anathema-cltnote").unwrap(), 0o755);
+            assert_eq!(t.mode_of(&format!("{LA}/com.anathema.cltnote.plist")).unwrap(), 0o644);
             // Apple's updater stays off, and so do its settings
             assert!(matches!(pl(&t, DISABLED).get("com.apple.softwareupdated"), Some(Value::Bool(true))));
             assert!(matches!(pl(&t, "Library/Preferences/com.apple.SoftwareUpdate.plist").get("AutomaticDownload"), Some(Value::Bool(false))));
