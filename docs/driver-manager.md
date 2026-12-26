@@ -68,7 +68,7 @@ is text from the file and NOT verified: say "says it is from", never "is from". 
 `{"v":1,"do":"try","sha256":"...","auth":"<AuthorizationExternalForm, 32 bytes, base64>"}`. sha256 from a `check` by the SAME account since the last start, at most 1 hour ago.
 Adds exactly the bytes that were checked (the service keeps its own copy), prepares ONE start with it.
 Answer `{"ok":true,"state":{...as section 3}}`. The change is there after a restart; the client offers it, the service never restarts.
-A new `try` replaces a waiting trial. Kept drivers stay on in the trial start.
+A new `try` replaces a waiting trial; the answer then has `replaced_waiting` with the name of the one that was pushed out (else null), and the client says "X was waiting to be tried. Y replaces it." Kept drivers stay on in the trial start.
 
 ### keep, remove (password, but see remove), cancel (no password)
 `{"v":1,"do":"keep","id":"...","auth":"..."}` only in the start that has the driver on trial (else `not-in-trial`).

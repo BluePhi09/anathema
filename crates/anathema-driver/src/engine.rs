@@ -451,6 +451,8 @@ impl<W: World> Engine<W> {
             private(&self.dir.join("added")).map_err(internal)?;
             fs::rename(&dir, &to).map_err(internal)?;
         }
+        // only one can wait: whoever adds another is told which one it pushed out
+        let pushed_out = s.drivers.iter().find(|d| d.state == store::WAITING && d.sha256 != sha).map(|d| d.name.clone());
         s.drivers.retain(|d| d.state != store::WAITING && !(d.id == main.id && ![store::KEPT, store::REMOVING].contains(&d.state.as_str())));
         let info = kexts[0].1.info.get("NSHumanReadableCopyright").and_then(Plist::as_str).map(short);
         s.drivers.push(Driver {
@@ -471,7 +473,9 @@ impl<W: World> Engine<W> {
             return Err(boot_fault(e));
         }
         self.sweep(&s);
-        self.answer(&s)
+        let mut out = self.answer(&s)?;
+        out["replaced_waiting"] = pushed_out.into();
+        Ok(out)
     }
 
     pub fn keep(&self, peer: &Peer, name: &str, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {

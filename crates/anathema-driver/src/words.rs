@@ -85,6 +85,11 @@ pub fn state(d: &Value) -> &'static str {
     }
 }
 
+/// Said before [`after_try`] when `new` took the place of one that still waited for its restart.
+pub fn replaced_waiting(old: &str, new: &str) -> String {
+    format!("{old} was waiting to be tried. {new} replaces it.")
+}
+
 /// What to say after `try`.
 pub fn after_try(name: &str) -> String {
     format!("{name} is ready. Restart now to try it.\n\nAfter the restart: if it works, open Terminal and type\n    anathema-driver keep {}\nIf you do nothing, the next restart is without it. If the PC hangs or doesn't start, hold the power button until it is off, then switch it on again: it then starts without it.", quoted(name))

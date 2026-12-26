@@ -439,6 +439,17 @@ fn too_big_for_the_collection() {
 }
 
 #[test]
+fn a_second_try_names_the_one_it_replaces() {
+    let s = system("second");
+    let first = s.try_it(&s.mine("1.0"));
+    assert!(first["ok"] == true && first["replaced_waiting"].is_null(), "{first}");
+    let other = kext(&s.d.join("o"), "Other", "org.example.other", "1.0", "", vec![2; 0x200], "_kernel_fn");
+    assert_eq!(s.try_it(&other)["replaced_waiting"], "My Driver");
+    // the same one again pushes nothing out
+    assert!(s.try_it(&other)["replaced_waiting"].is_null());
+}
+
+#[test]
 fn in_place_of_the_built_in_one() {
     let s = system("builtin");
     let k = kext(&s.d.join("t"), "AnathemaRE", "net.summyt.anathema.re", "1.1", "__ZN4Ours10gMetaClassE", vec![1; 0x200], "_kernel_fn");

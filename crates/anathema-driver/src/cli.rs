@@ -253,7 +253,14 @@ pub fn run(args: Vec<String>) -> i32 {
                     }
                 }
                 let v = locked(json!({"v": 1, "do": "try", "sha256": v["sha256"]}))?;
-                if as_json { println!("{v}") } else { println!("\n{}", words::after_try(&name)) }
+                if as_json {
+                    println!("{v}");
+                } else {
+                    if let Some(old) = v["replaced_waiting"].as_str() {
+                        println!("\n{}", words::replaced_waiting(old, &name));
+                    }
+                    println!("\n{}", words::after_try(&name));
+                }
                 Ok(0)
             }
             [what @ ("keep" | "remove"), n] => {
