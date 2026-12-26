@@ -66,6 +66,16 @@ pub fn tsc_100ms_by_pm_timer(delta_ticks: u64, pm0: Option<u32>, pm1: Option<u32
     (PM_100MS * 9 / 10..=PM_100MS * 11 / 10).contains(&pm).then(|| delta_ticks * PM_100MS / pm)
 }
 
+/// The MSR that stands for the local APIC register at `off` of the memory window while the APIC is in x2APIC mode.
+pub fn x2apic_msr(off: u32) -> u32 {
+    0x800 + (off >> 4)
+}
+
+/// `cr4` with control-flow enforcement (bit 23) off, None if it is off already.
+pub fn cr4_without_cet(cr4: u64) -> Option<u64> {
+    (cr4 & 1 << 23 != 0).then_some(cr4 & !(1 << 23))
+}
+
 /// Bus frequency and TSC ratio for the kernel when the local APIC timer does not run at 100 MHz (AMD Krackan:
 /// about 24 MHz). XNU converts every timer deadline to APIC timer counts with the FSBFrequency it is given and
 /// takes the TSC speed as FSBFrequency times the ratio, so the bus becomes the APIC timer speed, rounded so that

@@ -29,7 +29,7 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
-        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, cr4_without_cet, x2apic_msr, write_amfi_standin,
         amfi_pairing, sandbox_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
@@ -506,30 +506,46 @@ mod uefi_app {
     }
 
     /// Local APIC timer speed at divide-by-1, counted against the tsc for 10 ms with the timer masked; the
-    /// firmware's own timer settings are put back. None in x2apic mode or with the apic off.
+    /// firmware's own timer settings are put back. In x2apic mode (some firmware turns it on) the registers are MSRs, the
+    /// memory window answers nothing. None with the apic off.
     unsafe fn lapic_timer_hz(tsc_hz: u64) -> Option<u64> {
         let (lo, hi): (u32, u32);
         core::arch::asm!("rdmsr", in("ecx") 0x1bu32, out("eax") lo, out("edx") hi, options(nomem, nostack));
         let base = lo as u64 | (hi as u64) << 32;
-        if base & (1 << 11) == 0 || base & (1 << 10) != 0 || tsc_hz == 0 {
+        if base & (1 << 11) == 0 || tsc_hz == 0 {
             return None;
         }
-        let reg = |off: u64| ((base & !0xfff) + off) as *mut u32;
-        let (lvt, dcr, icr, ccr) = (reg(0x320), reg(0x3e0), reg(0x380), reg(0x390));
+        let x2apic = base & (1 << 10) != 0;
+        let reg = |off: u32| ((base & !0xfff) + off as u64) as *mut u32;
+        let read = |off: u32| -> u32 {
+            if !x2apic {
+                return reg(off).read_volatile();
+            }
+            let v: u32;
+            core::arch::asm!("rdmsr", in("ecx") x2apic_msr(off), out("eax") v, out("edx") _, options(nomem, nostack));
+            v
+        };
+        let write = |off: u32, v: u32| {
+            if !x2apic {
+                return reg(off).write_volatile(v);
+            }
+            core::arch::asm!("wrmsr", in("ecx") x2apic_msr(off), in("eax") v, in("edx") 0, options(nostack));
+        };
+        let (lvt, dcr, icr, ccr) = (0x320, 0x3e0, 0x380, 0x390);
         let _tpl = boot::raise_tpl(boot::Tpl::HIGH_LEVEL);
         let (old_lvt, old_dcr, old_icr, old_ccr) =
-            (lvt.read_volatile(), dcr.read_volatile(), icr.read_volatile(), ccr.read_volatile());
-        lvt.write_volatile((old_lvt | 1 << 16) & !(3 << 17));
-        dcr.write_volatile(0xb);
-        icr.write_volatile(u32::MAX);
+            (read(lvt) & !(1 << 12), read(dcr), read(icr), read(ccr)); // bit 12: delivery status, read only
+        write(lvt, (old_lvt | 1 << 16) & !(3 << 17));
+        write(dcr, 0xb);
+        write(icr, u32::MAX);
         let t0 = core::arch::x86_64::_rdtsc();
         while core::arch::x86_64::_rdtsc() - t0 < tsc_hz / 100 {}
-        let left = ccr.read_volatile();
+        let left = read(ccr);
         let t1 = core::arch::x86_64::_rdtsc();
-        dcr.write_volatile(old_dcr);
-        lvt.write_volatile(old_lvt);
+        write(dcr, old_dcr);
+        write(lvt, old_lvt);
         // periodic mode reloads from the initial count, one-shot goes on with what was left
-        icr.write_volatile(if old_lvt >> 17 & 3 == 1 { old_icr } else { old_ccr });
+        write(icr, if old_lvt >> 17 & 3 == 1 { old_icr } else { old_ccr });
         let counted = (u32::MAX - left) as u64;
         (counted > 0).then(|| counted * tsc_hz / (t1 - t0))
     }
@@ -3602,8 +3618,14 @@ mod uefi_app {
         // real firmware (seen on a coffee lake hp desktop) can leave loaded images mapped read-only with cr0.wp on,
         // and the kernel load area can cover one of them. the firmware is gone now: allow the writes
         unsafe {
-            let cr0: u64;
+            let (cr0, cr4): (u64, u64);
             asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
+            asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+            // with control-flow enforcement on (firmware may use it since 11th gen intel and zen 3) the processor
+            // faults when cr0.wp is cleared, so that goes first. macOS sets up its own cr4
+            if let Some(cr4) = cr4_without_cet(cr4) {
+                asm!("mov cr4, {}", in(reg) cr4, options(nostack));
+            }
             asm!("mov cr0, {}", in(reg) cr0 & !(1u64 << 16), options(nostack));
         }
         // progress bands under the magenta handoff band, for hardware without a serial port: a photo of
