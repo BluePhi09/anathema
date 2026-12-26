@@ -95,6 +95,16 @@
     }
   },
   {
+    "id": "readonly",
+    "title": "A drive can only be read, or isn't in Finder",
+    "text": [
+      "Drives that are part of the mainboard's RAID are read-only on purpose. A single write from macOS could damage the RAID for Windows. The same goes for a drive that left a RAID long ago but still carries its mark.",
+      "To see whether this is the reason, open Terminal, paste this line and press Return: ioreg -w0 -rd1 -k AnathemaReadOnlyBecause | grep Because",
+      "You get one line for each such drive, with the reason and what to do if the drive isn't in a RAID any more. If nothing comes, it has another reason: macOS can only read Windows drives (NTFS), for example.",
+      "You can still open such a drive to copy files from it: choose it in Disk Utility and click Mount."
+    ]
+  },
+  {
     "id": "graphics",
     "title": "Animations are slow or only one screen works",
     "text": [
