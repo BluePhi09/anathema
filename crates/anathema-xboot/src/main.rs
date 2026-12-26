@@ -17,6 +17,9 @@ fn main() -> uefi::Status {
 fn main() {}
 
 #[cfg(target_os = "uefi")]
+mod size_menu;
+
+#[cfg(target_os = "uefi")]
 mod uefi_app {
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -734,6 +737,38 @@ mod uefi_app {
     fn protocol<P: uefi::proto::ProtocolPointer + ?Sized>(handle: uefi::Handle) -> Option<boot::ScopedProtocol<P>> {
         let params = boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
         unsafe { boot::open_protocol::<P>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()
+    }
+
+    #[uefi::proto::unsafe_protocol("bd8c1056-9f36-44ec-92a8-a6337f817986")]
+    #[repr(C)]
+    struct EdidActive {
+        size: u32,
+        edid: *const u8,
+    }
+
+    #[uefi::proto::unsafe_protocol("1c0c34f6-d380-41fa-a049-8ad06c1a66aa")]
+    #[repr(C)]
+    struct EdidDiscovered {
+        size: u32,
+        edid: *const u8,
+    }
+
+    /// The EDID of the screen the graphics output draws on. Firmware often keeps it on another handle than the one the
+    /// console's output is on: then only if exactly one screen has one, so that it can't be another screen's.
+    fn screen_edid(gop: uefi::Handle) -> Option<Vec<u8>> {
+        fn of<P: uefi::proto::ProtocolPointer + ?Sized>(gop: uefi::Handle, get: fn(&P) -> (u32, *const u8)) -> Option<Vec<u8>> {
+            let read = |h| {
+                let (size, ptr) = get(&*protocol::<P>(h)?);
+                (size >= 128 && !ptr.is_null()).then(|| unsafe { core::slice::from_raw_parts(ptr, (size as usize).min(1024)) }.to_vec())
+            };
+            read(gop).or_else(|| {
+                let all = boot::locate_handle_buffer(boot::SearchType::ByProtocol(&P::GUID)).ok()?;
+                let mut found = all.iter().filter_map(|h| read(*h));
+                let first = found.next()?;
+                found.next().is_none().then_some(first)
+            })
+        }
+        of::<EdidActive>(gop, |p| (p.size, p.edid)).or_else(|| of::<EdidDiscovered>(gop, |p| (p.size, p.edid)))
     }
 
     // a device path's nodes as bytes, without the end node
@@ -3160,33 +3195,65 @@ mod uefi_app {
                     boot::OpenProtocolAttributes::GetProtocol,
                 )
             } {
-                // \anathema\xgop (e.g. 1440x900) switches the mode first; the kernel then gets the new mode's size,
-                // stride and framebuffer, read below. Only a mode in the current pixel format; none found: unchanged.
+                // \anathema\xgop (e.g. 1440x900) switches the mode first; without that file the screen's own size is
+                // taken (boot_data::choose_gop_mode). The kernel then gets the new mode's size, stride and framebuffer,
+                // read below. Only a mode in the current pixel format; none found: unchanged.
+                crate::size_menu::ask(&mut gop, &mut fs);
                 let cur = gop.current_mode_info();
                 let mut list = String::new();
                 let mut pick = None;
+                let mut old = None;
+                let mut usable = Vec::new();
                 let want = fs.read(cstr16!("\\anathema\\xgop")).ok().map(|b| anathema_xboot::boot_data::parse_gop_mode(&String::from_utf8_lossy(&b)));
                 for m in gop.modes() {
                     let (mw, mh) = m.info().resolution();
                     let _ = write!(list, " {}x{}/{:?}", mw, mh, m.info().pixel_format());
-                    if pick.is_none()
-                        && want == Some(Some((mw, mh)))
-                        && m.info().pixel_format() == cur.pixel_format()
-                        && cur.pixel_format() != uefi::proto::console::gop::PixelFormat::BltOnly
-                    {
-                        pick = Some(m);
+                    if old.is_none() && (mw, mh) == cur.resolution() && m.info().stride() == cur.stride() && m.info().pixel_format() == cur.pixel_format() {
+                        old = Some(m);
+                        usable.push(((mw, mh), None));
+                    } else if m.info().pixel_format() == cur.pixel_format() && cur.pixel_format() != uefi::proto::console::gop::PixelFormat::BltOnly {
+                        usable.push(((mw, mh), Some(m)));
+                    }
+                }
+                if let Some(Some(size)) = want {
+                    if size != cur.resolution() {
+                        pick = usable.iter().position(|u| u.0 == size && u.1.is_some()).and_then(|i| usable.swap_remove(i).1);
                     }
                 }
                 gop_note = alloc::format!("gop: modes{}\n", list);
+                let mut chosen = None;
+                if want.is_none() && cur.pixel_format() != uefi::proto::console::gop::PixelFormat::BltOnly {
+                    let edid = screen_edid(h);
+                    let sizes: Vec<(usize, usize)> = usable.iter().map(|u| u.0).collect();
+                    let native = edid.as_deref().and_then(anathema_xboot::boot_data::edid_native);
+                    let (cw, ch) = cur.resolution();
+                    let _ = writeln!(gop_note, "gop: screen's own size {:?}, firmware's mode {}x{}", native, cw, ch);
+                    if let Some(i) = anathema_xboot::boot_data::choose_gop_mode(&sizes, (cw, ch), edid.as_deref()) {
+                        chosen = usable.swap_remove(i).1.map(|m| (sizes[i], m));
+                    }
+                }
+                if let Some(((ww, wh), m)) = chosen {
+                    let r = gop.set_mode(&m);
+                    let _ = writeln!(gop_note, "gop: switched to {}x{}: set_mode {:?}", ww, wh, r.as_ref().map_err(|e| e.status()));
+                    if let (Err(_), Some(o)) = (r, old.as_ref()) {
+                        let _ = gop.set_mode(o);
+                    }
+                }
                 match (want, pick) {
                     (None, _) => {}
                     (Some(None), _) => gop_note.push_str("gop: \\anathema\\xgop is not WIDTHxHEIGHT, mode unchanged\n"),
+                    (Some(Some((ww, wh))), None) if (ww, wh) == cur.resolution() => {
+                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: already the mode", ww, wh);
+                    }
                     (Some(Some((ww, wh))), None) => {
                         let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: no such mode, unchanged", ww, wh);
                     }
                     (Some(Some((ww, wh))), Some(m)) => {
                         let r = gop.set_mode(&m);
-                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: set_mode {:?}", ww, wh, r.map_err(|e| e.status()));
+                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: set_mode {:?}", ww, wh, r.as_ref().map_err(|e| e.status()));
+                        if let (Err(_), Some(o)) = (r, old.as_ref()) {
+                            let _ = gop.set_mode(o);
+                        }
                     }
                 }
                 print!("{}", gop_note);

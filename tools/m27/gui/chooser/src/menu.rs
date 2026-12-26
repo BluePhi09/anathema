@@ -25,6 +25,8 @@ const LOADER: &str = "\\EFI\\Anathema\\BOOTX64.EFI";
 /// the newest one, and its own rollback puts the menu back if it does not start.
 const FALLBACK: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 const SETTINGS: &str = "\\anathema\\start.cfg";
+/// The screen size for macOS, WIDTHxHEIGHT; no file: the loader chooses.
+const XGOP: &str = "\\anathema\\xgop";
 /// OpenCore's own variables.
 const OPENCORE: VariableVendor = VariableVendor(guid!("4d1fda02-38c7-4a6a-9cc6-4bcca8b30102"));
 const OURS: VariableVendor = VariableVendor(guid!("a9a7be3a-6a2c-4f6e-9a5a-3c1d0b7e2f11"));
@@ -195,6 +197,39 @@ fn make_entry(s: &Settings, device: Handle) -> Option<u16> {
     Some(n)
 }
 
+/// Writes a file on a volume, or with None removes it. False when that did not happen.
+fn put(device: Handle, path: &str, data: Option<&[u8]>) -> bool {
+    let work = || {
+        let mut fs = boot::open_protocol_exclusive::<SimpleFileSystem>(device).ok()?;
+        let mut root = fs.open_volume().ok()?;
+        let name = CString16::try_from(path).ok()?;
+        // a file written over keeps its old length, so it goes first
+        match root.open(&name, FileMode::ReadWrite, FileAttribute::empty()) {
+            Ok(old) => old.delete().ok()?,
+            Err(e) if e.status() == Status::NOT_FOUND => {}
+            Err(_) => return None,
+        }
+        if let Some(data) = data {
+            let mut file = root.open(&name, FileMode::CreateReadWrite, FileAttribute::empty()).ok()?.into_regular_file()?;
+            file.write(data).ok()?;
+            file.flush().ok()?;
+        }
+        Some(())
+    };
+    work().is_some()
+}
+
+fn size_trial() -> Option<Trial> {
+    Trial::read(&variable(cstr16!("AnathemaSize"), &OURS)?)
+}
+
+fn set_size_trial(t: Option<&Trial>) {
+    let _ = match t {
+        Some(t) => runtime::set_variable(cstr16!("AnathemaSize"), &OURS, KEPT, &t.bytes()),
+        None => runtime::delete_variable(cstr16!("AnathemaSize"), &OURS),
+    };
+}
+
 /// Loads a program from a volume by its full device path, so that it knows which volume it is on, and starts it.
 /// `options`: what the program's own boot entry would hand to it.
 fn start_file(device: Handle, path: &str, options: &[u8]) -> uefi::Result {
@@ -284,6 +319,21 @@ impl Screen {
         Screen { gop }
     }
 
+    /// The sizes the firmware can draw in the pixel format it uses now, and the current one.
+    fn modes(&self) -> (Vec<(usize, usize)>, (usize, usize)) {
+        let Some(gop) = self.gop.as_ref() else { return (Vec::new(), (0, 0)) };
+        let cur = gop.current_mode_info();
+        let all = gop.modes().filter(|m| m.info().pixel_format() == cur.pixel_format()).map(|m| m.info().resolution()).collect();
+        (all, cur.resolution())
+    }
+
+    fn set_size(&mut self, size: (usize, usize)) -> bool {
+        let Some(gop) = self.gop.as_mut() else { return false };
+        let format = gop.current_mode_info().pixel_format();
+        let mode = gop.modes().find(|m| m.info().resolution() == size && m.info().pixel_format() == format);
+        mode.is_some_and(|m| gop.set_mode(&m).is_ok())
+    }
+
     /// Lines of text in the middle of the screen; the chosen one is shown dark on light.
     fn show(&mut self, lines: &[(String, bool)]) {
         let Some(gop) = self.gop.as_mut() else {
@@ -347,11 +397,114 @@ fn key() -> Option<Pressed> {
         Key::Special(ScanCode::DOWN) => Pressed::Down,
         Key::Printable(c) => match char::from(c) {
             '\r' => Pressed::Enter,
-            d @ ('1' | '2' | '3') => Pressed::Number(d as usize - '1' as usize),
+            d @ '1'..='9' => Pressed::Number(d as usize - '1' as usize),
             _ => Pressed::Other,
         },
         _ => Pressed::Other,
     })
+}
+
+/// Keys pressed before a question are no answer to it.
+fn forget_keys() {
+    for _ in 0..32 {
+        if key().is_none() {
+            break;
+        }
+    }
+}
+
+/// Shows the size and asks whether it can be read. No answer is "no": the screen may be showing nothing.
+fn can_be_read(screen: &mut Screen, size: (usize, usize)) -> bool {
+    let (_, was) = screen.modes();
+    if !screen.set_size(size) {
+        screen.set_size(was);
+        return false;
+    }
+    boot::stall(Duration::from_secs(1));
+    forget_keys();
+    let mut answer = false;
+    'wait: for left in (1..=15).rev() {
+        screen.show(&[
+            ("Can you read this?".into(), false),
+            (String::new(), false),
+            (format!("Press Enter to keep {} x {}.", size.0, size.1), false),
+            (format!("It goes back in {left} seconds."), false),
+        ]);
+        for _ in 0..10 {
+            match key() {
+                Some(Pressed::Enter) => {
+                    answer = true;
+                    break 'wait;
+                }
+                Some(_) => break 'wait,
+                None => boot::stall(Duration::from_millis(100)),
+            }
+        }
+    }
+    screen.set_size(was);
+    answer
+}
+
+/// The list of sizes. What it chooses is kept in `xgop` on our partition, which the loader follows.
+fn choose_size(screen: &mut Screen, own: Handle) {
+    let offered = sizes(&screen.modes().0);
+    let mut note = "";
+    let mut at = None;
+    loop {
+        let before = read(own, XGOP, 64).unwrap_or_default();
+        let kept = core::str::from_utf8(&before).ok().and_then(parse_size);
+        let chosen_now = |i: usize| if i == 0 { before.is_empty() } else { kept == Some(offered[i - 1]) };
+        let count = offered.len() + 2;
+        let mut here = at.unwrap_or_else(|| (0..count - 1).find(|i| chosen_now(*i)).unwrap_or(0));
+        let mut lines: Vec<(String, bool)> = vec![("Screen size for macOS".into(), false), (note.into(), false)];
+        for i in 0..count {
+            let text = match i {
+                0 => "Automatic".into(),
+                _ if i <= offered.len() => format!("{} x {}", offered[i - 1].0, offered[i - 1].1),
+                _ => "Go back".into(),
+            };
+            let now = if i < count - 1 && chosen_now(i) { "  (now)" } else { "" };
+            lines.push((format!("{}  {}{}", i + 1, text, now), i == here));
+        }
+        screen.show(&lines);
+        let pressed = loop {
+            match key() {
+                Some(p) => break p,
+                None => boot::stall(Duration::from_millis(100)),
+            }
+        };
+        match pressed {
+            Pressed::Up => here = here.saturating_sub(1),
+            Pressed::Down => here = (here + 1).min(count - 1),
+            Pressed::Number(n) if n < count => here = n,
+            _ => {}
+        }
+        at = Some(here);
+        if !matches!(pressed, Pressed::Enter | Pressed::Number(_)) {
+            continue;
+        }
+        if here == count - 1 {
+            return;
+        }
+        if here == 0 {
+            if put(own, XGOP, None) {
+                set_size_trial(None);
+                return;
+            }
+            note = "That could not be saved.";
+        } else if can_be_read(screen, offered[here - 1]) {
+            let (w, h) = offered[here - 1];
+            // a choice that was never proven is not what to go back to
+            let before = size_trial().map_or(before.clone(), |t| t.before);
+            set_size_trial(Some(&Trial { started: 0, before }));
+            if put(own, XGOP, Some(format!("{w}x{h}\n").as_bytes())) {
+                return;
+            }
+            note = "That could not be saved.";
+        } else {
+            note = "The screen size was not changed.";
+        }
+    }
 }
 
 /// Whether OpenCore is running and started us: the program that loaded us is OpenCore's, or OpenCore has left its
@@ -426,6 +579,9 @@ pub fn run() -> Status {
         items.push(Item::Other);
     }
     items.push(Item::MacOs);
+    if own.is_some() && sizes(&screen.modes().0).len() > 1 {
+        items.push(Item::Size);
+    }
     let macos_first = macos_once() | settings.as_ref().is_some_and(|s| s.macos_first) | unread.as_ref().is_some_and(|u| u.macos);
     let place = |items: &[Item], i: Item| items.iter().position(|x| *x == i);
     // did we come straight back from asking for the other system?
@@ -465,6 +621,19 @@ pub fn run() -> Status {
     } else if other.is_some() && entry.is_none() && note.is_empty() {
         let next = if direct_ok { "It can still be started without restarting." } else { "Choose it in the PC's boot menu." };
         note = format!("This PC can't restart into {}.\n{next}", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
+    }
+    // a size somebody chose, after which macOS did not get far, goes
+    if let (Some(d), Some(t)) = (own, size_trial()) {
+        match t.judge(now()) {
+            Verdict::Failed => {
+                if put(d, XGOP, (!t.before.is_empty()).then_some(&t.before[..])) {
+                    set_size_trial(None);
+                    note = "macOS did not get far last time.\nThe screen size is as it was before.".into();
+                }
+            }
+            Verdict::Good => set_size_trial(None),
+            Verdict::NotStartedYet => {}
+        }
     }
     // a countdown only to what was chosen
     let other_ready = note.is_empty() && items[at] == Item::Other;
@@ -535,8 +704,16 @@ pub fn run() -> Status {
         left = None;
         match choice {
             Item::Restart => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
+            Item::Size => {
+                if let Some(d) = own {
+                    choose_size(&mut screen, d);
+                }
+            }
             Item::MacOs => {
                 remember(None);
+                if let (Some(t), Some(at)) = (size_trial(), now()) {
+                    set_size_trial(Some(&Trial { started: at, ..t }));
+                }
                 if let Some(status) = macos(&mut screen) {
                     note = not_started("macOS", true, refused(status));
                     if !items.contains(&Item::Restart) {
