@@ -7,6 +7,7 @@ A case is a line of cases.txt or a file in cases/ with a line "difftest: ..." ne
   flags=...       added to the compile and link of the program (default -O1; swift: -O)
   lib=SRC:NAME    a dylib the program links, built for both architectures: the translated program gets the x86_64 one
   xlib=SRC:NAME   the same, but the translated program gets the arm64 one translated too
+                  (a Swift one may have a line "// libflags: ...")
   obj=SRC         one more object file
   hide=PREFIX     the x86_64 libraries' symbol tables lose the names starting with it (hide=_$s: no Swift names, as in Apple's
                   libraries: dladdr doesn't know them, linking and dlsym do, by the export list)
@@ -18,7 +19,7 @@ Compared: stdout, the exit code or signal. guard.c, linked into every program, t
 On a mismatch the case is also built for x86_64 and run, which tells whether the difference is the translator's: "plain
 x86_64 = native" (m27aot is wrong), "= translated" (Rosetta, the x86_64 libraries or the platform differ), "neither".
 Needs the Command Line Tools only (python 3.9)."""
-import argparse, concurrent.futures as cf, difflib, fnmatch, glob, os, shlex, shutil, signal, struct, subprocess, sys, tempfile
+import argparse, concurrent.futures as cf, difflib, fnmatch, glob, os, re, shlex, shutil, signal, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGAIN = 1
@@ -108,7 +109,8 @@ def build(c, arch, d, libs_only=False):
         o = os.path.join(d, n)
         stem = n[3:].split('.')[0]
         if s.endswith('.swift'):
-            sh(['swiftc', '-O'] + tgt + ['-emit-library', '-module-name', stem, '-emit-module', '-emit-module-path',
+            own = re.search(r'^// libflags: (.*)$', open(s).read(), re.M) # in the library's source
+            sh(['swiftc', '-O'] + (shlex.split(own.group(1)) if own else []) + tgt + ['-emit-library', '-module-name', stem, '-emit-module', '-emit-module-path',
                 os.path.join(d, stem + '.swiftmodule'), s, '-o', o, '-Xlinker', '-install_name', '-Xlinker', '@rpath/' + n])
             link += ['-I', d]
         else:

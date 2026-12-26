@@ -1736,7 +1736,7 @@ void aot_enter_typed_c(eframe *f) {
  * a long message name read as a short string of pointer bytes, a nil key, an uncaught exception; KNOWN-ISSUES C3). */
 typedef struct { u64 w[3], arm; } aot_xstr;
 
-static int aot_peek(u64 a, void *buf, u64 n) {
+int aot_peek(u64 a, void *buf, u64 n) {
     mach_vm_size_t got = 0;
     return mach_vm_read_overwrite(mach_task_self(), a, n, (mach_vm_address_t)buf, &got) == KERN_SUCCESS && got == n;
 }

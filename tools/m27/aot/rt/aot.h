@@ -123,6 +123,7 @@ typedef volatile v2u64 __attribute__((may_alias, aligned(1))) a_u128;
 
 /* Original image base (the Mach-O header of the recompiled binary). */
 extern char __aot_img[] __attribute__((visibility("hidden")));
+int aot_peek(u64 a, void *buf, u64 n) __attribute__((visibility("hidden"))); /* read without faulting; 1: all n bytes */
 #define IMG(off) ((u64)(uintptr_t)(__aot_img + (off)))
 
 #define MUSTTAIL __attribute__((musttail))
