@@ -37,6 +37,8 @@ pub struct Index {
     pub size: u64,
     /// paths whose contents are not needed (what `need` was worked out for)
     pub skip: Vec<String>,
+    /// with entries, the only files whose contents are needed
+    pub only: Vec<String>,
     /// KDK: dmg ranges read to get to the Payload (UDIF tables, HFS+ catalog, xar TOC)
     pub meta: Vec<(u64, u64)>,
     /// KDK: offset and length of `KDK.pkg/Payload` in KernelDebugKit.pkg
@@ -78,6 +80,9 @@ impl Index {
         for s in &self.skip {
             t += &format!("skip {s}\n");
         }
+        for s in &self.only {
+            t += &format!("only {s}\n");
+        }
         if !self.meta.is_empty() {
             t += &format!("meta {}\n", ranges_text(&self.meta));
         }
@@ -108,6 +113,7 @@ impl Index {
                 "member" => ix.member = v.into(),
                 "size" => ix.size = v.parse()?,
                 "skip" => ix.skip.push(v.into()),
+                "only" => ix.only.push(v.into()),
                 "meta" => ix.meta = parse_ranges(v)?,
                 "payload" => {
                     let (o, n) = v.split_once(' ').context("bad payload line")?;
@@ -157,7 +163,11 @@ impl Index {
     }
 }
 
-const PINNED: [&str; 2] = [include_str!("../index/26C62-cryptex-system-rosetta.txt"), include_str!("../index/26C60-kdk.txt")];
+const PINNED: [&str; 3] = [
+    include_str!("../index/26C62-cryptex-system-rosetta.txt"),
+    include_str!("../index/26C62-cryptex-system-arm64e.txt"),
+    include_str!("../index/26C60-kdk.txt"),
+];
 
 /// The pinned indexes (parsed once; a damaged one is left out and says so).
 pub fn pinned() -> &'static [Index] {
@@ -197,6 +207,7 @@ mod tests {
             member: "m".into(),
             size: 99,
             skip: vec!["a/b".into()],
+            only: vec!["c d".into()],
             meta: vec![(0, 10), (90, 99)],
             payload: Some((5, 80)),
             chunks: vec![

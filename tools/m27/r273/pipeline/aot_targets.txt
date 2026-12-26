@@ -1031,3 +1031,6 @@ System/Applications/Phone.app/Contents/PlugIns/FaceTimeMacHelper.bundle/Contents
 System/Library/CoreServices/MacInCallService.app/Contents/PlugIns/FaceTimeMacHelper.bundle/Contents/MacOS/FaceTimeMacHelper
 System/Applications/Phone.app/Contents/PlugIns/RemotePeoplePicker.appex/Contents/MacOS/RemotePeoplePicker
 usr/sbin/quotaon
+# XPC service whose program is only in the arm64 system cryptex (root.rs CRYPTEX_OS_PROGRAMS takes it from there):
+# says whether an app is set up for password AutoFill; 1Password waits for it before its first window
+System/Library/PrivateFrameworks/SafariFoundation.framework/Versions/A/XPCServices/CredentialProviderExtensionHelper.xpc/Contents/MacOS/CredentialProviderExtensionHelper

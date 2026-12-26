@@ -79,6 +79,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 ### 2026-12-26
 
 - Metal layer: a texture made with unknown usage reports read, write, render target and format view, as genuine 27.3 does, so Core Image accepts it, and a surface is written back only after a shader wrote it. Photo Booth shows the live picture of a simulated USB camera (full boot in QEMU, Metal drawn by the processor; before: black). r2test's new `usage` group: 3 of 4 fail without the fix, 4 of 4 pass with it and on genuine 27.3. Open: taking a photo does nothing (button, Cmd-Return and menu), cause not known.
+- 1Password showed no window because it waits for `CredentialProviderExtensionHelper` (password AutoFill), whose program is arm64 only and lies only in Apple's arm64 system cryptex, which no build read. The build now takes that one file from it (21 MB more to download) and translates it, with Apple's own entitlements, and names every service launchd can start whose program is missing (`aot/noprogram.tsv`). With the translated helper put into a warm VM of 0.2.0 the "Welcome to 1Password" window appeared, without it none. Not yet proven with an installation made by the changed build.
 
 ### 2026-12-25
 

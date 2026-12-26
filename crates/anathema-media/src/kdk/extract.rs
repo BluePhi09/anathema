@@ -195,7 +195,7 @@ pub fn make_index(dmg: &Path, build: &str) -> Result<crate::chunkindex::Index> {
     }
     let size = std::fs::metadata(dmg)?.len();
     let member = dmg.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Index { kind: "kdk".into(), build: build.into(), member, size, skip: Vec::new(), meta, payload: Some((poff, plen)), chunks })
+    Ok(Index { kind: "kdk".into(), build: build.into(), member, size, skip: Vec::new(), only: Vec::new(), meta, payload: Some((poff, plen)), chunks })
 }
 
 /// The dmg ranges an indexed extraction reads: the way to the payload and the needed chunks.
