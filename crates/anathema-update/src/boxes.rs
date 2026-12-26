@@ -260,7 +260,7 @@ fn copy(a: &File, an: &CStr, b: &File, bn: &CStr) -> Result<()> {
 /// for the tests
 #[cfg(not(target_os = "macos"))]
 fn copy(a: &File, an: &CStr, b: &File, bn: &CStr) -> Result<()> {
-    let p = |d: &File, n: &CStr| PathBuf::from(format!("/proc/self/fd/{}/{}", d.as_raw_fd(), n.to_str().unwrap()));
+    let p = |d: &File, n: &CStr| PathBuf::from(format!("/proc/{}/fd/{}/{}", std::process::id(), d.as_raw_fd(), n.to_str().unwrap()));
     let r = std::process::Command::new("cp").args(["-a", "--no-target-directory"]).arg(p(a, an)).arg(p(b, bn)).status()?;
     if r.success() { Ok(()) } else { Err(Error::other("cp")) }
 }

@@ -1142,8 +1142,14 @@ fn the_mac_makes_the_new_files_itself() {
     });
     assert_eq!(status()["step"], "stopped");
     let pid: i32 = fs::read_to_string(folder.join("keep/pid")).unwrap().trim().parse().unwrap();
+    // killed, they are still there until launchd (init) has taken note
     // SAFETY: only asks whether the group is still there
-    assert_eq!(unsafe { libc::kill(-pid, 0) }, -1, "something still runs");
+    let gone = || unsafe { libc::kill(-pid, 0) } == -1;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !gone() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(gone(), "something still runs");
 
     // the power went in the middle: the record says "working" and nobody is left who works
     let cut = json!({"state": "working", "action": "prepare", "version": V, "message": "Preparing the new system.", "step": "translate", "progress": 0.503, "at": "2026-12-24T21:07:21Z"});
