@@ -34,7 +34,7 @@ mod uefi_app {
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
     };
-    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, usb_map_node};
+    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_identity, usb_map_node};
     use anathema_xboot::fwcfg;
     use anathema_xboot::fwvars;
     use anathema_xboot::usbmap;
@@ -1318,7 +1318,7 @@ mod uefi_app {
         u
     }
 
-    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, display_dp: Option<&[u8]>, display_extra: &[(&str, &[u8])], extra: &[Vec<u8>]) -> Vec<u8> {
+    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, display_dp: Option<&[u8]>, display_extra: &[(&str, &[u8])], extra: &[Vec<u8>], identity: Option<&anathema_xboot::macid::MacId>) -> Vec<u8> {
         let seed = random_seed();
         let sysid = platform_uuid();
         let mut cfg_tables: Vec<([u8; 16], u64)> = Vec::new();
@@ -1336,7 +1336,7 @@ mod uefi_app {
                 }
             }
         }
-        build_device_tree_with_display_props(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp, display_extra, extra)
+        build_device_tree_with_identity(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp, display_extra, extra, identity)
     }
 
     // the DSDT (through the FADT) and every SSDT. None: no ACPI 2.0 tables or no DSDT, so nothing can be said
@@ -3060,7 +3060,17 @@ mod uefi_app {
             None => String::from("AAPL,ig-platform-id: none"),
         };
         println!("{}", igpu_note);
-        let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref(), &display_extra, &usb_extra);
+        // \anathema\xmacid: the generated hardware identity the installer makes only when asked to (off by default,
+        // behind a warning); without it macOS sees the honest values. A file that does not parse is ignored whole.
+        let identity = fs.read(cstr16!("\\anathema\\xmacid")).ok().and_then(|d| {
+            let id = core::str::from_utf8(&d).ok().and_then(anathema_xboot::macid::MacId::parse);
+            println!("identity: {}", match &id {
+                Some(i) => alloc::format!("generated, model {}", i.model.id),
+                None => String::from("\\anathema\\xmacid is malformed, ignored"),
+            });
+            id
+        });
+        let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref(), &display_extra, &usb_extra, identity.as_ref());
         // \anathema\xnosleep: the tree gets /defaults/sleep-disabled and the kernel refuses to sleep. Without an _S3
         // (Modern Standby laptops have S0ix only) that is not needed: AnathemaACPIPlatform tells macOS so, which then
         // goes no further than its dark state, display off and everything else on. After the loader's own ACPI tables are in.

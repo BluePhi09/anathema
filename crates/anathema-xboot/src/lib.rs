@@ -14,6 +14,7 @@ pub mod fwcfg;
 pub mod fwvars;
 pub mod hwdump;
 pub mod macho;
+pub mod macid;
 pub mod patches;
 pub mod platform_uuid;
 pub mod pci64;
