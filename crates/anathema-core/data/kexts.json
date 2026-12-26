@@ -28,6 +28,7 @@
     {"kext": "AnathemaAQ", "id": "net.summyt.anathema.aq", "ship": "always", "net": true, "for": "Aquantia 2.5 to 10 gigabit Ethernet", "tested": "model", "new": true},
     {"kext": "AnathemaIX", "id": "net.summyt.anathema.ix", "ship": "always", "net": true, "for": "Intel 10 gigabit Ethernet: 82599, X540, X550", "tested": "model", "new": true},
     {"kext": "AnathemaMSK", "id": "net.summyt.anathema.msk", "ship": "always", "net": true, "for": "Marvell Yukon 2 gigabit Ethernet", "tested": "model", "new": true},
+    {"kext": "AnathemaVMX", "id": "net.summyt.anathema.vmx", "ship": "always", "net": true, "for": "the network card of VMware's virtual machines (vmxnet3)", "tested": "model", "new": true},
     {"kext": "AnathemaAXEN", "id": "net.summyt.anathema.axen", "ship": "no", "net": true, "for": "USB Ethernet adapters with an ASIX AX88178A or AX88179", "tested": "model", "why": "overwrites kernel memory on 26C62 with the emulated adapter: a panic within 91 s of power on in 15 of 15 VMs (2026-12-23)"},
     {"kext": "AnathemaHDA", "id": "net.summyt.anathema.hda", "ship": "always", "for": "sound on the mainboard (HD Audio)", "tested": "pc"},
     {"kext": "AnathemaSD", "id": "net.summyt.anathema.sd", "ship": "always", "for": "SD card readers: Realtek PCI Express readers and standard ones (SDHCI)", "tested": "model", "new": true},
@@ -44,7 +45,6 @@
     {"kext": "AnathemaPlatform", "id": "net.summyt.anathema.platform", "ship": "always", "for": "laptop battery, lid and brightness", "tested": "model"},
     {"kext": "AnathemaCPPC", "id": "net.summyt.anathema.cppc", "ship": "no", "for": "AMD processors reach their full clock sooner", "tested": "pc", "why": "it ran on one processor, a Ryzen AI 7 350; the laptop stick (M27_LAPTOP=1) has it"},
     {"kext": "AnathemaUSBConsole", "id": "net.summyt.anathema.usbconsole", "ship": "no", "for": "a console on a USB serial adapter", "tested": "model", "why": "a tool for developers"},
-    {"kext": "AnathemaVMX", "id": "net.summyt.anathema.vmx", "ship": "no", "net": true, "for": "the network card of VMware's virtual machines (vmxnet3)", "tested": "model", "new": true, "why": "not chosen for an installation yet"},
     {"kext": "AnathemaPVSCSI", "id": "net.summyt.anathema.pvscsi", "ship": "no", "for": "the disk controller of VMware's virtual machines (PVSCSI)", "tested": "model", "new": true, "why": "not chosen for an installation yet"}
   ]
 }
