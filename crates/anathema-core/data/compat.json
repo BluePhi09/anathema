@@ -59,7 +59,7 @@
     {"match": {"class": 1027}, "status": "partial", "detail": "sound on the mainboard (AnathemaHDA): should work, heard on a user's Z390 board, not tried on every board"}
   ],
   "usb": [
-    {"match": {"class": 3075, "progif": 48}, "status": "partial", "detail": "xHCI works; at most 15 ports"},
+    {"match": {"class": 3075, "progif": 48}, "status": "supported", "detail": "xHCI works; at most 15 ports"},
     {"match": {"class": 3075, "xhci": true}, "status": "partial", "detail": "USB 2 controller without a driver: use the USB 3 ports"},
     {"match": {"class": 3075, "xhci": false}, "status": "unsupported", "detail": "no driver for USB 2 and 1.1, and this PC has no USB 3: keyboard and mouse would not work"}
   ],

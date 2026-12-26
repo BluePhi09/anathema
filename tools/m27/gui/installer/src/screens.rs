@@ -2078,8 +2078,8 @@ pub fn describe(i: &CheckItem) -> Row {
         ("audio", Unsupported, _) => "No sound in macOS on this PC for now.",
         ("audio", Unknown, _) => "We don’t know yet whether sound works in macOS on this PC.",
         ("usb", Supported, _) => "USB works in macOS.",
-        ("usb", Partial, _) if i.detail.starts_with("USB 2") => "Some older USB ports won’t work in macOS. Use a USB 3 port (often blue).",
-        ("usb", Partial, _) => "USB works in macOS. On a PC with very many ports, a few may stay off.",
+        // only an older controller beside a USB 3 one is partial: the one kind of PC where a socket may stay dead
+        ("usb", Partial, _) => "USB works in macOS. If one socket stays dead, use another one.",
         ("usb", Unknown, _) => "These are older USB ports that haven’t been tried. Use a USB 3 port (often blue) if something isn’t found.",
         ("usb", Unsupported, _) => "These USB ports won’t work in macOS yet, and neither will a keyboard or mouse on them.",
         _ => "",
@@ -2090,6 +2090,7 @@ pub fn describe(i: &CheckItem) -> Row {
         ("secure-boot", Supported) => Some("Good"),
         ("secure-boot", Partial | Unsupported) => Some("Turn off"),
         ("network", Partial) if new => Some("New"),
+        ("usb", Partial) => Some("Works"),
         _ => None,
     };
     let technical = if matches!(i.item.as_str(), "ram" | "firmware" | "secure-boot") { String::new() } else { format!("{}\n{}: {}", i.name, i.item, if i.detail.is_empty() { "-" } else { &i.detail }) };

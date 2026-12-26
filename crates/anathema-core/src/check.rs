@@ -346,7 +346,7 @@ mod tests {
         let usb = |class, device| Pci { class, vendor: 0x8086, device, name: String::new() };
         let of = |pci: &[Pci]| judged(&rules, pci).into_iter().map(|(_, p, s, _)| (p.class, s)).collect::<Vec<_>>();
         // Haswell: the loader routes the ports away from EHCI
-        assert_eq!(of(&[usb(0x0c0320, 0x8c26), usb(0x0c0330, 0x8c31)]), [(0x0c0330, "partial".to_string())]);
+        assert_eq!(of(&[usb(0x0c0320, 0x8c26), usb(0x0c0330, 0x8c31)]), [(0x0c0330, "supported".to_string())]);
         // another xHCI beside EHCI: those ports stay dead
         assert_eq!(of(&[usb(0x0c0320, 0x1c26), usb(0x0c0330, 0xa36d)])[0].1, "partial");
         assert_eq!(of(&[usb(0x0c0320, 0x1c26)])[0].1, "unsupported");

@@ -150,7 +150,7 @@ fn check(weak: bool, new_cpu: bool) {
         item("network", "10ec:c821", "unsupported", "no Wi-Fi", 0x0280);
         item("gpu", "8086:3185", "partial", "Works, but graphics will be slow.", 0x0300);
         item("audio", "8086:3198", "unsupported", "no HD Audio codec driver yet: no sound", 0x0403);
-        item("usb", "8086:31a8", "partial", "xHCI works; at most 15 ports", 0x0c03);
+        item("usb", "8086:31a8", "supported", "xHCI works; at most 15 ports", 0x0c03);
     } else {
         // the shared mock's PC, plus a Wi-Fi adapter, which this installer has something to say about
         if new_cpu {
@@ -163,7 +163,7 @@ fn check(weak: bool, new_cpu: bool) {
         item("ram", "15.9 GB", "supported", "", 0);
         item("firmware", "UEFI", "supported", "", 0);
         item("secure-boot", "Secure Boot off", "supported", "", 0);
-        item("usb", "Intel xHCI [8086:8c31]", "partial", "xHCI works; at most 15 ports", 0x0c03);
+        item("usb", "Intel xHCI [8086:8c31]", "supported", "xHCI works; at most 15 ports", 0x0c03);
         item("network", "Intel I217-LM [8086:153a]", "partial", "Intel Gigabit (AnathemaEM): driver is in the build, not tried on every board", 0x0200);
         item("network", "Intel Wireless 7260 [8086:08b1]", "unsupported", "no Wi-Fi", 0x0280);
         item("gpu", "Intel HD Graphics 4600 [8086:0412]", "partial", "Works, but graphics will be slow.", 0x0300);
