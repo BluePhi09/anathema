@@ -57,7 +57,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, patches_out_of_place, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, f16c_patches, patches_out_of_place, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, qtn_wait_ms, write_qtn_mailbox, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -2437,6 +2437,7 @@ mod uefi_app {
             None => args,
         };
         let want_csr_internal = args.split_whitespace().any(|a| a == "anx_apple_internal=1");
+        let want_f16c_patches = f16c_patches(&args);
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
         // panic, a report and a reset back to the stable files. Both need \anathema\xreport (the log area hooks).
@@ -3538,8 +3539,9 @@ mod uefi_app {
                 "no amd patches, xnu's own pat_init makes PA6 write-combining anyway"
             });
         }
-        // these two decide whether a pc without a serial port starts at all, so they are not only reported on that port
-        for p in patches_out_of_place(&[EARLY_NMI_PATCHES, KPRINTF_PATCHES], file_bytes) {
+        // the first two decide whether a pc without a serial port starts at all, so they are not only reported on that
+        // port; without the third one macOS starts and then computes wrong numbers in silence
+        for p in patches_out_of_place(&[EARLY_NMI_PATCHES, KPRINTF_PATCHES, want_f16c_patches], file_bytes) {
             println!("this kernel is not the one the loader knows, left out: {}", p.why);
             let _ = writeln!(hw, "patch does not fit this kernel: {}", p.why);
         }
@@ -3696,7 +3698,7 @@ mod uefi_app {
             // NECP_PATCHES is left out: its address is from the 27.2 kernel, and a 4-byte expect could match by
             // chance on 27.3. Re-add it with a 27.3 address once someone finds the 27.3 site.
             // the amd list stays last: the loop below finds it with lists.last()
-            let lists: [&[Patch]; 10] = [
+            let lists: [&[Patch]; 11] = [
                 EARLY_VM_PATCHES,
                 EARLY_NMI_PATCHES,
                 AMFI_STANDIN_PATCHES,
@@ -3704,6 +3706,7 @@ mod uefi_app {
                 KEXTD_BUSY_PATCHES,
                 WORK_INTERVAL_PATCHES,
                 KPRINTF_PATCHES,
+                want_f16c_patches,
                 vm_patches(hypervisor),
                 if have_kext { empty } else { NOKEXT_PATCHES },
                 if want_amd_patch { AMD_PATCHES } else { empty },

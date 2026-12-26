@@ -3,11 +3,11 @@ use anathema_xboot::acpi::{
 };
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
-    apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, patches_out_of_place, tsc_leaf15_patch, IntelCpu, IntelTopology, commpage_enter_blob_fits, loadkexts_blob_fits,
+    apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, f16c_patches, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, patches_out_of_place, tsc_leaf15_patch, IntelCpu, IntelTopology, commpage_enter_blob_fits, loadkexts_blob_fits,
     patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
-    EARLY_NMI_PATCHES, EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, KPRINTF_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
+    EARLY_NMI_PATCHES, EARLY_VM_PATCHES, F16C_PATCHES, KEXTD_BUSY_PATCHES, KPRINTF_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
     qtn_wait_ms, write_qtn_mailbox, QTN_SIGNAL_TEXT, vm_patches, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES, VM_TIMEOUT_SHIFT, WORK_INTERVAL_PATCHES,
 };
 
@@ -116,6 +116,7 @@ fn static_patch_tables_are_consistent_and_non_overlapping() {
         ("KEXTD_BUSY_PATCHES", KEXTD_BUSY_PATCHES),
         ("WORK_INTERVAL_PATCHES", WORK_INTERVAL_PATCHES),
         ("KPRINTF_PATCHES", KPRINTF_PATCHES),
+        ("F16C_PATCHES", F16C_PATCHES),
         ("CSR_INTERNAL_PATCHES", CSR_INTERNAL_PATCHES),
         ("VM_LOCK_PANIC_PATCHES", VM_LOCK_PANIC_PATCHES),
     ] {
@@ -596,4 +597,39 @@ fn patches_that_do_not_fit_the_kernel_are_named_before_the_start() {
         let bad = patches_out_of_place(&lists, |pa, n| if pa == gone - KBASE { other } else { fits(pa, n) });
         assert_eq!(bad.iter().map(|p| p.va).collect::<Vec<_>>(), [gone]);
     }
+}
+
+/// the code of the F16C site: rax = cpuid features, r15 = what goes into the comm page
+fn f16c_code(code: &[u8], features: u64) -> u64 {
+    assert_eq!(code[..10], [0x49, 0x89, 0xc7, 0x49, 0xc1, 0xef, 0x23, 0x41, 0x81, 0xe7]);
+    u64::from((features >> 35) as u32 & u32::from_le_bytes(code[10..14].try_into().unwrap()))
+}
+
+#[test]
+fn f16c_patch_clears_one_bit_and_refuses_other_bytes() {
+    const F16C: u64 = 1 << 61; // cpuid leaf 1, ecx bit 29
+    const K_HAS_F16C: u64 = 0x0400_0000;
+    let p = &F16C_PATCHES[0];
+    assert_eq!(f16c_code(p.expect, F16C), K_HAS_F16C);
+    assert_eq!(f16c_code(p.expect, !F16C), 0, "the site is about another feature");
+    let mut site = p.expect.to_vec();
+    assert_eq!(apply_patch_in_buf(&mut site, p.va, p), PatchOutcome::Applied);
+    assert_eq!(f16c_code(&site, u64::MAX), 0);
+    assert_eq!(apply_patch_in_buf(&mut site, p.va, p), PatchOutcome::AlreadyApplied);
+    // the neighbour with the same shape (RDRAND: another shift, another register) and any changed byte stay as they are
+    for i in 0..p.expect.len() {
+        let mut other = p.expect.to_vec();
+        other[i] ^= 0x10;
+        let before = other.clone();
+        assert_eq!(apply_patch_in_buf(&mut other, p.va, p), PatchOutcome::SkippedBytesDiffer);
+        assert_eq!(other, before);
+    }
+}
+
+#[test]
+fn f16c_patch_is_left_out_only_when_asked() {
+    assert_eq!(f16c_patches("-v keepsyms=1").len(), 1);
+    assert_eq!(f16c_patches("anxf16c=0").len(), 1);
+    assert_eq!(f16c_patches("anxf16c=10").len(), 1);
+    assert!(f16c_patches("-v anxf16c=1 serial=3").is_empty());
 }
