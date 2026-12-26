@@ -5,7 +5,7 @@
 #   DIR/anathema-vulkan-macos-x86_64.tar.gz   tools/m27/virtio3d/build-vulkan.sh: Venus, lavapipe, the Khronos loader
 #                                             (/Library/Anathema/Vulkan, manifests in /usr/local/share/vulkan)
 # In both the names are without the mark (mark.sh): anathema-rootapply installs them as AnathemaMetal-MARK.bundle and
-# /Library/Anathema/Vulkan-MARK. AnathemaAccel.kext has to come from the same checkout; `anathema-core assets` checks it.
+# AnathemaMetal-MARK.bundle/Contents/Resources/Vulkan. AnathemaAccel.kext has to come from the same checkout; `anathema-core assets` checks it.
 #   DIR/AnathemaMetal.bundle                  build-macos.sh, linking the LLVM build-vulkan.sh built
 # Both carry their licence texts (THIRD_PARTY.md); this checks that they do.
 #   usage: assets.sh DIR    (WORK, SDK, JOBS as build-vulkan.sh; VK_OUT default $WORK/vulkan, METAL_OUT $WORK/metal)

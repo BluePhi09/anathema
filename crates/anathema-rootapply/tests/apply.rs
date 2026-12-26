@@ -575,6 +575,7 @@ fn metal_layer_in_every_build_and_no_coredisplay_setting() {
     put(&pkg, "Library/Anathema/Vulkan/lib/libvulkan_virtio.dylib", b"venus");
     std::os::unix::fs::symlink("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib", pkg.join("Library/Anathema/Vulkan/lib/libvulkan.dylib")).unwrap();
     put(&pkg, "Library/Anathema/Vulkan/lib/libvulkan_lvp.dylib", b"lavapipe");
+    put(&pkg, "Library/Anathema/Vulkan/bin/vktest", b"a test program");
     fs::create_dir_all(pkg.join("usr/local/lib")).unwrap();
     std::os::unix::fs::symlink("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib", pkg.join("usr/local/lib/libvulkan.dylib")).unwrap();
     {
@@ -638,17 +639,19 @@ fn metal_layer_in_every_build_and_no_coredisplay_setting() {
         let args: Vec<String> = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf.to_str().unwrap(), "--base-manifest", base.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
         anathema_rootapply::run(&args).unwrap();
 
-        assert_eq!(fs::read(tree.join("Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan.1.dylib")).unwrap(), b"loader");
-        assert_eq!(fs::read(tree.join("Library/Anathema/Vulkan-0123456789abcdef/icd.d/venus.json")).unwrap(), b"{\"library_path\": \"/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan_virtio.dylib\"}");
+        assert_eq!(fs::read(tree.join("System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan.1.dylib")).unwrap(), b"loader");
+        assert_eq!(fs::read(tree.join("System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/icd.d/venus.json")).unwrap(), b"{\"library_path\": \"/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_virtio.dylib\"}");
         assert!(!tree.join("Library/Anathema/Vulkan").exists(), "a folder without the mark");
-        assert_eq!(fs::read_link(tree.join("Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan.dylib")).unwrap(), Path::new("/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan.1.dylib"));
+        assert!(!tree.join("Library/Anathema/Vulkan-0123456789abcdef").exists(), "drivers where sandboxed programs can't read them");
+        assert_eq!(fs::read_link(tree.join("System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan.dylib")).unwrap(), Path::new("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan.1.dylib"));
         assert_eq!(fs::read(tree.join("System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/MacOS/AnathemaMetalGate")).unwrap(), b"gate");
         let m: HashMap<String, serde_json::Value> = fs::read_to_string(&mf).unwrap().lines().map(|l| {
             let v: serde_json::Value = serde_json::from_str(l).unwrap();
             (v["path"].as_str().unwrap().to_string(), v)
         }).collect();
         let e = |p: &str| m.get(p).unwrap_or_else(|| panic!("{p} not in the manifest"));
-        assert_eq!((e("/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan.1.dylib")["uid"].as_u64(), e("/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan.1.dylib")["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(0o755)));
+        assert_eq!((e("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan.1.dylib")["uid"].as_u64(), e("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan.1.dylib")["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(0o755)));
+        assert!(!m.keys().any(|k| k.contains("/Vulkan/bin")) && !tree.join("System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/bin").exists(), "test programs where sandboxed programs can read them");
         // what the packages have in /usr/local stays out: an update would leave names of a folder there that the next one deletes
         for p in ["/usr/local/share/vulkan", "/usr/local/lib/libvulkan.dylib"] {
             assert!(fs::symlink_metadata(tree.join(&p[1..])).is_err() && !m.keys().any(|k| k.starts_with(p)), "{p}");
@@ -667,7 +670,7 @@ fn metal_layer_in_every_build_and_no_coredisplay_setting() {
         for (p, mode) in [(fw.to_string(), 0o755), (format!("{fw}/iwlwifi-cc-a0-77.ucode"), 0o644)] {
             assert_eq!((e(&p)["uid"].as_u64(), e(&p)["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(mode)), "only root writes there: {p}");
         }
-        for (p, mode) in [("/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan_nouveau.dylib", 0o755), ("/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan_intel_hasvk.dylib", 0o755)] {
+        for (p, mode) in [("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_nouveau.dylib", 0o755), ("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_intel_hasvk.dylib", 0o755)] {
             assert_eq!(tree.join(&p[1..]).is_file(), drivers, "{p}");
             assert_eq!(m.get(p).map(|v| (v["uid"].as_u64(), v["gid"].as_u64(), v["mode"].as_u64().map(|m| m & 0o7777))), drivers.then_some((Some(0), Some(0), Some(mode))), "{p}");
         }
@@ -695,6 +698,11 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(pkg.join(format!("Library/Anathema/Vulkan/lib/libvulkan_{d}.dylib")), fs::Permissions::from_mode(0o755)).unwrap();
         }
+        if name == "loose-file" {
+            put(&pkg, "Library/Anathema/Vulkan/LICENSES/mit.txt", b"mit");
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(pkg.join("Library/Anathema/Vulkan/LICENSES/mit.txt"), fs::Permissions::from_mode(0o666)).unwrap();
+        }
         fs::create_dir_all(pay.join("gpu")).unwrap();
         fs::create_dir_all(tree.join("Library")).unwrap();
         assert!(std::process::Command::new("tar").arg("-C").arg(&pkg).args(["--format=ustar", "--owner=0", "--group=0", "-cf"]).arg(pay.join("gpu/vulkan.tar")).arg(".").status().unwrap().success());
@@ -710,7 +718,7 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
         put(&pay, "creds/shd.b64", b"AQID\nBA==\n");
         put(&pay, "Index.plist", b"idx");
         if name == "planted" {
-            put(&tree, &format!("Library/Anathema/Vulkan-{mark}/lib/libvulkan_evil.dylib"), b"not ours");
+            put(&tree, &format!("System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents/Resources/Vulkan/lib/libvulkan_evil.dylib"), b"not ours");
         }
         if name == "planted-shaders" {
             put(&tree, &format!("Library/Anathema/Shaders-{mark}/10de-2191.anapc"), b"not ours");
@@ -725,6 +733,7 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
     run("good", &["virtio", "lvp"], GOOD, M).unwrap();
     assert!(run("no-job", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("metalshaders is missing"));
     assert!(run("planted-shaders", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("Shaders-0123456789abcdef is already there"));
+    assert!(run("loose-file", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("LICENSES/mit.txt (owner 0, mode 666) must be root's alone"));
     assert!(run("no-lvp", &["virtio"], GOOD, M).unwrap_err().contains("libvulkan_lvp.dylib is missing"));
     assert!(run("writable", &["virtio", "lvp"], &GOOD.replace("493", "509"), M).unwrap_err().contains("/Library (owner 0, mode 775) can be written"));
     assert!(run("owner", &["virtio", "lvp"], &GOOD.replace("\"uid\":0", "\"uid\":501"), M).unwrap_err().contains("owner 501"));

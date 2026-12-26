@@ -191,8 +191,18 @@ pub fn metal_mark(info: &Path) -> Result<String> {
 /// partition has the mark any more. Metal-MARK holds root's job ([`METAL_JOB`]) and its list, Shaders-MARK what the job
 /// compiled ahead for the card in this PC; an installation leaves it empty.
 pub fn metal_folders(mark: &str) -> Vec<String> {
-    let ours = ["Vulkan", "Metal", "Shaders"].map(|d| format!("/Library/Anathema/{d}-{mark}"));
-    ours.into_iter().chain([format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle")]).collect()
+    let ours = ["Vulkan", "Metal", "Shaders"].map(|d| format!("/Library/Anathema/{d}-{mark}")); // Vulkan-MARK: up to 0.2.0
+    ours.into_iter().chain([metal_bundle(mark)]).collect()
+}
+
+fn metal_bundle(mark: &str) -> String {
+    format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle")
+}
+
+/// The Vulkan drivers of one build, in the Metal bundle: sandboxed programs (WebKit's GPU process draws WebGL) may read and
+/// run code from /System/Library/Extensions, not from /Library/Anathema. The layer has the same name built in (drivers.h).
+pub fn vulkan_folder(mark: &str) -> String {
+    format!("{}/Contents/Resources/Vulkan", metal_bundle(mark))
 }
 
 /// In the Metal bundle as it is built: the job, its list and launchd's file for it, which have places of their own on the disk.
@@ -1152,7 +1162,7 @@ impl Applier {
                     say(&format!("metal: {n} entries of {what}"));
                 }
             }
-            let dir = &format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle");
+            let dir = &metal_bundle(&mark);
             let mut files = Vec::new();
             files_under(&b, "", &mut files)?;
             for r in files.into_iter().filter(|r| !r.starts_with(&format!("{METAL_JOB_DIR}/"))) {
@@ -1210,14 +1220,24 @@ impl Applier {
     /// off when a part is missing: a wrong owner or mode here would be a system that draws in software and says so
     /// only in its log.
     fn metal_check(&self, mark: &str) -> Result<()> {
-        let lib = format!("/Library/Anathema/Vulkan-{mark}/lib");
-        let bundle = format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents");
+        let lib = format!("{}/lib", vulkan_folder(mark));
+        let bundle = format!("{}/Contents", metal_bundle(mark));
         let mut files = vec![format!("{bundle}/MacOS/AnathemaMetalGate"), format!("{bundle}/Frameworks/libanametal.dylib")];
         files.extend(["virtio", "lvp"].map(|d| format!("{lib}/libvulkan_{d}.dylib")));
         files.extend(self.t.list(&lib).into_iter().filter(|n| n.starts_with("libvulkan_") && n.ends_with(".dylib")).map(|n| format!("{lib}/{n}")));
         let shaders = format!("/Library/Anathema/Shaders-{mark}");
         ensure!(self.t.is_dir(&shaders) && self.t.list(&shaders).is_empty(), "{shaders} is not an empty folder");
         files.extend([format!("/Library/Anathema/Metal-{mark}/{METAL_JOB}"), format!("/Library/Anathema/Metal-{mark}/{METAL_LIST}"), format!("/System/Library/LaunchDaemons/{METAL_PLIST}"), shaders.clone()]);
+        // everything beside the drivers too: sandboxed programs read here, and only root may decide what
+        let mut within = vec![metal_bundle(mark)];
+        while let Some(p) = within.pop() {
+            let m = self.t.meta(&p);
+            let link = self.t.resolve(&p, true) != p; // a link's own mode says nothing, and the walk doesn't follow it
+            ensure!(m.uid == 0 && (link || m.mode & 0o6022 == 0), "{p} (owner {}, mode {:o}) must be root's alone, sandboxed programs read it", m.uid, m.mode & 0o7777);
+            if !link && self.t.is_dir(&p) {
+                within.extend(self.t.list(&p).into_iter().map(|n| format!("{p}/{n}")));
+            }
+        }
         for f in &files {
             ensure!(self.t.is_file(f) || *f == shaders, "the Metal layer is not whole: {f} is missing");
             let mut p = f.as_str();
@@ -1235,20 +1255,21 @@ impl Applier {
     }
 
     /// The Metal layer's drivers, whose packages name their folder without a mark (they are made once and carried from
-    /// release to release): unpacked as untar_at, into the folder with the layer's mark. The folder's name also stands
+    /// release to release): unpacked as untar_at, into the layer's bundle. The folder's name also stands
     /// in links and in manifests. What the packages have in /usr/local, links and manifests with which any program's copy of
     /// Khronos' loader finds the drivers, is left out: nothing we ship uses it, and an update leaves the names of a folder
     /// there that the next one deletes. A test names its driver with VK_DRIVER_FILES.
     fn untar_root(&mut self, tar: &Path, mark: &str) -> Result<usize> {
         const DIR: &str = "/Library/Anathema/Vulkan";
-        let to = format!("{DIR}-{mark}");
+        let to = vulkan_folder(mark);
         let marked = |s: &str| if s == DIR { to.clone() } else { s.replace(&format!("{DIR}/"), &format!("{to}/")) };
-        self.untar_at(tar, &marked)
+        // the packages' test programs: nothing we ship starts them, and sandboxed programs can read what lies here
+        self.untar_at(tar, &marked, &format!("{to}/bin"))
     }
 
     /// A tar (ustar, GNU long names) unpacked at /, with `name` applied to every name, link target and .json: files and directories root:wheel with the archive's modes,
-    /// symbolic links as they are; nothing below /usr/local. The number of entries.
-    fn untar_at(&mut self, tar: &Path, name_of: &dyn Fn(&str) -> String) -> Result<usize> {
+    /// symbolic links as they are; nothing below /usr/local, nor `without`. The number of entries.
+    fn untar_at(&mut self, tar: &Path, name_of: &dyn Fn(&str) -> String, without: &str) -> Result<usize> {
         let d = fs::read(tar).with_context(|| format!("reading {}", tar.display()))?;
         let oct = |b: &[u8]| -> Result<u64> {
             let s = std::str::from_utf8(b)?.trim_matches(|c: char| c == '\0' || c == ' ');
@@ -1267,7 +1288,7 @@ impl Applier {
                 None => cstr(&h[..100]),
             };
             let p = name_of(&format!("/{}", name.trim_start_matches("./").trim_end_matches('/')));
-            if h[156] != b'L' && p.starts_with("/usr/local/") {
+            if h[156] != b'L' && (p.starts_with("/usr/local/") || Path::new(&p).starts_with(without)) {
                 continue;
             }
             let mode = (oct(&h[100..108])? & 0o7777) as u32;

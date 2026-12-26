@@ -48,7 +48,7 @@ looks for it when the first display-pipe client opens and, without it, takes bot
 
 Processes that get the device load the implementation (`Contents/Frameworks/libanametal.dylib`: translator, LLVM's
 bitcode reader, the Vulkan runtime); the rest stay as light as before. The layer opens its Vulkan drivers itself:
-every `libvulkan_NAME.dylib` in `/Library/Anathema/Vulkan-MARK/lib` (the package `tools/m27/virtio3d/build-vulkan.sh` makes),
+every `libvulkan_NAME.dylib` in `AnathemaMetal-MARK.bundle/Contents/Resources/Vulkan/lib` (the package `tools/m27/virtio3d/build-vulkan.sh` makes),
 lavapipe (`libvulkan_lvp.dylib`) last. It asks neither Khronos' loader nor manifests: those are for programs that use Vulkan
 themselves. The files and every folder above them must belong to root and be writable by nobody else, without symbolic links:
 
@@ -71,9 +71,10 @@ Output: `out-macos/AnathemaMetal.bundle` (copy to `/System/Library/Extensions` i
 What ships: `tools/m27/metal/assets.sh DIR` runs both and puts `AnathemaMetal.bundle` and
 `anathema-vulkan-macos-x86_64.tar.gz` (about 12 MB and 23 MB, licence texts inside) into an assets folder.
 `anathema-core build` installs them in every system whose assets have them: the bundle in `/System/Library/Extensions`,
-the package's `/Library/Anathema/Vulkan` as `/Library/Anathema/Vulkan-MARK`. Its files for `/usr/local` (links and manifests for
-Khronos' loader) are left out: a program that brings the loader finds our drivers only with
-`VK_DRIVER_FILES=/Library/Anathema/Vulkan-MARK/icd.d/NAME.json`.
+the package's `/Library/Anathema/Vulkan` in it as `Contents/Resources/Vulkan` (sandboxed programs, WebKit's GPU process among
+them, may read and run code there but not in `/Library/Anathema`). Its test programs (`bin`) and its files
+for `/usr/local` (links and manifests for Khronos' loader) are left out: a program that brings the loader finds our drivers only with
+`VK_DRIVER_FILES=/System/Library/Extensions/AnathemaMetal-MARK.bundle/Contents/Resources/Vulkan/icd.d/NAME.json`.
 The GUI installer image takes them from its bundle or `tools/m27/gui/image/build.sh --metal DIR`. With a hardware Vulkan
 device processes get Metal; on a CPU device or none the gate turns Metal and the display pipes off for the boot
 (software desktop). WindowServer composites with Metal only in a `build --gpu` image (IOPresentment on).
