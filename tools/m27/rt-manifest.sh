@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds m27aot's runtime objects with the real macOS SDK and pins them: tools/m27/rt-manifest.sh OUTDIR
-# Writes OUTDIR/{aot_rt.c.o,aot_abi.c.o,aot_eh.c.o,aot_x86.s.o,aot_cxx.cpp.o,aot_swlayout.c.o,aot_swhook.c.o,rt.stamp,rt.manifest}. anathema-core refuses a runtime
+# Writes OUTDIR/{aot_rt.c.o,aot_abi.c.o,aot_eh.c.o,aot_x86.s.o,aot_cxx.cpp.o,aot_swlayout.c.o,aot_swhook.c.o,aot_addm.c.o,aot_spatial.s.o,rt.stamp,rt.manifest}. anathema-core refuses a runtime
 # without that manifest (crates/anathema-core/src/rt.rs): an SDK-free or Linux build of the same sources never booted.
 set -euo pipefail
 # what this builds may run on another PC: never FMA3, whatever the environment says
@@ -19,7 +19,7 @@ rm -rf "$out"
 # cargo puts the program where CARGO_TARGET_DIR says: the one in the tree may be an old one that lacks a file of today's runtime
 target=${CARGO_TARGET_DIR:-$root/tools/m27/aot/target}
 (cd "$root/tools/m27/aot" && "$target/release/m27aot" --build-rt "$out")
-files=(aot_rt.c.o aot_abi.c.o aot_eh.c.o aot_x86.s.o aot_cxx.cpp.o aot_swlayout.c.o aot_swhook.c.o aot_spatial.s.o rt.stamp)
+files=(aot_rt.c.o aot_abi.c.o aot_eh.c.o aot_x86.s.o aot_cxx.cpp.o aot_swlayout.c.o aot_swhook.c.o aot_addm.c.o aot_spatial.s.o rt.stamp)
 for f in "${files[@]}"; do [ -s "$out/$f" ] || { echo "$out/$f was not built: no manifest" >&2; exit 1; }; done
 {
 	echo "format 1"
