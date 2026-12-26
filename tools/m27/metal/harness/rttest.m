@@ -1365,6 +1365,56 @@ int main(int argc, char **argv)
 			}
 			result(68, l && says && p && !bad, @"device says %d, pipeline %s, %d of 16 pixels wrong%@", says, p ? "built" : "refused", bad, p ? @"" : [@", " stringByAppendingString:e.localizedDescription ?: @"no error"]);
 		}
+		if (want(only, 69)) { // a program's own memory, given up under a buffer: Metal holds the pages until the GPU is done (genuine 27.3 passes all of it)
+			const size_t pg = 16384, len = 3 * pg, W = 64, H = len / 256;
+			static const char *const how[] = {"kept", "unmapped after the commit", "unmapped before the commit", "replaced after the commit", "unmapped before the encoding"};
+			__block int freed = 0;
+			int bad[5][2] = {{0}}, early = 0;
+			for (int k = 0; k < 10; k++) @autoreleasepool {
+				const int mode = k / 2, linear = k & 1; // copied as a buffer, or through a texture over the buffer
+				uint32_t *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+				for (size_t i = 0; i < len / 4; i++) m[i] = 0xff000000u | (uint32_t)(i * 5 + k);
+				id<MTLBuffer> b = [dev newBufferWithBytesNoCopy:m length:len options:MTLResourceStorageModeShared deallocator:mode ? nil : ^(void *p, NSUInteger l) { freed++; munmap(p, l); }], o = buf(len);
+				MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+				d.storageMode = MTLStorageModePrivate;
+				id<MTLTexture> t = [dev newTextureWithDescriptor:d];
+				d.storageMode = MTLStorageModeShared;
+				d.usage = MTLTextureUsageShaderRead;
+				id<MTLTexture> over = linear ? [b newTextureWithDescriptor:d offset:0 bytesPerRow:256] : nil;
+				id<MTLSharedEvent> ev = [dev newSharedEvent];
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				[cb encodeWaitForEvent:ev value:1];
+				if (mode == 4) munmap(m, len);
+				id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+				const MTLSize sz = MTLSizeMake(W, H, 1);
+				const MTLOrigin at = MTLOriginMake(0, 0, 0);
+				if (linear)
+					[e copyFromTexture:over sourceSlice:0 sourceLevel:0 sourceOrigin:at sourceSize:sz toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:at];
+				else
+					[e copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:256 sourceBytesPerImage:len sourceSize:sz toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:at];
+				[e copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:at sourceSize:sz toBuffer:o destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:len];
+				[e endEncoding];
+				if (mode == 2) munmap(m, len);
+				[cb commit];
+				b = nil;
+				over = nil;
+				if (mode == 1) munmap(m, len);
+				if (mode == 3) memset(mmap(m, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0), 0xee, len);
+				usleep(50000);
+				if (!mode) early += freed > linear;
+				ev.signaledValue = 1;
+				[cb waitUntilCompleted];
+				const uint32_t *r = o.contents;
+				for (size_t i = 0; i < len / 4; i++) bad[mode][linear] += r[i] != (0xff000000u | (uint32_t)(i * 5 + k));
+				if (cb.status != MTLCommandBufferStatusCompleted) bad[mode][linear]++;
+				if (mode == 3) munmap(m, len);
+			}
+			for (int i = 0; i < 100 && freed < 2; i++) usleep(10000);
+			int sum = 0;
+			NSMutableString *s = [NSMutableString string];
+			for (int i = 0; i < 5; i++) { sum += bad[i][0] + bad[i][1]; [s appendFormat:@"%s: %d and %d wrong; ", how[i], bad[i][0], bad[i][1]]; }
+			result(69, !sum && freed == 2 && !early, @"client memory, by buffer and by a texture over it: %@freed %d of 2, %d too early", s, freed, early);
+		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;
 			NSError *e = nil;

@@ -34,12 +34,43 @@ static int anaPagesAllow(const void *p, size_t len, bool ever)
 	return yes && no ? -1 : yes ? 1 : 0;
 }
 
+std::shared_ptr<AnaPages> AnaPages::hold(void *p, size_t len)
+{
+	if (!p || !len) return nullptr;
+	const uint64_t base = (uint64_t)p & ~(uint64_t)PAGE_MASK, size = (((uint64_t)p + len + PAGE_MASK) & ~(uint64_t)PAGE_MASK) - base;
+	mach_vm_address_t at = 0;
+	vm_prot_t cur = 0, max = 0; // as the program has them: pages it may only read stay so
+	const kern_return_t kr = mach_vm_remap(mach_task_self(), &at, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(), base, FALSE, &cur, &max, VM_INHERIT_NONE);
+	if (kr != KERN_SUCCESS || !(cur & VM_PROT_READ)) {
+		if (kr == KERN_SUCCESS) mach_vm_deallocate(mach_task_self(), at, size);
+		static std::atomic<bool> said;
+		if (!said.exchange(true)) anaLog("buffer over client memory: its %llu bytes can't be mapped a second time (%d, protection %d)", size, kr, cur);
+		return nullptr;
+	}
+	auto r = std::make_shared<AnaPages>();
+	r->at = (void *)(at + ((uint64_t)p - base));
+	r->_theirs = p;
+	r->_base = at;
+	r->_size = size;
+	return r;
+}
+
+AnaPages::~AnaPages()
+{
+	if (!_base) return;
+	static std::atomic<bool> said;
+	if (!said && anaPagesAllow(_theirs, 1, false) == -1 && !said.exchange(true))
+		anaLog("the program unmapped memory (%llu bytes at %p) that a buffer or a command buffer still held; it was kept", _size, _theirs);
+	mach_vm_deallocate(mach_task_self(), _base, _size);
+}
+
 @implementation AnaBuffer {
 	AnaMemRef _mem;
 	NSUInteger _length;
 	MTLResourceOptions _options;
 	MTLPurgeableState _purgeable;
-	void *_client;
+	void *_program; // the program's memory, at its own address: contents
+	void *_client;  // the same where it is copied, at ours if it could be mapped again
 	void (^_dealloc)(void *, NSUInteger);
 	std::atomic<bool> _needsZero;
 	std::mutex _copyLock;
@@ -67,8 +98,11 @@ static int anaPagesAllow(const void *p, size_t len, bool ever)
 	bool host = sm != MTLStorageModePrivate || noCopy;
 	AnaAlloc a;
 	std::string why;
-	if (noCopy && d.vk->importHost(noCopy, len, a)) {
+	_program = noCopy;
+	std::shared_ptr<AnaPages> pages = noCopy ? AnaPages::hold(noCopy, len) : nullptr;
+	if (pages && d.vk->importHost(pages->at, len, a)) {
 		_mem = std::make_shared<AnaMem>(a);
+		_mem->pages = pages;
 		if (dealloc) _mem->gone = ^{ dealloc(noCopy, len); };
 		return self;
 	}
@@ -84,7 +118,8 @@ static int anaPagesAllow(const void *p, size_t len, bool ever)
 	if (noCopy) {
 		// no host-memory import on Venus and NVK (R4.3.10): the client's pages are copied in at each commit that uses
 		// the buffer, and what the GPU wrote back when the command buffer completes
-		_client = noCopy;
+		_client = pages ? pages->at : noCopy;
+		_mem->pages = pages;
 		_dealloc = dealloc;
 		ANA_STEP("noCopy buffer: first copy in");
 		if (a.map)
@@ -110,8 +145,10 @@ static int anaPagesAllow(const void *p, size_t len, bool ever)
 
 - (void)dealloc
 {
-	if (_dealloc)
-		_dealloc(_client, _length);
+	if (_dealloc) {
+		_mem->pages.reset();
+		_dealloc(_program, _length);
+	}
 }
 
 // memory the CPU doesn't see, through a staging buffer of at most 32 MiB
@@ -180,7 +217,7 @@ static void anaTakeNews(uint8_t *to, const uint8_t *from, uint8_t *agreed, size_
 - (AnaMemRef)mem { return _mem; }
 - (void *)clientBytes { return _client; }
 - (NSUInteger)length { return _length; }
-- (void *)contents { return _client ? _client : _mem->a.map; }
+- (void *)contents { return _program ? _program : _mem->a.map; }
 - (BOOL)takeNeedsZero { return _needsZero.exchange(false); }
 // uses the encoders do not see (argument buffers, textures over the buffer): zeroed now
 - (void)zeroNow
