@@ -670,7 +670,7 @@ pub fn cert_files() -> Vec<CertFile> {
             // formatted without a partition table, as many USB drives are
             drives.push((PathBuf::from(format!("/dev/{}", d.id)), d.model.clone()));
         }
-        drives.extend(d.parts.iter().filter(|p| p.fs.starts_with("FAT")).map(|p| (PathBuf::from(dev_of(&d.id, p.number)), d.model.clone())));
+        drives.extend(d.parts.iter().filter(|p| p.fs.starts_with("FAT")).map(|p| (fat_device(&d.id, p.number), d.model.clone())));
     }
     let mnt = "/run/anathema/certs";
     let mut found = Vec::new();
@@ -683,6 +683,15 @@ pub fn cert_files() -> Vec<CertFile> {
     }
     found.truncate(20);
     found
+}
+
+/// A drive formatted whole, without a partition table, is listed as one part with the number 0.
+fn fat_device(disk: &str, number: u32) -> PathBuf {
+    if number == 0 {
+        PathBuf::from(format!("/dev/{disk}"))
+    } else {
+        PathBuf::from(dev_of(disk, number))
+    }
 }
 
 fn cert_files_in(dir: &Path, on: &str) -> Vec<CertFile> {
@@ -1670,6 +1679,12 @@ mod tests {
             fs::write(file, b"MZ").unwrap();
         }
         at
+    }
+
+    #[test]
+    fn a_stick_without_a_partition_table_is_mounted_whole() {
+        assert_eq!(fat_device("sdb", 0), PathBuf::from("/dev/sdb"));
+        assert_eq!(fat_device("sdb", 1), PathBuf::from("/dev/sdb1"));
     }
 
     #[test]
