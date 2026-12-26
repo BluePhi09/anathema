@@ -49,10 +49,10 @@ Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the 
 | Intel AC 9260, 9560, AX200, AX201, AX203, AX210, AX211 | AnxWiFi80211 | Tried on a real card in a virtual machine | An earlier version, on one AX201: it joined a WPA2 network from System Settings, at 12 to 15 Mbit/s. The other cards only on models. |
 | MediaTek MT7921, MT7922 (AMD RZ608, RZ616) | AnxWiFi80211 | Tried on a model only | |
 | Qualcomm WCN6855 | AnxWiFi80211 | Tried on a model only | |
-| Realtek RTL8852CE | AnxWiFi80211 | Tried on a model only | |
+| Realtek RTL8852AE, RTL8852CE | AnxWiFi80211 | Tried on a model only | |
 | Realtek RTL8821CE, 8822BE, 8822CE, 8723DE | AnxWiFi80211 | Tried on a model only | The RTL8821CE only, the others are not tried at all. |
 | Atheros AR9380, AR9485, AR9580, AR9462, AR1111, QCA9565 | AnxWiFi80211 | Tried on a model only | The driver loads in macOS and was tested on a made-up card; it has not joined a network yet. No firmware needed. |
-| Intel cards older than the AC 9260, Realtek RTL8851BE, 8852AE, 8852BE, 8922AE | none | Not supported | The hardware check says so. |
+| Intel cards older than the AC 9260, Realtek RTL8851BE, 8852BE, 8922AE | none | Not supported | The hardware check says so. |
 
 AnxWiFi80211 also has a driver for Qualcomm Atheros QCA6174, QCA6164 and QCA9377. It is not in the table because it has run on nothing yet, not even an emulated card; only its code was tested.
 
@@ -204,7 +204,7 @@ Every installation carries the driver, and one user has reported sound on a Z390
 With `M27_NET=1`, choose `M27_WIFI=native` for a macOS Wi-Fi interface or `M27_WIFI=intel` for an Ethernet interface over the radio. The [drivers](../tools/m27/kext/AnxWiFi80211/README.md) share chip code. Firmware is embedded at build time. Keep real network passwords out of images and boot arguments.
 
 - Intel includes the AX200/201/101/203/210/211 and Wireless-AC 9260/9560/9462/9461 families.
-- Portable step 70 adds MediaTek MT7921/MT7922 with `M27_WIFI_MT76=1` and Qualcomm WCN6855/QCA6390 with `M27_WIFI_QWX=1`, Realtek RTL8852CE with `M27_WIFI_RTW89=1`.
+- Portable step 70 adds MediaTek MT7921/MT7922 with `M27_WIFI_MT76=1` and Qualcomm WCN6855/QCA6390 with `M27_WIFI_QWX=1`, Realtek RTL8852AE and RTL8852CE with `M27_WIFI_RTW89=1`.
 
 The [reported tests](../PROGRESS.md#2026-12-15) used emulated cards. Physical radios, Bluetooth pairing and 6 GHz require separate verification.
 

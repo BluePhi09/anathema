@@ -340,10 +340,13 @@ mod tests {
         assert_eq!(names(&wanted(&l, Some(&[(0x17cb, 0x1103)]), &|_| true)).len(), 4, "Qualcomm's: image, board data, rules");
         // the person who is asked reads whose server it is
         assert_eq!((official(&l, &[]).as_str(), official(&l, &[l.rows("packages").next().unwrap()]).as_str()), ("gitlab.com", "download.nvidia.com"));
-        // Realtek's RTL8852CE, and its sisters, which no driver of ours takes: nobody is asked about a licence for nothing
+        // Realtek's RTL8852CE and RTL8852AE, and their sisters, which no driver of ours takes: nobody is asked about a licence for nothing
         let rtl = wanted(&l, Some(&[(0x10ec, 0xc852)]), &|_| true);
         assert_eq!((names(&rtl), s(rtl[0].licence, "name")), (vec!["rtw8852c_fw-2.bin".to_string()], "LICENCE.rtlwifi_firmware.txt"));
-        assert!(wanted(&l, Some(&[(0x10ec, 0x8852), (0x10ec, 0xb852), (0x10ec, 0xb851), (0x10ec, 0x8922)]), &|_| true).is_empty());
+        for id in [0x8852, 0xa85a] {
+            assert_eq!(names(&wanted(&l, Some(&[(0x10ec, id)]), &|_| true)), vec!["rtw8852a_fw-1.bin".to_string()], "{id:x}");
+        }
+        assert!(wanted(&l, Some(&[(0x10ec, 0xb852), (0x10ec, 0xb851), (0x10ec, 0x8922)]), &|_| true).is_empty());
         // the older ones have a file each and the same licence; Atheros's cards need none, so there is no question
         for (id, file) in [(0xb821, "rtw8821c_fw.bin"), (0xc821, "rtw8821c_fw.bin"), (0xb822, "rtw8822b_fw.bin"), (0xc822, "rtw8822c_fw.bin"), (0xc82f, "rtw8822c_fw.bin"), (0xd723, "rtw8723d_fw.bin")] {
             let rtl = wanted(&l, Some(&[(0x10ec, id)]), &|_| true);

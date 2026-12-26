@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Download Realtek's RTL8852CE Wi-Fi firmware from linux-firmware (pinned release, checked hashes).
+"""Download Realtek's RTL8852AE and RTL8852CE Wi-Fi firmware from linux-firmware (pinned release, checked hashes).
 
-The blob is Realtek's, redistributable with its licence (LICENCE.rtlwifi_firmware.txt), so it is fetched at build time
-and never committed. The licence text has to go with anything that contains it.
+The blobs are Realtek's, redistributable with its licence (LICENCE.rtlwifi_firmware.txt), so they are fetched at build time
+and never committed. The licence text has to go with anything that contains them.
 
 usage: fetch_firmware_rtw89.py OUTDIR
 """
@@ -14,10 +14,12 @@ import urllib.request
 BASE = "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/"
 FILES = {
     "LICENSES/LICENCE.rtlwifi_firmware.txt": "licence",
+    "rtw89/rtw8852a_fw-1.bin": "RTL8852AE firmware",
     "rtw89/rtw8852c_fw-2.bin": "RTL8852CE firmware",
 }
 HASHES = {
     "LICENCE.rtlwifi_firmware.txt": "a61351665b4f264f6c631364f85b907d8f8f41f8b369533ef4021765f9f3b62e",
+    "rtw8852a_fw-1.bin": "fdb5513cf7372440d7980a61aa4b753b192b056734a978458ae4a4ef7f4b2c1e",
     "rtw8852c_fw-2.bin": "b370e235c09816cde0ef466729a2c7b89fd8056a2a3fad8d1c1261026a57425f",
 }
 
