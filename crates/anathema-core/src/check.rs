@@ -231,10 +231,13 @@ mod tests {
     }
 
     #[test]
-    fn amd_and_emulated_processors_are_judged_as_before() {
+    fn amd_and_emulated_processors_are_judged() {
         assert_eq!(cpu("AuthenticAMD", 25, 0x50), "partial"); // Ryzen 5 5500
         assert_eq!(cpu("AuthenticAMD", 23, 0x31), "partial"); // EPYC-Rome, as QEMU shows it
-        assert_eq!(cpu("AuthenticAMD", 15, 107), "unknown"); // QEMU's default qemu64
+        assert_eq!(cpu("AuthenticAMD", 21, 2), "unknown"); // FX-8350: started in QEMU only
+        assert_eq!(cpu("AuthenticAMD", 22, 0x30), "unknown"); // Puma has AVX, nobody tried
+        assert_eq!(cpu("AuthenticAMD", 15, 107), "unsupported"); // QEMU's default qemu64: no AVX
+        assert_eq!(cpu("AuthenticAMD", 16, 10), "unsupported"); // Phenom II X6
         assert_eq!(cpu("GenuineIntel", 6, 60), "supported"); // QEMU's Haswell-noTSX, the machine our macOS test VMs use
     }
 
@@ -295,9 +298,10 @@ mod tests {
     fn the_check_says_what_the_installed_drivers_do() {
         let rules: Value = serde_json::from_str(COMPAT).unwrap();
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/m27/kext");
-        // AnathemaHDA matches every HD Audio function and then leaves the graphics cards' HDMI ones alone
+        // AnathemaHDA matches every HD Audio function and then leaves the graphics cards' HDMI ones alone, but not the
+        // mainboard's of AMD FX boards, which has a graphics vendor's number
         let hda = std::fs::read_to_string(repo.join("AnathemaHDA/AnathemaHDA.cpp")).unwrap();
-        assert!(hda.contains("v == 0x10de || v == 0x1002"), "AnathemaHDA's skip list changed: change this test and compat.json");
+        assert!(hda.contains("(v == 0x10de && !(PE_parse_boot_argn(\"anahda_gpu\"") && hda.contains("(v == 0x1002 && cand->configRead32(kIOPCIConfigVendorID) != kSBx00)") && hda.contains("kSBx00 = 0x43831002;"), "AnathemaHDA's skip list changed: change this test and compat.json");
         // (class, vendor:device of a PC that has it) -> the installed driver: one of our kexts, or "Apple"
         let functions: &[(u32, u16, u16, Option<&str>)] = &[
             (0x040300, 0x8086, 0xa348, Some("AnathemaHDA")),
@@ -305,7 +309,8 @@ mod tests {
             (0x040380, 0x8086, 0x9d70, Some("AnathemaHDA")),
             (0x040300, 0x10de, 0x228b, None),
             (0x040300, 0x1002, 0xab38, None),
-            (0x040300, 0x1002, 0x4383, None),
+            (0x040300, 0x1002, 0x4383, Some("AnathemaHDA")),
+            (0x040300, 0x1002, 0x437b, None),
             (0x040100, 0x8086, 0x9dc8, None),
             (0x010601, 0x8086, 0x8c02, Some("Apple")),
             (0x010802, 0x144d, 0xa808, Some("Apple")),
