@@ -87,7 +87,8 @@ def pack(a, out, download):
     json.dump({"format": 1, "source": a.source, "spare": a.spare, "download": download, "minutes": a.minutes, **json.load(open(os.path.join(st, "recipe-part.json")))}, open(os.path.join(kit, "recipe.json"), "w"))
     shutil.copy(os.path.join(st, "parts.json"), out)
     if os.path.isdir(os.path.join(a.assets, "AnathemaMetal.bundle")):
-        subprocess.run([sys.executable, "-I", os.path.join(HERE, "metal-layer.py"), a.assets, kit, os.path.join(out, "parts.json")], check=True)
+        subprocess.run([sys.executable, "-I", os.path.join(HERE, "metal-layer.py"), a.assets, kit, os.path.join(out, "parts.json"), os.path.join(st, "started.json")], check=True)
+    elif json.load(open(os.path.join(st, "started.json")))["layer"]: no(f"{a.new} has a Metal layer and {a.assets} has none")
     for d, _, names in os.walk(kit):
         for n in names:
             # the names of the people and machines that built it
@@ -154,7 +155,7 @@ def main():
     # what a stopped run left counts only for the same input
     mark = lambda f: [f, os.path.getsize(f), os.stat(f).st_mtime_ns]
     given = {"version": a.version, "disks": [mark(d) for d in (a.new, a.old, *a.also)], "files": {n: sha(n) for d in (a.assets, a.rt, a.bin, a.tools) for r, _, f in os.walk(d) for n in sorted(os.path.join(r, x) for x in f)},
-             "scripts": {n: sha(os.path.join(HERE, n)) for n in ("make-kit.py", "started-set.py", "settings.txt", "kit-files.txt", "absent.txt")}}
+             "scripts": {n: sha(os.path.join(HERE, n)) for n in ("make-kit.py", "started-set.py", "metal-layer.py", "settings.txt", "kit-files.txt", "absent.txt")}}
     if not os.path.exists(o("input.json")): json.dump(given, open(o("input.json"), "w"), indent=0)
     elif json.load(open(o("input.json"))) != given: no(f"{a.out} was begun with other files: take an empty folder")
 

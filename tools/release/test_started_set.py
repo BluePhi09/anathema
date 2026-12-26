@@ -29,6 +29,28 @@ def installation(name, change=lambda v: None):
     return Installation(name, v)
 
 
+class Layer(unittest.TestCase):
+    """Folders of the Metal layer carry its mark, so the version before never has them."""
+    B, V = "/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle", "/Library/Anathema/Vulkan-0123456789abcdef"
+
+    def disk(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".tsv") as f:
+            f.write("path\ttype\tmode\tsize\tsha256_or_target\n")
+            for q, t, h in ((self.B, "d", ""), (self.B + "/Contents/Info.plist", "f", "aa"), (self.V + "/lib/a.dylib", "l", "b.dylib"), (s.LAYER_JOB, "f", "bb"), ("/System/Library/Extensions/AnathemaMetal.kext/x", "f", "cc")):
+                f.write(f"{q}\t{t}\t644\t1\t{h}\n")
+            f.flush(); return s.Disk("", "disk", f.name)
+
+    def test_it_is_no_change_of_single_files(self):
+        self.assertEqual(sorted(self.disk().files), [s.LAYER_JOB, "/System/Library/Extensions/AnathemaMetal.kext/x"])
+
+    def test_it_has_to_be_the_installations(self):
+        started = {"layer": self.disk().layer}
+        plist, link = {"path": self.B + "/Contents/Info.plist", "sha256": "aa"}, {"path": self.V + "/lib/a.dylib", "link": "b.dylib"}
+        self.assertEqual(s.layer_wrong(started, [plist, link]), [])
+        for files in ([plist], [], [{**plist, "sha256": "ab"}, link], [plist, link, {"path": self.V + "/more", "sha256": "aa"}]):
+            self.assertEqual(len(s.layer_wrong(started, files)), max(1, 2 - len(files)))
+
+
 class Settings(unittest.TestCase):
     def of(self, new, old=lambda v: None, also=()):
         with tempfile.TemporaryDirectory() as d:

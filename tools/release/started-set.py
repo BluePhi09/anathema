@@ -24,6 +24,9 @@ REPO = os.path.join(HERE, "../..")
 SYSTEM = ("/System/", "/usr/", "/bin/", "/sbin/", "/Library/LaunchDaemons/", "/Library/LaunchAgents/", "/Library/Preferences/FeatureFlags/", "/Library/Extensions/")
 # caches macOS writes, what it downloads for itself, views of other volumes, and the link the installer makes for the Rosetta image
 NOT = ("/System/Library/Caches/", "/System/Library/AssetsV2/", "/System/Volumes/", "/System/Cryptexes/Rosetta/")
+# the Metal layer: metal-layer.py puts all of it into the update, and the updater makes its folders, which carry its mark
+LAYER = re.compile(r"/(?:System/Library/Extensions/AnathemaMetal-[0-9a-f]{16}\.bundle|Library/Anathema/(?:Metal|Vulkan)-[0-9a-f]{16})/")
+LAYER_JOB = "/Library/LaunchDaemons/net.summyt.anathema.metalshaders.plist"
 CACHE = "/System/Library/dyld/dyld_shared_cache_x86_64"
 STRINGS = "/System/Library/ExtensionKit/Extensions/SoftwareUpdateSettingsExtension.appex/Contents/Resources/Localizable.loctable"
 # Apple's programs the installer keeps under a name of its own
@@ -89,13 +92,16 @@ def with_programs(t, more):
 
 class Disk:
     def __init__(self, media, disk, listing):
-        self.media, self.disk, self.files, self.folders, self.started, self.prefs = media, disk, {}, set(), False, {}
+        self.media, self.disk, self.files, self.folders, self.started, self.prefs, self.layer = media, disk, {}, set(), False, {}, {}
         for l in open(listing, encoding="utf-8", errors="surrogateescape"):
             f = l.rstrip("\n").split("\t")
             if len(f) < 5 or not f[0].startswith("/"): continue
             self.started |= f[0].startswith(TRACES)
             if f[1] == "d": self.folders.add(f[0])
             if f[0] in RULES: self.prefs[f[0]] = (f[1], int(f[2], 8), f[4]); continue
+            if LAYER.match(f[0]):
+                if f[1] != "d": self.layer[f[0]] = f[4]
+                continue
             if f[0].startswith(SYSTEM) and not f[0].startswith(NOT) and f[1] != "d": self.files[f[0]] = (f[1], int(f[2], 8), int(f[3]) if f[1] == "f" else 0, f[4])
 
     def get(self, path, tmp):
@@ -124,6 +130,12 @@ def rules(name=os.path.join(HERE, "settings.txt")):
 
 
 RULES = rules()
+
+
+def layer_wrong(started, files):
+    """What is wrong with these files of an update's Metal layer: they have to be those the installation started with."""
+    have, want = {f["path"]: f.get("sha256") or f["link"] for f in files}, started.get("layer", {})
+    return [f"{q} of the Metal layer is not the installation's" for q in sorted(set(have) | set(want)) if have.get(q) != want.get(q)]
 
 
 def settings(old, new, tmp, also=()):
@@ -226,6 +238,7 @@ def main():
         if not n: continue
         e["new"] = n[3]
         if not o: e["mode"] = n[1] & 0o755
+        if q == LAYER_JOB: continue
         if q.startswith(CACHE):
             if not o or o[2] != n[2] or len(e["old"]) > 1: unknown.append(q); continue
             patch[q] = runs(old.get(q, tmp[0]), new.get(q, tmp[1]))
@@ -259,7 +272,7 @@ def main():
     prefs = settings(old, new, tmp[0], also)
     w("parts.json", {"format": 1, "version": a.version, "files": files, "boot": boot, "settings": prefs})
     w("recipe-part.json", dict(translate=translate, place={k: v for k, v in PLACE.items() if k in translate}, patch=patch, insert=insert, copy=copy, strings=strings, absent=a.absent))
-    w("started.json", {"from": a.oldest, "files": {e["path"]: [e.get("new"), e.get("mode", 0), e.get("own", False)] for e in files}, "boot": boot, "boot_before": before, "collection": bare, "programs": programs, "settings": prefs})
+    w("started.json", {"from": a.oldest, "files": {e["path"]: [e.get("new"), e.get("mode", 0), e.get("own", False)] for e in files}, "boot": boot, "boot_before": before, "collection": bare, "programs": programs, "settings": prefs, "layer": new.layer})
     open(os.path.join(a.out, "own.txt"), "w").write("".join(q + "\n" for q in own))
     for s in prefs: print(f"setting {s['key']} of {s['file']}: {' or '.join(map(str, s['old']))} -> {s['new']}")
     print(f"{len(files)} files: {len(translate)} translated, {sum(map(len, patch.values()))} runs of bytes in {len(patch)} cache files, {len(insert)} with a switch more, {len(copy)} copied, {len(own)} ours, {len(files) - len([e for e in files if 'new' in e])} gone; {len(programs)} programs on its list, {struct.unpack_from('<I', t, 24)[0]} with the replaced ones; boot files that change: {[f for f in BOOT if boot[f] != before[f]]}")

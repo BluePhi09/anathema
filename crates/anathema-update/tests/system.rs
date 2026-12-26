@@ -390,6 +390,52 @@ fn the_way_back_leaves_a_login_window_that_comes() {
 }
 
 /// Only what a released version left there is changed. The person's own value stays, in the update and on the way back.
+/// macOS reads an app once: one whose program came later stays unknown to the menu bar, for each person
+#[test]
+fn apps_whose_program_came_with_the_update_are_made_known_once_to_each_person() {
+    let mut m = Mac::new();
+    let (r, laid) = (m.root(), Paths::new(m.root()).whole_system().join("0.1.3").join("files"));
+    let info = |main: &str| plist::Value::Dictionary([("CFBundleExecutable".to_string(), plist::Value::from(main))].into_iter().collect());
+    // the app was there without its program; Helper is not the main program of its app, Had had one
+    for (app, main, program, old) in [("Now Playing v2.0", "Now", "Now", false), ("Other", "Other", "Helper", false), ("Had", "Had", "Had", true)] {
+        let at = format!("System/Library/CoreServices/{app}.app/Contents");
+        for root in [&r, &laid] {
+            fs::create_dir_all(root.join(&at).join("MacOS")).unwrap();
+        }
+        info(main).to_file_xml(r.join(&at).join("Info.plist")).unwrap();
+        fs::write(laid.join(&at).join("MacOS").join(program), "new").unwrap();
+        if old {
+            fs::write(r.join(&at).join("MacOS").join(program), "old").unwrap();
+        }
+        m.parts.files.push(Part { path: format!("/{at}/MacOS/{program}"), old: if old { vec![sha(b"old")] } else { vec![] }, new: Some(sha(b"new")), mode: 0o755, own: false });
+    }
+    m.ready();
+    let (asked, there) = (std::cell::RefCell::new(Vec::new()), Cell::new(None));
+    let look = |session: &str, uid: Option<u32>, works: bool| {
+        there.set(uid);
+        let meet = |known: &[u32], apps: &[PathBuf]| {
+            let Some(u) = there.get().filter(|u| !known.contains(u)) else { return Ok(None) };
+            asked.borrow_mut().push((u, apps.to_vec()));
+            if works { Ok(Some(u)) } else { Err("no".into()) }
+        };
+        let done = m.run(session, None, |s| System { paths: s.paths.clone(), session: s.session.clone(), apps: AppSide { meet: &meet, ..s.apps }, ..*s }.meet_apps()).0.unwrap();
+        assert_eq!(done.is_ok(), works);
+        asked.take()
+    };
+    let now = vec![r.join("System/Library/CoreServices/Now Playing v2.0.app")];
+    assert_eq!(look("a", Some(501), true), [], "not installed yet");
+    m.run("b", None, |s| s.begin(true).and_then(|_| s.exchange())).0.unwrap().unwrap();
+    assert_eq!(look("b", Some(501), true), [], "the old system still runs");
+    assert_eq!(look("c", None, true), [], "nobody at the screen");
+    assert_eq!(look("c", Some(501), false), [(501, now.clone())]);
+    assert_eq!(look("c", Some(501), true), [(501, now.clone())], "once more after a failure");
+    m.run("c", None, |s| s.confirm()).0.unwrap().unwrap();
+    assert_eq!(look("d", Some(501), true), []);
+    assert_eq!(look("d", Some(502), true), [(502, now)]);
+    m.run("d", None, |s| s.undo()).0.unwrap().unwrap();
+    assert_eq!(look("e", Some(503), true), [], "back on the old system");
+}
+
 #[test]
 fn a_setting_of_the_persons_own_stays() {
     let m = Mac::new();

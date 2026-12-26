@@ -482,7 +482,8 @@ fn started_with(dir: &std::path::Path, list: &std::path::Path, kc: &std::path::P
     let at = bare.windows(16).position(|w| w == b"AnathemaTCSlot1\0").unwrap();
     bare[at + 20..].fill(0);
     let files: serde_json::Map<String, serde_json::Value> = l["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().into(), serde_json::json!([f["new"], f["mode"].as_u64().unwrap_or(0), false]))).collect();
-    let s = serde_json::json!({"from": "0.1.2", "files": files, "boot": boot, "boot_before": before, "collection": sha_hex(&bare), "programs": []});
+    let layer: serde_json::Map<String, serde_json::Value> = l["layer"]["files"].as_array().into_iter().flatten().map(|f| (f["path"].as_str().unwrap().into(), f["sha256"].clone())).collect();
+    let s = serde_json::json!({"from": "0.1.2", "files": files, "boot": boot, "boot_before": before, "collection": sha_hex(&bare), "programs": [], "layer": layer});
     std::fs::write(dir.join("started.json"), s.to_string()).unwrap();
 }
 
@@ -529,6 +530,8 @@ fn a_set_from_two_installations_never_goes_out() {
     refused("/bin/x has mode 644 in the list and 0 in", check(&|l, _| l["files"][0]["mode"] = 0o644.into(), &kc, &[loader]));
     refused("/bin/x: is it on the list of system programs", check(&|l, _| l["files"][0]["own"] = true.into(), &kc, &[loader]));
     refused("/bin/gone is another one in the installation and not in the list", check(&|l, _| drop(l["files"].as_array_mut().unwrap().pop()), &kc, &[loader]));
+    refused("/v/x of the Metal layer is not", check(&|_, s| s["layer"]["/v/x"] = "02".into(), &kc, &[loader]));
+    refused("/v/x of the Metal layer is not", check(&|l, _| l["layer"] = serde_json::json!({"files": [{"path": "/v/x", "sha256": "02"}]}), &kc, &[loader]));
     refused("/bin/x is in the list and is no change", check(&|_, s| drop(s["files"].as_object_mut().unwrap().remove("/bin/x")), &kc, &[loader]));
 }
 

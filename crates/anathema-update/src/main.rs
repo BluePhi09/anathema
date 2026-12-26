@@ -112,8 +112,10 @@ fn main() {
     let boxed = move || real && anathema_update::boxes::in_use();
     let running = |program: &std::path::Path| anathema_update::boxes::running(program);
     #[cfg(unix)]
+    let meet = move |known: &[u32], apps: &[PathBuf]| if real { anathema_update::system::meet(known, apps) } else { Ok(None) };
+    #[cfg(unix)]
     {
-        u.apps = anathema_update::system::AppSide { boxed: &boxed, folders: &anathema_update::boxes::folders, running: &running };
+        u.apps = anathema_update::system::AppSide { boxed: &boxed, folders: &anathema_update::boxes::folders, running: &running, meet: &meet };
     }
     let outcomes = u.process_queue();
     if outcomes.contains(&Outcome::Failed) {

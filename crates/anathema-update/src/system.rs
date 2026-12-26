@@ -172,6 +172,9 @@ struct Journal {
     look_again: bool,
     #[serde(default)]
     boxes: Boxes,
+    /// the persons whose LaunchServices knows the programs that came with the update, see [`System::meet_apps`]
+    #[serde(default)]
+    met: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +219,23 @@ pub fn forget_old_items(tool: &str, uid: u32, keychain: &Path) {
     }
 }
 
+const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+/// [`AppSide::meet`] on the Mac itself.
+pub fn meet(known: &[u32], apps: &[PathBuf]) -> Result<Option<u32>, String> {
+    let uid = fs::metadata("/dev/console").map_err(|e| format!("/dev/console: {e}"))?.uid();
+    if uid < crate::home::FIRST_UID || known.contains(&uid) {
+        return Ok(None);
+    }
+    // in the person's session and with their rights: LaunchServices keeps one list for each
+    let mut c = std::process::Command::new("/bin/launchctl");
+    c.args(["asuser", &uid.to_string(), "/usr/bin/sudo", "-n", "-H", "-u", &format!("#{uid}"), LSREGISTER, "-f"]).args(apps).current_dir("/");
+    crate::trial::output_within(&mut c, std::time::Duration::from_secs(60)).ok_or(format!("LaunchServices did not take the new apps for user {uid}"))?;
+    // it has asked before and doesn't ask again; launchd starts it anew
+    let _ = std::process::Command::new("/usr/bin/pkill").args(["-U", &uid.to_string(), "-x", "MenuBarAgent"]).status();
+    Ok(Some(uid))
+}
+
 pub struct System<'a> {
     pub paths: Paths,
     /// this start's id
@@ -238,10 +258,13 @@ pub struct AppSide<'a> {
     /// where the apps of the person with this home folder lie
     pub folders: &'a dyn Fn(&Path) -> Vec<PathBuf>,
     pub running: &'a dyn Fn(&Path) -> bool,
+    /// tells LaunchServices about these apps for the person at the screen; None: nobody is there, or one of those in the
+    /// list
+    pub meet: &'a dyn Fn(&[u32], &[PathBuf]) -> Result<Option<u32>, String>,
 }
 
 /// A Mac without containers.
-pub const NO_BOXES: AppSide<'static> = AppSide { boxed: &|| false, folders: &|_| Vec::new(), running: &|_| false };
+pub const NO_BOXES: AppSide<'static> = AppSide { boxed: &|| false, folders: &|_| Vec::new(), running: &|_| false, meet: &|_, _| Ok(None) };
 
 impl Parts {
     pub fn parse(b: &[u8], version: &str) -> Result<Parts, String> {
@@ -473,7 +496,7 @@ impl System<'_> {
             files.push(Entry { path: p.path.clone(), old: old.map_or(0, |m| m.ino()), new: laid.map_or(0, |m| m.ino()) });
         }
         let settings = settings::plan(&parts.settings, &|p| self.paths.system(p), &|w| self.note(&parts.version, &w));
-        self.save(&Journal { version: parts.version.clone(), stage: Stage::Ready, begun_in: String::new(), back_in: String::new(), files, homes: Vec::new(), old_items: false, settings, look_again: false, boxes: Boxes::Same })
+        self.save(&Journal { version: parts.version.clone(), stage: Stage::Ready, begun_in: String::new(), back_in: String::new(), files, homes: Vec::new(), old_items: false, settings, look_again: false, boxes: Boxes::Same, met: Vec::new() })
     }
 
     /// Before the first change to the boot partition: the login keychains are copied, and from now on the next start
@@ -512,6 +535,33 @@ impl System<'_> {
             Some(j) if j.stage == Stage::New => self.save(&Journal { stage: Stage::Confirmed, ..j }),
             _ => Ok(()),
         }
+    }
+
+    /// LaunchServices reads an app once and looks again when macOS has another build number, which our updates don't
+    /// change: an app whose program came with the update stays one without a program, and what asks for it (the menu bar)
+    /// gets error -10814. It keeps its list per person and only answers one who is logged in.
+    pub fn meet_apps(&self) -> Result<(), String> {
+        let Some(mut j) = self.journal()? else { return Ok(()) };
+        if !matches!(j.stage, Stage::New | Stage::Confirmed) || j.begun_in == self.session {
+            return Ok(());
+        }
+        let apps: Vec<PathBuf> = j.files.iter().filter(|f| f.old == 0 && f.new != 0).filter_map(|f| self.app_of(&f.path)).collect();
+        if apps.is_empty() {
+            return Ok(());
+        }
+        let Some(uid) = (self.apps.meet)(&j.met, &apps)? else { return Ok(()) };
+        j.met.push(uid);
+        self.save(&j)?;
+        self.note(&j.version, &format!("{} new apps made known to user {uid}", apps.len()));
+        Ok(())
+    }
+
+    /// The app whose main program this is.
+    fn app_of(&self, program: &str) -> Option<PathBuf> {
+        let (app, name) = program.split_once(".app/Contents/MacOS/")?;
+        let app = self.paths.root().join(format!("{}.app", app.trim_start_matches('/')));
+        let info = plist::Value::from_file(app.join("Contents/Info.plist")).ok()?;
+        (info.as_dictionary()?.get("CFBundleExecutable")?.as_string()? == name).then_some(app)
     }
 
     /// The person wants the earlier version back. The keychains follow at the next start, before anybody logs in.

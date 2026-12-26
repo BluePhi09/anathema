@@ -1174,6 +1174,10 @@ impl<'a> Updater<'a> {
         let mut out = Vec::new();
         // a request that comes during the trial of a new system goes first, then the trial goes on
         while self.process_once(&mut out) {}
+        #[cfg(unix)]
+        if let Err(e) = self.system().meet_apps() {
+            self.log(&format!("new apps: {e}"));
+        }
         out
     }
 
