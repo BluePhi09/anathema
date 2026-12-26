@@ -49,7 +49,7 @@ else
 	LLVMF="-I${LLVM_INC:?LLVM_INC=<a folder with only llvm/ and llvm-c/ headers>}" # compile check only
 fi
 objs=()
-for s in spvbuilder translate passes shrink cfg insts intrinsics air_intrinsics simd graphics textures fntables stitch; do
+for s in spvbuilder translate passes shrink cfg insts intrinsics air_intrinsics simd graphics textures fntables stitch passthrough; do
 	clang++ $CXXF $LLVMF -c "$here/air2spv/$s.cpp" -o "$OUT/obj/$s.o" &
 	objs+=("$OUT/obj/$s.o")
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n

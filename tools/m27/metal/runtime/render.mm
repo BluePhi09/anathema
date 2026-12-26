@@ -279,6 +279,8 @@ static constexpr uint32_t argLine(uint32_t offset) { return 1u << (offset / 64);
 static_assert(sizeof(ana_args) == 26 * 64 && ANA_ARGS_OFF_ZEROS % 64 == 0 && ANA_ARGS_OFF_SAMPLER % 64 == 0, "ana_args in lines");
 
 @implementation AnaRenderPipeline {
+	VkShaderModule _gs[3]; // for points, lines, triangles: barycentric coordinates on devices without them, else null
+	AnaHash _gsHash[3];
 	AnaHash _modules[2];
 	uint64_t _airs[2];
 #ifdef ANA_RECORDER
@@ -369,6 +371,7 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 	anaDumpShader(_vsName, air, spv);
 	anaNameless(spv);
 	_vs = makeModule(vk, spv);
+	const std::vector<uint32_t> vsSpv = opt.barycentricVarying ? spv : std::vector<uint32_t>();
 	_modules[0] = anaHash(spv.data(), spv.size() * 4);
 	_airs[0] = airOf(air, _vsName, opt);
 	if (vk->fixedBindings) _spvHash[0] = AnaVk::pipelineKey({{spv.data(), spv.size() * 4}});
@@ -393,6 +396,17 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 			return nil;
 		}
 		anaDumpShader(_fsName, air, spv);
+		if (opt.barycentricVarying && air2spv::readsBarycentricVarying(spv))
+			for (unsigned corners = 1; corners <= 3; corners++) {
+				std::vector<uint32_t> gs;
+				if (!air2spv::barycentricGeometry(vsSpv, spv, corners, vk->features.shaderTessellationAndGeometryPointSize, gs, err)) {
+					anaLog("render pipeline: %s: %s", _fsName.c_str(), err.c_str());
+					return fail(@(err.c_str()));
+				}
+				_gs[corners - 1] = makeModule(vk, gs);
+				_gsHash[corners - 1] = anaHash(gs.data(), gs.size() * 4);
+				if (corners == 3) anaLog("render pipeline: %s: barycentric coordinates by a geometry shader of %zu words", _fsName.c_str(), gs.size());
+			}
 		anaNameless(spv);
 		_fs = makeModule(vk, spv);
 		_modules[1] = anaHash(spv.data(), spv.size() * 4);
@@ -555,6 +569,7 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 		vk->vkDestroyPipeline(vk->dev, v.second, nullptr);
 	if (_vs) vk->vkDestroyShaderModule(vk->dev, _vs, nullptr);
 	if (_fs) vk->vkDestroyShaderModule(vk->dev, _fs, nullptr);
+	for (VkShaderModule g : _gs) if (g) vk->vkDestroyShaderModule(vk->dev, g, nullptr);
 }
 
 - (air2spv::KernelInfo)vsInfo { return _vsInfo; }
@@ -640,7 +655,7 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 - (VkResult)create:(const AnaRenderVariantKey &)key pipeline:(VkPipeline *)p
 {
 	AnaVk *vk = self.anaDevice.vk;
-	VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
+	VkPipelineShaderStageCreateInfo st[3] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
 	// constexpr samplers: their bindless indices (abi.h ANA_SPEC_CONST_SAMPLER)
 	std::vector<VkSpecializationMapEntry> vsEnts, fsEnts;
 	for (uint32_t k = 0; k < _vsSamplerSlots.size(); k++) vsEnts.push_back({ANA_SPEC_CONST_SAMPLER + k, 4 * k, 4});
@@ -658,6 +673,17 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 		st[1].pName = "main";
 		st[1].pSpecializationInfo = fsEnts.empty() ? nullptr : &fsSpec;
 		nst = 2;
+	}
+	AnaHash modules[3] = {_modules[0], _modules[1]};
+	uint64_t airs[3] = {_airs[0], _airs[1]};
+	const int gk = key.topologyClass == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 0 : key.topologyClass == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ? 1 : 2;
+	if (_fs && _gs[gk]) {
+		st[2].stage = VK_SHADER_STAGE_GEOMETRY_BIT;
+		st[2].module = _gs[gk];
+		st[2].pName = "main";
+		modules[2] = _gsHash[gk];
+		memcpy(&airs[2], _gsHash[gk].data(), sizeof airs[2]);
+		nst = 3;
 	}
 	VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
 	vin.vertexBindingDescriptionCount = (uint32_t)_bindings.size();
@@ -738,7 +764,7 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 #ifdef ANA_RECORDER
 	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #endif
-	VkResult r = anaMakePipeline(vk, &gp, nullptr, _modules, _airs, p, self.label.length ? self.label.UTF8String : _fsName.c_str());
+	VkResult r = anaMakePipeline(vk, &gp, nullptr, modules, airs, p, self.label.length ? self.label.UTF8String : _fsName.c_str());
 #ifdef ANA_RECORDER
 	std::string what;
 	for (int f : key.color) what += std::to_string(f) + " ";
