@@ -244,6 +244,29 @@ fn a_bar_that_stays_too_large_is_named() {
 }
 
 #[test]
+fn a_second_card_with_a_too_large_bar_does_not_cost_the_first_its_place() {
+    // as in QEMU: the picture's card needs 1 GiB above 4 GiB, RAM leaves less below; a second one has a fixed 8 GiB BAR
+    let two = |first: u64, second: u64| {
+        let mut pc = Pc::default();
+        pc.bridge((0, 15, 0), (1, 1), (0xc100_0000, 0xc1ff_ffff), Some((0x8_0000_0000, 0x8_7fff_ffff)));
+        pc.device((1, 0, 0), 0x2188_10de, 0x030000);
+        pc.bar64((1, 0, 0), 1, 0x8_0000_0000, first);
+        pc.bridge((0, 16, 0), (2, 2), (0xc200_0000, 0xc2ff_ffff), Some((0xa_0000_0000, 0xc_7fff_ffff)));
+        pc.device((2, 0, 0), 0x2188_10de, 0x030000);
+        pc.bar64((2, 0, 0), 1, 0xa_0000_0000, second);
+        pc.bar64((2, 0, 0), 3, 0xc_0000_0000, 32 * MIB);
+        pc
+    };
+    let line = |pc: &mut Pc, ram_end| with_places_above_4g(ARGS, &pc.see(), ram_end, &[], (0xe000_0000, 0xefff_ffff)).0;
+    let above = ARGS.replace("npci=0x3000", "npci=0x1000");
+    assert_eq!(line(&mut two(GIB, 8 * GIB), 0xa8c0_0000), above);
+    assert_eq!(line(&mut two(8 * GIB, GIB), 0xa8c0_0000), above);
+    // room below, or nothing that macOS could reach either way: the boot line stays
+    assert_eq!(line(&mut two(256 * MIB, 8 * GIB), 0x8000_0000), ARGS);
+    assert_eq!(line(&mut two(8 * GIB, 8 * GIB), 0xa8c0_0000), ARGS);
+}
+
+#[test]
 fn finds_places_as_large_and_as_aligned_as_needed() {
     assert_eq!(holes(0xe000_0000, &[ECAM, (0xf900_0000, 0xf9ff_ffff)]), [
         (0xe000_0000, 0xefff_ffff),

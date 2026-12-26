@@ -103,10 +103,15 @@ pub enum Outcome {
 impl Outcome {
     /// The BAR stayed larger than macOS can take
     pub fn too_large(&self) -> bool {
+        self.stays().is_some_and(|size| size > MACOS_MAX)
+    }
+
+    /// The size a BAR kept that should have been shrunk
+    pub fn stays(&self) -> Option<u64> {
         match *self {
-            Outcome::NoTargetSize { size, .. } | Outcome::FramebufferBeyond { size, .. } | Outcome::Misaligned { size, .. } => size > MACOS_MAX,
-            Outcome::Unassigned(size) | Outcome::Failed { from: size, .. } => size > MACOS_MAX,
-            _ => false,
+            Outcome::NoTargetSize { size, .. } | Outcome::FramebufferBeyond { size, .. } | Outcome::Misaligned { size, .. } => Some(size),
+            Outcome::Unassigned(size) | Outcome::Failed { from: size, .. } => Some(size),
+            _ => None,
         }
     }
 }
@@ -166,6 +171,17 @@ pub fn describe(bar: u8, o: &Outcome) -> String {
 
 pub(crate) fn is_display(c: &mut dyn Config) -> bool {
     c.read32(8) >> 24 == 0x03 && c.read32(0x0c) >> 16 & 0x7f == 0
+}
+
+/// Whether losing these BARs (address, size) loses the picture. `fb`: the firmware's framebuffer (address, length); a
+/// BAR of another card is no reason to stop the user. Without a known framebuffer any of them may hold it.
+pub fn hold_picture(bars: &[(u64, u64)], fb: Option<(u64, u64)>) -> bool {
+    bars.iter().any(|&(base, size)| fb.is_none_or(|(at, _)| at >= base && at - base < size))
+}
+
+/// Address of a 64-bit BAR
+pub fn bar_base(c: &mut dyn Config, bar: u8) -> u64 {
+    bar64(c, 0x10 + 4 * bar as u16)
 }
 
 fn bar64(c: &mut dyn Config, at: u16) -> u64 {

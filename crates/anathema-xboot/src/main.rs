@@ -2436,11 +2436,12 @@ mod uefi_app {
         };
         // a graphics card that the firmware put above 4 GiB and that has no room below: macOS may leave it there
         let mut pci64_note = String::from("pci64: no MCFG, not checked");
-        let mut too_large_card = false;
+        // BARs too large for macOS: address, size
+        let mut too_large_bars: Vec<(u64, u64)> = Vec::new();
         let args = match acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
             Some((ecam, first, last)) => {
                 let survey = pci64::survey(&mut EcamPci { ecam, first }, first, last);
-                too_large_card = !survey.too_large.is_empty();
+                too_large_bars.extend(survey.too_large.iter().map(|b| (b.2, b.3)));
                 let (ram_end, reserved) = memory_below_4g();
                 let ecam = (ecam, ecam + ((last - first) as u64 + 1 << 20) - 1);
                 let (args, note) = pci64::with_places_above_4g(&args, &survey, ram_end, &reserved, ecam);
@@ -3509,7 +3510,9 @@ mod uefi_app {
                             rebar::shrink(&mut c, e, gop_fb)
                         };
                         note(&alloc::format!("{}: {}", name, rebar::describe(e.bar, &outcome)));
-                        too_large_card |= outcome.too_large();
+                        if let Some(size) = outcome.stays().filter(|_| outcome.too_large()) {
+                            too_large_bars.push((rebar::bar_base(&mut c, e.bar), size));
+                        }
                     }
                 }
             } else {
@@ -3517,11 +3520,14 @@ mod uefi_app {
             }
         }
         // nothing to be done here, so at least say it while the screen still works
+        let too_large_card = rebar::hold_picture(&too_large_bars, gop_fb);
         if too_large_card {
             println!("\nThe graphics card has a memory window (BAR) over 1 GiB, which macOS cannot use.");
             println!("The picture will probably stand still in a moment. Turn Resize BAR (Smart Access Memory) off");
             println!("in the PC's firmware setup, then start again.\n");
             com1("rebar: a card's bar stays over 1 GiB, macOS will lose the picture\n");
+        } else if !too_large_bars.is_empty() {
+            com1("rebar: a card's bar stays over 1 GiB, but the picture is not in it\n");
         }
         // opt-in hardware watchdog: a hung boot resets the machine, and so does a good one after the set time
         match fs.read(cstr16!("\\anathema\\watchdog")) {
