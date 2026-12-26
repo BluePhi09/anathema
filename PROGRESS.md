@@ -75,6 +75,10 @@ These were in the status table before. They have been tried in QEMU and on the m
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-25
+
+- **A VirtIO network card in a stock QEMU or virt-manager gave no network** (branch local/virtio-caps, not merged yet). QEMU lists a device's capabilities from the highest offset down, and Apple's VirtIO transport then walks in a circle and never starts. `AnathemaPCIRoot` now answers them in ascending order for VirtIO devices only; no check is loosened. In QEMU, 26C62, full system with a login: without it the card is missing; with it the card has an address, ping 10 of 10 and an https download work (1 run each). Smaller test system: `virtio-blk-pci` reads back what was written. Not tried: real PC, sleep, hot plug, virtio-sound. `virtio-scsi` disks still do not work, and cards behind a PCIe root port are a separate fault.
+
 ### 2026-12-24
 
 - **SECURITY: this tightens checks** of the build scripts (branch agent/pipe-checks). Six checks that must stop a build or a USB write could let a bad input through: `list | grep -q X` under `pipefail` ends the program that writes the list, and the match then counts as "not found". They look for unresolved symbols in the kext collection, an active line in the stick's `cmdline.txt`, a drive in use as mounted or swap, and a volume still mounted in a folder about to be deleted. They read the whole list first now, and the link report names every unresolved symbol with every kext that wants it (before: 40 symbols, three kexts each). `test_pipe_checks.sh` (in CI) gives each check a bad input 300 times: 300 refused, 0 to 4 with the old lines. No image was built from main with it yet.
