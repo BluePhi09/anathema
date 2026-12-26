@@ -19,6 +19,9 @@
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
 //!   --keep-requirements  copy the original's requirements set (designated requirement) into the signature; also
 //!                        M27AOT_KEEP_REQS=1. Only for builds whose trust cache lists the output (r273 does this).
+//!                        The original's bundle seal (the hash of its CodeResources) is kept with it
+//!   --code-resources F   the CodeResources of the program's bundle, to check the original's seal against, when it does
+//!                        not lie in the bundle around the input (or around --sign's file): another file = no seal
 //!                        The original's CodeDirectory platform byte is always copied.
 
 mod applesig;
@@ -294,7 +297,7 @@ mod resign_tests {
         let signed = codesign::sign(cs::tiny_macho(), &cs::opts(Some(&dr), 27)).unwrap();
         let p = std::env::temp_dir().join(format!("m27aot-resign-{}", std::process::id()));
         std::fs::write(&p, &signed).unwrap();
-        super::rust_sign(p.to_str().unwrap(), "x", Some("com.apple.airport.airportd".into()), None, None, None, false, true).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", Some("com.apple.airport.airportd".into()), None, None, None, false, true, (None, p.to_str().unwrap())).unwrap();
         let id = codesign::read_identity(&std::fs::read(&p).unwrap());
         std::fs::remove_file(&p).unwrap();
         assert_eq!(id.reqs.as_deref(), Some(&dr[..]));
@@ -310,15 +313,51 @@ mod resign_tests {
         let like = codesign::read_identity(&input);
         let p = std::env::temp_dir().join(format!("m27aot-like-{}", std::process::id()));
         std::fs::write(&p, cs::tiny_macho()).unwrap();
-        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), None, false, true).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), None, false, true, (None, "")).unwrap();
         let id = codesign::read_identity(&std::fs::read(&p).unwrap());
         assert_eq!((id.reqs.as_deref(), id.platform), (Some(&dr[..]), 27));
         // without keep_reqs (no trust cache in this build): the platform byte still, but the empty requirements set
         std::fs::write(&p, cs::tiny_macho()).unwrap();
-        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), None, false, false).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), None, false, false, (None, "")).unwrap();
         let id = codesign::read_identity(&std::fs::read(&p).unwrap());
         std::fs::remove_file(&p).unwrap();
         assert_eq!((id.reqs.as_deref(), id.platform), (None, 27), "no designated requirement in the output");
+    }
+
+    /// Both ways of signing keep the seal of the bundle, look at the CodeResources that is there, and leave the seal out
+    /// when that file is another one. An original without a seal gets none.
+    #[test]
+    fn the_bundle_seal_is_inherited_and_checked() {
+        let seal = codesign::sha256(b"resources");
+        let d = std::env::temp_dir().join(format!("m27aot-seal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (macos, sig) = (d.join("X.app/Contents/MacOS"), d.join("X.app/Contents/_CodeSignature"));
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&sig).unwrap();
+        let (exe, res, other) = (macos.join("X"), sig.join("CodeResources"), d.join("other"));
+        let (exe, res, other) = (exe.to_str().unwrap(), res.to_str().unwrap(), other.to_str().unwrap());
+        std::fs::write(res, b"resources").unwrap();
+        std::fs::write(other, b"changed").unwrap();
+        let dr = cs::apple_dr();
+        let sealed = codesign::sign(cs::tiny_macho(), &codesign::SignOpts { resources: Some(seal), ..cs::opts(Some(&dr), 27) }).unwrap();
+        let bare = codesign::sign(cs::tiny_macho(), &cs::opts(Some(&dr), 27)).unwrap();
+        let after = |file: &[u8], like: Option<&codesign::Identity>, keep: bool, given: Option<&str>| {
+            std::fs::write(exe, file).unwrap();
+            super::rust_sign(exe, "X", None, None, like, None, false, keep, (given, exe)).unwrap();
+            codesign::read_identity(&std::fs::read(exe).unwrap()).resources
+        };
+        let like = codesign::read_identity(&sealed);
+        assert_eq!(after(&sealed, None, true, None), Some(seal), "--sign");
+        assert_eq!(after(&cs::tiny_macho(), Some(&like), true, None), Some(seal), "translation");
+        assert_eq!(after(&cs::tiny_macho(), Some(&like), false, None), None, "an app sealed anew by its installer");
+        assert_eq!(after(&sealed, None, true, Some(other)), None, "--code-resources names another file");
+        assert_eq!(after(&bare, None, true, None), None, "the original had none");
+        std::fs::write(res, b"changed").unwrap();
+        assert_eq!(after(&sealed, None, true, None), None, "the bundle's file changed");
+        assert_eq!(after(&sealed, None, true, Some(other)), None);
+        std::fs::remove_file(res).unwrap();
+        assert_eq!(after(&sealed, None, true, None), Some(seal), "no file to compare");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
 
@@ -350,7 +389,12 @@ mod set_executable_tests {
 /// build's trust cache lists it, so a build without one (and a translated third-party app, whose DR names its
 /// developer's certificate) keeps the empty set and its cdhash DR.
 /// `apples_own` is the answer to whether Apple signed the input as a program of the system (None: not asked).
-fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&str>, like: Option<&codesign::Identity>, apples_own: Option<Result<applesig::Signed, &'static str>>, linker_signed: bool, keep_reqs: bool) -> Result<(), String> {
+/// The original's seal (special slot 3, the hash of its bundle's CodeResources) stays too, with `keep_reqs` only: a
+/// third-party app's resources change with its translation, and anathema-translate seals it anew. It is checked against
+/// the file `seal.0`, else the one in the bundle around `seal.1`, when there is one; another file there = no seal and a
+/// warning, never a wrong one.
+#[allow(clippy::too_many_arguments)]
+fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&str>, like: Option<&codesign::Identity>, apples_own: Option<Result<applesig::Signed, &'static str>>, linker_signed: bool, keep_reqs: bool, seal: (Option<&str>, &str)) -> Result<(), String> {
     let buf = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let own;
     let orig = match like {
@@ -392,8 +436,18 @@ fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&st
         // Apple's 27.3 binaries carry only a DR; a change in Apple's signing should show in the build log
         eprintln!("m27aot: {fallback}: the original's requirements also have type(s) {:?}; only the designated requirement is copied", orig.other_req_types);
     }
+    let resources = if keep_reqs && !linker_signed && orig.resources.is_some() {
+        let at = seal.0.map(PathBuf::from).or_else(|| codesign::code_resources_of(Path::new(seal.1)));
+        let file = at.as_ref().map(|p| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))).transpose()?;
+        codesign::seal_to_keep(orig.resources, file.as_deref()).unwrap_or_else(|why| {
+            eprintln!("m27aot: warning: {ident}: signed without its bundle's seal: {why}");
+            None
+        })
+    } else {
+        None
+    };
     // the Info.plist the input's signature binds stays bound (same file next to our build); `orig` is `like`, else the file's own signature
-    let opts = codesign::SignOpts { ident: &ident, ents: ents_bytes.as_deref(), ents_der: der, info_plist: orig.info_plist, linker_signed, reqs, platform: orig.platform };
+    let opts = codesign::SignOpts { ident: &ident, ents: ents_bytes.as_deref(), ents_der: der, info_plist: orig.info_plist, resources, linker_signed, reqs, platform: orig.platform };
     let out = codesign::sign(buf, &opts)?;
     std::fs::write(path, out).map_err(|e| format!("{path}: {e}"))
 }
@@ -821,7 +875,7 @@ fn real_main() -> Result<(), String> {
     let mut dump: Option<(String, String)> = None;
     let mut stamp = false;
     let mut name_arg: Option<String> = None;
-    let (mut rt_objs, mut build_rt_dir, mut sign_only, mut ident_arg) = (None, None, None, None);
+    let (mut rt_objs, mut build_rt_dir, mut sign_only, mut ident_arg, mut code_resources) = (None, None, None, None, None::<String>);
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -870,6 +924,10 @@ fn real_main() -> Result<(), String> {
             }
             "--progress" => PROGRESS.store(true, std::sync::atomic::Ordering::SeqCst),
             "--stamp" => stamp = true,
+            "--code-resources" => {
+                code_resources = Some(args.get(i + 1).ok_or("--code-resources needs a file")?.clone());
+                i += 1
+            }
             "--ident" => {
                 ident_arg = Some(args[i + 1].clone());
                 i += 1
@@ -914,7 +972,7 @@ fn real_main() -> Result<(), String> {
     }
     if let Some(f) = sign_only {
         let fallback = Path::new(&f).file_name().unwrap().to_string_lossy().into_owned();
-        return rust_sign(&f, &fallback, ident_arg, ents.as_deref(), None, None, linker_signed, keep_reqs);
+        return rust_sign(&f, &fallback, ident_arg, ents.as_deref(), None, None, linker_signed, keep_reqs, (code_resources.as_deref(), &f));
     }
     // the Cranelift backend needs no Apple tools: on macOS too it merges, links and signs by itself (a translation
     // inside the guest, where there is no Xcode)
@@ -1482,7 +1540,7 @@ fn real_main() -> Result<(), String> {
     }
     if portable || rust_sign_flag {
         let like = codesign::read_identity(&m.data);
-        rust_sign(&tmp_s, &out_name, ident_arg, ents.as_deref(), Some(&like), apples_own, linker_signed, keep_reqs)?;
+        rust_sign(&tmp_s, &out_name, ident_arg, ents.as_deref(), Some(&like), apples_own, linker_signed, keep_reqs, (code_resources.as_deref(), &input))?;
         tm.mark("sign");
         if qt_plugin(&m) {
             add_arm64_slice(&tmp_s, &m.data)?;

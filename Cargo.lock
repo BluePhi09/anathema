@@ -87,6 +87,7 @@ dependencies = [
  "anathema-mediapack",
  "anathema-rootapply",
  "anathema-setup",
+ "anathema-translate",
  "anathema-xboot",
  "anyhow",
  "base64 0.22.1",

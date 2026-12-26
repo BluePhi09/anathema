@@ -681,7 +681,13 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         aot_paths: queue.iter().filter(|(r, _)| !failed.contains(r)).map(|(r, _)| r.clone()).collect(),
         m27aot: tool.clone(),
     };
+    crate::seals::check(out, |at| all.get(at).filter(|e| e.kind == 'f').map(|e| e.src.read()).transpose(), |p, f| crate::seals::unseal_with(&tool, p, f))?;
     crate::importcheck::run(out, &inp)?;
+    // last: its seal names the hashes its programs have now
+    if mode != "none" {
+        let programs = COMPANION_PROGRAMS.map(|n| (n, out.join(format!("{}.x86", flat(&format!("Applications/{COMPANION_APP}/Contents/MacOS/{n}"))))));
+        crate::seals::companion(&ctx.assets.join(COMPANION_APP), out, &programs)?;
+    }
     Ok(())
 }
 

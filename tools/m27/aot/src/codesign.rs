@@ -103,16 +103,41 @@ pub struct Identity {
     pub platform: u8,
     /// special slot 1 of the SHA-256 CodeDirectory: the hash of the bundle's Info.plist (or of an embedded one)
     pub info_plist: Option<[u8; 32]>,
+    /// special slot 3 of the SHA-256 CodeDirectory: the hash of the bundle's _CodeSignature/CodeResources, its seal
+    pub resources: Option<[u8; 32]>,
 }
 
-/// Special slot 1 (cdInfoSlot) of a SHA-256 CodeDirectory, when the signature binds an Info.plist.
-fn info_plist_slot(cd: &[u8]) -> Option<[u8; 32]> {
-    let (hash_off, nspecial) = (be32(cd, 16)? as usize, be32(cd, 24)?);
-    if cd.get(36..38)? != [32, 2] || nspecial < 1 {
+/// Special slot `slot` of a SHA-256 CodeDirectory (1 cdInfoSlot, 3 cdResourceDirSlot), when the signature binds one.
+fn special_slot(cd: &[u8], slot: usize) -> Option<[u8; 32]> {
+    let (hash_off, nspecial) = (be32(cd, 16)? as usize, be32(cd, 24)? as usize);
+    if cd.get(36..38)? != [32, 2] || nspecial < slot {
         return None;
     }
-    let h: [u8; 32] = cd.get(hash_off.checked_sub(32)?..hash_off)?.try_into().ok()?;
+    let at = hash_off.checked_sub(32 * slot)?;
+    let h: [u8; 32] = cd.get(at..at + 32)?.try_into().ok()?;
     (h != [0; 32]).then_some(h)
+}
+
+/// The seal of the bundle whose main program lies at `exe`: `X.app/Contents/_CodeSignature/CodeResources`, or beside the
+/// program (a framework's version folder, a flat bundle). None when there is none on this disk.
+pub fn code_resources_of(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let dir = exe.parent()?;
+    let root = if dir.ends_with("Contents/MacOS") { dir.parent()? } else { dir };
+    Some(root.join("_CodeSignature/CodeResources")).filter(|p| p.is_file())
+}
+
+/// The seal hash to sign with: the original's, and only while the CodeResources it will lie beside is the one it names.
+/// `file` is that file's contents, None when it isn't at hand (nothing to compare with: Apple's own entry stands). An
+/// original without a seal gets none. Err: the file is another one; signing its hash would vouch for resources nobody
+/// signed, and the original's hash would be wrong, so the caller says so and leaves the seal out.
+pub fn seal_to_keep(original: Option<[u8; 32]>, file: Option<&[u8]>) -> Result<Option<[u8; 32]>, String> {
+    match (original, file.map(sha256)) {
+        (Some(o), Some(f)) if o != f => {
+            let hex = |h: &[u8; 32]| h[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
+            Err(format!("its CodeResources is {}.., the original's signature names {}..", hex(&f), hex(&o)))
+        }
+        (o, _) => Ok(o),
+    }
 }
 
 fn be32(b: &[u8], o: usize) -> Option<u32> {
@@ -156,8 +181,9 @@ fn parse_superblob(sb: &[u8], id: &mut Identity) {
         let (Some(m), Some(l)) = (be32(sb, o), be32(sb, o + 4)) else { return };
         let Some(blob) = sb.get(o..o + l as usize) else { return };
         // the CodeDirectory, or its SHA-256 alternate (0x1000..) where the first one is SHA-1
-        if m == MAGIC_CD && id.info_plist.is_none() {
-            id.info_plist = info_plist_slot(blob);
+        if m == MAGIC_CD {
+            id.info_plist = id.info_plist.or_else(|| special_slot(blob, 1));
+            id.resources = id.resources.or_else(|| special_slot(blob, 3));
         }
         match (t, m) {
             (0, MAGIC_CD) if id.ident.is_none() => {
@@ -574,6 +600,9 @@ pub struct SignOpts<'a> {
     /// the program's bundle id is unknown to whoever asks the signature: secinitd then refuses the app sandbox and
     /// libsecinit ends the program before main. None = the embedded __info_plist's, if there is one
     pub info_plist: Option<[u8; 32]>,
+    /// the hash of the bundle's CodeResources to bind (`seal_to_keep`): without it the whole bundle counts as modified,
+    /// "code has no resources but signature indicates they must be present"
+    pub resources: Option<[u8; 32]>,
     /// ld64-style "linker-signed" signature: flags 0x20002, CodeDirectory only, no special slots
     pub linker_signed: bool,
     /// requirements set to embed (a whole blob, as `Identity::reqs`: only a designated requirement); None = the empty set
@@ -664,13 +693,16 @@ pub fn sign(mut buf: Vec<u8>, o: &SignOpts) -> Result<Vec<u8>, String> {
     let wrapper = blob(MAGIC_WRAPPER, &[]);
     // codesign binds an embedded __TEXT,__info_plist through special slot 1 (cdInfoSlot)
     let info_hash = o.info_plist.or_else(|| info_plist.and_then(|(off, sz)| buf.get(off..off + sz)).map(sha256));
-    let nspecial = if o.linker_signed { 0 } else if ents_xml.is_some() { 7 } else { 2 };
+    let nspecial = if o.linker_signed { 0 } else if ents_xml.is_some() { 7 } else if o.resources.is_some() { 3 } else { 2 };
     let mut special: Vec<[u8; 32]> = vec![[0u8; 32]; nspecial];
     if !o.linker_signed {
-        // special[k] is slot k+1 (2 requirements, 5 entitlements, 7 DER entitlements)
+        // special[k] is slot k+1 (2 requirements, 3 resources, 5 entitlements, 7 DER entitlements)
         special[1] = sha256(&reqs);
         if let Some(h) = info_hash {
             special[0] = h;
+        }
+        if let Some(h) = o.resources {
+            special[2] = h;
         }
         if let (Some(x), Some(d)) = (&ents_xml, &ents_der) {
             special[4] = sha256(x);
@@ -818,7 +850,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn opts<'a>(reqs: Option<&'a [u8]>, platform: u8) -> SignOpts<'a> {
-        SignOpts { ident: "com.apple.airport.airportd", ents: None, ents_der: None, info_plist: None, linker_signed: false, reqs, platform }
+        SignOpts { ident: "com.apple.airport.airportd", ents: None, ents_der: None, info_plist: None, resources: None, linker_signed: false, reqs, platform }
     }
 
     /// (special slot hashes, slot 2 blob, platform byte) of a signed image's CodeDirectory
@@ -956,7 +988,7 @@ pub(crate) mod tests {
         img.extend(seg(b"__TEXT", 0, 0x1000));
         img.extend(seg(b"__LINKEDIT", 0x1000, 0x10));
         img.resize(0x1010, 0);
-        let o = |info_plist| super::SignOpts { ident: "com.example.app", ents: None, ents_der: None, info_plist, linker_signed: false, reqs: None, platform: 0 };
+        let o = |info_plist| super::SignOpts { ident: "com.example.app", ents: None, ents_der: None, info_plist, resources: None, linker_signed: false, reqs: None, platform: 0 };
         let h = super::sha256(b"the bundle's Info.plist");
         let signed = super::sign(img.clone(), &o(Some(h))).unwrap();
         let id = super::read_identity(&signed);
@@ -964,6 +996,41 @@ pub(crate) mod tests {
         let again = super::sign(signed.clone(), &o(id.info_plist)).unwrap();
         assert_eq!(super::read_identity(&again).info_plist, Some(h));
         assert_eq!(super::read_identity(&super::sign(img, &o(None)).unwrap()).info_plist, None);
+    }
+
+    /// The bundle's seal (slot 3) comes back out of the signature it went into, with and without entitlements, and moves
+    /// no other slot; without one the signature is byte for byte what it was before seals were kept.
+    #[test]
+    fn the_seal_is_kept_and_none_is_made_up() {
+        let seal = super::sha256(b"the bundle's CodeResources");
+        let info = super::sha256(b"the bundle's Info.plist");
+        let ents = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.x</key><true/></dict></plist>"#;
+        for ents in [None, Some(&ents[..])] {
+            let o = |resources| SignOpts { ents, info_plist: Some(info), resources, ..opts(None, 27) };
+            let with = super::sign(tiny_macho(), &o(Some(seal))).unwrap();
+            let id = read_identity(&with);
+            assert_eq!((id.resources, id.info_plist, id.platform), (Some(seal), Some(info), 27));
+            let without = super::sign(tiny_macho(), &o(None)).unwrap();
+            assert_eq!(read_identity(&without).resources, None);
+            let ((a, ra, _), (b, rb, _)) = (parts(&with), parts(&without));
+            assert_eq!((a.len(), b.len()), if ents.is_some() { (7, 7) } else { (3, 2) });
+            assert_eq!(ra, rb);
+            for (k, h) in b.iter().enumerate().filter(|(k, _)| *k != 2) {
+                assert_eq!(a[k], *h, "slot {}", k + 1);
+            }
+        }
+        // a linker signature has no special slots at all
+        let l = super::sign(tiny_macho(), &SignOpts { resources: Some(seal), linker_signed: true, ..opts(None, 0) }).unwrap();
+        assert_eq!(read_identity(&l).resources, None);
+    }
+
+    #[test]
+    fn the_seal_is_checked_against_the_file() {
+        let (seal, file) = (super::sha256(b"resources"), &b"resources"[..]);
+        assert_eq!(super::seal_to_keep(Some(seal), Some(file)), Ok(Some(seal)));
+        assert_eq!(super::seal_to_keep(Some(seal), None), Ok(Some(seal)), "not at hand: Apple's own entry");
+        assert_eq!(super::seal_to_keep(None, Some(file)), Ok(None), "the original had none");
+        assert!(super::seal_to_keep(Some(seal), Some(b"changed")).is_err());
     }
 
     #[test]

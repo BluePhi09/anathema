@@ -637,9 +637,15 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     }
     let bundle = out.join("companion/Anathema.app");
     copy_dir(companion, &bundle)?;
-    // the programs come translated, through aot/list.tsv, and the arm64 signature no longer describes them
+    // the programs come translated, through aot/list.tsv, and the arm64 signature no longer describes them:
+    // its place takes the seal made over them (seals::companion)
     for d in ["Contents/MacOS", "Contents/_CodeSignature"] {
         let _ = fs::remove_dir_all(bundle.join(d));
+    }
+    let seal = aot_dir.join(crate::seals::COMPANION_SEAL);
+    if seal.is_file() {
+        fs::create_dir_all(bundle.join("Contents/_CodeSignature"))?;
+        fs::copy(&seal, bundle.join("Contents/_CodeSignature/CodeResources"))?;
     }
     fs::write(out.join("companion/build"), build)?;
     // by the entry list, so a blob store works too; symlinks are followed inside the cryptex
@@ -962,6 +968,7 @@ mod tests {
                 fs::create_dir_all(companion.join(f).parent().unwrap()).unwrap();
                 fs::write(companion.join(f), text).unwrap();
             }
+            fs::write(work.join(crate::seals::COMPANION_SEAL), "the seal over the translated programs").unwrap();
             assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd", false).is_err());
             assert!(!pay.join("companion/Anathema.app/Contents/MacOS").exists());
             fs::create_dir_all(pay.join("aot/MenuBarAgent.app/Contents")).unwrap();
@@ -990,7 +997,8 @@ mod tests {
             for f in ["Contents/Info.plist", "Contents/MacOS/Anathema", "Contents/MacOS/anathema-update-helper"] {
                 assert!(tree.join("Applications/Anathema.app").join(f).is_file(), "{f}");
             }
-            assert!(!tree.join("Applications/Anathema.app/Contents/_CodeSignature").exists());
+            let seal = fs::read_to_string(tree.join("Applications/Anathema.app/Contents/_CodeSignature/CodeResources")).unwrap();
+            assert_eq!(seal, "the seal over the translated programs");
             let info = fs::read_to_string(tree.join("Library/Anathema/install.json")).unwrap();
             assert!(info.contains(r#""build": "0123abcd""#), "{info}");
             // 0.1.3 and up: installs whose AnathemaAMFI takes over the AMFI interface, which later loader updates need
