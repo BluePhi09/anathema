@@ -1211,6 +1211,28 @@ fn an_unfinished_installation_can_be_erased_after_a_confirmation_and_nothing_els
     assert!(log_text(&st).contains("erasing the unfinished installation on"));
 }
 
+/// Issue #609: the size dialog's "Done" took the focus back on every frame, so nothing could be typed.
+#[test]
+fn a_size_of_ones_own_can_be_typed() {
+    let mut st = tall_stage("speed=900");
+    to_disk_screen(&mut st);
+    assert!(st.click("Change"), "{:?}", st.app.screen);
+    assert_eq!(st.app.dialog, Dialog::Size);
+    assert!(st.click("Another size"));
+    st.settle();
+    assert!(st.click("Size in GB"));
+    st.settle();
+    for _ in 0..4 {
+        st.key(Key::Backspace, 0.05);
+    }
+    st.type_text("100");
+    st.settle();
+    assert_eq!(st.app.macos_size, Some(100_000_000_000));
+    assert!(st.click("Done"));
+    assert_eq!(st.app.dialog, Dialog::None);
+    assert_eq!(st.app.chosen_layout().unwrap().macos, 100_000_000_000 / GIB * GIB);
+}
+
 #[test]
 fn a_finished_installation_with_a_damaged_boot_partition_is_not_called_unfinished() {
     let mut st = tall_stage("speed=900,damaged");

@@ -1473,7 +1473,8 @@ impl App {
 
     fn prev_dialog_closed(&self) -> bool {
         // no control of a dialog was on the screen last frame
-        !self.last_widgets.iter().any(|i| matches!(i.label.as_str(), "Read it again" | "Keep installing" | "Cancel" | "Search" | "Close"))
+        // (every dialog needs one of these, or its default takes the focus back from the others on every frame)
+        !self.last_widgets.iter().any(|i| matches!(i.label.as_str(), "Read it again" | "Keep installing" | "Cancel" | "Search" | "Close" | "Done"))
     }
 
     /// True once, for the control that was asked to take the focus.
