@@ -21,6 +21,7 @@ rt/rt.stamp	built tools/m27/aot/rt
 recipe.json	data recipe
 files.txt	data index
 trustcache.bin	data programs
+files/usr/lib/libIconQueue.dylib	repo tools/m27/r273/pipeline/guest/libIconQueue.dylib
 files/usr/local/sbin/anathema-bootfix	repo tools/m27/r273/pipeline/guest/anathema-bootfix.sh
 files/usr/local/sbin/anathema-btstub	repo tools/m27/r273/pipeline/guest/anathema-btstub
 files/usr/local/sbin/anathema-sustub	repo tools/m27/r273/pipeline/guest/anathema-sustub

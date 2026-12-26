@@ -173,6 +173,20 @@ fn finish(part: &Path, to: &Path, want: &str, what: &str) -> Result<()> {
     fs::rename(part, to).with_context(|| to.display().to_string())
 }
 
+/// The installer puts our library into the agent that draws icons (iconqueue.rs), after m27aot made it. An update that
+/// brings the agent does the same, when that is the one it asks for.
+fn queue_icons(part: &Path, at: &str, want: &str) -> Result<()> {
+    use anathema_rootapply::iconqueue::{patch, AGENT};
+    if at != AGENT || hash_of(part)?.as_deref() == Some(want) {
+        return Ok(());
+    }
+    match patch(&fs::read(part)?) {
+        Ok(b) => fs::write(part, b)?,
+        Err(e) => ev::log(format!("{at} stays without the icon library: {e:#}")),
+    }
+    Ok(())
+}
+
 /// A copy that takes no room on APFS.
 fn clone(from: &Path, to: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
@@ -349,6 +363,7 @@ pub fn run(a: &crate::Args) -> Result<()> {
             let to = under(&out, &at);
             let tmp = part_of(&to)?;
             fs::rename(work.join(crate::root::finished(p)), &tmp)?;
+            queue_icons(&tmp, &at, &list[&at])?;
             finish(&tmp, &to, &list[&at], &at)?;
         }
         done += bytes;
@@ -426,6 +441,45 @@ mod tests {
         assert!(inserted(b"ab", &r.insert["/a.plist"]).is_err() && inserted(b"abc", &[(2, vec![]), (1, vec![])]).is_err());
         let plain = Recipe::parse(RECIPE.as_bytes()).unwrap();
         assert!(plain.insert.is_empty() && plain.absent.is_empty() && plain.strings.is_empty());
+    }
+
+    /// m27aot's agent, one page of code and an ad hoc signature: as much of it as iconqueue.rs looks at.
+    fn agent() -> Vec<u8> {
+        let mut b = vec![0u8; 0x2000];
+        b[..8].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+        for (at, v) in [(16, 2u32), (32, 0xc), (36, 56), (40, 24), (88, 0x1d), (92, 16), (96, 0x1000), (100, 0x1000)] {
+            b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let lib = b"/usr/lib/libSystem.B.dylib";
+        b[56..56 + lib.len()].copy_from_slice(lib);
+        let cd = 0x1014;
+        for (at, v) in [(0x1000, 0xfade_0cc0u32), (0x1008, 1), (0x1010, 20), (cd, 0xfade_0c02), (cd + 16, 64), (cd + 28, 1), (cd + 32, 0x1000), (cd + 36, 0x2002_000c)] {
+            b[at..at + 4].copy_from_slice(&v.to_be_bytes());
+        }
+        let h = Sha256::digest(&b[..0x1000]);
+        b[cd + 64..cd + 96].copy_from_slice(&h);
+        b
+    }
+
+    /// The kit asks for the installed agent, which is never the one m27aot makes.
+    #[test]
+    fn the_icon_agent_gets_our_library_like_in_an_installation() {
+        use anathema_rootapply::iconqueue::{patch, AGENT};
+        let d = std::env::temp_dir().join(format!("prepare-agent-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let (plain, queued, f) = (agent(), patch(&agent()).unwrap(), d.join("agent"));
+        let hex = |b: &[u8]| Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let made = |at: &str, want: &[u8]| {
+            fs::write(&f, &plain).unwrap();
+            queue_icons(&f, at, &hex(want)).unwrap();
+            fs::read(&f).unwrap()
+        };
+        assert_ne!(plain, queued);
+        assert!(made(AGENT, &queued) == queued);
+        // a version without the library, and every other program, stay as m27aot made them
+        assert!(made(AGENT, &plain) == plain);
+        assert!(made("/usr/bin/x", &queued) == plain);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
