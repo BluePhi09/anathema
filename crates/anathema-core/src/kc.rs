@@ -872,6 +872,14 @@ mod tests {
         assert!(super::NET_ROOTS.contains(&"com.apple.driver.usb.cdc.ncm"));
     }
 
+    /// Apple's EHCI driver gives the controller only the lower half of an address, so with memory above 4 GB it reads and writes
+    /// somebody else's pages.
+    #[test]
+    fn no_ehci_driver_until_it_can_address_all_memory() {
+        let roots = super::file_roots();
+        assert!(!roots.iter().any(|r| r.contains("EHCI")), "see the remark in tools/kc-roots.txt");
+    }
+
     #[test]
     fn anathemarge_needs_realteks_notice() {
         let d = std::env::temp_dir().join(format!("anathema-rge-notice-{}", std::process::id()));
