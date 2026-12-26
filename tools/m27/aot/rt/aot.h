@@ -62,6 +62,10 @@ typedef struct cpu {
  * frame. The word sits just before the cpu_t (aot_cpu allocates CPU_PRE bytes in front): the check is in
  * the code after every call, and at -8 it is three bytes shorter than a field past the registers. */
 #define CPU_PRE 64
+/* Every arm stack lies in this window of 1 TB, which nothing else uses, so that any image can tell the memory of translated
+ * functions, its own and other images', by the address (aot_swhook.c). */
+#define ARM_WINDOW 0x6a
+#define IN_ARM_STACK(a) ((u64)(a) >> 40 == ARM_WINDOW)
 #define CEXC(c) (((u64 *)(c))[-1])
 #define EXC __builtin_expect(CEXC(c) != 0, 0)
 /* key: the call's address - image base (or its unwind range's start), bit 0 set when the site has no
@@ -76,6 +80,8 @@ int aot_eh_unwind(cpu_t *c, u64 key);
  * caller's return site is one too: Go's gogo sets lr. */
 #define AOT_JUMP 1ull
 #define CJMP(c) (((u64 *)(c))[-2])
+/* set while aot_swlayout.c asks a value witness of the program what its own rule is: aot_swhook.c stays out of that call */
+#define CTRY(c) (((u64 *)(c))[-3])
 #define AOT_RESUME 0xffffffffu
 /* key: the call's address - image base, bit 0 set when the site has no landing pad; ret: its return site.
  * 1: land on the pad, 2: go on at the return site, 0: return. */
@@ -100,12 +106,14 @@ typedef struct erec {
 #define FSAVE (c->nzcv = (N << 3) | (Z << 2) | (C << 1) | V)
 #define FLOAD do { u64 _f = c->nzcv; N = (_f >> 3) & 1; Z = (_f >> 2) & 1; C = (_f >> 1) & 1; V = _f & 1; } while (0)
 
-/* Guest memory access: unaligned, may alias anything. */
-typedef u8 __attribute__((may_alias, aligned(1))) a_u8;
-typedef u16 __attribute__((may_alias, aligned(1))) a_u16;
-typedef u32 __attribute__((may_alias, aligned(1))) a_u32;
-typedef u64 __attribute__((may_alias, aligned(1))) a_u64;
-typedef u128 __attribute__((may_alias, aligned(1))) a_u128;
+/* Guest memory access: unaligned, may alias anything. Volatile: another thread may change it between two reads of one
+ * address or wait for a write, and the compiler would make one access of them or move them out of a loop. 128 bits as a
+ * vector: a volatile __int128 is read in two halves. */
+typedef volatile u8 __attribute__((may_alias, aligned(1))) a_u8;
+typedef volatile u16 __attribute__((may_alias, aligned(1))) a_u16;
+typedef volatile u32 __attribute__((may_alias, aligned(1))) a_u32;
+typedef volatile u64 __attribute__((may_alias, aligned(1))) a_u64;
+typedef volatile v2u64 __attribute__((may_alias, aligned(1))) a_u128;
 #define M8(a) (*(a_u8 *)(uintptr_t)(a))
 #define M16(a) (*(a_u16 *)(uintptr_t)(a))
 #define M32(a) (*(a_u32 *)(uintptr_t)(a))
@@ -227,6 +235,10 @@ typedef struct xframe {
 void aot_xcall(xframe *f);
 void aot_call_generic(cpu_t *c, u64 target);
 int aot_is_entry(u64 target);
+/* aot_abi.c: before a call to a native async function: fn(arg, registers) when it goes back to its continuation, before
+ * that runs. The registers: the results in rdi, rsi, rdx, rcx, r8, r9, then rax, then r13, the error of a throwing one. */
+enum { AOT_BACK_ERROR = 7 };
+void aot_when_back(cpu_t *c, void (*fn)(void *arg, u64 *regs), void *arg);
 int aot_typed_stub_call(cpu_t *c, u64 target);
 int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry);
 

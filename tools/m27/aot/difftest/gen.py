@@ -54,6 +54,9 @@ EXT double (*pmath)(double, double); EXT int (*pchar)(int); EXT int (*pprint)(ch
 /* every float to integer conversion: out of the type's range C's own is undefined, and a register's old upper bits then
    became an index past an array's end */
 static inline int64_t f2i(double d) { int64_t r; __asm__("fcvtzs %0, %d1" : "=r"(r) : "w"(d)); return r; }
+/* -0 becomes 0: which zero fmax and fmin return is up to the library (arm64's and x86_64's differ). Not a plain + 0.0, which
+   -ffast-math takes away: random program 1798211725 */
+static inline double pz(double d) { double r; __asm__("fadd %d0, %d1, %d2" : "=w"(r) : "w"(d), "w"(0.0)); return r; }
 static inline void hi(uint64_t v) { H = (H ^ v) * 1099511628211u; H ^= H >> 31; }
 static inline void hd(double d) { union { double d; uint64_t u; } x = {d}; volatile uint64_t u = x.u; hi((u & 0x7fffffffffffffffull) > 0x7ff0000000000000ull ? 7 : u); }
 '''
@@ -176,8 +179,7 @@ class G:
         if x < 0.39: return self.conv(t, self.vamix(d), ('f', 'double'))
         if x < 0.41:
             q = r.randrange(3)
-            # + 0.0: which zero fmax and fmin return is up to the library
-            if q == 0: return self.conv(t, '((*pmath)(%s, %s) + 0.0)' % (self.ex(('f', 'double'), d + 1), self.ex(('f', 'double'), d + 1)), ('f', 'double'))
+            if q == 0: return self.conv(t, 'pz((*pmath)(%s, %s))' % (self.ex(('f', 'double'), d + 1), self.ex(('f', 'double'), d + 1)), ('f', 'double'))
             if q == 1: return '(%s)(*pchar)(%s & 127)' % (t[1], self.ex(('i', 'int32_t'), d + 1))
             return '(%s)({ char b[80]; int n = (*pprint)(b, 80, "%%d %%g %%s %%llx", %s, %s, "x", (unsigned long long)%s); hi(b[0] ^ b[n - 1] << 8); n; })' % (t[1], self.ex(('i', 'int32_t'), d + 1), self.ex(('f', 'double'), d + 1), self.ex(('i', 'uint64_t'), d + 1))
         if x < 0.46: return '(%s ? %s : %s)' % (self.cond(d + 1), self.ex(t, d + 1), self.ex(t, d + 1))

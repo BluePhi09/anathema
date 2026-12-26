@@ -884,18 +884,30 @@ pub fn featureflags_wrapper(t: &mut Tree) -> Result<()> {
 /// The icons secinitd asks for wait behind everybody else's (tools/m27/r273/iconqueue): library and patched agent, or
 /// neither when the agent isn't the expected one.
 pub fn icon_queue(t: &mut Tree) -> Result<()> {
-    use anathema_rootapply::iconqueue::{patch, AGENT, LIBRARY, LIBRARY_BYTES};
     t.say("== icons for new containers after everybody else's");
-    match fs::read(t.p(AGENT)).map_err(Into::into).and_then(|a| patch(&a)) {
-        Ok(p) => {
-            // the library first: a failure here ends the installation, and never leaves an agent without its library
-            t.put(&LIBRARY[1..], LIBRARY_BYTES, 0o755)?;
-            t.put(&AGENT[1..], &p, 0o755)?;
-            t.say(format!("icon queue: installed {LIBRARY}, iconservicesagent loads it"));
-        }
-        Err(e) => t.say(format!("icon queue: left out, iconservicesagent stays as it is ({e:#})")),
-    }
+    let done = anathema_rootapply::iconqueue::install(t)?;
+    t.say(done);
     Ok(())
+}
+
+impl anathema_rootapply::iconqueue::Files for Tree {
+    fn read(&self, path: &str) -> Result<Vec<u8>> {
+        fs::read(self.p(path)).with_context(|| format!("reading {path}"))
+    }
+    fn meta(&self, path: &str) -> Option<(u32, u32, u32)> {
+        let owner = |k: &str| self.meta.get(path.trim_matches('/')).and_then(|o| o.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let file = fs::symlink_metadata(self.p(path)).ok()?.is_file();
+        file.then_some((self.mode_of(path).ok()?.into(), owner("uid"), owner("gid")))
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        let new = format!("{path}.new");
+        self.put(&new, data, 0o755)?;
+        self.set(&new, Some(0), Some(0), None);
+        self.rename(&new, path)
+    }
+    fn remove(&mut self, path: &str) -> Result<()> {
+        Tree::remove(self, path).map(drop)
+    }
 }
 
 /// Everything of apply.sh after the dyld caches, in its order. `now` = creation time for the new user.
@@ -1676,6 +1688,23 @@ mod tests {
         assert_eq!(fs::read(t.p(AGENT)).unwrap(), b"another agent");
         assert!(!t.exists(LIBRARY));
         assert!(t.log.iter().any(|l| l.contains("icon queue: left out")));
+    }
+
+    // m27aot's agent is Apple's code and not in the repo: the tests of anathema-rootapply have a made one
+    #[test]
+    fn the_icon_librarys_file_is_read_back_as_written() {
+        use anathema_rootapply::iconqueue::{Files, LIBRARY, LIBRARY_BYTES};
+        let tmp = Tmp::new("iconfile");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        assert_eq!(Files::meta(&t, LIBRARY), None);
+        t.put(&LIBRARY[1..], b"an older one", 0o600).unwrap();
+        t.set(LIBRARY, Some(501), Some(20), None);
+        assert_eq!(Files::meta(&t, LIBRARY), Some((0o600, 501, 20)));
+        Files::write(&mut t, LIBRARY, LIBRARY_BYTES).unwrap();
+        assert_eq!(Files::meta(&t, LIBRARY), Some((0o755, 0, 0)));
+        assert!(Files::read(&t, LIBRARY).unwrap() == LIBRARY_BYTES && !t.exists(&format!("{LIBRARY}.new")));
+        Files::remove(&mut t, LIBRARY).unwrap();
+        assert!(!t.exists(LIBRARY) && !t.meta.contains_key(&LIBRARY[1..]));
     }
 
     #[test]

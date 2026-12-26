@@ -69,6 +69,8 @@ pub struct Scenario {
     pub room: bool,
     /// the second drive holds an unfinished installation of ours, and a blank USB drive is plugged in
     pub unfinished: bool,
+    /// like `room`, but the free space is just too small
+    pub tight: bool,
     /// the second drive is the one a power cut leaves: a Debian, then our three half-made partitions. "full": nothing
     /// is free. "room": the drive is larger and has free space behind them. "twice": two half-made installations
     pub cut: Option<String>,
@@ -94,7 +96,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false, firmware: false }
+        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, tight: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false, firmware: false }
     }
 }
 
@@ -141,6 +143,7 @@ impl Scenario {
                 "nopack" => sc.no_pack = true,
                 "room" => sc.room = true,
                 "unfinished" => sc.unfinished = true,
+                "tight" => sc.tight = true,
                 "cut" => sc.cut = Some(v.to_string()),
                 "damaged" => sc.damaged = true,
                 "unrecognised" => sc.unrecognised = true,
@@ -491,6 +494,10 @@ impl Platform for Sim {
         if self.sc.room {
             // Windows on a smaller partition, its recovery partition at the end, 220 GiB between
             d[0].parts[2].size = 250_000 * MIB;
+        }
+        if self.sc.tight {
+            // the same, with 105 GiB between: a little under what an installation needs
+            d[0].parts[2].size = 367_760 * MIB;
         }
         if self.sc.unfinished {
             let ours = |n, start_mib, size_mib, kind: &str, name: &str, fs: &str| part(n, start_mib, size_mib, kind, name, fs, "");

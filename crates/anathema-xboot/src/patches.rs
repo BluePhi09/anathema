@@ -221,6 +221,14 @@ pub const AMD_PATCHES: &[Patch] = &[
         replace: &[0x89, 0xc0, 0xb8, 0x06, 0x01, 0x07, 0x00, 0xba, 0x06, 0x01, 0x07, 0x00, 0x0f, 0x30, 0x90, 0x90],
         why: "mtrr_update_action: fix PAT #2 (amd_vanilla)",
     },
+    // serial_init takes any address that keeps a value for a uart. 0xfe034000 is the debug uart of intel's chipsets; on
+    // a Lenovo 83JN (Krackan) something unknown there keeps it, and got every kprintf character. `mmio_uart=` still works
+    Patch {
+        va: 0xffff_ff80_00ab_feaa,
+        expect: &[0xbb, 0x00, 0x40, 0x03, 0xfe],
+        replace: &[0xe9, 0xe9, 0x00, 0x00, 0x00],
+        why: "serial_init: go straight to com1, the fixed addresses of intel's lpss uart are something else on amd",
+    },
 ];
 
 /// What the AMD kernel is told about the processor. Intel's MSR_CORE_THREAD_COUNT and CPUID leaf 4 don't exist on
@@ -408,6 +416,29 @@ pub const KEXTD_BUSY_PATCHES: &[Patch] = &[Patch {
     why: "StartIOKitMatching: do not hold the registry root busy waiting for the kext daemon",
 }];
 
+// always applied: the nmi and debug entries load cr3 from cpu_shadowtask_cr3 in the per-cpu shadow page. only a switch
+// to another address space sets it, so until a cpu has run its first process it is 0 and an nmi there ends in a triple
+// fault. the kernel sends nmis to cpus that do not answer (tlb flush and spinlock timeouts), so such a panic early in
+// the boot was a reset without a word. pmap_cpu_init now starts it with the kernel's cr3, like cpu_kernel_cr3 beside it.
+// the room comes from the lookup of cpu_data_ptr[cpu_number], which is the pointer already in rax.
+pub const EARLY_NMI_PATCHES: &[Patch] = &[
+    Patch {
+        // movslq 0x20(%rax), %rdx; movq (%r14,%rdx,8), %rdx; movq 0x140(%rdx), %rdx; movq %rcx, 0xf0(%rdx)
+        // becomes movq 0x140(%rax), %rdx; movq %rcx, 0xf0(%rdx); movq %rcx, 0x100(%rdx); nop
+        va: 0xffff_ff80_003d_773e,
+        expect: &[0x48, 0x63, 0x50, 0x20, 0x49, 0x8b, 0x14, 0xd6, 0x48, 0x8b, 0x92, 0x40, 0x01, 0x00, 0x00, 0x48, 0x89, 0x8a, 0xf0, 0x00, 0x00, 0x00],
+        replace: &[0x48, 0x8b, 0x90, 0x40, 0x01, 0x00, 0x00, 0x48, 0x89, 0x8a, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x89, 0x8a, 0x00, 0x01, 0x00, 0x00, 0x90],
+        why: "pmap_bootstrap: give the nmi entry a cr3 before the first process, an nmi early in the boot was a triple fault",
+    },
+    Patch {
+        // the same for the other cpus, with leaq cpu_data_ptr(%rip), %rsi in front of the lookup
+        va: 0xffff_ff80_003d_6cd8,
+        expect: &[0x48, 0x63, 0x50, 0x20, 0x48, 0x8d, 0x35, 0x7d, 0x43, 0xaa, 0x00, 0x48, 0x8b, 0x14, 0xd6, 0x48, 0x8b, 0x92, 0x40, 0x01, 0x00, 0x00, 0x48, 0x89, 0x8a, 0xf0, 0x00, 0x00, 0x00],
+        replace: &[0x48, 0x8b, 0x90, 0x40, 0x01, 0x00, 0x00, 0x48, 0x89, 0x8a, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x89, 0x8a, 0x00, 0x01, 0x00, 0x00, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+        why: "pmap_cpu_init: the same for the other cpus",
+    },
+];
+
 // always applied: work_interval_ctl() asks priv_check_cred(PRIV_WORK_INTERVAL) before creating a work
 // interval. the privilege is normally granted by a MAC policy from the caller's entitlements; with the amfi
 // stand-in nothing grants it, the call returns EPERM, and WindowServer (which does not check) passes the null
@@ -417,6 +448,17 @@ pub const WORK_INTERVAL_PATCHES: &[Patch] = &[Patch {
     expect: &[0xe8, 0x19, 0x6b, 0xfb, 0xff],
     replace: &[0x31, 0xc0, 0x90, 0x90, 0x90],
     why: "work_interval_ctl: allow creating work intervals without the PRIV_WORK_INTERVAL grant (no amfi to grant it)",
+}];
+
+// always applied: without a serial port PE_init_kprintf sends kprintf to the screen, which takes a lock. "TSC sync for
+// cpu" is printed while the other processors are held in a rendezvous: if one of them has that lock, the lock times out
+// and the kernel panics, this early often as a silent reset. Without the jump PE_kputc stays pal_serial_putc, which
+// returns at once when there is no port.
+pub const KPRINTF_PATCHES: &[Patch] = &[Patch {
+    va: 0xffff_ff80_00b1_566f,
+    expect: &[0x85, 0xc0, 0x74, 0xde],
+    replace: &[0x85, 0xc0, 0x90, 0x90],
+    why: "PE_init_kprintf: no kprintf on the screen without a serial port, its lock can stop the start of the other cpus",
 }];
 
 // always applied: necp drops socket traffic on interfaces it treats as management interfaces unless the
@@ -588,6 +630,19 @@ pub fn apply_dyn_patch_in_buf(buf: &mut [u8], buf_base_va: u64, patch: &DynPatch
 
 pub fn apply_patch_in_buf(buf: &mut [u8], buf_base_va: u64, patch: &Patch) -> PatchOutcome {
     apply_bytes(buf, buf_base_va, patch.va, patch.expect, patch.replace)
+}
+
+/// The patches whose place in the kernel file holds neither the bytes they expect nor their own, asked before the
+/// firmware is gone: while they are applied, only the serial port can say so.
+pub fn patches_out_of_place<'p, 'f>(lists: &[&'p [Patch]], file_bytes: impl Fn(u64, usize) -> Option<&'f [u8]>) -> Vec<&'p Patch> {
+    lists
+        .iter()
+        .flat_map(|l| l.iter())
+        .filter(|p| {
+            let there = file_bytes(p.va - KBASE, p.expect.len());
+            there != Some(p.expect) && there != Some(p.replace)
+        })
+        .collect()
 }
 
 fn apply_bytes(buf: &mut [u8], buf_base_va: u64, va: u64, expect: &[u8], replace: &[u8]) -> PatchOutcome {
@@ -811,6 +866,75 @@ pub fn intel_needs_cpuid_spoof(leaf1_eax: u32) -> bool {
     let (family, model) = cpuid_family_model(leaf1_eax);
     family != 6 || !KERNEL_INTEL_MODELS.contains(&(model as u8))
 }
+
+/// Whether an Intel processor takes the "msr" and "xcpm" patches of the AMD set. `asked`: \\anathema\\xpatch-amd, which
+/// every install carries. A processor the kernel does not know takes them always: spoofed to Haswell it runs the code
+/// that reads MSRs 0x198, 0x194 and 0xce in tsc_init and sets up Haswell's power management.
+pub fn intel_takes_msr_patches(leaf1_eax: u32, asked: bool) -> bool {
+    asked || intel_needs_cpuid_spoof(leaf1_eax)
+}
+
+/// What the loader reads from an Intel processor to decide on its topology.
+#[derive(Debug, Clone, Copy)]
+pub struct IntelCpu {
+    pub leaf1_eax: u32,
+    /// leaf 7 EDX bit 15: performance and efficiency cores in one package
+    pub hybrid: bool,
+    /// leaf 0xb: threads of the core the loader runs on, and logical processors in the package
+    pub per_core: u32,
+    pub threads: u32,
+    /// processors the MADT lists as enabled, None if it could not be read
+    pub listed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntelTopology {
+    /// the kernel reads it by itself
+    Kernel,
+    /// every logical processor its own package (`AmdTopology::FLAT`)
+    Flat,
+}
+
+/// The kernel takes every core for equal: packages x threads per package has to give the number of processors the MADT
+/// lists, else x86_validate_topology panics. Performance cores with two threads beside efficiency cores with one never
+/// fit that. Processors the kernel knows are left alone.
+pub fn intel_topology(c: &IntelCpu) -> IntelTopology {
+    let per_core = c.per_core.max(1);
+    if !intel_needs_cpuid_spoof(c.leaf1_eax) {
+        IntelTopology::Kernel
+    } else if c.hybrid || c.threads % per_core != 0 || c.listed.is_some_and(|n| n != c.threads) {
+        IntelTopology::Flat
+    } else {
+        IntelTopology::Kernel
+    }
+}
+
+/// From Skylake on tsc_init takes the TSC speed from cpuid leaf 0x15 (EBX/EAX x crystal) and divides by EAX. Firmware
+/// and hypervisors may leave the leaf empty, which is a divide error before the kernel can print. Then its quotient is
+/// replaced by the speed the loader measured. None where the leaf is filled or the kernel does not read it.
+pub fn tsc_leaf15_patch(leaf1_eax: u32, max_leaf: u32, eax: u32, ebx: u32, tsc_hz: u64) -> Option<DynPatch> {
+    let (family, model) = cpuid_family_model(leaf1_eax);
+    let reads_it = family == 6 && [0x4e, 0x5e, 0x55, 0x8e, 0x9e, 0x7d, 0x7e, 0x9f, 0xa5].contains(&model);
+    if !reads_it || (max_leaf >= 0x15 && eax != 0 && ebx != 0) || tsc_hz == 0 {
+        return None;
+    }
+    // mov $hz,%rax; jmp past both divisions
+    let mut replace = alloc::vec![0x48, 0xb8];
+    replace.extend_from_slice(&tsc_hz.to_le_bytes());
+    replace.extend_from_slice(&[0xeb, 0x10]);
+    replace.extend_from_slice(&TSC_LEAF15_SITE[replace.len()..]);
+    Some(DynPatch {
+        va: 0xffff_ff80_0040_3c60,
+        expect: TSC_LEAF15_SITE,
+        replace,
+        why: "tsc_init: cpuid leaf 0x15 is empty, use the measured tsc speed instead of dividing by zero",
+    })
+}
+
+const TSC_LEAF15_SITE: &[u8] = &[
+    0x4c, 0x89, 0xf8, 0x48, 0x0f, 0xaf, 0xc3, 0x48, 0x89, 0xc1, 0x48, 0xc1, 0xe9, 0x20, 0x74, 0x07, 0x31, 0xd2, 0x49,
+    0xf7, 0xf6, 0xeb, 0x05, 0x31, 0xd2, 0x41, 0xf7, 0xf6,
+];
 
 /// Writes the CPUID Haswell spoof cave and patches the check site to jump through it.
 pub fn build_amd_cpuid_spoof_cave(

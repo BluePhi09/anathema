@@ -8,6 +8,7 @@
 ../tests/go_resume_test.c
 ../tests/fnptr_call_test.c flags="-O1 -w -framework CoreFoundation"
 ../tests/fnptr_pass_test.c xlib=fnptr_pass_lib.c:libfp.dylib
+../tests/lazy_args_test.c flags="-O2 -Wl,-lazy-lz -Wl,-lazy_framework,CoreGraphics" sdkmin=27.0
 ../tests/fnptr_var_test.c
 ../tests/gss_oid_test.c flags="-O1 -framework GSS"
 ../tests/mach_vm_map_test.c flags=-O2

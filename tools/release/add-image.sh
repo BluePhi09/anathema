@@ -55,7 +55,7 @@ if image != sys.argv[2]:
     sys.exit(f"add-image: {d} is about another image ({image[:16]}, this one is {sys.argv[2][:16]})")
 if drawn.get("card") is not True:
     sys.exit(f"add-image: in {d} the processor drew the desktop, not the graphics card: {drawn}")
-' "$CARD_TEST" "$(zstd -dcq "$file" | shasum -a 256 | cut -d' ' -f1)" || exit 1 ;;
+' "$CARD_TEST" "$(zstd -dcq "$file" | if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1)" || exit 1 ;;
         esac
     fi
     # the archive that goes with an image has the licences of the Rust crates in it, as they are in this checkout

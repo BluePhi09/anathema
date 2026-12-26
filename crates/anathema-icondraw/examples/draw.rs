@@ -5,7 +5,7 @@ use anathema_icondraw::*;
 use std::time::Instant;
 
 fn read(text: &str) -> Option<Icon> {
-    let mut icon = Icon { background: None, groups: vec![] };
+    let mut icon = Icon { look: Look::Light, background: None, groups: vec![] };
     let mut lines = text.lines();
     while let Some(l) = lines.next() {
         let mut w = l.split_whitespace();
@@ -31,10 +31,14 @@ fn read(text: &str) -> Option<Icon> {
                 icon.groups.push(Group {
                     blend: blend as u32,
                     opacity,
-                    translucency: if on != 0.0 { value } else { 0.0 },
+                    translucency: value,
+                    blur: 0.0,
+                    edges: on != 0.0,
+                    by_element: false,
                     shadow: [Shadow::None, Shadow::None, Shadow::Colored, Shadow::Neutral][shadow as usize],
                     shadow_opacity,
-                    dark_inside: last != 0.0,
+                    dark_inside: last == 1.0,
+                    dark_outside: last == 2.0,
                     lens: [b1, b2],
                     layers: vec![],
                 });
@@ -47,7 +51,16 @@ fn read(text: &str) -> Option<Icon> {
                     "solid" => Some(Paint::Solid(color(&mut || w.next()?.parse().ok())?)),
                     _ => Some(Paint::Gradient(gradient(&mut || w.next()?.parse().ok(), None)?)),
                 };
-                let layer = Layer { glass: kind == 1.0, frame: [x, y, width, height], view: [vw, vh], blend: blend as u32, opacity, fill, paths: vec![], picture: None };
+                let layer = Layer {
+                    glass: kind == 1.0,
+                    frame: [x, y, width, height],
+                    view: [vw, vh],
+                    mirrored: false,
+                    blend: blend as u32,
+                    opacity,
+                    fill,
+                    ..Default::default()
+                };
                 icon.groups.last_mut()?.layers.push(layer);
             }
             "path" => {
@@ -57,7 +70,12 @@ fn read(text: &str) -> Option<Icon> {
                     "s" => Paint::Solid(color(&mut || w.next()?.parse().ok())?),
                     _ => Paint::Gradient(gradient(&mut || w.next()?.parse().ok(), Some(&mut opacity))?),
                 };
-                icon.groups.last_mut()?.layers.last_mut()?.paths.push(Path { outline: Outline { d: lines.next()?.into(), even_odd, transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }, paint, opacity, clips: vec![] });
+                icon.groups.last_mut()?.layers.last_mut()?.paths.push(Path {
+                    outline: Outline { d: lines.next()?.into(), even_odd, transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] },
+                    paint,
+                    opacity,
+                    clips: vec![],
+                });
             }
             _ => return None,
         }

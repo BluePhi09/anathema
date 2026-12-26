@@ -70,6 +70,11 @@ pub fn madt_without_smt(madt: &[u8], smt_bits: u32) -> Option<(Vec<u8>, Vec<u32>
     Some((t, kept, off))
 }
 
+/// How many processors the MADT lists as enabled: the kernel registers one for each.
+pub fn madt_enabled_cpus(madt: &[u8]) -> Option<u32> {
+    madt_without_smt(madt, 0).map(|(_, kept, _)| kept.len() as u32)
+}
+
 /// Points the XSDT entry that holds `old` at `new` and redoes the checksum; false if no entry holds `old`.
 pub fn xsdt_repoint(xsdt: &mut [u8], old: u64, new: u64) -> bool {
     let Some(e) = xsdt.get_mut(36..).and_then(|b| b.chunks_exact_mut(8).find(|e| u64::from_le_bytes((&**e).try_into().unwrap()) == old)) else {

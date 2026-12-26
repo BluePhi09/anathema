@@ -1,0 +1,21 @@
+[package]
+name = "anathema-iconservice"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Our icon drawing for macOS' icon service: the C side of anathema-icondraw"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# TEST ONLY: the drawing of icons with 128 pixels panics
+test-panic = []
+# the same with a picture of colours that are no numbers
+test-broken = []
+
+[dependencies]
+anathema-icondraw = { path = "../anathema-icondraw" }
+anyhow = "1"
+lzfse_rust = "0.2"

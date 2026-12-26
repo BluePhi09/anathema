@@ -133,7 +133,13 @@ pub(crate) fn made(sides: &[usize], rgba: impl Fn(usize, usize, usize) -> [u8; 4
                     let (left, up, corner) = (get(4, 0), get(0, 1), if x < 4 || y < 1 { 0 } else { get(4, 1) });
                     let p = left + up - corner;
                     let (l, u, c) = ((p - left).abs(), (p - up).abs(), (p - corner).abs());
-                    let paeth = if l <= u && l <= c { left } else if u <= c { up } else { corner };
+                    let paeth = if l <= u && l <= c {
+                        left
+                    } else if u <= c {
+                        up
+                    } else {
+                        corner
+                    };
                     let guess = [0, left, up, (left + up) / 2, paeth][filter as usize];
                     raw.push(px[y * row + x].wrapping_sub(guess as u8));
                 }

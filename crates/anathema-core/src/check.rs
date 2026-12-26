@@ -87,9 +87,10 @@ pub fn gpu(vendor: u16, device: u16) -> (String, String) {
     judge(&serde_json::from_str(COMPAT).unwrap(), "gpu", &json!({"class": 0x300, "vendor": vendor, "device": device}))
 }
 
-/// (vendor, device) of every PCI function of the PC this runs on, None where this system can't be asked.
+/// (vendor, device) of every PCI function of the PC this runs on, None where this system can't be asked. Every PC has
+/// some: an empty list is a list that could not be read.
 pub fn pci() -> Option<Vec<(u16, u16)>> {
-    Some(probe().ok()?.pci.iter().map(|p| (p.vendor, p.device)).collect())
+    Some(probe().ok()?.pci.iter().map(|p| (p.vendor, p.device)).collect()).filter(|p: &Vec<_>| !p.is_empty())
 }
 
 /// (vendor, product, a Bluetooth controller) of every USB device of the PC this runs on; empty where nobody can tell.

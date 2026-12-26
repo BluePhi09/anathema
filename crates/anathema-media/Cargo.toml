@@ -11,6 +11,15 @@ path = "src/lib.rs"
 name = "anathema-media"
 path = "src/main.rs"
 
+[features]
+default = ["packed"]
+# the reader for packed icon pictures, src/icons/packed.rs; without it macOS draws those icons
+packed = []
+
+[[test]]
+name = "packed_memory"
+required-features = ["packed"]
+
 [dependencies]
 anyhow = "1"
 anathema-icondraw = { path = "../anathema-icondraw" }

@@ -463,6 +463,33 @@ fn the_kext_reader_accepts_our_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// The kernel ends the icon service if one page of the library doesn't match its signature.
+#[test]
+fn the_icon_librarys_own_signature_is_intact() {
+    let good = anathema_rootapply::iconqueue::LIBRARY_BYTES;
+    let ok = |d: &[u8]| tc::signature(d).is_some_and(|s| s.adhoc() && s.verified() && !s.cms);
+    assert!(ok(good));
+    for page in 0..good.len() / 4096 {
+        // up to the signature itself, whose place is the last load command's
+        let mut bad = good.to_vec();
+        bad[page * 4096 + 2048] ^= 1;
+        let signed = page * 4096 + 2048 < signed_bytes(good);
+        assert!(!signed || !ok(&bad), "page {page}");
+    }
+}
+
+fn signed_bytes(d: &[u8]) -> usize {
+    let le = |at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+    let mut at = 32;
+    for _ in 0..le(16) {
+        if le(at) == 0x1d {
+            return le(at + 8) as usize;
+        }
+        at += le(at + 4) as usize;
+    }
+    panic!("no signature");
+}
+
 // The install step puts libIconQueue into m27aot's iconservicesagent: with and without it the agent is listed as
 // m27aot's output, anything else at its path still ends the build, and the library (not Apple's) stays out.
 #[test]

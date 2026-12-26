@@ -81,6 +81,8 @@ pub enum Act {
     /// a maker's firmware licence: agreed to, or on without it
     Firmware(bool),
     AskErase,
+    /// the "Start over" question for the chosen drive
+    StartOver,
     SubmitAccount,
     AskStop,
     Retry,
@@ -194,6 +196,8 @@ pub struct App {
     pub(crate) body_bottom: f32,
     /// the drive whose warning that installing erases it has been brought into view
     pub(crate) warned_for: Option<DriveKey>,
+    /// "Erase the whole drive" was ticked on a drive where that would erase another system beside a stopped installation
+    pub(crate) erase_ticked: Option<DriveKey>,
     /// how much of the page was out of sight last frame, above and below, and how tall the part in sight is
     scroll_room: (f32, f32, f32),
     /// what the keys asked the page to scroll by, not yet done
@@ -284,6 +288,7 @@ impl App {
             turned: f64::NEG_INFINITY,
             body_bottom: 0.0,
             warned_for: None,
+            erase_ticked: None,
             scroll_room: (0.0, 0.0, 0.0),
             scroll_by: 0.0,
             last_widgets: vec![],
@@ -424,7 +429,7 @@ impl App {
             Act::Disagree => self.open(Dialog::Disagree, now),
             Act::AskErase => {
                 self.sync_place();
-                if let Some(d) = self.chosen_disk() {
+                if let Some(d) = self.chosen_disk().filter(|_| self.may_install()) {
                     if matches!(self.snap.other, OtherSystem::Looking | OtherSystem::Named { .. } | OtherSystem::Several(_)) {
                         self.start_choice = Start::Other;
                         self.open(Dialog::Which(Box::new(d)), now);
@@ -449,7 +454,16 @@ impl App {
             Act::NetApplyManual => self.apply_manual(),
             Act::NetCancel => self.net_view = NetView::Main,
             Act::NetJoin => self.join_wifi(),
-            Act::Rescan => self.backend.send(Cmd::Disks),
+            Act::Rescan => {
+                self.erase_ticked = None;
+                self.backend.send(Cmd::Disks);
+            }
+            Act::StartOver => {
+                if let Some(d) = self.chosen_disk() {
+                    self.start_over_asked = false;
+                    self.open(Dialog::StartOver(Box::new(d)), now);
+                }
+            }
             Act::Keyboard => {
                 self.kb_filter.clear();
                 self.open(Dialog::Keyboard, now);
@@ -531,6 +545,17 @@ impl App {
         }
     }
 
+    /// The chosen drive, when installing as it stands would erase what an installation that stopped was put beside.
+    /// There "Start over" is the default answer, and erasing is only taken after it was ticked.
+    pub fn erase_is_a_trap(&self) -> Option<Disk> {
+        self.chosen_disk().filter(|d| d.stopped_beside() && self.chosen_place() == Place::Whole)
+    }
+
+    /// "Install…" can be pressed for the drive and the place that are chosen.
+    pub(crate) fn may_install(&self) -> bool {
+        self.erase_is_a_trap().is_none_or(|d| self.erase_ticked == Some(d.key()))
+    }
+
     /// Looks for other systems whenever the drive or the place on it has changed.
     pub(crate) fn look_for_others(&mut self) {
         let Some(d) = self.chosen_disk() else { return };
@@ -581,6 +606,7 @@ impl App {
     /// The default for a drive that has just been chosen: beside what is there whenever that is possible, because
     /// that keeps everything; erasing the whole drive is a deliberate second choice.
     pub(crate) fn choose_disk(&mut self, d: &Disk) {
+        self.erase_ticked = None;
         self.disk_choice = Some(d.id.clone());
         self.beside = (!d.regions().is_empty()).then_some(0);
         self.beside_region = d.regions().first().cloned();
@@ -822,7 +848,8 @@ impl App {
                 }
             }
             if enter_free && clicked.is_none() {
-                clicked = primary;
+                // where installing would be the trap, "Start over" on the page is the screen's main thing
+                clicked = primary.or_else(|| (self.screen == Screen::Disk && self.erase_is_a_trap().is_some()).then_some(Act::StartOver));
             }
             // Escape is Back where Back exists and is safe
             if escape && !open && clicked.is_none() && f.buttons.iter().any(|b| b.act == Act::Back && b.enabled) {

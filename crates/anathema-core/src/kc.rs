@@ -172,7 +172,7 @@ const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 11;
+const LINK_REV: u32 = 12;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -547,7 +547,11 @@ pub fn parts(ctx: &Ctx, out: &Path) -> Result<()> {
     }
     realtek_notice(&ctx.assets)?;
     // each one found is linked with its bundle id as a root; all of them start only for their own hardware
-    let have: Vec<&kexts::Kext> = kexts::linkable().filter(|k| ctx.assets.join(k.folder()).join("Contents/Info.plist").is_file()).collect();
+    let (wifi, line) = crate::firmware::wifi_driver(ctx.pci.as_deref());
+    let have: Vec<&kexts::Kext> = kexts::linkable().filter(|k| (wifi || k.name != IO80211_DRIVER) && ctx.assets.join(k.folder()).join("Contents/Info.plist").is_file()).collect();
+    if ctx.assets.join(format!("{IO80211_DRIVER}.kext/Contents/Info.plist")).is_file() {
+        ev::log(line);
+    }
     kexts::no_rivals(&have.iter().map(|k| k.name.as_str()).collect())?;
     for l in kexts::left_out(kexts::all(), &ctx.assets)? {
         ev::warn(l);

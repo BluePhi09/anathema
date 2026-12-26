@@ -480,6 +480,7 @@ impl Program {
                 joins.insert((a as i64 + off) as u64);
             }
         }
+        joins.extend(self.eh.pads.iter().copied());
         let mut reads: Vec<(u64, u64)> = vec![];
         for &s in &starts {
             let e = self.range_end(s);
@@ -654,7 +655,7 @@ impl Program {
                                     }
                                 }
                                 let mut seeds = vec![s];
-                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).map(|&w| w + 4));
+                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
                                 self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
                             });
                             let ok = !set.contains(&a);
@@ -685,7 +686,7 @@ impl Program {
                             let set = bad.entry((k, w0 | 1 << 63)).or_insert_with(|| {
                                 let avoid: Vec<u64> = wrote[k].iter().copied().filter(|&w| same.get(&(w, k as u8)) == Some(&V::Const(c))).collect();
                                 let mut seeds = vec![s];
-                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).map(|&w| w + 4));
+                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
                                 self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
                             });
                             // and that value gets there at all (not a place no path reaches, case 0 of the
@@ -695,7 +696,7 @@ impl Program {
                                     .entry((k, w0 | 1 << 62))
                                     .or_insert_with(|| {
                                         let (giving, others): (Vec<u64>, Vec<u64>) = wrote[k].iter().partition(|&&w| same.get(&(w, k as u8)) == Some(&V::Const(c)));
-                                        let from: Vec<u64> = giving.iter().map(|&w| w + 4).collect();
+                                        let from: Vec<u64> = giving.iter().flat_map(|&w| self.after(w)).collect();
                                         self.reach_avoiding(&from, s, e, &others, known, passed, calls)
                                     })
                                     .contains(&a);
@@ -777,8 +778,9 @@ impl Program {
     /// branches: every instruction starts unknown-yet (not visited), values meet at joins (equal or unknown), and the
     /// loop runs to a fixpoint, so a value that goes round a loop through copies stays known if nothing else reaches.
     /// Chiri keeps a table base in x27 and parks it in x21 inside the loop (`mov x21, x27 ... mov x27, x21`), KeyEcho
-    /// in x17 and x28: the walk above loses those at the loop head. Entries (the start, jumps from other ranges,
-    /// landing pads) start with nothing known; a call that never returns has no successor, other calls clobber what
+    /// in x17 and x28: the walk above loses those at the loop head. Entries (the start, jumps from other ranges)
+    /// start with nothing known, a landing pad with x19..x28 as they were at the calls that unwind to it (the unwinder
+    /// restores those; a base parked there across a `try` comes back in the catch); a call that never returns has no successor, other calls clobber what
     /// `calls` says. A dispatch whose index is bounded (`and #mask`, `ubfx`, a byte or halfword load, or `cmp #n` with
     /// `b.hi` before it) reads no more entries than that. Returns (br, cases, table start, table end).
     #[allow(clippy::too_many_arguments)]
@@ -793,12 +795,10 @@ impl Program {
         external: &BTreeSet<u64>,
         formed: &BTreeSet<u64>,
     ) -> Vec<(u64, Vec<u64>, u64, u64)> {
-        // entries: the start, branch targets from outside the range, landing pads
+        // entries: the start, branch targets from outside the range, landing pads of calls outside it
         let mut entries: BTreeSet<u64> = external.range(s..e).copied().collect();
         entries.insert(s);
-        for &p in self.eh.pads.range(s..e) {
-            entries.insert(p);
-        }
+        entries.extend(self.eh.sites.iter().filter(|&(&from, &(to, p))| p >= s && p < e && (from < s || to > e)).map(|(_, &(_, p))| p));
         let dispatches: Vec<(u64, u8)> = self
             .insns
             .range(s..e)
@@ -861,7 +861,13 @@ impl Program {
                     }
                     _ => self.transfer(m, a, ins, &mut r, calls),
                 }
-                for t in succ(a, ins) {
+                let mut next: Vec<(u64, [V; 33])> = succ(a, ins).into_iter().map(|t| (t, r)).collect();
+                if let Some(p) = self.pad_of(a).filter(|p| *p >= s && *p < e) {
+                    let mut at = [V::Unk; 33];
+                    at[19..29].copy_from_slice(&r[19..29]);
+                    next.push((p, at));
+                }
+                for (t, r) in next {
                     match st.get_mut(&t) {
                         None => {
                             st.insert(t, r);
@@ -1115,11 +1121,24 @@ impl Program {
                     }
                 }
                 Insn::Ret { .. } | Insn::Eret => {}
-                Insn::Bl { .. } if calls.noret.contains(&a) => {}
-                _ => todo.push(a + 4),
+                Insn::Bl { .. } if calls.noret.contains(&a) => todo.extend(self.pad_of(a)),
+                _ => todo.extend(self.after(a)),
             }
         }
         seen
+    }
+
+    /// The landing pad an exception out of the call at `a` goes to.
+    fn pad_of(&self, a: u64) -> Option<u64> {
+        match self.insns.get(&a) {
+            Some((_, Insn::Bl { .. } | Insn::Blr { .. })) => self.eh.site(a).pad,
+            _ => None,
+        }
+    }
+
+    /// Where the code goes on after `a`, which is no jump: the next instruction, and a call's landing pad.
+    fn after(&self, a: u64) -> impl Iterator<Item = u64> {
+        std::iter::once(a + 4).chain(self.pad_of(a))
     }
 
     /// True if the `br` at `a` leaves the function: a tail call, after the epilogue put the caller's return address back
@@ -1673,17 +1692,35 @@ impl Program {
 
     /// Of x19..x28: the ones the code at `t` changes for its caller, that is writes without having stored them on the
     /// stack before, and the ones it leaves stored there (an outlined prologue). Along the way that takes no conditional
-    /// branch, for 64 instructions: a function saves what it uses before that.
-    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, (u32, u32)>) -> (u32, u32) {
+    /// branch, for 64 instructions or until it goes round: a function saves what it uses before that. And how far it moves sp.
+    /// A saved register is back only when it is loaded from where it was stored: plist's read_next loads a local of its
+    /// loop into x23 (`ldr x23, [sp, #112]`), and counted as x23 back, the loop's second round changed x23, and the caller
+    /// lost its table's base.
+    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, (u32, u32, i64)>) -> (u32, u32, i64) {
         const KEPT: u32 = 0x1ff8_0000;
         if let Some(&v) = memo.get(&t) {
             return v;
         }
-        memo.insert(t, (0, 0)); // a cycle
+        memo.insert(t, (0, 0, 0)); // a cycle
         let (mut set, mut saved, mut x, mut end) = (0u32, 0u32, t, false);
         let mut defs = vec![];
+        let mut seen = std::collections::HashSet::new();
+        // sp here less sp at `t`, and where the registers were stored, from sp at `t`
+        let mut sp = 0i64;
+        let mut slots: HashMap<u8, i64> = HashMap::new();
         for _ in 0..64 {
-            let Some((_, i)) = self.insns.get(&x) else { break };
+            let Some((_, i)) = self.insns.get(&x).filter(|_| seen.insert(x)) else { break };
+            // a load or store at sp, or a change of sp: its address, and sp after it
+            let (at, after) = match *i {
+                Insn::St { addr: Addr::Imm { off, mode }, rn: SP, .. } | Insn::Ld { addr: Addr::Imm { off, mode }, rn: SP, .. } | Insn::Stp { off, mode, rn: SP, .. } | Insn::Ldp { off, mode, rn: SP, .. } => {
+                    (if mode == Mode::Post { sp } else { sp + off }, if mode == Mode::Offset { sp } else { sp + off })
+                }
+                Insn::AddSubImm { sub, rd: SP, rn: SP, imm, .. } => (sp, if sub { sp - imm as i64 } else { sp + imm as i64 }),
+                _ => (sp, sp),
+            };
+            sp = after;
+            // from its own place, or that isn't known (an outlined prologue stored it)
+            let back = |slots: &HashMap<u8, i64>, r: u8, a: i64| slots.get(&r).is_none_or(|&s| s == a);
             let pair = |a: u8, b: u8| (1u32 << (a & 31) | 1 << (b & 31)) & KEPT;
             match *i {
                 Insn::Ret { .. } => {
@@ -1696,15 +1733,40 @@ impl Program {
                     continue;
                 }
                 Insn::Bl { off } if depth < 3 => {
-                    let (w, s) = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
+                    let (w, s, d) = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
+                    sp += d;
                     set |= w & !saved;
                     saved |= s;
                 }
-                Insn::St { size: 3, rt, rn: SP, .. } => saved |= pair(rt, rt) & !set,
-                Insn::Stp { rt, rt2, rn: SP, .. } => saved |= pair(rt, rt2) & !set,
+                Insn::St { size: 3, rt, rn: SP, .. } => {
+                    if pair(rt, rt) & !set & !saved != 0 {
+                        slots.insert(rt, at);
+                    }
+                    saved |= pair(rt, rt) & !set
+                }
+                Insn::Stp { rt, rt2, rn: SP, .. } => {
+                    for (r, a) in [(rt, at), (rt2, at + 8)] {
+                        if pair(r, r) & !set & !saved != 0 {
+                            slots.insert(r, a);
+                        }
+                    }
+                    saved |= pair(rt, rt2) & !set
+                }
                 // back from the stack
-                Insn::Ld { size: 3, rt, rn: SP, .. } if pair(rt, rt) & !saved == 0 => saved &= !pair(rt, rt),
-                Insn::Ldp { rt, rt2, rn: SP, .. } if pair(rt, rt2) & !saved == 0 => saved &= !pair(rt, rt2),
+                Insn::Ld { size: 3, rt, rn: SP, .. } if pair(rt, rt) & !saved == 0 => {
+                    if back(&slots, rt, at) {
+                        saved &= !pair(rt, rt);
+                        slots.remove(&rt);
+                    }
+                }
+                Insn::Ldp { rt, rt2, rn: SP, .. } if pair(rt, rt2) & !saved == 0 => {
+                    for (r, a) in [(rt, at), (rt2, at + 8)] {
+                        if back(&slots, r, a) {
+                            saved &= !pair(r, r);
+                            slots.remove(&r);
+                        }
+                    }
+                }
                 ref i => {
                     defs.clear();
                     writes(i, &mut defs);
@@ -1713,7 +1775,7 @@ impl Program {
             }
             x += 4;
         }
-        let v = (set, if end { saved } else { 0 });
+        let v = if end { (set, saved, sp) } else { (set, 0, 0) };
         memo.insert(t, v);
         v
     }
@@ -1948,6 +2010,35 @@ pub(crate) mod tests {
         let first = |code: &[u32]| Program::build(&image(code)).insns[&CODE].1.clone();
         assert!(matches!(first(&[SQADD, RET]), Insn::VInt { op: IOp::Sqadd, .. }));
         assert_eq!(first(&[SQADD, MRS_FPSR, RET]), Insn::VInterp { word: SQADD });
+    }
+
+    #[test]
+    fn a_local_loaded_into_a_saved_register_is_not_that_register_back() {
+        // plist's XmlReader::next, a loop that calls read_next and dispatches with its table's base in x27; read_next saves
+        // x27 and then uses it for a local of its own loop. The base was lost: "indirect branch ... is not a known
+        // function start" (Anathema's own update helper, at every start).
+        //   0: adrp x27  1: add x27, x27, #0x100  2: bl 12  3: and x8, x8, #7  4: adr x9, 8  5: ldrb w10, [x27, x8]
+        //   6: add x9, x9, x10, lsl #2  7: br x9  8: nop  9: b 2  10: b 2  11: ret
+        //   12: stp x28, x27, [sp, #-32]!  13: ldr x27, [sp, #16]  14: cbz x0, 16  15: b 13  16: ldp x28, x27, [sp], #32  17: ret
+        let code = [
+            0x9000_003b, 0x9104_037b, 0x9400_000a, 0x9240_0908, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, 0xd503_201f, b(-7), b(-8), RET,
+            0xa9be_6ffc, 0xf940_0bfb, cbz_x0(2), b(-2), 0xa8c2_6ffc, RET,
+        ];
+        let p = with_table(&code, &[CODE, CODE + 48], &[0, 2]);
+        assert!(p.unresolved_tables().is_empty());
+        match p.resolved.get(&(CODE + 28)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 32, CODE + 40]),
+            other => panic!("br x9 not resolved: {:?}", other.is_some()),
+        }
+        // the same without a loop: 15: add x27, x27, #256
+        let mut c = code;
+        c[15] = 0x9104_037b;
+        assert!(with_table(&c, &[CODE, CODE + 48], &[0, 2]).unresolved_tables().is_empty());
+        // the callee really changes x27: put back (`ldp x28, x27, [sp], #32`) and then written (`add x27, x27, #256`)
+        let mut c = code;
+        (c[13], c[15], c[16]) = (0xa8c2_6ffc, 0xd503_201f, 0x9104_037b);
+        let p = with_table(&c, &[CODE, CODE + 48], &[0, 2]);
+        assert_eq!(p.unresolved_tables(), vec![CODE + 28]);
     }
 
     #[test]
@@ -2428,6 +2519,83 @@ pub(crate) mod tests {
             Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 44]),
             other => panic!("br x9 not resolved: {:?}", other.is_some()),
         }
+    }
+
+    /// `with_table`, where the calls of `sites` (instruction indices: first, one past the last, landing pad) unwind to a pad of
+    /// the first function, which has `len` instructions.
+    fn with_pads(code: &[u32], len: u32, sites: &[(u8, u8, u8)], table: &[u8]) -> Program {
+        let mut m = image(code);
+        let (u, l) = (0x1000usize, 0x1800usize);
+        let mut put = |p: usize, words: &[u32]| {
+            for (i, w) in words.iter().enumerate() {
+                m.data[p + 4 * i..p + 4 * i + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        };
+        put(u, &[1, 0x20, 0, 0x20, 0, 0x20, 2]);
+        put(u + 0x20, &[0x100, 0x60, 0x40, 0x100 + 4 * len, 0, 0x48]); // the function's page, and the end
+        put(u + 0x40, &[0x100, l as u32]); // its LSDA
+        put(u + 0x60, &[2, 8 | 1 << 16, 0x100, 0x0400_0000]); // a regular page with one entry
+        let mut lsda = vec![0xff, 0xff, 1, 4 * sites.len() as u8];
+        for &(from, to, pad) in sites {
+            lsda.extend([4 * from, 4 * (to - from), 4 * pad, 0]);
+        }
+        m.data[l..l + lsda.len()].copy_from_slice(&lsda);
+        m.data[0x4100..0x4100 + table.len()].copy_from_slice(table);
+        let sect = |seg: &str, name: &str, off: u64, size: u64| Sect {
+            seg: seg.into(),
+            name: name.into(),
+            addr: 0x1_0000_0000 + off,
+            size,
+            offset: off as _,
+            align: 0,
+            flags: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        };
+        m.segs[0].sects.push(sect("__TEXT", "__unwind_info", u as u64, 0x100));
+        m.segs[0].sects.push(sect("__TEXT", "__gcc_except_tab", l as u64, 0x100));
+        m.segs[1].sects.push(sect("__DATA_CONST", "__const", 0x4100, table.len().max(1) as u64));
+        let p = Program::build(&m);
+        assert_eq!(p.eh.pads.len(), sites.iter().map(|s| s.2).collect::<BTreeSet<_>>().len());
+        p
+    }
+
+    #[test]
+    fn table_base_put_back_by_a_landing_pad() {
+        // Random program 91225965: the base (x20) is parked in x19 across a `try`, x20 is used for something else, and the
+        // catch puts the base back and goes round. The unwinder restores x19..x28 to what they were at the call.
+        //   0: adrp x20  1: add x20, x20, #0x100  2: and x8, x8, #1  3: adr x9, 7  4: ldrb w10, [x20, x8]
+        //   5: add x9, x9, x10, lsl #2  6: br x9  7: mov x19, x20  8: bl 16  9: mov x20, x0  10: bl 16
+        //  11: mov x20, x19  12: b 2  13: mov x20, x19 (pad of 8 and 10)  14: b 2  15: ret      16: ret
+        let mut code = [
+            0x9000_0034, 0x9104_0294, 0x9240_0108, 0x1000_0089, 0x3868_6a8a, 0x8b0a_0929, 0xd61f_0120, 0xaa14_03f3, 0x9400_0008, 0xaa00_03f4, 0x9400_0006,
+            0xaa13_03f4, b(-10), 0xaa13_03f4, b(-12), RET, RET,
+        ];
+        let p = with_pads(&code, 16, &[(8, 11, 13)], &[0, 8]);
+        assert!(p.unresolved_tables().is_empty());
+        match p.resolved.get(&(CODE + 24)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 60]),
+            other => panic!("br x9 not resolved: {:?}", other.is_some()),
+        }
+        // x19 holds something else at the second call: the pad may bring either, so nobody knows the cases   9: mov x19, x0
+        code[9] = 0xaa00_03f3;
+        assert_eq!(with_pads(&code, 16, &[(8, 11, 13)], &[0, 8]).unresolved_tables(), vec![CODE + 24]);
+    }
+
+    #[test]
+    fn a_landing_pad_has_the_registers_of_its_calls() {
+        // The pad comes last in the code, after x21 got another use; it has x21 as it was at the call that threw. The scan
+        // did not know that a call goes to its pad, and took what the code before the pad in address order left in x21.
+        //   0: mov x21, x2  1: bl 8  2: adrp x21, GOT page  3: ldr x21, [x21, #0x10]  4: blr x21  5: ret
+        //   6: blr x21 (pad of 1)  7: ret      8: ret
+        let code = [0xaa02_03f5, 0x9400_0007, 0x9000_0035, 0xf940_0ab5, 0xd63f_02a0, RET, 0xd63f_02a0, RET, RET];
+        let p = with_pads(&code, 8, &[(1, 2, 6)], &[]);
+        assert!(matches!(p.resolved.get(&(CODE + 16)), Some(Resolved::Import(0))));
+        assert!(p.resolved.get(&(CODE + 24)).is_none(), "the pad calls the function the other path loaded");
+        // the call that throws comes after the load: there it is that function
+        let p = with_pads(&code, 8, &[(4, 5, 6)], &[]);
+        assert!(matches!(p.resolved.get(&(CODE + 24)), Some(Resolved::Import(0))));
     }
 
     #[test]

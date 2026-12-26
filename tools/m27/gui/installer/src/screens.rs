@@ -70,7 +70,11 @@ impl App {
                 let ready = matches!(s.licence, Licence::Ready { .. });
                 Foot::default().back(true).button(Btn::Plain, "Disagree", ready, Act::Disagree).button(Btn::Plain, "Agree", ready, Act::Agree)
             }
-            Screen::Disk => Foot::default().link("Look again", Act::Rescan).back(true).button(Btn::Primary, "Install…", self.chosen_disk().is_some() && self.agreed_sha256.is_some(), Act::AskErase),
+            Screen::Disk => {
+                // never the default where it would erase what "Start over" keeps: Return must not lead there
+                let kind = if self.erase_is_a_trap().is_some() { Btn::Plain } else { Btn::Primary };
+                Foot::default().link("Look again", Act::Rescan).back(true).button(kind, "Install…", self.chosen_disk().is_some() && self.may_install() && self.agreed_sha256.is_some(), Act::AskErase)
+            }
             Screen::Region => Foot::default().button(Btn::Primary, "Next", true, Act::Next),
             Screen::Account => Foot::default().back(true).button(Btn::Primary, "Install", true, Act::SubmitAccount),
             Screen::Install => match s.install.phase {
@@ -863,22 +867,36 @@ impl App {
                                 };
                                 if w::tick(ui, &mut on, &label).clicked() {
                                     new_beside = Some(i);
+                                    self.erase_ticked = None;
                                 }
                             }
                             if d.refusal.is_none() {
                                 let mut on = new_beside.is_none();
-                                if w::tick(ui, &mut on, "Erase the whole drive and use all of it. Everything on it is deleted.").clicked() {
+                                if d.stopped_beside() {
+                                    on &= self.erase_ticked == Some(d.key());
+                                }
+                                if w::tick(ui, &mut on, ERASE_WHOLE).clicked() {
                                     new_beside = None;
+                                    self.erase_ticked = Some(d.key());
                                 }
                             }
                         });
                     });
                 }
                 let mut offered_above = false;
+                let trap = selected && place_now == Place::Whole && d.stopped_beside();
+                // with no free space there is no list of places above, so the second choice stands under the button
+                let tick_here = trap && regions.is_empty();
+                let mut ticked = self.erase_ticked == Some(d.key());
+                let mut tick_clicked = false;
                 let mut start_over_button = |ui: &mut Ui| {
                     offered_above = can_start_over(d);
-                    if offered_above && w::button(ui, Btn::Plain, "Start over…", true).clicked() {
+                    let kind = if trap { Btn::Primary } else { Btn::Plain };
+                    if offered_above && w::button(ui, kind, "Start over…", true).clicked() {
                         start_over = Some(d.clone());
+                    }
+                    if tick_here && w::tick(ui, &mut ticked, ERASE_WHOLE).clicked() {
+                        tick_clicked = true;
                     }
                 };
                 if selected && place_now == Place::Whole && erasing_destroys(d) {
@@ -892,6 +910,10 @@ impl App {
                     }
                 } else if selected && d.unfinished_parts().is_some() && can_start_over(d) {
                     w::notice(ui, Tone::Note, "", "The unfinished installation stays on the drive. “Start over…” removes it first.", &mut start_over_button);
+                }
+                if tick_clicked {
+                    // ticking it again takes it back
+                    self.erase_ticked = (self.erase_ticked != Some(d.key())).then(|| d.key());
                 }
                 if !offered_above && can_start_over(d) && w::link(ui, "Start over…").clicked() {
                     start_over = Some(d.clone());
@@ -1634,6 +1656,9 @@ pub fn bus_name(d: &Disk) -> &'static str {
     }
 }
 
+/// The choice that erases, in the words it has in both places.
+const ERASE_WHOLE: &str = "Erase the whole drive and use all of it. Everything on it is deleted.";
+
 /// Why a drive that holds only an installation of ours has no "Start over…".
 pub const LOOKS_DAMAGED: &str = "This looks like a finished installation with a damaged boot partition. Nothing was changed.";
 
@@ -1713,7 +1738,7 @@ fn erase_warning(d: &Disk) -> (String, String) {
         (true, false) => String::new(),
     };
     let keep = if others.is_empty() { "the rest of the drive".to_string() } else { join_and(&others) };
-    let body = if !d.regions().is_empty() {
+    let mut body = if !d.regions().is_empty() {
         format!("To keep {keep}, use the free space instead.")
     } else if can_start_over(d) && d.stopped_beside() {
         format!("To keep {keep}, choose “Start over…” first. It removes only what Anathema added.")
@@ -1722,6 +1747,15 @@ fn erase_warning(d: &Disk) -> (String, String) {
     } else {
         String::new()
     };
+    // why there is no way to keep it: the free space is there and too small. Not after a stopped installation, whose
+    // room "Start over" gives back
+    if let Some(free) = d.short_of_room().filter(|_| !d.stopped_beside()) {
+        // never the same figure twice: 105 GiB and the 105.5 needed both round to 113 GB
+        let free = if human_size(free) == human_size(REGION_MIN) { free.min(REGION_MIN - 1_000_000_000) } else { free };
+        let keep = if others.is_empty() { "what is on it".to_string() } else { join_and(&others) };
+        let why = format!("The free space on this drive is {}, but installing next to {keep} needs {}.", human_size(free), human_size(REGION_MIN));
+        body = if body.is_empty() { why } else { format!("{why} {body}") };
+    }
     (format!("Installing now erases everything on this drive{included}."), body)
 }
 

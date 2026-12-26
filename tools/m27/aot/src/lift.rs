@@ -256,6 +256,8 @@ pub(crate) fn commpage_ref(p: &Program, u: usize, pc: u64, rd: u8, imm16: u16) -
     Some(field)
 }
 
+/// what the MEM macros take when a vector register is stored
+const VT: [&str; 5] = ["u8", "u16", "u32", "u64", "v2u64"];
 const MEM: [&str; 5] = ["M8", "M16", "M32", "M64", "M128"];
 const UT: [&str; 5] = ["u8", "u16", "u32", "u64", "u128"];
 const ST: [&str; 4] = ["i8", "i16", "i32", "i64"];
@@ -1065,7 +1067,7 @@ impl<'a> Lifter<'a> {
             VSt { size, rt, rn, addr } => {
                 let (ae, wb) = self.mem_addr(rn, addr, pc);
                 let s = size as usize;
-                format!("u64 a = {ae}; {}(a) = ({})c->v[{rt}].q; {wb}", MEM[s], UT[s])
+                format!("u64 a = {ae}; {}(a) = ({})c->v[{rt}].q; {wb}", MEM[s], VT[s])
             }
             VLdp { sz, rt, rt2, rn, off, mode } => {
                 let (ae, wb) = self.mem_addr(rn, Addr::Imm { off, mode }, pc);
@@ -1083,7 +1085,7 @@ impl<'a> Lifter<'a> {
                 format!(
                     "u64 a = {ae}; {m}(a) = ({t})c->v[{rt}].q; {m}(a + {n}) = ({t})c->v[{rt2}].q; {wb}",
                     m = MEM[s],
-                    t = UT[s]
+                    t = VT[s]
                 )
             }
             VOrrI { q, bic, rd, imm } => {
