@@ -1,7 +1,7 @@
 //! Checks the loader's patch tables, hook sites and caves against a real kernel, the way the loader meets them at boot.
 //!
 //! Set `ANATHEMA_KERNEL` to the kernel Mach-O the stick carries as `xkernel` (the KDK
-//! `System/Library/Kernels/kernel` is byte-identical). Without it every test prints a note and passes, so a plain
+//! `System/Library/Kernels/kernel` differs only in 19 bytes of `_csops`, anathema-core's patch_kernel). Without it every test prints a note and passes, so a plain
 //! `cargo test` stays offline. Set `ANATHEMA_XMARK` too to check an early-marker blob (`tools/m27/debian/xmark-273.bin`).
 //! Set `ANATHEMA_XKC` to a stick's `xkc.bin` to check the patches of Apple's kexts the same way.
 //! The tables in this tree are for the macOS 27.3 kernel of KDK 26C60 (26C62's xnu); a bump to another kernel starts by
