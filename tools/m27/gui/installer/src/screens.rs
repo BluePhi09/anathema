@@ -81,7 +81,7 @@ impl App {
                 let kind = if self.erase_is_a_trap().is_some() { Btn::Plain } else { Btn::Primary };
                 Foot::default().link("Look again", Act::Rescan).back(true).button(kind, "Install…", self.chosen_disk().is_some() && self.may_install() && self.agreed_sha256.is_some(), Act::AskErase)
             }
-            Screen::Region => Foot::default().button(Btn::Primary, "Next", true, Act::Next),
+            Screen::Region => Foot::default().button(Btn::Primary, "Next", !self.region().zone.is_empty(), Act::Next),
             Screen::Account => Foot::default().back(true).button(Btn::Primary, "Install", true, Act::SubmitAccount),
             Screen::Install => match s.install.phase {
                 Phase::Failed => {
@@ -1189,7 +1189,8 @@ impl App {
     // ---- region ----------------------------------------------------------------------------------------------
     /// What the page shows and what is sent: what was chosen by hand, and the guess for the rest.
     pub fn region(&self) -> RegionChoice {
-        let guess = region::guess(&self.layout_id, self.snap.other_zone.as_deref());
+        let clues = region::Clues { other: self.snap.other_zone.as_deref(), clock: self.snap.clock };
+        let guess = region::guess(&self.layout_id, clues, jiff::Timestamp::now());
         let zone = self.zone_chosen.map_or(guess.zone, str::to_string);
         // a zone chosen by hand takes the region with it, until a region is chosen too
         let of_zone = self.zone_chosen.and_then(region::country_of);
@@ -1201,10 +1202,22 @@ impl App {
     fn region_page(&mut self, ui: &mut Ui) {
         self.download_line(ui);
         w::para(ui, Type::Title, INK, "Set the clock, units and language of the installed Mac.");
-        w::para(ui, Type::Body, INK2, "We filled these in for you. Change what is wrong, then choose Next. You can also change them later in System Settings.");
         let r = self.region();
+        let open = r.zone.is_empty();
+        w::para(ui, Type::Body, INK2, if open {
+            "Choose your time zone, so that the clock and the weather are right. Check the rest, then choose Next."
+        } else {
+            "Check these, especially the time zone, then choose Next. You can also change them later in System Settings."
+        });
         let rows = [
-            (Pick::Zone, "Time zone", region::zone_name(&r.zone), "Change the time zone", None),
+            (
+                Pick::Zone,
+                "Time zone",
+                if open { "Not chosen yet".to_string() } else { region::zone_name(&r.zone) },
+                if open { "Choose the time zone" } else { "Change the time zone" },
+                // seen at once when the zone is the wrong one
+                region::time_in(&r.zone, &r.country, jiff::Timestamp::now()).filter(|_| self.snap.clock_synced).map(|t| format!("It's {t} in {}.", region::city_of(&r.zone))),
+            ),
             (Pick::Country, "Region", region::country_name(&r.country).to_string(), "Change the region", Some(region::units_line(&r.country))),
             (Pick::Language, "Language", region::language_name(&r.language).to_string(), "Change the language", (r.language != "en").then(|| "This installer stays in English.".to_string())),
         ];
@@ -1250,7 +1263,17 @@ impl App {
             if self.pick_filter != before {
                 self.pick_at = None;
             }
-            let found: Vec<_> = all.iter().filter(|e| region::matches(e, &self.pick_filter)).collect();
+            let mut found: Vec<_> = all.iter().filter(|e| region::matches(e, &self.pick_filter)).collect();
+            // places where it is as late as this PC's clock says come first
+            if let (Pick::Zone, Some(clock)) = (what, self.snap.clock) {
+                let now_t = jiff::Timestamp::now();
+                let first = region::matching(clock, region::of_keyboard(&self.layout_id).1, now_t);
+                found.sort_by_key(|e| first.iter().position(|z| *z == e.id).unwrap_or(usize::MAX));
+                if let (Some(z), true) = (first.first(), self.pick_filter.is_empty()) {
+                    let time = region::time_in(z, region::of_keyboard(&self.layout_id).1, now_t).unwrap_or_default();
+                    w::para(ui, Type::Small, INK2, &format!("This PC's clock says {time}. Places with that time are listed first."));
+                }
+            }
             // the arrows walk the list from what is chosen, Return takes the row they are on (else the first that
             // fits what was typed)
             let start = if self.pick_filter.is_empty() { found.iter().position(|e| e.id == current).unwrap_or(0) } else { 0 };

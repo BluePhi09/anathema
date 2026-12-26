@@ -565,6 +565,17 @@ pub fn reach_apple() -> Reach {
     if dns_ok { Reach::Blocked } else { Reach::Dns }
 }
 
+/// Whether `sync_clock` ever got the network's time.
+static SYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The hardware clock (which Linux reads as UTC) against the time the network gave. Nothing is written to it.
+pub fn pc_clock() -> (Option<i32>, bool) {
+    let synced = SYNCED.load(std::sync::atomic::Ordering::Relaxed);
+    let rtc = fs::read_to_string("/sys/class/rtc/rtc0/since_epoch").ok().and_then(|t| t.trim().parse::<i64>().ok());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
+    (rtc.zip(now).filter(|_| synced).and_then(|(rtc, now)| crate::region::clock_offset(rtc, now)), synced)
+}
+
 /// Sets the clock from the network. True if it moved by more than a minute.
 pub fn sync_clock() -> bool {
     let before = std::time::SystemTime::now();
@@ -583,6 +594,9 @@ pub fn sync_clock() -> bool {
             }
             _ => std::thread::sleep(Duration::from_millis(100)),
         }
+    }
+    if c.wait().is_ok_and(|s| s.success()) {
+        SYNCED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let after = std::time::SystemTime::now();
     let moved = after.duration_since(before).or_else(|e| Ok::<_, ()>(e.duration())).map(|d| d.as_secs()).unwrap_or(0);

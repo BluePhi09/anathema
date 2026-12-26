@@ -296,10 +296,16 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
             if let Some(z) = &zone {
                 sh.log("info", format!("another system on this PC is set to the time zone {z:?}"));
             }
+            let (clock, synced) = sh.platform.pc_clock();
+            if let Some(m) = clock {
+                sh.log("info", format!("this PC's clock is {m} minutes from UTC"));
+            }
             sh.set(|s| {
                 if zone.is_some() {
                     s.other_zone = zone;
                 }
+                s.clock = clock;
+                s.clock_synced = synced;
                 s.disks = d;
                 s.disks_loaded = true;
             });

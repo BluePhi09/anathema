@@ -164,6 +164,8 @@ pub trait Platform: Send + Sync {
     fn reach_apple(&self) -> Reach;
     /// Sets the clock from the network. True if it changed by more than a minute.
     fn sync_clock(&self) -> bool;
+    /// Minutes the PC's own (hardware) clock is from the network's time, and whether that time was had at all.
+    fn pc_clock(&self) -> (Option<i32>, bool);
 
     // ---- this PC
     fn disks(&self) -> Vec<Disk>;

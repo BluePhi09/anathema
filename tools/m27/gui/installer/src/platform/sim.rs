@@ -97,11 +97,13 @@ pub struct Scenario {
     pub laptop: bool,
     /// the time zone another system on the PC is set to
     pub zone: Option<String>,
+    /// minutes the simulated PC's clock is from UTC
+    pub rtc: Option<i32>,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { net_start: false, boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, private_ca: false, no_pack: false, slow_scan: false, room: false, unfinished: false, tight: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false, firmware: false }
+        Scenario { net_start: false, boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, private_ca: false, no_pack: false, slow_scan: false, room: false, unfinished: false, tight: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, rtc: None, twins: false, rebar: false, laptop: false, firmware: false }
     }
 }
 
@@ -161,6 +163,7 @@ impl Scenario {
                 "rebar" => sc.rebar = true,
                 "laptop" => sc.laptop = true,
                 "zone" => sc.zone = Some(v.to_string()),
+                "rtc" => sc.rtc = v.parse().ok(),
                 _ => return Err(format!("unknown scenario key {k}")),
             }
         }
@@ -727,6 +730,9 @@ impl Platform for Sim {
     }
     fn pick_other(&self, index: Option<usize>) {
         *self.picked.lock().unwrap() = index;
+    }
+    fn pc_clock(&self) -> (Option<i32>, bool) {
+        (self.sc.rtc, true)
     }
     fn other_time_zone(&self, _disks: &[Disk]) -> Option<String> {
         self.sc.zone.clone()
