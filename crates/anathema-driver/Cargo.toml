@@ -18,6 +18,7 @@ path = "src/main.rs"
 anathema-fat = { path = "../anathema-fat" }
 anathema-kc = { path = "../anathema-kc" }
 anathema-media = { path = "../anathema-media" }
+anathema-migrate = { path = "../anathema-migrate" }
 # the boot partition of the running system, and the files a root program writes for others
 anathema-update = { path = "../anathema-update" }
 # the records the loader reads

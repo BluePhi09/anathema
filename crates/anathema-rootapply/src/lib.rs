@@ -812,8 +812,13 @@ impl Applier {
             say("fix65: com.apple.WindowServer.plist is missing, skipped");
         }
 
-        say("== fix67: Installer Progress off");
-        self.off(&format!("{ld}/com.apple.InstallerProgress.plist"))?;
+        // started at boot, its window stayed in front of the login. The service has to be there all the same: Setup Assistant
+        // crashes without it, and Migration Assistant then restarts the machine
+        say("== fix67: Installer Progress only on demand");
+        let ip = format!("{ld}/com.apple.InstallerProgress.plist");
+        if self.t.is_file(&ip) {
+            self.edit(&ip, |d| pl::remove_key(d, "RunAtLoad"))?;
+        }
 
         // installed systems stop at the login window; autologin is only for test VMs (--test-autologin)
         if pay.join("creds/kcpassword").is_file() {

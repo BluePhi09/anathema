@@ -221,6 +221,7 @@ fn applies_like_apply_sh() {
     put(&tree, &format!("{ld}/com.apple.foo.plist"), &bin(&dict(vec![("Label", Value::String("foo".into())), ("_PanicOnCrash", Value::Boolean(true)), ("Z", Value::Integer(1.into()))])));
     put(&tree, &format!("{ld}/com.apple.WindowServer.plist"), &xml(&dict(vec![("Label", Value::String("ws".into())), ("EnvironmentVariables", dict(vec![("OLD", Value::String("x".into()))]))])));
     put(&tree, &format!("{ld}/com.apple.bluetoothd.plist"), &bin(&dict(vec![("Label", Value::String("bt".into()))])));
+    put(&tree, &format!("{ld}/com.apple.InstallerProgress.plist"), &bin(&dict(vec![("Label", Value::String("ip".into())), ("RunAtLoad", Value::Boolean(true)), ("MachServices", dict(vec![("com.apple.InstallerProgress", Value::Boolean(true))]))])));
     for j in ["LaunchDaemons/com.apple.mediaremoted", "LaunchAgents/com.apple.mediaremoteagent"] {
         put(&tree, &format!("System/Library/{j}.plist"), &bin(&dict(vec![("Label", Value::String(j.rsplit('/').next().unwrap().into()))])));
     }
@@ -404,6 +405,10 @@ fn applies_like_apply_sh() {
     assert_eq!(keys(&v), ["Label", "Z"]);
 
     assert_nothing_root_runs_is_under_usr_local(&tree);
+
+    // Installer Progress keeps its service (Setup Assistant crashes without it) and no longer starts at boot
+    let (v, _) = load(&tree.join(format!("{ld}/com.apple.InstallerProgress.plist")));
+    assert_eq!(keys(&v), ["Label", "MachServices"]);
 
     // WindowServer stays XML with its two variables
     let (v, b) = load(&tree.join(format!("{ld}/com.apple.WindowServer.plist")));

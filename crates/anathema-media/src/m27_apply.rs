@@ -643,6 +643,19 @@ pub fn windowserver_env(t: &mut Tree) -> Result<()> {
     t.write_plist(&rel, &v, bin, 0o644)
 }
 
+/// fix67: started at boot, Installer Progress stayed in front of the login. The service has to be there all the same: Setup
+/// Assistant crashes without it, and Migration Assistant then restarts the machine.
+pub fn installer_progress_on_demand(t: &mut Tree) -> Result<()> {
+    let rel = format!("{LD}/com.apple.InstallerProgress.plist");
+    if t.exists(&rel) {
+        let (mut v, bin) = t.read_plist(&rel)?;
+        if dict_remove(&mut v, "RunAtLoad") {
+            t.write_plist(&rel, &v, bin, 0o644)?;
+        }
+    }
+    Ok(())
+}
+
 const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
 const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>WatchPaths</key>\n\t<array>\n\t\t<string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>\n\t</array>\n</dict>\n</plist>\n";
 const FUSEBOARD_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>enable_skybridge</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
@@ -970,7 +983,7 @@ pub fn dock_pin(t: &mut Tree) -> Result<()> {
 /// launchd daemons of Apple silicon hardware a PC does not have (see apply), mirrored in guest/apply.sh.
 pub const AS_HW_DAEMONS: [&str; 6] = ["centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
 
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early\nexit 0\n";
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early\nr=/private/var/db/anathema-migration.reserve\n[ -e $r ] || /usr/bin/head -c 16777216 /dev/zero > $r || /bin/rm -f $r\nfor f in /Library/SystemMigration/Queue/In-Flight /private/var/db/anathema-migration-*.try*; do\n[ -e \"$f\" ] || continue\n/usr/bin/timeout -k 5 900 /Library/Anathema/anathema-driver migrate > /dev/console 2>&1\nbreak\ndone\nexit 0\n";
 
 /// fix273c: put init_featureflags behind an exit-0 wrapper. A second run must not move the wrapper itself to
 /// `.real`: it would then call itself forever at boot.
@@ -1075,7 +1088,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     }
     t.say("== fix65, fix67");
     windowserver_env(t)?;
-    t.off(&ld("com.apple.InstallerProgress.plist"))?;
+    installer_progress_on_demand(t)?;
     t.say("== fix93: UserAccountUpdater plugins");
     for b in ["ScreenTimeUAU", "CalendarMigrationUserAccountUpdaterPlugin"] {
         if t.exists(&format!("{CS}/UAUPlugins/{b}.bundle")) {
@@ -1598,6 +1611,21 @@ mod tests {
         assert!(e.contains("kcpassword"), "{e}");
         fs::write(cd.join("kcpassword"), [5u8; 12]).unwrap();
         assert_eq!(Creds::load(&cd).unwrap().kcpassword, [5u8; 12]);
+    }
+
+    #[test]
+    fn installer_progress_keeps_its_service() {
+        let tmp = Tmp::new("ip");
+        let mut t = Tree::new(&tmp.0);
+        installer_progress_on_demand(&mut t).unwrap(); // a tree without it is fine
+        let rel = format!("{LD}/com.apple.InstallerProgress.plist");
+        let v = Value::Dict(vec![("Label".into(), Value::Str("ip".into())), ("RunAtLoad".into(), Value::Bool(true)), ("MachServices".into(), Value::Dict(vec![("com.apple.InstallerProgress".into(), Value::Bool(true))]))]);
+        t.put(&rel, crate::plist_io::to_xml(&v).as_bytes(), 0o644).unwrap();
+        for _ in 0..2 {
+            installer_progress_on_demand(&mut t).unwrap();
+            let (v, _) = t.read_plist(&rel).unwrap();
+            assert!(v.get("RunAtLoad").is_none() && v.get("MachServices").is_some());
+        }
     }
 
     #[test]
