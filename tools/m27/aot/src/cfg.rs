@@ -800,16 +800,24 @@ impl Program {
                         V::Tgt { base, tab, lg, signed, sh } if matches!(ins, Insn::Br { .. }) => {
                             let near_end = self.table_stop(a, tab, lg, stops, formed);
                             let stop = stops.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
-                            let stop = match self.index_bound(a) {
+                            let limit = self.index_limit(a);
+                            let near_stop = match limit {
                                 _ if !m.func_starts.is_empty() => stop,
                                 // `and #63` and the like: a case too many is better than one too few
-                                Some(n) if n < 256 => near_end.max(stop.min(tab + (n << lg))),
+                                Some((n, _)) if n < 256 => near_end.max(stop.min(tab + (n << lg))),
                                 _ => near_end,
                             };
-                            let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop, formed);
+                            let mut ts = self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, near_stop, formed);
+                            // The same without a compare: `near_end` may be an address formed in the middle of the table.
+                            // Past it only the range's own instructions count, else it would take in half the neighbourhood.
+                            if m.func_starts.is_empty() && !matches!(limit, Some((_, true))) {
+                                ts.extend(self.read_table(m, base, tab, lg, signed, sh, s, 0, stop, formed));
+                                ts.sort();
+                                ts.dedup();
+                            }
                             if !ts.is_empty() {
                                 // where it ends at the latest, by the index's bound and the next address the code forms
-                                near.push((a, self.read_table(m, base, tab, lg, signed, sh, s, near_end, formed), ts.clone(), Some((tab, tab + ((ts.len() as u64) << lg)))));
+                                near.push((a, self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, near_end, formed), ts.clone(), Some((tab, tab + ((ts.len() as u64) << lg)))));
                                 tabs.push((tab, tab + ((ts.len() as u64) << lg)));
                                 res.insert(a, Resolved::Table(ts));
                             }
@@ -989,7 +997,7 @@ impl Program {
             for &(a, rn) in &dispatches {
                 let Some(V::Tgt { base, tab, lg, signed, sh }) = st.get(&a).map(|r| if rn == ZR { V::Unk } else { r[rn as usize] }) else { continue };
                 let stop = self.table_stop(a, tab, lg, &bases, formed);
-                let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop, formed);
+                let ts = self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, stop, formed);
                 if !ts.is_empty() {
                     now.insert(a, (tab, ts.clone(), tab + ((ts.len() as u64) << lg)));
                 }
@@ -1074,7 +1082,7 @@ impl Program {
                     }
                     let V::Tgt { base, tab, lg, signed, sh } = r[*rn as usize] else { continue };
                     let stop = self.table_stop(a, tab, lg, stops, formed);
-                    let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop, formed);
+                    let ts = self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, stop, formed);
                     if !ts.is_empty() {
                         tabs.insert((tab, tab + ((ts.len() as u64) << lg)));
                     }
@@ -1394,6 +1402,9 @@ impl Program {
         None
     }
 
+    /// How far outside its own range a table's cases are looked for in a program without LC_FUNCTION_STARTS.
+    const NEAR: u64 = 0x4000;
+
     /// The cases of a `br` into a row of `b` instructions, as hand-written assembly has them (tract's kernels, in every
     /// Rust program that runs a network with it: `adr x3, row; add x3, x3, x2, lsl #2; br x3`). There is no table to
     /// read: the row is code, and ends at the first instruction that is not a `b`.
@@ -1402,7 +1413,7 @@ impl Program {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn read_table(&self, m: &Macho, base: u64, tab: u64, lg: u8, signed: bool, sh: u8, fstart: u64, stop: u64, formed: &BTreeSet<u64>) -> Vec<u64> {
+    fn read_table(&self, m: &Macho, base: u64, tab: u64, lg: u8, signed: bool, sh: u8, fstart: u64, around: u64, stop: u64, formed: &BTreeSet<u64>) -> Vec<u64> {
         let sect = match m.sect_at(tab) {
             Some(s) => s.clone(),
             None => return vec![],
@@ -1422,11 +1433,10 @@ impl Program {
         func = (func.0.min(own.0), func.1.max(own.1));
         // Without that list (Electron's framework has none) the ranges are all there is, and a call into the middle of a
         // hand-written function cuts one: dav1d's cases lay outside, and the table wasn't followed or lost its rest. So the
-        // neighbourhood counts too; such a program's tables are read no further than `table_stop` says in both passes.
-        const NEAR: u64 = 0x4000;
+        // neighbourhood counts too (`around`), but only as far into the table as `table_stop` says.
         if m.func_starts.is_empty() {
             let sect = self.code.iter().find(|c| fstart >= c.0 && fstart < c.1).map_or(own, |c| *c);
-            func = (own.0.saturating_sub(NEAR).max(sect.0), (own.1 + NEAR).min(sect.1));
+            func = (own.0.saturating_sub(around).max(sect.0), (own.1 + around).min(sect.1));
         }
         let mut a = tab;
         // A table never spans more than 64k entries; stop at the first entry that does not
@@ -2463,6 +2473,12 @@ pub(crate) mod tests {
         // Electron's framework has no LC_FUNCTION_STARTS: what is called is all that says where a function begins
         let p = with_table(&code, &[], &[0, 1, 3, 4]);
         assert_eq!(cases(&p, 6), Some(vec![8, 9, 11, 12]));
+        // An address formed in the middle of a table that no compare gives an end does not cut it (no local function here).
+        //   0: adrp x11, table  1: add x11, x11, #0x102 (table + 2)  2..7: dispatch (adr x10, 9)  8..14: ret
+        code[0] = 0x9000_002b;
+        code.insert(1, 0x9104_096b);
+        let p = with_table(&code, &[], &[0, 1, 3, 4]);
+        assert_eq!(cases(&p, 7), Some(vec![9, 10, 12, 13]));
     }
 
     #[test]
