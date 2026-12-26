@@ -521,13 +521,14 @@ fn xlate_stamp(backend: &str, input: &[u8], rt: &str) -> Vec<u8> {
     format!("m27aot {} backend={backend} rt={rt} input-sha256={h}\n\0", env!("CARGO_PKG_VERSION")).into_bytes()
 }
 
-/// callsites::boundary_calls for the imports that get the generic bridge: import name -> (calls, first call, what it shows).
+/// callsites::boundary_calls for the imports that get the generic bridge, also with a bool result made wide (an entry there
+/// says nothing about the arguments): import name -> (calls, first call, what it shows).
 /// A block in a register is no candidate for Swift and Objective-C, which pass what does not fit in registers by address
 /// on both sides.
 fn boundary_report(m: &macho::Macho, p: &cfg::Program) -> std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> {
     // M27AOT_BOUNDARY_ALL=1: the typed ones too (to see that an entry covers what the call shows)
     let all = std::env::var_os("M27AOT_BOUNDARY_ALL").is_some();
-    let gen: Vec<bool> = m.imports.iter().map(|im| all || matches!(bridge::classify(&im.name), bridge::Kind::Generic)).collect();
+    let gen: Vec<bool> = m.imports.iter().map(|im| all || matches!(bridge::classify(&im.name), bridge::Kind::Generic | bridge::Kind::RetExt(_))).collect();
     let mut out: std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> = Default::default();
     for (a, i, b) in callsites::boundary_calls(p, &|i| gen[i]) {
         let n = m.imports[i].name.trim_start_matches('_');
@@ -690,6 +691,11 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
         let r = boundary_report(&m, &p);
         for (n, (k, a, _)) in &r {
             println!("{k}\t{n}\t{a:#x} {:?}", callsites::boundary_at(&p, *a));
+        }
+        let all = std::env::var_os("M27AOT_BOUNDARY_ALL").is_some();
+        // an entry that only widens the result, for a function that takes more than registers (MGIsDeviceOneOfType)
+        for (i, (k, n, a)) in callsites::words_of(&p, &|i| all || matches!(bridge::classify(&m.imports[i].name), bridge::Kind::RetExt(_))) {
+            println!("VARIADIC?\t{}\t{k} of {n} calls, {a:#x}", m.imports[i].name.trim_start_matches('_'));
         }
         println!("untyped imports called with by-value-looking blocks or packed stack arguments: {}", r.len());
         return Ok(());

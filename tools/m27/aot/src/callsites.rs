@@ -284,6 +284,28 @@ pub enum Boundary {
     /// outgoing stack arguments narrower than 8 bytes that share a word or sit off a word boundary: Apple arm64 packs
     /// them at their natural alignment, x86_64 gives each an 8-byte slot (SkyLight's MenuBar.init, audit_write_failure)
     Packed,
+    /// whole words from [sp] on while x0..x7 are not all set: the variadic part of a call, which Apple arm64 leaves on the
+    /// stack and x86_64 wants in registers. A frame's own locals at [sp] look the same, so it takes most calls of a
+    /// function to say it (`words_of`).
+    Words(u8),
+}
+
+/// The imports `which` says yes to that look variadic: most of their calls leave words on the stack with argument
+/// registers free. Name -> (such calls, all calls, the first such call).
+pub fn words_of(p: &Program, which: &dyn Fn(usize) -> bool) -> std::collections::BTreeMap<usize, (usize, usize, u64)> {
+    let mut out: std::collections::BTreeMap<usize, (usize, usize, u64)> = Default::default();
+    for &a in p.insns.keys() {
+        if let Some(i) = callee(p, a).filter(|&i| which(i)) {
+            let e = out.entry(i).or_default();
+            e.1 += 1;
+            if boundary_at(p, a).iter().any(|b| matches!(b, Boundary::Words(_))) {
+                e.0 += 1;
+                e.2 = if e.2 == 0 { a } else { e.2 };
+            }
+        }
+    }
+    out.retain(|_, e| e.0 * 2 > e.1);
+    out
 }
 
 /// Every call of an import `untyped` says yes to, with what boundary_at finds there.
@@ -291,7 +313,7 @@ pub fn boundary_calls(p: &Program, untyped: &dyn Fn(usize) -> bool) -> Vec<(u64,
     let mut out = vec![];
     for &a in p.insns.keys() {
         if let Some(i) = callee(p, a).filter(|&i| untyped(i)) {
-            out.extend(boundary_at(p, a).into_iter().map(|b| (a, i, b)));
+            out.extend(boundary_at(p, a).into_iter().filter(|b| !matches!(b, Boundary::Words(_))).map(|b| (a, i, b)));
         }
     }
     out
@@ -519,6 +541,9 @@ pub fn boundary_at(p: &Program, call: u64) -> Vec<Boundary> {
     // and a call with stack arguments has all eight argument registers set before it: narrow locals at [sp] are no
     // arguments of a call that takes fewer (bzero, geteuid)
     let pointed = regs.iter().any(|r| matches!(r, Some(Some((SP, o))) if *o >= 0 && *o < end));
+    if !pointed && !regs.iter().all(|r| r.is_some()) && run.first().is_some_and(|s| s.0 == 0) && run.iter().all(|s| s.0 % 8 == 0 && s.1 % 8 == 0) {
+        out.push(Boundary::Words(run.len() as u8));
+    }
     if !pointed && regs.iter().all(|r| r.is_some()) && run.first().is_some_and(|s| s.0 == 0) && run.iter().any(|s| s.0 % 8 != 0 || (s.1 < 8 && run.iter().any(|o| o != s && o.0 / 8 == s.0 / 8))) {
         out.push(Boundary::Packed);
     }
@@ -1003,6 +1028,28 @@ mod tests {
         assert_eq!(boundaries(&[0xf900_03e8, 0xf900_07e9]), []);
         // a buffer at sp whose address is passed (os_log_impl's): not arguments
         assert_eq!(boundaries(&[0xb900_03e8, 0x3900_13e9, 0x9100_03e4]), []);
+    }
+
+    #[test]
+    fn words_left_on_the_stack_look_variadic() {
+        let calls = |bodies: &[&[u32]]| {
+            let mut code = vec![0xd101_03ff];
+            for b in bodies {
+                code.extend(b.iter().chain(&[ADRP_X9, LDR_X9, BLR_X9]));
+            }
+            code.push(RET);
+            words_of(&Program::build(&image(&code)), &|_| true).into_values().map(|e| (e.0, e.1)).collect::<Vec<_>>()
+        };
+        // mov x0, #0; str x8, [sp]; str x9, [sp, #8]: MGIsDeviceOneOfType(info, info2, info3)
+        const VARIADIC: &[u32] = &[0xd280_0000, 0xf900_03e8, 0xf900_07e9];
+        const PLAIN: &[u32] = &[0xd280_0000];
+        assert_eq!(calls(&[VARIADIC]), [(1, 1)]);
+        assert_eq!(calls(&[VARIADIC, PLAIN, VARIADIC]), [(2, 3)]);
+        // the Dock's call writes its words with stp q0, q1, [sp]
+        assert_eq!(calls(&[&[0xd280_0000, 0xad00_07e0]]), [(1, 1)]);
+        // locals at [sp] before some of the calls only, and a buffer whose address is passed
+        assert_eq!(calls(&[VARIADIC, PLAIN]), []);
+        assert_eq!(calls(&[&[0xf900_03e8, 0x9100_03e0]]), []);
     }
 
     #[test]
