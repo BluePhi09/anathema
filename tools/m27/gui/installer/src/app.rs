@@ -62,6 +62,8 @@ pub enum Dialog {
     Size,
     Stop,
     Power,
+    /// the warning before a generated hardware identity is turned on
+    Identity,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -266,6 +268,8 @@ pub struct App {
     pub(crate) password: String,
     pub(crate) password2: String,
     pub(crate) show_password: bool,
+    /// a generated hardware identity was asked for and its warning confirmed
+    pub identity: bool,
     pub(crate) account_tried: bool,
     pub(crate) account_sent: bool,
     // install
@@ -341,6 +345,7 @@ impl App {
             password: String::new(),
             password2: String::new(),
             show_password: false,
+            identity: false,
             account_tried: false,
             account_sent: false,
             details: false,
@@ -747,7 +752,7 @@ impl App {
         now - self.last_input.max(self.dialog_opened) >= Self::ARM_SECS
     }
 
-    fn open(&mut self, d: Dialog, now: f64) {
+    pub(crate) fn open(&mut self, d: Dialog, now: f64) {
         self.dialog = d;
         self.dialog_opened = now;
     }
@@ -1057,6 +1062,40 @@ impl App {
                     });
                 });
                 if close {
+                    self.dialog = Dialog::None;
+                }
+            }
+            Dialog::Identity => {
+                let mut close = escape;
+                let mut on = false;
+                // a second Return or a double click must not be able to answer for the user
+                if !armed {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                w::modal(ctx, "identity", IDENTITY_CAPTION, 540.0, |ui| {
+                    w::para(ui, Type::Body, INK2, IDENTITY_WARNING[0]);
+                    w::notice(ui, Tone::Warn, IDENTITY_RISK, IDENTITY_WARNING[1], |_| {});
+                    for p in &IDENTITY_WARNING[2..] {
+                        w::para(ui, Type::Body, INK2, *p);
+                    }
+                    buttons(ui, &mut |ui| {
+                        let r = w::button(ui, Btn::Primary, "Cancel", true);
+                        if self.take_focus("Cancel") {
+                            r.request_focus();
+                        }
+                        if r.clicked() {
+                            close = true;
+                        }
+                        if w::button(ui, Btn::Plain, IDENTITY_CONFIRM, armed).clicked() {
+                            on = true;
+                        }
+                    });
+                });
+                if on {
+                    self.identity = true;
+                    self.backend.log("info", "a generated serial number was asked for and its warning confirmed on the screen");
+                    self.dialog = Dialog::None;
+                } else if close {
                     self.dialog = Dialog::None;
                 }
             }

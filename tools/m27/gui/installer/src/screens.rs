@@ -1353,7 +1353,7 @@ impl App {
         }
         if !self.account_sent {
             self.account_sent = true;
-            self.backend.send(Cmd::InstallAccount(Account { full_name: self.full_name.trim().to_string(), user: self.user.clone(), password: self.password.clone(), keyboard: self.layout_id.clone(), region: self.region() }));
+            self.backend.send(Cmd::InstallAccount(Account { full_name: self.full_name.trim().to_string(), user: self.user.clone(), password: self.password.clone(), keyboard: self.layout_id.clone(), region: self.region(), identity: self.identity }));
         }
         self.go(Screen::Install);
     }
@@ -1398,6 +1398,18 @@ impl App {
         if w::link(ui, "Change the keyboard layout").clicked() {
             self.kb_filter.clear();
             self.dialog = Dialog::Keyboard;
+        }
+        w::rule(ui);
+        // off by default; turning it on goes through the warning (Dialog::Identity), turning it off does not
+        let mut want = self.identity;
+        if w::tick(ui, &mut want, IDENTITY_TICK).clicked() {
+            if want {
+                let now = ui.input(|i| i.time);
+                self.open(Dialog::Identity, now);
+            } else {
+                self.identity = false;
+                self.backend.log("info", "the generated serial number was turned off again on the screen");
+            }
         }
     }
 

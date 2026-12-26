@@ -75,6 +75,33 @@ The fake core (`installer/src/bin/anathema-fake-core.rs`) takes the real core's 
 streams recorded from real runs (`fakecore/*.rec`, made by `fakecore/make-recordings.py`). Its licence text,
 limitation list and sample PC are the shared mock's (`apps/shared/mock`).
 
+## A generated serial number (optional, off by default)
+
+Anathema sets no serial number by itself. The account screen has a tick, "Give this Mac a generated serial number". It is
+off unless the user turns it on, and turning it on first shows this warning, which must be confirmed (Cancel or Escape
+leave it off):
+
+> The installer generates a Mac model, a serial number, a board serial number and a ROM value on this PC. Every program
+> on the installed Mac can read them, and Apple's services see them.
+>
+> **Apple may lock your account.** Apple's services may refuse the generated number or lock the account you sign in with.
+> Using it can break Apple's terms. The number is random, but it can't be ruled out that it belongs to somebody's real
+> Mac.
+>
+> It doesn't mean that signing in will work. If you turn it on, you do so at your own risk.
+>
+> Without it, macOS works and has no serial number.
+
+On: once, at the end of the build, the installer makes random values (`crates/anathema-xboot/src/macid.rs`: a model, its
+board-id, a serial number, a board serial number and a ROM value) and writes them to the boot partition as
+`anathema/xmacid`, with a checksum in the last line. The loader reads that file on every start, so the values stay the
+same; a damaged file is ignored as a whole. Delete the file to go back. The values are never copied from a real machine
+and nothing checks them against any server. No log or report holds them, only that the tick was used and the model.
+Off: nothing is made or written, and the system says what it always did (no serial number, model Anathema1,1). The
+platform UUID is the PC's own either way.
+
+Tick or no tick, the PC's own network ports are marked built-in (IOBuiltin), as on a real Mac.
+
 ## The debug port
 
 Off unless the PC is started with `anathema.debug=PORT,TOKEN` or `anathema.debug=IP:PORT,TOKEN` on the kernel
