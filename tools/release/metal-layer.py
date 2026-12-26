@@ -30,7 +30,7 @@ for name in ("anathema-vulkan-macos-x86_64.tar.gz", "anathema-nvk-macos-x86_64.t
     with tarfile.open(os.path.join(assets, name)) as t:
         for e in t:
             old = os.path.normpath("/" + e.name)
-            if e.isdir() or not old.startswith(DIR + "/"): continue
+            if e.isdir() or not old.startswith(DIR + "/") or old.startswith(DIR + "/bin/"): continue # bin: test programs, the installer leaves them out too
             path = PLACE + old[len(DIR):]
             if e.issym(): files[path] = {"path": path, "link": e.linkname}
             else:

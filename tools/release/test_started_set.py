@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """python3 tools/release/test_started_set.py: which settings of two installations an update brings, and which stop the kit."""
-import importlib.util, os, plistlib, tempfile, unittest
+import hashlib, importlib.util, io, json, os, plistlib, subprocess, sys, tarfile, tempfile, unittest
 
 spec = importlib.util.spec_from_file_location("started_set", os.path.join(os.path.dirname(os.path.abspath(__file__)), "started-set.py"))
 s = importlib.util.module_from_spec(spec)
@@ -49,6 +49,28 @@ class Layer(unittest.TestCase):
         self.assertEqual(s.layer_wrong(started, [plist, link]), [])
         for files in ([plist], [], [{**plist, "sha256": "ab"}, link], [plist, link, {"path": self.V + "/more", "sha256": "aa"}]):
             self.assertEqual(len(s.layer_wrong(started, files)), max(1, 2 - len(files)))
+
+    def test_the_drivers_are_laid_out_as_the_installer_does(self):
+        """In the layer's bundle, their manifests pointing there, without the package's test programs."""
+        old = "/Library/Anathema/Vulkan"
+        with tempfile.TemporaryDirectory() as tmp:
+            for d in ("AnathemaMetal.bundle", "AnathemaAccel.kext"):
+                os.makedirs(f"{tmp}/{d}/Contents/Resources/Metal")
+                with open(f"{tmp}/{d}/Contents/Info.plist", "wb") as f: plistlib.dump({"AnathemaMetalMark": "0123456789abcdef"}, f)
+            job = f"{tmp}/AnathemaMetal.bundle/Contents/Resources/Metal/net.summyt.anathema.metalshaders.plist"
+            with open(job, "wb") as f: f.write(b"job")
+            package = {"/lib/a.dylib": b"driver", "/icd.d/a.json": f"{old}/lib/a.dylib".encode(), "/bin/vktest": b"program"}
+            with tarfile.open(f"{tmp}/anathema-vulkan-macos-x86_64.tar.gz", "w:gz") as t:
+                for n, data in package.items():
+                    e = tarfile.TarInfo("." + old + n); e.size, e.mode = len(data), 0o755; t.addfile(e, io.BytesIO(data))
+            sha = lambda b: hashlib.sha256(b).hexdigest()
+            with open(f"{tmp}/AnathemaMetal.bundle/Contents/Info.plist", "rb") as f: plist = f.read()
+            layer = {f"{self.B}/Contents/Info.plist": sha(plist), f"{self.V}/lib/a.dylib": sha(b"driver"), f"{self.V}/icd.d/a.json": sha(f"{self.V}/lib/a.dylib".encode())}
+            for n, v in (("started", {"layer": layer}), ("parts", {"files": []})):
+                with open(f"{tmp}/{n}.json", "w") as f: json.dump(v, f)
+            r = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "metal-layer.py"), tmp, tmp + "/kit", tmp + "/parts.json", tmp + "/started.json"], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            with open(f"{tmp}/parts.json") as f: self.assertEqual([x["path"] for x in json.load(f)["layer"]["files"]], sorted(layer))
 
 
 class Started(unittest.TestCase):
