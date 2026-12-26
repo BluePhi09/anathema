@@ -182,11 +182,12 @@ are not handled.
   lid to the root domain, which sleeps the machine as on a Mac, once a desktop runs (IOGraphics enables lid sleep, `kIOPMEnableClamshell`
   in the published `IOFramebuffer.cpp`). In QEMU that took 18 to 48 s. With a second display the panel stays as it is, and the machine
   stays awake only while the charger is in: for that the driver tells the root domain of the charger (`kIOPMSetACAdaptorConnected`), which
-  otherwise believes in one for ever. (The second display is read from the source
-  and tested on the host, never run.) A display counts as a second one only if its EDID proves that it isn't the laptop's own: HDMI's data block,
+  otherwise believes in one for ever. (With a second display on AC:
+  run in QEMU with 1.3.1; on battery: never run.) A display counts as a second one only if its EDID proves that it isn't the laptop's own: HDMI's data block,
   or 50 cm and more across. The graphics chip proves nothing: the panel may hang on either chip of a hybrid laptop, and an external display
   on the panel's. Without proof (a small portable display, a projector without a size, no EDID) a closed lid darkens and locks as if there were
-  none; a key lights the display again, three times at most it goes dark once more.
+  none; a key lights the display again, three times at most it goes dark once more. macOS takes the panel's display object away while the lid is
+  closed. An external display on the panel's chip, which AnathemaFB calls built in as well, is then the only one and goes dark after 60 s.
 - A machine that cannot sleep (no S3, or the firmware's screen, which refuses it) stays on, dark and locked. The screen locks if the password
   setting asks for it when the display goes off. A key lights it, and after 60 s it is darkened again, three times at most. The firmware's own
   screen has no "off", so there the panel's backlight goes to its lowest `_BCM` level (off on some panels, only dim on others; without `_BCM` it
