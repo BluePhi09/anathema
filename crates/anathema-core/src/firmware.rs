@@ -82,6 +82,20 @@ fn wanted<'a>(l: &'a List, pci: Option<&[(u16, u16)]>, driver: &dyn Fn(&str) -> 
         .collect()
 }
 
+/// Does the native Wi-Fi driver go into the kernel collection, and the line for the log? Only for a PC with one of its
+/// cards: everybody else's collection stays free of it and of the three Apple families it needs. Cards nobody could read
+/// (None, or none at all: the `collection` command makes one for another computer) keep it.
+pub fn wifi_driver(pci: Option<&[(u16, u16)]>) -> (bool, String) {
+    let Some(pci) = pci.filter(|p| !p.is_empty()) else {
+        return (true, "Wi-Fi: the cards of the PC this is for are not known here, driver included".into());
+    };
+    let cards: Vec<String> = wanted(&List::ours(), Some(pci), &|k| k == "AnxWiFi80211").into_iter().flat_map(|w| w.cards).collect();
+    if cards.is_empty() {
+        return (false, "Wi-Fi: no supported card, driver left out".into());
+    }
+    (true, format!("Wi-Fi: card {}, driver included", cards.join(", ")))
+}
+
 /// The server these files come from, for the person who is asked: the maker's own for a package, else linux-firmware's.
 fn official(l: &List, packages: &[&Value]) -> String {
     let url = match packages.first() {
@@ -330,6 +344,18 @@ mod tests {
         // 1650 and an RTX 2070, whose generations are off in the list
         assert_eq!(names(&wanted(&l, Some(&[(0x10de, 0x2484), (0x10de, 0x228b)]), &|_| true)), ["gsp_ga10x.bin", "ucodes_ga10x.bin"]);
         assert!(wanted(&l, Some(&[(0x10de, 0x2503), (0x10de, 0x2786), (0x10de, 0x1c03), (0x10de, 0x1f82), (0x10de, 0x1f02)]), &|_| true).is_empty());
+    }
+
+    #[test]
+    fn only_a_pc_with_a_wifi_card_gets_the_driver() {
+        for id in [(0x8086, 0x2723), (0x14c3, 0x0616), (0x17cb, 0x1103), (0x10ec, 0xc852)] {
+            let (on, line) = wifi_driver(Some(&[(0x8086, 0x15bc), id]));
+            assert_eq!((on, line), (true, format!("Wi-Fi: card {:04x}:{:04x}, driver included", id.0, id.1)));
+        }
+        // Ethernet of the same makers, and a Realtek Wi-Fi card that no driver of ours takes
+        let without = [(0x8086, 0x15bc), (0x10ec, 0x8168), (0x10ec, 0xb852)];
+        assert_eq!(wifi_driver(Some(&without)), (false, "Wi-Fi: no supported card, driver left out".to_string()));
+        assert!(wifi_driver(None).0 && wifi_driver(Some(&[])).0, "an unknown PC keeps it");
     }
 
     #[test]
