@@ -358,13 +358,19 @@ fn what_was_pressed_as_the_installation_ended_does_not_restart_the_pc() {
     assert_eq!(st.app.screen, Screen::Install);
     st.key(egui::Key::Enter, 0.05);
     assert_eq!(st.app.screen, Screen::Done);
-    assert_eq!(st.sim.power_request(), None, "return, pressed as the page turned, restarted the PC");
     assert!(st.click("Restart"));
-    assert_eq!(st.sim.power_request(), None, "a click right after the page turned restarted the PC");
+    // Requests are carried out by another thread, on a busy PC long after the click, but in order: this one, which no
+    // button here makes, comes first if neither of the two was taken.
+    st.app.backend.send(Cmd::Power { off: true });
     // whoever has seen the page is obeyed at once
     st.step_dt(vec![], 1.0);
     assert!(st.click("Restart"));
-    assert_eq!(st.sim.power_request(), Some(false));
+    let t = std::time::Instant::now();
+    while st.sim.power_requests().len() < 2 {
+        assert!(t.elapsed().as_secs() < 60, "Restart, pressed by somebody who has seen the page, did nothing");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(st.sim.power_requests(), [true, false], "a key or a click for the page before restarted the PC");
 }
 
 /// Opens "Stop installing?" and waits until its answer is taken. The question is longer once the drive has been written
@@ -1590,7 +1596,7 @@ fn at_640_by_480_the_answers_of_the_erase_question_are_on_the_screen() {
         let d = st.app.backend.state(|s| s.disks[0].clone());
         assert!(st.click("500 GB Samsung drive") || st.widget("500 GB Samsung drive").is_some());
         assert_eq!(st.app.chosen_disk().map(|c| c.id), Some(d.id));
-        assert!(st.click("Install…"), "{scenario}");
+        press_install(&mut st);
         st.settle();
         for answer in ["Cancel", label] {
             let w = st.widget(answer).unwrap_or_else(|| panic!("{scenario}: {answer} is not there"));

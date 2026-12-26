@@ -188,7 +188,7 @@ pub struct Sim {
     b43_fetched: AtomicBool,
     static_ok: AtomicBool,
     dir: PathBuf,
-    power: Mutex<Option<bool>>,
+    power: Mutex<Vec<bool>>,
     swapped: AtomicBool,
     /// how often a disk was erased (tests look at it)
     pub erased: std::sync::atomic::AtomicUsize,
@@ -234,7 +234,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::default(), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -246,7 +246,12 @@ impl Sim {
     }
     /// What the last power request was (tests look at it).
     pub fn power_request(&self) -> Option<bool> {
-        *self.power.lock().unwrap()
+        self.power.lock().unwrap().last().copied()
+    }
+
+    /// All of them, in order. They come from the backend's thread, some time after the click.
+    pub fn power_requests(&self) -> Vec<bool> {
+        self.power.lock().unwrap().clone()
     }
 }
 
@@ -790,7 +795,7 @@ impl Platform for Sim {
     }
 
     fn power(&self, off: bool) {
-        *self.power.lock().unwrap() = Some(off);
+        self.power.lock().unwrap().push(off);
     }
     fn kernel_log(&self, after: u64) -> (Vec<String>, u64) {
         if after == 0 {
