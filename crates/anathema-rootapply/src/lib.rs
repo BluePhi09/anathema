@@ -47,7 +47,7 @@ const SUSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/
 pub const CLTNOTE: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-cltnote");
 pub const CLTNOTE_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.cltnote.plist");
 // a boot task is done before the first daemon starts, so it also mounts the Data volume: mds aborts without it
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early\nr=/private/var/db/anathema-migration.reserve\n[ -e $r ] || /usr/bin/head -c 16777216 /dev/zero > $r\nfor f in /Library/SystemMigration/Queue/In-Flight /private/var/db/anathema-migration-*.try*; do\n[ -e \"$f\" ] || continue\n/usr/bin/timeout -k 5 900 /Library/Anathema/anathema-driver migrate > /dev/console 2>&1\nbreak\ndone\nexit 0\n";
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early\nr=/private/var/db/anathema-migration.reserve\n[ -e $r ] || /usr/bin/head -c 16777216 /dev/zero > $r || /bin/rm -f $r\nfor f in /Library/SystemMigration/Queue/In-Flight /private/var/db/anathema-migration-*.try*; do\n[ -e \"$f\" ] || continue\n/usr/bin/timeout -k 5 900 /Library/Anathema/anathema-driver migrate > /dev/console 2>&1\nbreak\ndone\nexit 0\n";
 
 // the on-stick disk installer (the app comes with the payload), as tools/m27/r273/usb/fix-usb/pay/apply.sh installs it
 const INSTALL_SH: &str = include_str!("../../../tools/m27/r273/usb/agent/install-to-disk.sh");
