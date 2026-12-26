@@ -41,7 +41,7 @@ const MARKS: [&str; 4] = [OLD, NEW, "00112233445566aa", "00112233445566bb"];
 const JOB: &str = "Library/LaunchDaemons/net.summyt.anathema.metalshaders.plist";
 
 fn with_mark(mut kc: Vec<u8>, mark: &str) -> Vec<u8> {
-    kc.extend(format!("\0/Library/Anathema/Vulkan-{mark}/lib\0").bytes());
+    kc.extend(format!("\0/System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents/MacOS/AnathemaMetalGate\0").bytes());
     kc
 }
 fn old_kc() -> Vec<u8> {
@@ -55,7 +55,7 @@ fn kc_of(step: usize, list: &[[u8; 20]]) -> Vec<u8> {
 }
 /// path, what is in it, mode; the last two are links, one to the other
 fn layer(mark: &str) -> Vec<(String, Vec<u8>, u32)> {
-    let (v, m, b) = (format!("/Library/Anathema/Vulkan-{mark}/lib"), format!("/Library/Anathema/Metal-{mark}"), format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents"));
+    let (v, m, b) = (format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents/Resources/Vulkan/lib"), format!("/Library/Anathema/Metal-{mark}"), format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents"));
     [(format!("{v}/libvulkan_virtio.dylib"), 0o755), (format!("{v}/libvulkan_lvp.dylib"), 0o755), (format!("{m}/metalshaders"), 0o755), (format!("{m}/pipelines.txt"), 0o644), (format!("{b}/MacOS/AnathemaMetalGate"), 0o755), (format!("{b}/Frameworks/libanametal.dylib"), 0o755)]
         .into_iter()
         .map(|(p, mode)| (p.clone(), p.into_bytes(), mode))
@@ -1013,7 +1013,7 @@ fn an_update_that_does_not_fit_changes_nothing() {
     refused("no list", &Pc::with_list(&[]), "no whole list");
     let folder = |pc: &Pc| Paths::new(pc.env.root()).whole_system().join(V).join("kit/layer");
     let pc = Pc::new();
-    fs::write(folder(&pc).join(format!("Library/Anathema/Vulkan-{NEW}/lib/libvulkan_lvp.dylib")), "other").unwrap();
+    fs::write(folder(&pc).join(format!("System/Library/Extensions/AnathemaMetal-{NEW}.bundle/Contents/Resources/Vulkan/lib/libvulkan_lvp.dylib")), "other").unwrap();
     refused("a driver is another one", &pc, "libvulkan_lvp.dylib is not as it should be");
     let pc = Pc::new();
     fs::set_permissions(pc.env.root().join("Library/Anathema"), fs::Permissions::from_mode(0o775)).unwrap();
@@ -1176,7 +1176,7 @@ fn the_mac_makes_the_new_files_itself() {
 #[test]
 fn folders_of_the_metal_layer_come_whole_and_go_when_nothing_names_them() {
     let pc = Pc::new();
-    let lib = pc.env.root().join(format!("Library/Anathema/Vulkan-{NEW}/lib"));
+    let lib = pc.env.root().join(format!("System/Library/Extensions/AnathemaMetal-{NEW}.bundle/Contents/Resources/Vulkan/lib"));
     fs::create_dir_all(&lib).unwrap();
     fs::write(lib.join("libvulkan_evil.dylib"), "not ours").unwrap();
     assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
@@ -1192,6 +1192,26 @@ fn folders_of_the_metal_layer_come_whole_and_go_when_nothing_names_them() {
     pc.is(false, "undone");
     assert_eq!(pc.marks_here(), [OLD].map(String::from).into());
     assert!(pc.env.root().join(format!("Library/Anathema/Shaders-{OLD}/card")).is_dir());
+}
+
+/// An installation whose drivers are still outside the bundle can be updated and go back; such a folder that no collection asks for goes.
+#[test]
+fn the_drivers_old_place_still_counts_and_is_cleaned_up() {
+    let pc = Pc::new();
+    let ours = pc.env.root().join("Library/Anathema");
+    let inside = |m: &str| pc.env.root().join(format!("System/Library/Extensions/AnathemaMetal-{m}.bundle/Contents/Resources/Vulkan"));
+    let old = ours.join(format!("Vulkan-{OLD}"));
+    fs::rename(inside(OLD), &old).unwrap();
+    let left = ours.join(format!("Vulkan-{}", MARKS[3]));
+    fs::create_dir_all(left.join("lib")).unwrap();
+    assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
+    assert_eq!(pc.starts(), 0);
+    assert!(inside(NEW).join("lib/libvulkan_lvp.dylib").is_file() && !ours.join(format!("Vulkan-{NEW}")).exists());
+    assert!(old.is_dir(), "the way back needs it");
+    assert!(!left.exists());
+    // without the old drivers there is no way back to that collection
+    fs::rename(&old, ours.join("away")).unwrap();
+    assert_ne!(pc.helper("undo", ALL, |u| u.rollback()).0, Some(Outcome::Done));
 }
 
 /// An update whose kexts would find no Metal layer is refused; so is one whose layer is another build's.

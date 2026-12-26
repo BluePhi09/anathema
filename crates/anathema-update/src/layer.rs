@@ -16,6 +16,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{chown, symlink, DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+/// The drivers' place before they came into the bundle, where sandboxed programs may read them: only cleaned up here.
 const VULKAN: &str = "/Library/Anathema/Vulkan-";
 const METAL: &str = "/Library/Anathema/Metal-";
 /// what the shader job makes; new ones start empty
@@ -50,16 +51,16 @@ fn mark_ok(m: &str) -> bool {
     m.len() == 16 && m.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn folders(mark: &str) -> [String; 4] {
-    [format!("{VULKAN}{mark}"), format!("{METAL}{mark}"), format!("{SHADERS}{mark}"), format!("{BUNDLE}{mark}.bundle")]
+fn folders(mark: &str) -> [String; 3] {
+    [format!("{METAL}{mark}"), format!("{SHADERS}{mark}"), format!("{BUNDLE}{mark}.bundle")]
 }
 
-/// The marks a kext collection asks for: AnathemaAccel names its drivers' folder.
+/// The marks a kext collection asks for: AnathemaAccel names its layer's bundle.
 pub fn marks_in(b: &[u8], out: &mut BTreeSet<String>) {
-    let name = VULKAN.as_bytes();
+    let name = BUNDLE.as_bytes();
     // a rare letter first: a collection has over 100 MB
-    for i in b.iter().enumerate().filter(|(_, c)| **c == b'V').map(|x| x.0) {
-        let Some(from) = i.checked_sub(VULKAN.len() - "Vulkan-".len()) else { continue };
+    for i in b.iter().enumerate().filter(|(_, c)| **c == b'M').map(|x| x.0) {
+        let Some(from) = i.checked_sub(BUNDLE.len() - "Metal-".len()) else { continue };
         if b[from..].starts_with(name) {
             let m = b.get(from + name.len()..from + name.len() + 16).and_then(|m| std::str::from_utf8(m).ok());
             out.extend(m.filter(|m| mark_ok(m)).map(String::from));
@@ -75,7 +76,7 @@ impl Layer {
         let ours = folders(&self.mark);
         let mut seen = BTreeSet::new();
         for f in &self.files {
-            let inside = ours.iter().any(|d| *d != ours[2] && f.path.strip_prefix(d.as_str()).is_some_and(|r| r.starts_with('/')));
+            let inside = ours.iter().any(|d| *d != ours[1] && f.path.strip_prefix(d.as_str()).is_some_and(|r| r.starts_with('/')));
             let plain = f.path.split('/').skip(1).all(|c| !c.is_empty() && c != "." && c != "..") && !f.path.chars().any(char::is_control);
             // APFS ignores case
             if !inside || !plain || !seen.insert(f.path.to_lowercase()) {
@@ -91,7 +92,8 @@ impl Layer {
             }
         }
         // without one of these AnathemaAccel draws in software
-        let [vulkan, metal, _, bundle] = &ours;
+        let [metal, _, bundle] = &ours;
+        let vulkan = format!("{bundle}/Contents/Resources/Vulkan");
         for want in [format!("{vulkan}/lib/libvulkan_virtio.dylib"), format!("{vulkan}/lib/libvulkan_lvp.dylib"), format!("{metal}/metalshaders"), format!("{metal}/pipelines.txt"), format!("{bundle}/Contents/MacOS/AnathemaMetalGate"), format!("{bundle}/Contents/Frameworks/libanametal.dylib")] {
             if !self.files.iter().any(|f| f.path == want && f.sha256.is_some()) {
                 return Err(format!("the Metal layer is not whole: {want} is missing"));
@@ -233,15 +235,18 @@ impl System<'_> {
         Ok(())
     }
 
-    /// Whether all folders with `mark` are here: what is in them was checked when they came.
+    /// Whether all folders with `mark` are here: what is in them was checked when they came. A layer from before the drivers
+    /// were in the bundle has them in their old place, and its kext collection looks there.
     fn has_layer(&self, mark: &str) -> bool {
-        folders(mark).iter().all(|d| safe(&self.paths.system(d)).is_ok_and(|m| m.is_dir()))
+        let here = |d: &str| safe(&self.paths.system(d)).is_ok_and(|m| m.is_dir());
+        let drivers = [format!("{BUNDLE}{mark}.bundle/Contents/Resources/Vulkan/lib"), format!("{VULKAN}{mark}/lib")];
+        folders(mark).iter().all(|d| here(d)) && drivers.iter().any(|d| here(d))
     }
 
     /// The layers' folders here, and what a cut left of making or deleting one.
     fn layer_names(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for start in [VULKAN, BUNDLE] {
+        for start in [METAL, BUNDLE] {
             let (dir, _) = start.rsplit_once('/').unwrap();
             for e in fs::read_dir(self.paths.system(dir)).into_iter().flatten().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();

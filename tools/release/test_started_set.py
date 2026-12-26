@@ -31,7 +31,7 @@ def installation(name, change=lambda v: None):
 
 class Layer(unittest.TestCase):
     """Folders of the Metal layer carry its mark, so the version before never has them."""
-    B, V = "/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle", "/Library/Anathema/Vulkan-0123456789abcdef"
+    B, V = "/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle", "/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan"
 
     def disk(self):
         with tempfile.NamedTemporaryFile("w", suffix=".tsv") as f:

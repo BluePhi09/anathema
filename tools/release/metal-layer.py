@@ -12,7 +12,8 @@ bundle = os.path.join(assets, "AnathemaMetal.bundle")
 marks = {plistlib.load(open(os.path.join(assets, d, "Contents/Info.plist"), "rb")).get("AnathemaMetalMark") for d in ("AnathemaMetal.bundle", "AnathemaAccel.kext")}
 mark = marks.pop()
 if marks or not re.fullmatch("[0-9a-f]{16}", mark or ""): sys.exit("metal-layer.py: the Metal layer and AnathemaAccel.kext are of two builds")
-JOB, DIR = "Contents/Resources/Metal/", "/Library/Anathema/Vulkan"
+JOB, DIR = "Contents/Resources/Metal/", "/Library/Anathema/Vulkan" # the drivers' folder in the packages, and where it goes:
+PLACE = f"/System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents/Resources/Vulkan"
 PLIST = "net.summyt.anathema.metalshaders.plist"
 files = {}
 
@@ -30,11 +31,11 @@ for name in ("anathema-vulkan-macos-x86_64.tar.gz", "anathema-nvk-macos-x86_64.t
         for e in t:
             old = os.path.normpath("/" + e.name)
             if e.isdir() or not old.startswith(DIR + "/"): continue
-            path = f"{DIR}-{mark}{old[len(DIR):]}"
+            path = PLACE + old[len(DIR):]
             if e.issym(): files[path] = {"path": path, "link": e.linkname}
             else:
                 data = t.extractfile(e).read()
-                if path.endswith(".json"): data = data.replace(f"{DIR}/".encode(), f"{DIR}-{mark}/".encode())
+                if path.endswith(".json"): data = data.replace(f"{DIR}/".encode(), f"{PLACE}/".encode())
                 put(path, data, e.mode & 0o755)
 for d, _, names in os.walk(bundle):
     for n in names:

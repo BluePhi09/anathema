@@ -372,8 +372,8 @@ fn a_kit_goes_out_without_the_kext_collection() {
     };
     // the Metal layer belongs to the collection
     let mark = "0123456789abcdef";
-    let lib = format!("/Library/Anathema/Vulkan-{mark}/lib/libvulkan_lvp.dylib");
-    std::fs::write(p("xkc.bin"), listed_kc(format!("kexts /Library/Anathema/Vulkan-{mark}/lib").as_bytes())).unwrap();
+    let lib = format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents/Resources/Vulkan/lib/libvulkan_lvp.dylib");
+    std::fs::write(p("xkc.bin"), listed_kc(format!("kexts /System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents/MacOS/AnathemaMetalGate").as_bytes())).unwrap();
     kit(&|_| ());
     assert!(run(true).unwrap_err().contains("wants the Metal layer 0123456789abcdef, the update brings none"));
     let with: serde_json::Value = serde_json::from_str(&list).unwrap();
@@ -385,9 +385,9 @@ fn a_kit_goes_out_without_the_kext_collection() {
     with(sha_hex(b"driver"));
     assert!(run(true).unwrap_err().contains("are not those of the list"));
     // any licence may come along, but nothing that is no text
-    kit(&|f| drop(f.insert("layer/Library/Anathema/Vulkan-0123456789abcdef/LICENSES/x", b"\0".to_vec())));
+    kit(&|f| drop(f.insert("layer/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/LICENSES/x", b"\0".to_vec())));
     assert!(run(true).unwrap_err().contains("is not a text"));
-    kit(&|f| drop(f.insert("layer/Library/Anathema/Vulkan-0123456789abcdef/lib/libvulkan_lvp.dylib", b"driver".to_vec())));
+    kit(&|f| drop(f.insert("layer/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_lvp.dylib", b"driver".to_vec())));
     run(true).unwrap();
     std::fs::write(p("xkc.bin"), listed_kc(b"apple's kexts")).unwrap();
     assert!(run(true).unwrap_err().contains("wants the Metal layer none"));

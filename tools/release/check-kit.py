@@ -131,7 +131,7 @@ def main(kit, listed, collection, sums, dest, *others):
     if strays: no(f"{strays[0]} is called our own program and is not in the kit")
 
     # AnathemaAccel draws in software when the folders with its own mark are missing (crates/anathema-update/src/layer.rs)
-    marks = {m.decode() for m in re.findall(rb"/Library/Anathema/Vulkan-([0-9a-f]{16})", open(collection, "rb").read())}
+    marks = {m.decode() for m in re.findall(rb"/System/Library/Extensions/AnathemaMetal-([0-9a-f]{16})\.bundle/", open(collection, "rb").read())}
     if marks != {layer["mark"]} - {None}: no(f"the kext collection wants the Metal layer {' '.join(sorted(marks)) or 'none'}, the update brings {layer['mark'] or 'none'}")
     brought = {n[5:]: sha(d) for n, d in have.items() if n.startswith("layer/")}
     if brought != {f["path"]: f["sha256"] for f in layer["files"] if f.get("sha256")}: no("the files in layer/ of the kit are not those of the list")
