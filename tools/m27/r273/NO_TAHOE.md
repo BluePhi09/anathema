@@ -134,7 +134,7 @@ overrides; `M27_IMPORTCHECK=0` skips it):
   @rpath names, weak and re-exported ones are left alone (a missing re-exported dylib is logged as `unfixable`).
 - A changed binary is re-signed ad hoc with its own identifier and entitlements (read from the original signature),
   like `build_signed.py` always did for stand-ins. Binaries that need nothing are not touched, so they keep Apple's
-  signature. Each change is a line in `build_root.log` and `$WORK/aot/importcheck.log` (`weakdylib`, `weakimport`,
+  signature. Each change is a line in `build_root.log` and `$WORK/aot/importcheck.log` (`weakdylib`, `weakimport`, `rebind`,
   `unfixable`).
 - `test_importcheck.py` (`cd tools/m27 && python3 -m unittest test_importcheck`) builds Mach-O files and a one-file dyld
   cache in memory and covers the trie lookup, re-exports, bind ordinals (chained fixups and opcodes), the weakening, the
