@@ -29,7 +29,7 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
-        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, tsc_hz_by_hypervisor, bus_for_lapic, write_amfi_standin,
         amfi_pairing, sandbox_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
@@ -2507,6 +2507,15 @@ mod uefi_app {
         // some firmware stalls for too long (0.2 % on a Lenovo 83JN), and macOS's clock would be slow by as much
         let tsc_100ms = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1).unwrap_or(t_tsc1 - t_tsc0);
         println!("tsc: {} ticks in 100 ms, {} in the firmware's", tsc_100ms, t_tsc1 - t_tsc0);
+        let hv_leaf = |leaf| core::arch::x86_64::__cpuid(leaf).eax;
+        let tsc_100ms = match tsc_hz_by_hypervisor(core::arch::x86_64::__cpuid(1).ecx, hv_leaf(0x4000_0000), hv_leaf(0x4000_0010)) {
+            Some(hz) => {
+                // COM1 as well: the only line that shows a wrong measurement after the fact
+                com1(&alloc::format!("anathema-xboot: tsc {} kHz by the hypervisor, {} kHz measured\n", hz / 1000, tsc_100ms / 100));
+                hz / 10
+            }
+            None => tsc_100ms,
+        };
         if !is_amd {
             let max = core::arch::x86_64::__cpuid(0).eax;
             let l15 = core::arch::x86_64::__cpuid_count(0x15, 0);
