@@ -27,6 +27,9 @@ const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest
 // Shuts the PC down in order when the battery driver says the battery is empty; launchd starts it on that and never without a battery.
 pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
 pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
+/// At login, once per account: Apple's own call chooses the default picture, so that Settings shows its name and preview.
+pub const WALLPAPER_JS: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-wallpaper.js");
+pub const WALLPAPER_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist");
 // OpenCL's CPU engine for Mac Catalyst programs (tools/m27/r273/clcat has the source and the build).
 const CLCAT: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/libxldcpuengine.dylib");
 // Holds bluetoothd's service name while bluetoothd is off (tools/m27/r273/btstub has the source and the build).
@@ -933,6 +936,11 @@ impl Applier {
         let s = "/Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store";
         self.t.mkdir_p(s)?;
         self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, Some(0))?;
+        self.helper_dir()?;
+        for (np, text) in [("/Library/Anathema/anathema-wallpaper.js", WALLPAPER_JS), ("/System/Library/LaunchAgents/net.summyt.anathema.wallpaper.plist", WALLPAPER_PLIST)] {
+            self.t.write_bytes(np, text.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+            say(&format!("installed {}", rel(np)));
+        }
 
         say("== fix273t: the home belongs to the user; container roots exist");
         // the folders macOS copies from its user template into a new home. The login makes Desktop, Documents and Downloads

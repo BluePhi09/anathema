@@ -14,7 +14,7 @@ pub const PLIST: &str = "System/Library/LaunchDaemons/net.summyt.anathema.batter
 const SCRIPT: &str = "Library/Anathema/anathema-battery-empty";
 
 /// Writes `text` at `to` unless a plain file with that content and mode is there. True if it wrote.
-fn put(to: &Path, text: &str, mode: u32) -> io::Result<bool> {
+pub(crate) fn put(to: &Path, text: &str, mode: u32) -> io::Result<bool> {
     // a Windows checkout may hold CRLF line ends, and /bin/sh would not run that
     let data = text.replace("\r\n", "\n");
     let same = fs::symlink_metadata(to).is_ok_and(|m| m.is_file() && m.mode() & 0o7777 == mode)

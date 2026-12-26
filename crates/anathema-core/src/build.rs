@@ -510,7 +510,7 @@ pub fn run(a: &Args) -> Result<()> {
     // 14: DriverKit's half of the shared cache calls dyld one slot further; 15: the silent output, the first account's Public Folder share;
     // 16: anathema-bootfix turns FileVault's switch off, the root programs lie in /Library/Anathema; 17: the empty
     // battery's shutdown job; 18: our background jobs in System/Library/LaunchDaemons, which Login Items does not list
-    const ROOT_REV: u32 = 18;
+    const ROOT_REV: u32 = 19;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {

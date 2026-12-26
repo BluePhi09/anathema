@@ -26,6 +26,8 @@ pub mod share;
 pub mod state;
 pub mod trustlist;
 pub mod updater;
+#[cfg(unix)]
+pub mod wallpaper;
 
 #[cfg(target_os = "macos")]
 pub mod mac;
