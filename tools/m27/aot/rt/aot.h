@@ -55,6 +55,7 @@ typedef struct cpu {
     struct erec *erec;
     /* setjmp (aot_rt.c): the x86 side of this thread's jmp_bufs */
     struct sjtab *sjtab;
+    u64 in_tlv; /* aot_tlv is asking for a thread-local variable: see enter_tlv */
 } cpu_t;
 
 /* A lifted frame does not unwind natively: after every call it looks at CEXC(c) and, if an exception (an

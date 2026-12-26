@@ -1054,6 +1054,20 @@ static __attribute__((noinline)) void enter_signal(cpu_t *c, eframe *f) {
     signal((int)f->gpr[0], SIG_DFL);
 }
 
+/* Entered from under aot_tlv: the first use of a thread-local variable on a thread allocates, and the program may have put
+ * a malloc zone of its own in front. The thunk keeps every register but x0, and compilers count on it: Chromium's threads
+ * have their type in x8 meanwhile. So all of them are put back. */
+static __attribute__((noinline)) void enter_tlv(cpu_t *c, eframe *f) {
+    u8 regs[offsetof(cpu_t, stack_lo)];
+    u64 nzcv = c->nzcv;
+    memcpy(regs, c, sizeof regs);
+    c->in_tlv = 0;
+    enter_arm(c, f, 0);
+    memcpy(c, regs, sizeof regs);
+    c->nzcv = nzcv;
+    c->in_tlv = 1;
+}
+
 /* Called from aot_enter. */
 __attribute__((weak, visibility("hidden"))) void (*aot_sw_door)(cpu_t *c, eframe *f); /* set by aot_swhook.c, when that is linked in */
 void aot_enter_arm(cpu_t *c, eframe *f) { enter_arm(c, f, 0); }
@@ -1065,6 +1079,7 @@ void aot_enter_c(eframe *f) {
         return;
     }
     if (__builtin_expect(f->rsp[0] - aot_sigtramp < 128, 0)) enter_signal(c, f);
+    else if (__builtin_expect(c->in_tlv, 0)) enter_tlv(c, f);
     else enter_arm(c, f, 0);
 }
 
@@ -1336,7 +1351,11 @@ void aot_fatal_call(cpu_t *c, const char *name) {
  * call what the descriptor holds now. x86 tlv_get_addr takes the descriptor in rdi, returns in rax. */
 void aot_tlv(cpu_t *c) {
     u64 (*thunk)(u64) = *(u64 (**)(u64))c->x[0];
-    c->x[0] = thunk(c->x[0]);
+    u64 was = c->in_tlv;
+    c->in_tlv = 1;
+    u64 at = thunk(c->x[0]);
+    c->in_tlv = was;
+    c->x[0] = at;
 }
 
 void aot_chkstk(cpu_t *c) {
