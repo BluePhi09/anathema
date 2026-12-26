@@ -47,9 +47,15 @@ impl Write for Disk {
     }
 }
 
+/// Set: the partition is mounted.
+static MOUNTED: AtomicBool = AtomicBool::new(false);
+
 struct Image(PathBuf, Arc<AtomicI64>);
 impl EspOpener for Image {
     fn open(&self) -> Result<Box<dyn Dev>, String> {
+        if MOUNTED.load(SeqCst) && self.0.parent().is_some_and(|p| p.to_string_lossy().contains("mounted")) {
+            return Err("Could not open the boot partition: Resource busy (os error 16)".into());
+        }
         let f = fs::OpenOptions::new().read(true).write(true).open(&self.0).map_err(|e| e.to_string())?;
         Ok(Box::new(Aligned::new(Disk(f, self.1.clone()), None).map_err(|e| e.to_string())?))
     }
@@ -124,7 +130,7 @@ struct Sys {
     power: Arc<AtomicI64>,
 }
 
-const ADMIN: Peer = Peer { uid: 501, admin: true };
+const ADMIN: Peer = Peer { uid: 501, admin: true, sandboxed: false };
 
 fn pw() -> Proof {
     Proof::Password { user: "a".into(), password: "b".into() }
@@ -349,6 +355,37 @@ fn drivers_that_bring_the_pc_down_later() {
     assert_eq!(s.states(), ["1.0 off-bad-starts false"]);
 }
 
+/// A program in a sandbox is answered nothing, and what it sends is not looked at.
+#[cfg(unix)]
+#[test]
+fn a_sandboxed_program_gets_nothing() {
+    use std::os::unix::net::UnixStream;
+    let s = system("sandbox");
+    let (name, files) = ("My Driver.kext", from_folder(&s.mine("1.0")).unwrap());
+    let ask = |sandboxed: bool, what: &str| {
+        let (mut mine, theirs) = UnixStream::pair().unwrap();
+        std::thread::scope(|t| {
+            t.spawn(|| anathema_driver::serve::one(&s.e, &Peer { sandboxed, ..ADMIN }, theirs));
+            let list: Vec<Value> = files.iter().map(|(p, d)| json!({"path": p, "size": d.len()})).collect();
+            writeln!(mine, "{}", json!({"v": 1, "do": what, "id": "x", "sha256": "y", "name": name, "files": list})).unwrap();
+            if what == "check" {
+                // the service may stop listening half way
+                let _ = files.iter().try_for_each(|(_, d)| mine.write_all(d));
+            }
+            let mut all = String::new();
+            mine.shutdown(std::net::Shutdown::Write).ok();
+            mine.read_to_string(&mut all).ok();
+            serde_json::from_str::<Value>(all.lines().last().unwrap()).unwrap()
+        })
+    };
+    for what in ["state", "list", "check", "try", "keep", "remove", "cancel", "report"] {
+        assert_eq!(ask(true, what)["code"], "sandboxed", "{what}");
+    }
+    assert!(!s.d.join("Drivers/work/staged").exists(), "the upload was taken");
+    let c = ask(false, "check");
+    assert!(c["ok"] == true && s.d.join("Drivers/work/staged").exists(), "{c}");
+}
+
 #[test]
 fn nobody_gets_past_the_password() {
     let s = system("pw");
@@ -361,8 +398,8 @@ fn nobody_gets_past_the_password() {
     s.e.world.accepts.store(false, SeqCst);
     assert_eq!(code(s.e.try_it(&ADMIN, sha, &pw(), &mut |_| {})), "password");
     s.e.world.accepts.store(true, SeqCst);
-    assert_eq!(code(s.e.try_it(&Peer { uid: 502, admin: false }, sha, &pw(), &mut |_| {})), "not-admin");
-    assert_eq!(code(s.e.try_it(&Peer { uid: 503, admin: true }, sha, &pw(), &mut |_| {})), "check-first");
+    assert_eq!(code(s.e.try_it(&Peer { uid: 502, admin: false, sandboxed: false }, sha, &pw(), &mut |_| {})), "not-admin");
+    assert_eq!(code(s.e.try_it(&Peer { uid: 503, admin: true, sandboxed: false }, sha, &pw(), &mut |_| {})), "check-first");
     assert_eq!(code(s.e.try_it(&ADMIN, &"../".repeat(22)[..64], &pw(), &mut |_| {})), "check-first");
     // the checked files were changed afterwards
     fs::write(s.d.join(format!("Drivers/work/staged/501-{sha}/My Driver.kext/Contents/x")), "x").unwrap();
@@ -375,6 +412,90 @@ fn nobody_gets_past_the_password() {
     s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
     assert_eq!(code(s.e.remove(&ADMIN, "org.example.mine", &Proof::None, &mut |_| {})), "password");
     assert_eq!(s.states(), ["1.0 kept true"]);
+}
+
+/// The macOS drive takes no more writes (here: a folder nobody may write to): "keep" says so and the boot partition is
+/// as it was, so "nothing was changed" is true.
+#[cfg(unix)]
+#[test]
+fn keep_on_a_drive_that_takes_no_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = system("nowrite");
+    s.try_it(&s.mine("1.0"));
+    s.restart(false);
+    let dir = s.d.join("Drivers");
+    let mode = |m| fs::set_permissions(&dir, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let before = fs::read(s.img()).unwrap();
+    let r = line(s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}));
+    mode(0o700);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(fs::read(s.img()).unwrap() == before, "the boot partition was written: {r}");
+    assert_eq!(s.restart(false), None);
+    assert_eq!(s.states(), ["1.0 trial-over false"]);
+}
+
+#[test]
+fn a_mounted_boot_partition() {
+    let s = system("mounted");
+    let k = s.mine("1.0");
+    MOUNTED.store(true, SeqCst);
+    let (c, st) = (s.check(&k), s.state());
+    MOUNTED.store(false, SeqCst);
+    assert_eq!((c["code"].clone(), st["why_not"].clone()), (json!("boot-partition-open"), json!("boot-partition-open")));
+    assert!(anathema_driver::words::fault(&c).contains("drive called EFI"));
+}
+
+/// Small enough for one driver, too big for the collection the loader can take: said at the check, not after the password.
+#[test]
+fn too_big_for_the_collection() {
+    let s = system("huge");
+    let k = kext(&s.d.join("big"), "Big", "org.example.big", "1.0", "", vec![0; (64 << 20) - 0x10000], "_kernel_fn");
+    let c = s.check(&k);
+    assert_eq!(c["refused"]["code"], "too-big", "{c}");
+}
+
+#[test]
+fn a_second_try_names_the_one_it_replaces() {
+    let s = system("second");
+    let first = s.try_it(&s.mine("1.0"));
+    assert!(first["ok"] == true && first["replaced_waiting"].is_null(), "{first}");
+    let other = kext(&s.d.join("o"), "Other", "org.example.other", "1.0", "", vec![2; 0x200], "_kernel_fn");
+    assert_eq!(s.try_it(&other)["replaced_waiting"], "My Driver");
+    // the same one again pushes nothing out
+    assert!(s.try_it(&other)["replaced_waiting"].is_null());
+}
+
+#[test]
+fn two_drivers_of_one_name() {
+    let s = system("names");
+    let named = |name: &str, id: &str, at: &str| kext(&s.d.join(at), name, id, "1.0", "", vec![3; 0x200], "_kernel_fn");
+    let c = s.check(&named("AnathemaRE", "org.example.other-re", "a"));
+    assert_eq!((c["warnings"].clone(), c["same_name"][0]["id"].clone()), (json!(["not-from-anathema", "private-functions", "same-name"]), json!("net.summyt.anathema.re")), "{c}");
+    for (id, at) in [("org.example.one", "b"), ("org.example.two", "c")] {
+        s.try_it(&named("Twin", id, at));
+        s.restart(false);
+        s.restart(false);
+    }
+    let r = line(s.e.remove(&ADMIN, "Twin", &pw(), &mut |_| {}));
+    assert_eq!((r["code"].clone(), r["ids"].clone()), (json!("several-named"), json!(["org.example.one", "org.example.two"])), "{r}");
+    assert_eq!(line(s.e.remove(&ADMIN, "org.example.two", &pw(), &mut |_| {}))["ok"], true);
+    assert_eq!(line(s.e.remove(&ADMIN, "Twin", &pw(), &mut |_| {}))["ok"], true);
+}
+
+#[test]
+fn what_the_report_and_the_list_say() {
+    let s = system("says");
+    s.try_it(&s.mine("1.0"));
+    s.restart(false);
+    let text = || line(s.e.report(&ADMIN))["text"].as_str().unwrap().to_string();
+    assert!(text().contains("failed starts 0"), "the running start is no failed one: {}", text());
+    s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
+    s.restart(false);
+    *s.e.world.used.lock().unwrap() = Vec::new();
+    s.e.remove(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
+    let d = s.state()["drivers"][0].clone();
+    assert_eq!((d["state"].clone(), d["in_use"].clone(), anathema_driver::words::unused(&d)), (json!("removing"), json!(false), String::new()));
 }
 
 #[test]

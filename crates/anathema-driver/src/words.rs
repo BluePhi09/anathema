@@ -10,6 +10,13 @@ fn names(v: &Value) -> String {
     if more > 0 { format!("{} and {more} more", n.join(", ")) } else { n.join(", ") }
 }
 
+/// Said at the check: `other` is a driver that is already there under this name, with another id.
+pub fn same_name(other: &Value) -> String {
+    let name = other["name"].as_str().unwrap_or("?");
+    let whose = if other["builtin"] == true { "Anathema has its own driver" } else { "You have already added a driver" };
+    format!("Note:     {whose} called {name} ({}). This is a different one.", other["id"].as_str().unwrap_or("?"))
+}
+
 /// Why a file can't be added.
 pub fn refused(v: &Value) -> String {
     let n = names(v);
@@ -18,8 +25,9 @@ pub fn refused(v: &Value) -> String {
         "not-a-driver" => "This is not a driver (a kernel extension, .kext).".into(),
         "several" => format!("There is more than one driver in this file: {n}. Unpack it and choose one."),
         "none" => "There is no driver (.kext) in this file.".into(),
-        "damaged" => format!("This file is damaged or incomplete ({n})."),
-        "too-big" => "This file is too big for a driver.".into(),
+        // what exactly is wrong stays in the answer's `names`: it means nothing to most people
+        "damaged" => "This file is damaged. Download it again.".into(),
+        "too-big" => "This driver is too big to add. Nothing was changed.".into(),
         "apple" => "Apple's own drivers come only with macOS 27.3.".into(),
         "protected" => "This driver protects macOS and only comes with Anathema.".into(),
         "patcher" => "It changes macOS while it runs (Lilu and its plug-ins). Anathema doesn't support that.".into(),
@@ -38,18 +46,21 @@ pub fn fault(v: &Value) -> String {
     match v["code"].as_str().unwrap_or("") {
         "cancelled" => "Cancelled. Nothing was changed.".into(),
         "password" => "The password wasn't accepted. Nothing was changed.".into(),
+        "sandboxed" => "A program in a sandbox can't use the driver manager.".into(),
         "not-admin" => "Only an administrator of this PC can add or remove drivers.".into(),
         "check-first" => "Check the file again first.".into(),
         "refused" => refused(&v["refused"]),
         "no-parts" => "This installation can't add drivers yet. Update Anathema to 0.1.3 or newer first.".into(),
         "parts-other" => "The files needed to add drivers don't match this version of Anathema.".into(),
         "no-room" => format!("There is not enough room on the boot partition: {} MB needed, {} MB free.", v["needed_mb"], v["free_mb"]),
-        "disk-full" => "There is not enough free space on the macOS drive.".into(),
+        "disk-full" => "The macOS drive is full. Free some space and try again. Nothing was changed.".into(),
         "update-waiting" => "An update is waiting for a restart. Restart first, then try again.".into(),
+        "boot-partition-open" => "Anathema's boot partition is open. Eject the drive called EFI and try again.".into(),
         "no-boot-partition" => "Anathema's boot partition wasn't found.".into(),
         "not-in-trial" => "\"keep\" works only while the driver is being tried, after the restart.".into(),
         "trial-running" => "Another driver is being tried right now. Keep or remove it first.".into(),
         "unknown-driver" => "There is no added driver with this name. This shows them all: anathema-driver list".into(),
+        "several-named" => format!("More than one driver has this name. Say which one by its id: {}", v["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
         "busy" => "Another change is being made right now. Try again in a minute.".into(),
         "too-big" => refused(v),
         c => format!("Something went wrong ({c} {}). Nothing was changed.", v["detail"].as_str().unwrap_or("")),
@@ -59,7 +70,8 @@ pub fn fault(v: &Value) -> String {
 /// Said behind the state of a driver that runs. Without it people would call a driver good that did nothing.
 pub fn unused(d: &Value) -> String {
     match d["device_has"]["name"].as_str() {
-        _ if d["running"] != true || d["in_use"] != false => String::new(),
+        // one that is being removed needs no advice any more
+        _ if d["running"] != true || d["in_use"] != false || d["state"] == "removing" => String::new(),
         Some(ours) => format!(" (but it didn't take its device: {ours} runs it)"),
         None => " (but no device of this PC uses it)".into(),
     }
@@ -81,6 +93,11 @@ pub fn state(d: &Value) -> &'static str {
         "removing" => "removed; gone after the next restart",
         _ => "unknown",
     }
+}
+
+/// Said before [`after_try`] when `new` took the place of one that still waited for its restart.
+pub fn replaced_waiting(old: &str, new: &str) -> String {
+    format!("{old} was waiting to be tried. {new} replaces it.")
 }
 
 /// What to say after `try`.
@@ -123,6 +140,12 @@ pub fn window(state: &Value) -> Option<(String, String, bool)> {
 mod tests {
     use super::window;
     use serde_json::json;
+
+    #[test]
+    fn a_damaged_file_is_said_without_the_parsers_words() {
+        let v = json!({"code": "damaged", "count": 1, "names": ["no zip end of central directory"]});
+        assert_eq!(super::refused(&v), "This file is damaged. Download it again.");
+    }
 
     #[test]
     fn only_a_driver_that_was_switched_off_gets_a_warning() {

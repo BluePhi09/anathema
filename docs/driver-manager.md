@@ -39,7 +39,7 @@ Answer:
  "refused":null | {"code":CODE,"count":N,"names":[...]},
  "replaces":[{"id":"...","name":"AnathemaRE","version":"1.1","builtin":true}],
  "fits_this_pc":"yes"|"no"|"unknown", "device":"Realtek 10ec:8168"|null,
- "warnings":["not-from-anathema"|"older-than-builtin"|"replaces-builtin"|"private-functions"|"other-version", ...],
+ "warnings":["not-from-anathema"|"older-than-builtin"|"replaces-builtin"|"private-functions"|"other-version"|"same-name", ...],
  "trial_uses_mb":34}
 ```
 `ok:true` with `refused` set = the file was read, but can't be added (don't show an Add button). `anathema` is always false in 0.1.3 (no signed list yet), `signer`
@@ -52,8 +52,8 @@ is text from the file and NOT verified: say "says it is from", never "is from". 
 | `not-a-driver` | | This is not a kernel extension. |
 | `several` | the kexts found | There is more than one driver in this file. Unpack it and choose one. |
 | `none` | | There is no driver (.kext) in this file. |
-| `damaged` | detail | This file is damaged or incomplete. |
-| `too-big` | | This file is too big for a driver. |
+| `damaged` | detail (not said to people) | This file is damaged. Download it again. |
+| `too-big` | | This driver is too big to add. Nothing was changed. |
 | `apple` | id | Apple's own drivers come only with macOS 27.3. |
 | `protected` | id | This driver protects macOS and only comes with Anathema. |
 | `patcher` | id | Changes macOS while it runs (Lilu and its plug-ins). Anathema doesn't support that. |
@@ -68,7 +68,7 @@ is text from the file and NOT verified: say "says it is from", never "is from". 
 `{"v":1,"do":"try","sha256":"...","auth":"<AuthorizationExternalForm, 32 bytes, base64>"}`. sha256 from a `check` by the SAME account since the last start, at most 1 hour ago.
 Adds exactly the bytes that were checked (the service keeps its own copy), prepares ONE start with it.
 Answer `{"ok":true,"state":{...as section 3}}`. The change is there after a restart; the client offers it, the service never restarts.
-A new `try` replaces a waiting trial. Kept drivers stay on in the trial start.
+A new `try` replaces a waiting trial; the answer then has `replaced_waiting` with the name of the one that was pushed out (else null), and the client says "X was waiting to be tried. Y replaces it." Kept drivers stay on in the trial start.
 
 ### keep, remove (password, but see remove), cancel (no password)
 `{"v":1,"do":"keep","id":"...","auth":"..."}` only in the start that has the driver on trial (else `not-in-trial`).
@@ -85,6 +85,7 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
 |---|---|---|
 | `cancelled` | password window closed | Cancelled. Nothing was changed. |
 | `password` | wrong three times, or not possible here | The password wasn't accepted. Nothing was changed. |
+| `sandboxed` | the asking program is in a sandbox (every request) | A program in a sandbox can't use the driver manager. |
 | `not-admin` | this account is no administrator | Only an administrator of this PC can add or remove drivers. |
 | `check-first` | no (or too old) check for this sha256 | Check the file again first. |
 | `refused` | + `refused` as above | as above |
@@ -92,8 +93,10 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
 | `no-parts` | the parts are missing (an installation from before 0.1.3 has no service and no socket at all, see 2) | This installation can't add drivers yet. Update Anathema to 0.1.3 or newer first. |
 | `parts-other` | parts don't belong to this system (an update brought another collection) | The files needed to add drivers don't match this version of Anathema. |
 | `no-room` | + `needed_mb`, `free_mb` | Not enough room on the boot partition: N MB needed, N MB free. |
-| `disk-full` | macOS volume | Not enough free space on the macOS drive. |
+| `disk-full` | macOS volume | The macOS drive is full. Free some space and try again. Nothing was changed. |
 | `update-waiting` | a system update is not finished | An update is waiting for a restart. Restart first, then try again. |
+| `several-named` | + `ids`: `remove` with a name that more than one added driver has | More than one driver has this name. Say which one by its id. |
+| `boot-partition-open` | + `detail`: macOS has the boot partition mounted | Anathema's boot partition is open. Eject the drive called EFI and try again. |
 | `no-boot-partition` | + `detail` | Anathema's boot partition wasn't found. |
 | `not-in-trial` | | "Keep" works only in the start that has the driver. |
 | `unknown-driver` | no such id | There is no added driver with this name. |
@@ -107,10 +110,11 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
   refused (`password`): the user must have seen OUR text.
 - Terminal: instead of `auth` the tool sends `"user"` and `"password"`, read from the terminal without echo. The app must not use this.
 - Accounts that aren't administrators get `not-admin` before any sheet.
+- A program in a sandbox gets `sandboxed` for every request, reading ones included, and what it sends is not read. The service asks the sandbox about the connection's audit token, so a process number that is used again, or a program that has become another one, does not get through.
 
 ## 3. State (`state.json`, and `state` in answers)
 ```
-{"v":1, "written":"2026-12-24T14:00:00Z", "ready":true, "why_not":null|"no-parts"|"parts-other"|"no-boot-partition",
+{"v":1, "written":"2026-12-24T14:00:00Z", "ready":true, "why_not":null|"no-parts"|"parts-other"|"no-boot-partition"|"boot-partition-open",
  "restart_needed":false,             the next start has other drivers than this one (after keep in the trial start: false)
  "this_start":"normal"|"trial",      "trial" = the added collection of a trial is really running
  "drivers":[{"id":"...","name":"AnathemaRE","version":"1.2","file":"AnathemaRE.zip","sha256":"...",

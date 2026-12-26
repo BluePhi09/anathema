@@ -24,6 +24,8 @@ const CHECK_LASTS: Duration = Duration::from_secs(3600);
 pub struct Peer {
     pub uid: u32,
     pub admin: bool,
+    /// The process put a sandbox on itself (or could not be asked). It gets nothing.
+    pub sandboxed: bool,
 }
 
 /// How somebody shows that an administrator is there, now.
@@ -71,7 +73,12 @@ fn bad<T>(code: &'static str) -> Result<T, Bad> {
 }
 
 fn internal(e: impl std::fmt::Display) -> Bad {
-    Bad("internal", json!({"detail": e.to_string()}))
+    let e = e.to_string();
+    // ENOSPC, however deep it comes from: a full drive is nothing that "went wrong"
+    if e.contains("(os error 28)") {
+        return Bad("disk-full", json!({}));
+    }
+    Bad("internal", json!({"detail": e}))
 }
 
 fn boot_fault(e: Fault) -> Bad {
@@ -82,7 +89,12 @@ fn boot_fault(e: Fault) -> Bad {
 }
 
 fn no_esp(e: String) -> Bad {
-    Bad("no-boot-partition", json!({"detail": e}))
+    Bad(esp_fault(&e), json!({"detail": e}))
+}
+
+/// EBUSY: macOS has the partition mounted.
+fn esp_fault(e: &str) -> &'static str {
+    if e.contains("(os error 16)") { "boot-partition-open" } else { "no-boot-partition" }
 }
 
 /// The last line of every answer.
@@ -137,6 +149,11 @@ impl<W: World> Engine<W> {
 
     fn save(&self, s: &Store) -> Result<(), Bad> {
         write_atomic(&self.dir.join("store.json"), &serde_json::to_vec_pretty(s).map_err(internal)?, 0o600).map_err(internal)?;
+        self.publish(s)
+    }
+
+    /// What follows from a saved store: the list everybody reads, and the window after login.
+    fn publish(&self, s: &Store) -> Result<(), Bad> {
         let state = self.state_of(s);
         write_atomic(&self.dir.join("state.json"), &serde_json::to_vec_pretty(&state).map_err(internal)?, 0o644).map_err(internal)?;
         let news = s.notice.is_some() && s.notice_session == s.session;
@@ -157,7 +174,7 @@ impl<W: World> Engine<W> {
             Ok(None) => return Err("no-parts"),
             Err(_) => return Err("parts-other"),
         };
-        let x = self.installed().map_err(|_| "no-boot-partition")?;
+        let x = self.installed().map_err(|b| b.0)?;
         record.made(&x).map(<[String]>::to_vec).ok_or("parts-other")
     }
 
@@ -325,6 +342,16 @@ impl<W: World> Engine<W> {
                 let mut warn = vec!["not-from-anathema"];
                 let has = [(f.replaces.iter().any(|r| r.older), "older-than-builtin"), (!f.replaces.is_empty(), "replaces-builtin"), (!f.private.is_empty(), "private-functions"), (!f.versions.is_empty(), "other-version")];
                 warn.extend(has.iter().filter(|(h, _)| *h).map(|(_, w)| w));
+                // a name is what people type and read: the same one with another id is another driver
+                let namesakes: Vec<Value> = Self::ours(&p.dir).iter().map(|(k, _)| (&k.id, &k.name, true))
+                    .chain(s.drivers.iter().map(|d| (&d.id, &d.name, false)))
+                    .filter(|(id, name, _)| kexts.first().is_some_and(|(mine, b)| mine != *id && add::describe(mine, b).name.eq_ignore_ascii_case(name)))
+                    .map(|(id, name, builtin)| json!({"id": id, "name": name, "builtin": builtin}))
+                    .collect();
+                if !namesakes.is_empty() {
+                    warn.push("same-name");
+                }
+                out["same_name"] = json!(namesakes);
                 out["warnings"] = json!(warn);
                 out["replaces"] = f.replaces.iter().map(|r| json!({"id": r.kext.id, "name": r.kext.name, "version": r.kext.version, "builtin": true})).collect();
                 out["trial_uses_mb"] = (f.linked.xkc.len().div_ceil(1 << 20)).into();
@@ -332,6 +359,12 @@ impl<W: World> Engine<W> {
                 out["fits_this_pc"] = on.fits.into();
                 out["device"] = on.name.into();
                 out["instead_of"] = shared.iter().map(|k| json!({"id": k.id, "name": k.name, "version": k.version})).collect();
+                // the same limit "try" has: nobody types a password for a driver that can't go in
+                match Self::collection(f.linked, &p.installed) {
+                    Ok(_) => {}
+                    Err(Bad("refused", r)) => out["refused"] = r["refused"].clone(),
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(out)
@@ -434,6 +467,8 @@ impl<W: World> Engine<W> {
             private(&self.dir.join("added")).map_err(internal)?;
             fs::rename(&dir, &to).map_err(internal)?;
         }
+        // only one can wait: whoever adds another is told which one it pushed out
+        let pushed_out = s.drivers.iter().find(|d| d.state == store::WAITING && d.sha256 != sha).map(|d| d.name.clone());
         s.drivers.retain(|d| d.state != store::WAITING && !(d.id == main.id && ![store::KEPT, store::REMOVING].contains(&d.state.as_str())));
         let info = kexts[0].1.info.get("NSHumanReadableCopyright").and_then(Plist::as_str).map(short);
         s.drivers.push(Driver {
@@ -454,7 +489,9 @@ impl<W: World> Engine<W> {
             return Err(boot_fault(e));
         }
         self.sweep(&s);
-        self.answer(&s)
+        let mut out = self.answer(&s)?;
+        out["replaced_waiting"] = pushed_out.into();
+        Ok(out)
     }
 
     pub fn keep(&self, peer: &Peer, name: &str, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {
@@ -474,9 +511,20 @@ impl<W: World> Engine<W> {
         if r.map(|r| r.sha256) != s.trial || s.trial.is_none() {
             return bad("not-in-trial");
         }
-        self.boot().keep_trial().map_err(internal)?;
         s.keep(&now_rfc3339());
-        self.save(&s)?;
+        // The new memory takes its place on the drive before the boot partition is touched: a full drive must be able to
+        // say "nothing was changed" and be right.
+        let next = self.dir.join("store.next");
+        write_atomic(&next, &serde_json::to_vec_pretty(&s).map_err(internal)?, 0o600).map_err(internal)?;
+        if let Err(e) = self.boot().keep_trial() {
+            // the record may be there in spite of the error: then the next start takes it for kept (Store::new_start)
+            let _ = fs::remove_file(&next);
+            return Err(internal(e));
+        }
+        // It is kept now, whatever fails from here on: the next start reads the same from the boot partition.
+        if fs::rename(&next, self.dir.join("store.json")).is_ok() {
+            let _ = self.publish(&s);
+        }
         self.sweep(&s);
         self.answer(&s)
     }
@@ -503,6 +551,10 @@ impl<W: World> Engine<W> {
     pub fn remove(&self, peer: &Peer, name: &str, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {
         self.admin(peer)?;
         self.new_start()?;
+        let ids = self.load().named(name);
+        if ids.len() > 1 {
+            return Err(Bad("several-named", json!({"ids": ids})));
+        }
         if self.load().find(name, &[store::WAITING]).is_some() {
             return self.cancel(peer);
         }
@@ -581,9 +633,15 @@ impl<W: World> Engine<W> {
             t += &format!("built in: {} {} in use {} replaced by {}\n", d["name"], d["version"], d["in_use"], d["replaced_by"]);
         }
         let boot = self.boot();
+        let args = self.world.boot_args();
+        let running = added::started_with(&args);
         for p in [TRIAL, KEPT] {
             match boot.record(p) {
-                Ok(Some(r)) => t += &format!("{p}: {} {} made for {} failed starts {}\n", r.file, &r.sha256[..16], &r.base[..16], r.tries),
+                // the loader counts a start before it uses the collection: the one that runs now hasn't failed
+                Ok(Some(r)) => {
+                    let failed = r.tries.saturating_sub(running.is_some_and(|(_, sum)| r.sha256.starts_with(sum)).into());
+                    t += &format!("{p}: {} {} made for {} failed starts {failed}\n", r.file, &r.sha256[..16], &r.base[..16]);
+                }
                 Ok(None) => t += &format!("{p}: off\n"),
                 Err(e) => t += &format!("{p}: {e}\n"),
             }
@@ -725,4 +783,16 @@ pub fn private(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{internal, line};
+
+    #[test]
+    fn a_full_drive_is_said_plainly() {
+        let e = std::io::Error::from_raw_os_error(28);
+        let said = crate::words::fault(&line(Err(internal(e))));
+        assert_eq!(said, "The macOS drive is full. Free some space and try again. Nothing was changed.");
+    }
 }
