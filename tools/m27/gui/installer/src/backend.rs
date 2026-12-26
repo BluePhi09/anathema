@@ -719,7 +719,7 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, key: &WifiKey) {
         Err(e) => {
             // the server name comes from the user name's realm, which says where someone studies or works
             match &e {
-                JoinError::ServerName(_) => sh.log("warn", "wifi: not joined: the server does not belong to the expected name".into()),
+                JoinError::ServerName(_) => sh.log("warn", "wifi: not joined: the server does not belong to the expected name"),
                 e => sh.log("warn", format!("wifi: not joined: {e:?}")),
             }
             let text = match e {
