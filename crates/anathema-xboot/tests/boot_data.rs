@@ -1,6 +1,6 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, cr4_without_cet, x2apic_msr, write_amfi_standin,
+    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, cr4_without_cet, x2apic_msr, write_amfi_standin, tsc_hz_by_hypervisor,
     write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, sandbox_pairing, AMFI_TAKE_OVER_TEXT, SANDBOX_POLICY_TEXT, QUARANTINE_POLICY_TEXT,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
@@ -57,6 +57,17 @@ fn x2apic_registers_are_msrs() {
 fn cet_goes_before_write_protection() {
     assert_eq!(cr4_without_cet(0x80_0668), Some(0x668));
     assert_eq!(cr4_without_cet(0x668), None);
+}
+
+#[test]
+fn tsc_speed_from_the_hypervisor() {
+    const HV: u32 = 1 << 31;
+    // VMware Workstation 26 on an i9-10850K
+    assert_eq!(tsc_hz_by_hypervisor(HV, 0x4000_0010, 3_599_999), Some(3_599_999_000));
+    assert_eq!(tsc_hz_by_hypervisor(0, 0x4000_0010, 3_599_999), None); // no hypervisor: the leaf mirrors another one
+    assert_eq!(tsc_hz_by_hypervisor(HV, 0x4000_0001, 3_599_999), None); // KVM without the timing leaf
+    assert_eq!(tsc_hz_by_hypervisor(HV, 0x4000_0010, 0), None);
+    assert_eq!(tsc_hz_by_hypervisor(HV, u32::MAX, 3_599_999), None);
 }
 
 #[test]

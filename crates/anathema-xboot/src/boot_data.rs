@@ -76,6 +76,15 @@ pub fn cr4_without_cet(cr4: u64) -> Option<u64> {
     (cr4 & 1 << 23 != 0).then_some(cr4 & !(1 << 23))
 }
 
+/// The TSC speed as the hypervisor states it: cpuid leaf 0x40000010, EAX in kHz (VMware's timing leaf; KVM guests get
+/// it from QEMU too). Measuring goes wrong in a VM whose host is busy: VMware Workstation ran a 3.6 GHz TSC, the loader
+/// measured 4.61 GHz, and macOS's clock lost 13 s a minute. None without a hypervisor, without the leaf, or when
+/// the number cannot be a TSC speed.
+pub fn tsc_hz_by_hypervisor(leaf1_ecx: u32, max_hv_leaf: u32, khz: u32) -> Option<u64> {
+    let there = leaf1_ecx >> 31 == 1 && (0x4000_0010..0x4001_0000).contains(&max_hv_leaf);
+    (there && (500_000..=10_000_000).contains(&khz)).then(|| khz as u64 * 1000)
+}
+
 /// Bus frequency and TSC ratio for the kernel when the local APIC timer does not run at 100 MHz (AMD Krackan:
 /// about 24 MHz). XNU converts every timer deadline to APIC timer counts with the FSBFrequency it is given and
 /// takes the TSC speed as FSBFrequency times the ratio, so the bus becomes the APIC timer speed, rounded so that
