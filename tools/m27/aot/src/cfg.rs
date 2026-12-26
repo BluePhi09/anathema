@@ -689,17 +689,17 @@ impl Program {
     /// one it called. An address too many is an entry nobody uses, but constants must not get an entry jump written over them.
     fn formed_functions(&self) -> BTreeSet<u64> {
         let cases: std::collections::HashSet<u64> = self.resolved.values().flat_map(|r| if let Resolved::Table(ts) = r { &ts[..] } else { &[] }).copied().collect();
-        let mut formed: BTreeMap<u64, bool> = BTreeMap::new();
+        let mut formed: BTreeSet<u64> = BTreeSet::new();
         let mut page = [None::<u64>; 32];
         for (&a, (_, ins)) in &self.insns {
-            let (rd, t) = match *ins {
-                Insn::Adr { rd, imm } => (rd, Some((a as i64 + imm) as u64)),
-                Insn::AddSubImm { sf: true, sub: false, set: false, rd, rn, imm } => (rd, page.get(rn as usize).copied().flatten().map(|p| p.wrapping_add(imm as u64))),
+            let t = match *ins {
+                Insn::Adr { imm, .. } => Some((a as i64 + imm) as u64),
+                Insn::AddSubImm { sf: true, sub: false, set: false, rn, imm, .. } => page.get(rn as usize).copied().flatten().map(|p| p.wrapping_add(imm as u64)),
                 Insn::Ret { .. } | Insn::B { .. } | Insn::Br { .. } => {
                     page = [None; 32];
                     continue;
                 }
-                _ => (31, None),
+                _ => None,
             };
             let mut w = vec![];
             writes(ins, &mut w);
@@ -707,9 +707,7 @@ impl Program {
             if let Insn::Adrp { rd, imm } = *ins {
                 page[rd as usize & 31] = Some(((a & !0xfff) as i64 + imm) as u64);
             }
-            if let Some(t) = t.filter(|&t| t % 4 == 0 && self.insns.contains_key(&t) && !self.starts.contains(&t) && !cases.contains(&t)) {
-                *formed.entry(t).or_default() |= self.loaded_from(rd, a);
-            }
+            formed.extend(t.filter(|&t| t % 4 == 0 && self.insns.contains_key(&t) && !self.starts.contains(&t) && !cases.contains(&t)));
         }
         let known = |t: u64| self.data.iter().any(|&(s, e)| t >= s && t < e);
         // (a call that never returns ends a function too)
@@ -717,22 +715,9 @@ impl Program {
             let before = self.insns.range(..t).rev().find(|(_, (w, _))| *w != 0xd503_201f && *w != 0);
             before.map_or(true, |(_, (_, i))| matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Bl { .. } | Insn::Exc { .. } | Insn::Unsup(_)))
         };
-        formed.into_iter().filter(|&(t, read)| !read && !known(t) && ends(t) && self.runs_as_code(t)).map(|f| f.0).collect()
-    }
-
-    /// True if a load close behind `a` reads through register `reg`, before something else is in it.
-    fn loaded_from(&self, reg: u8, a: u64) -> bool {
-        for (_, (_, i)) in self.insns.range(a + 4..a + 132) {
-            if loads(i).is_some_and(|l| l.0 == Some(reg)) {
-                return true;
-            }
-            let mut w = vec![];
-            writes(i, &mut w);
-            if w.contains(&reg) || matches!(i, Insn::Ret { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Bl { .. } | Insn::Blr { .. }) {
-                return false;
-            }
-        }
-        false
+        // (constants a load reads are data already, `constants_in_code`)
+        formed.retain(|&t| !known(t) && ends(t) && self.runs_as_code(t));
+        formed
     }
 
     /// True if the words from `t` on, up to where the flow ends, are all instructions.
