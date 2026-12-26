@@ -72,7 +72,7 @@ const OVERRIDES: [&str; 5] = [
 pub const OPTIONAL_KEXTS: [(&str, &str); 15] = [
     ("AnathemaDriveGuard.kext", DRIVE_GUARD),
     // NVMe drives behind Intel's Volume Management Device
-    ("AnathemaVMD.kext", "net.summyt.anathema.vmd"),
+    ("AnathemaVMD.kext", VMD_DRIVER),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaEM.kext", "net.summyt.anathema.em"),
@@ -96,6 +96,10 @@ const NET_DRIVERS: [&str; 7] = ["net.summyt.anathema.gbe", "net.summyt.anathema.
 const IO80211_DRIVER: &str = "net.summyt.anathema.io80211";
 /// Keeps the volumes of a firmware RAID's member drives from being mounted: macOS writes on each half of a mirror by itself.
 const DRIVE_GUARD: &str = "net.summyt.anathema.driveguard";
+/// Makes the drives behind Intel's VMD visible, the members of an Intel RAID there among them: only together with DRIVE_GUARD,
+/// and only from the version on that lets nothing write to a member. The ones before only kept macOS from mounting it.
+const VMD_DRIVER: &str = "net.summyt.anathema.vmd";
+const VMD_NEEDS_GUARD: [u32; 3] = [1, 1, 0];
 /// What the native Wi-Fi driver is linked against; without that driver nothing in the collection needs them.
 const IO80211_ROOTS: [&str; 3] = ["com.apple.iokit.IOSkywalkFamily", "com.apple.driver.corecapture", "com.apple.iokit.IO80211Family"];
 /// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125CP, USB adapters, VirtIO.
@@ -239,6 +243,25 @@ fn patch_kernel(thin: &[u8]) -> Result<Vec<u8>> {
         d[o..o + new.len()].copy_from_slice(new);
     }
     Ok(d)
+}
+
+/// The version of a kext in the assets, None if there is no kext or no version of three numbers
+fn kext_version(kext: &Path) -> Option<[u32; 3]> {
+    let (_, v) = info(kext)?;
+    let v = key(&v, "CFBundleVersion")?;
+    v.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?.try_into().ok()
+}
+
+/// The optional drivers there are in the assets. Without a drive guard that locks them, no driver that makes RAID members
+/// visible as single drives.
+fn optional_kexts(assets: &Path) -> Vec<(&'static str, &'static str)> {
+    let mut have: Vec<_> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| assets.join(k).join("Contents/Info.plist").is_file()).collect();
+    let guard = kext_version(&assets.join("AnathemaDriveGuard.kext"));
+    if guard < Some(VMD_NEEDS_GUARD) && have.iter().any(|(_, id)| *id == VMD_DRIVER) {
+        have.retain(|(_, id)| *id != VMD_DRIVER);
+        ev::log(format!("AnathemaVMD left out: it needs AnathemaDriveGuard {VMD_NEEDS_GUARD:?} or newer, the assets have {guard:?}; macOS would write to the members of an Intel RAID behind the VMD"));
+    }
+    have
 }
 
 /// AnathemaRGE has Realtek's microcode compiled in, which may be passed on only together with Realtek's notice: a bundle
@@ -487,7 +510,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
     put_trust_cache(&list, &accel.join("AnathemaAMFI.kext/Contents/MacOS/AnathemaAMFI"))?;
-    let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
+    let have = optional_kexts(&ctx.assets);
     realtek_notice(&ctx.assets)?;
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
@@ -676,6 +699,30 @@ mod tests {
         assert_eq!(undo_damaged(&mut Dir(d.clone()), |kc| kc == b"good", &mut log), Outcome::RolledBack, "{log}");
         assert_eq!(fs::read(a.join("xkc.bin")).unwrap(), b"good");
         assert!(!a.join("xkc.bin.prev").exists() && !a.join("update-undo").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The drives behind Intel's VMD can be members of a RAID: its driver goes in only with the guard that keeps macOS off those
+    #[test]
+    fn the_vmd_driver_needs_the_drive_guard() {
+        let d = std::env::temp_dir().join(format!("anathema-kc-vmd-{}", std::process::id()));
+        let put = |k: &str, version: &str| {
+            fs::create_dir_all(d.join(k).join("Contents")).unwrap();
+            let x = format!("<plist version=\"1.0\"><dict><key>CFBundleVersion</key><string>{version}</string></dict></plist>");
+            fs::write(d.join(k).join("Contents/Info.plist"), x).unwrap();
+        };
+        let ids = || optional_kexts(&d).iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        put("AnathemaVMD.kext", "1.0.2");
+        put("AnathemaIGC.kext", "1.0.0");
+        assert_eq!(ids(), ["net.summyt.anathema.igc"]);
+        for old in ["1.0.0", "1.0.9", "0.9.0", "", "new"] {
+            put("AnathemaDriveGuard.kext", old);
+            assert_eq!(ids(), [DRIVE_GUARD, "net.summyt.anathema.igc"], "guard {old:?}");
+        }
+        for good in ["1.1.0", "1.2.0", "1.10.0", "2.0.0"] {
+            put("AnathemaDriveGuard.kext", good);
+            assert_eq!(ids(), [DRIVE_GUARD, VMD_DRIVER, "net.summyt.anathema.igc"], "guard {good:?}");
+        }
         fs::remove_dir_all(&d).unwrap();
     }
 
