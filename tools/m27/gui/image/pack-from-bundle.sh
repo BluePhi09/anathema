@@ -245,6 +245,7 @@ echo "engine files identical to the bundle: $(grep -c ': OK$' "$dist/engine-chec
 for f in anathema-installer.efi anathema-installer-safe.efi; do
 	python3 "$img/mkefi.py" --in "$dist/$f" --show > "$dist/$f.show.txt"
 	! grep -q "anathema.debug" "$dist/$f.show.txt" || { echo "pack-from-bundle.sh: $f asks for the debug port" >&2; exit 1; }
+	! grep -q "anathema.strict" "$dist/$f.show.txt" || { echo "pack-from-bundle.sh: $f stops at every program that does not translate, as our tests do" >&2; exit 1; }
 done
 MTOOLS_SKIP_CHECK=1 mdir -/ -b -i "$dist/anathema-installer.img@@1048576" :: > "$dist/stick-files.txt"
 MTOOLS_SKIP_CHECK=1 mtype -i "$dist/anathema-installer.img@@1048576" ::anathema/cmdline.txt | tr -d '\r' > "$dist/stick-cmdline.txt"

@@ -454,9 +454,10 @@ impl LeftOut {
 
     /// Writes AOT/left.tsv (path, reason) and says how many were left out for each reason.
     ///
-    /// With `--aot all` it fails when a bundle lost its program, unless [`kept_out`] names it: such a gap shows up far
-    /// from its cause (without SettingsPlaceholder's the search in System Settings found nothing).
-    pub(crate) fn report(mut self, aot_dir: &Path) -> Result<()> {
+    /// With `--aot all` a bundle that lost its program, unless [`kept_out`] names it, fails the build if `strict` and is
+    /// named in a warning if not: such a gap shows up far from its cause (without SettingsPlaceholder's the search in
+    /// System Settings found nothing). A failed program was tried once more alone by then ([`try_alone`]).
+    pub(crate) fn report(mut self, aot_dir: &Path, strict: bool) -> Result<()> {
         self.0.sort();
         let text: String = self.0.iter().map(|(rel, why)| format!("{rel}\t{why}\n")).collect();
         fs::write(aot_dir.join("left.tsv"), text).context("writing left.tsv")?;
@@ -471,10 +472,19 @@ impl LeftOut {
         }
         if aot_dir.join(EVERY_PROGRAM).exists() {
             let gaps: Vec<&str> = self.0.iter().filter(|(rel, why)| *why != KEPT && bundle_program(rel)).map(|(rel, _)| rel.as_str()).collect();
-            ensure!(gaps.is_empty(), "programs of macOS are missing from their bundles (see aot/left.tsv and the logs in aot/): {}", gaps.join(", "));
+            ensure!(!strict || gaps.is_empty(), "programs of macOS are missing from their bundles (see aot/left.tsv and the logs in aot/): {}", gaps.join(", "));
+            for rel in gaps {
+                ev::warn(without_program(rel));
+            }
         }
         Ok(())
     }
+}
+
+/// What the installer's log says about a bundle that goes onto a user's system without its program.
+fn without_program(rel: &str) -> String {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    format!("{name} is missing on this system: it could not be prepared for this PC. What needs it will not work. Everything else is installed. File: {rel}.")
 }
 
 /// In the aot folder when it was made with `--aot all`.
@@ -1178,7 +1188,8 @@ fn place(tree: &Path, rel: &str, e: &Entry, rebuilt: &HashSet<String>) -> Result
 }
 
 /// Writes the tree under `tree` and its ownership manifest `base`.
-pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Result<()> {
+/// `strict`: see [`LeftOut::report`].
+pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path, strict: bool) -> Result<()> {
     let mut all = layers(inputs)?;
     let rebuilt: HashSet<String> = fs::read_to_string(aot_dir.join("list.tsv"))?.lines().filter_map(|l| l.split('\t').next()).map(str::to_string).collect();
     for d in MOUNT_POINTS {
@@ -1269,7 +1280,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     manifest.flush()?;
     ev::log(format!("root: {stats:?}"));
     left.report_services(&all, aot_dir)?;
-    left.report(aot_dir)?;
+    left.report(aot_dir, strict)?;
     Ok(())
 }
 
@@ -1358,7 +1369,7 @@ mod tests {
 
     /// A bundle whose program Apple's system has must not lose it, whether no rule asked for it or it did not translate.
     #[test]
-    fn a_bundle_without_its_program_fails_the_build() {
+    fn a_bundle_without_its_program_fails_our_build() {
         let d = std::env::temp_dir().join(format!("anathema-gaps-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join(EVERY_PROGRAM), "").unwrap();
@@ -1371,12 +1382,28 @@ mod tests {
 
         let mut left = LeftOut::default();
         left.add(scanner, &HashSet::new());
-        left.report(&d).unwrap();
+        left.report(&d, true).unwrap();
         for (rel, failed) in [(xpc, HashSet::new()), (appex, HashSet::from([appex.to_string()]))] {
             let mut left = LeftOut::default();
             left.add(rel, &failed);
-            assert!(left.report(&d).unwrap_err().to_string().contains(rel));
+            assert!(left.report(&d, true).unwrap_err().to_string().contains(rel));
         }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// On a user's PC the same gap is a warning that names the program, and the installation goes on.
+    #[test]
+    fn a_bundle_without_its_program_is_a_warning_on_a_users_pc() {
+        let d = std::env::temp_dir().join(format!("anathema-gaps-user-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(EVERY_PROGRAM), "").unwrap();
+        let rel = "System/Library/ExtensionKit/Extensions/E.appex/Contents/MacOS/E";
+        let mut left = LeftOut::default();
+        left.add(rel, &HashSet::from([rel.to_string()]));
+        left.report(&d, false).unwrap();
+        assert_eq!(fs::read_to_string(d.join("left.tsv")).unwrap(), format!("{rel}\t{FAILED}\n"));
+        let said = without_program(rel);
+        assert!(said.starts_with("E is missing") && said.contains(rel), "{said}");
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1486,7 +1513,7 @@ mod tests {
             left.add(rel, &failed);
         }
         assert_eq!(left.apps_missing_files(), BTreeMap::from([("A", 1)]));
-        left.report(&d).unwrap();
+        left.report(&d, true).unwrap();
         let got = fs::read_to_string(d.join("left.tsv")).unwrap();
         fs::remove_dir_all(&d).unwrap();
         assert_eq!(got, format!("System/Applications/A.app/Contents/Frameworks/F\t{FAILED}\nusr/bin/shortcuts\t{KEPT}\nusr/libexec/newd\t{NOT_LISTED}\n"));

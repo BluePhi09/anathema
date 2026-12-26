@@ -373,7 +373,7 @@ def install(a, out):
     stick = out / "stick.img"
     shutil.copyfile(a.image, stick)
     line = out / "cmdline.txt"
-    line.write_text(f"anathema.debug=7000,{token}\r\n")
+    line.write_text(f"anathema.debug=7000,{token} anathema.strict\r\n")
     # the stick's one partition starts at 1 MiB (image/mkimage.py)
     subprocess.run(["mcopy", "-o", "-i", f"{stick}@@1048576", str(line), "::anathema/cmdline.txt"], check=True, env={**os.environ, "MTOOLS_SKIP_CHECK": "1"})
     line.unlink()

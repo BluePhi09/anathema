@@ -210,7 +210,11 @@ impl Platform for Linux {
         // A test image carries runtime objects built on Linux, without the manifest the core insists on. The image
         // build marks that in /etc/anathema/dev-rt, and only then is the core's check relaxed (it still warns).
         // A release image has the pinned objects and no marker.
-        let build_flags = if Path::new("/etc/anathema/dev-rt").exists() { vec!["--allow-dev-rt".to_string()] } else { Vec::new() };
+        let mut build_flags = if Path::new("/etc/anathema/dev-rt").exists() { vec!["--allow-dev-rt".to_string()] } else { Vec::new() };
+        // Our test installations stop when a service of macOS lost its program; on a user's PC that is a warning
+        if !build_flags.is_empty() || cmdline("anathema.strict").is_some() {
+            build_flags.push("--need-every-program".to_string());
+        }
         CoreCmd { program: CORE.into(), assets: Some(ASSETS.into()), env: vec![("TMPDIR".into(), tmp), ("HOME".into(), "/root".into())], build_flags }
     }
     fn translator(&self) -> Translator {

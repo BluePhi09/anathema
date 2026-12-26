@@ -126,7 +126,8 @@ text console and the first serial port (115200 baud), and what to do.
 
 **Other start-up parameters** (same places): `anathema.debug=PORT,TOKEN` (the debug port, below),
 `anathema.jobs=N` (at most N translation jobs: slower, cooler), `anathema.keyboard=LAYOUT`,
-`anathema.shell` (a root shell on the second console, Ctrl+Alt+F2).
+`anathema.shell` (a root shell on the second console, Ctrl+Alt+F2), `anathema.strict` (for tests: stop when a
+program of macOS does not translate; without it that is a warning in the log, and macOS is installed without it).
 
 So far the steps of `build.sh` were run one by one by hand while it was written; the script as a whole has not
 been run from an empty folder yet.

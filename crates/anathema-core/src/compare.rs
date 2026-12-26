@@ -89,7 +89,7 @@ pub fn run(a: &Args) -> Result<()> {
     // otherwise): the direct tree gets the same, so a build made without --deterministic compares too
     let fixed = account_of(&tree_dir, &out.join("creds"))?;
     let t0 = std::time::Instant::now();
-    let (new, new_bytes) = direct::build(&inputs, &aot, &pay, &fixed, crate::build::BUILD_TIME_NS, false)?;
+    let (new, new_bytes) = direct::build(&inputs, &aot, &pay, &fixed, crate::build::BUILD_TIME_NS, false, true)?;
     ev::log(format!("direct tree in {:.0}s: {} inodes, {} names", t0.elapsed().as_secs_f64(), new.inodes.len(), new.ents.len()));
 
     let mut r = Report { problems: Vec::new(), counts: HashMap::new() };

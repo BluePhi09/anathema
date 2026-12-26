@@ -28,6 +28,9 @@ pub struct Ctx {
     /// `--test-vm` (test machines only): the headless kexts, the boot marker and nocry-adbd, an unauthenticated
     /// root shell (assets/nocry-adbd)
     pub test_vm: bool,
+    /// A bundle that lost its program stops the build (ours, and test installations: `--need-every-program`). Not on a
+    /// user's own PC: one odd service must not make macOS impossible to install there
+    pub every_program: bool,
     /// `--installed`, so this PC is the one macOS will run on: its PCI functions. None: another PC, or not known
     pub pci: Option<Vec<(u16, u16)>>,
     /// the classes of the same cards
@@ -223,6 +226,7 @@ pub fn run(a: &Args) -> Result<()> {
         aot_backend: a.opt("aot-backend").unwrap_or(root::BACKENDS[0]).to_string(),
         aot_glue: String::new(),
         test_vm: a.flag("test-vm"),
+        every_program: !a.flag("installed") || a.flag("need-every-program"),
         pci: if a.flag("installed") { crate::check::pci() } else { None },
         classes: if a.flag("installed") { crate::check::pci_classes() } else { Vec::new() },
     };
@@ -526,6 +530,8 @@ pub fn run(a: &Args) -> Result<()> {
     let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
     let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
     let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries dcache" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    // a volume that a lenient run finished is none for a strict one
+    let root_params = root_params + if ctx.every_program { " every-program" } else { "" };
     let root_params = with_choices(&root_params, &keyboard_stamp, &region_stamp) + &grow_stamp;
     // the Metal layer goes into every system whose assets have it (the installers' do); without it apps get no Metal
     let metal = payload::has_metal_layer(&ctx.assets);
@@ -567,7 +573,7 @@ pub fn run(a: &Args) -> Result<()> {
             return Ok(());
         }
         let base = ctx.out.join("base.jsonl");
-        root::assemble(&inputs, &aot_dir, &tree, &base)?;
+        root::assemble(&inputs, &aot_dir, &tree, &base, ctx.every_program)?;
         payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, false)?;
         payload::collection_parts(&pay, &parts)?;
         if ctx.test_vm {
@@ -599,7 +605,7 @@ pub fn run(a: &Args) -> Result<()> {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
         let mut t = if from_entries {
-            let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, BUILD_TIME_NS, carry)?;
+            let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, BUILD_TIME_NS, carry, ctx.every_program)?;
             ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
             t
         } else {
@@ -880,6 +886,7 @@ mod tests {
             aot_backend: String::new(),
             aot_glue: String::new(),
             test_vm: false,
+            every_program: true,
             pci: None,
             classes: Vec::new(),
         };

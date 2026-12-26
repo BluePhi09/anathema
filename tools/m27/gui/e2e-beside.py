@@ -217,7 +217,7 @@ class Run:
         self.stick = self.out / f"{name}-stick.img"
         shutil.copyfile(a.image, self.stick)
         line = self.out / "cmdline.txt"
-        line.write_text(f"anathema.debug=7000,{self.token}\r\n")
+        line.write_text(f"anathema.debug=7000,{self.token} anathema.strict\r\n")
         subprocess.run(["mcopy", "-o", "-i", f"{self.stick}@@1048576", str(line), "::anathema/cmdline.txt"], check=True, env=ENV)
         line.unlink()
         disks = ["-drive", f"if=none,id=stick,format=raw,file={self.stick}", "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0"]

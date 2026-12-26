@@ -526,6 +526,7 @@ pub(crate) fn link_from(cache: &Path, assets: &Path, list: &Path, work: &Path) -
         aot_backend: String::new(),
         aot_glue: String::new(),
         test_vm: false,
+        every_program: true,
         // the loader starts it once and goes back by itself: no second collection without the new drivers
         pci: Some(Vec::new()),
         classes: Vec::new(),

@@ -51,7 +51,7 @@ fn parents(m: &mut MemFs, key: &str, st: &mut Stats) -> Result<()> {
 /// What `root::assemble` lays out, as a memory tree, plus the ownership it records (its base manifest). With
 /// `carry`, also the installer's BSD flags (less UF_COMPRESSED: contents are stored as plain bytes) and extended
 /// attributes, which the host tree path cannot keep and so leaves out.
-pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, HashMap<String, Meta>, Stats)> {
+pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool, strict: bool) -> Result<(MemFs, HashMap<String, Meta>, Stats)> {
     let mut all = layers(inputs)?;
     let rebuilt: HashSet<String> = std::fs::read_to_string(aot_dir.join("list.tsv"))
         .with_context(|| format!("reading {}", aot_dir.join("list.tsv").display()))?
@@ -134,7 +134,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
     require_safari(matches!(m.node(&format!("/{SAFARI}")), Some(Node::File(_))))?;
     crate::ev::log(format!("root: {} recompiled, {} dropped, {} thinned, {} copied, {} implied folders", st.recompiled, st.dropped, st.thinned, st.copied, st.implied));
     left.report_services(&all, aot_dir)?;
-    left.report(aot_dir)?;
+    left.report(aot_dir, strict)?;
     Ok((m, base, st))
 }
 
@@ -231,8 +231,8 @@ pub fn image_tree(t: &Tree, build_time: u64) -> Result<(ATree, u64)> {
 
 /// Assembles the root from the entry lists, applies the root-apply script to it in memory and returns the APFS tree
 /// and the byte count for the container size. `pay` must stay until the image is written: the tree refers to it.
-pub fn build(inputs: &Path, aot_dir: &Path, pay: &Path, fixed: &Fixed, build_time: u64, carry: bool) -> Result<(ATree, u64)> {
-    let (mem, base, _) = assemble(inputs, aot_dir, carry)?;
+pub fn build(inputs: &Path, aot_dir: &Path, pay: &Path, fixed: &Fixed, build_time: u64, carry: bool, strict: bool) -> Result<(ATree, u64)> {
+    let (mem, base, _) = assemble(inputs, aot_dir, carry, strict)?;
     let t = anathema_rootapply::apply(Tree::in_memory(mem, base), pay, None, true, fixed)?;
     image_tree(&t, build_time)
 }
@@ -587,7 +587,7 @@ mod tests {
         // the host path, as build.rs runs it
         let tree = old_dir.join("tree");
         let base = old_dir.join("base.jsonl");
-        crate::root::assemble(&inp_t, &aot_t, &tree, &base).unwrap();
+        crate::root::assemble(&inp_t, &aot_t, &tree, &base, true).unwrap();
         let pay_t = payload(&old_dir, &aot_t);
         let mut t = Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base).unwrap());
         t.open_up().unwrap();
@@ -599,7 +599,7 @@ mod tests {
         let old_bytes = crate::build::dir_bytes(&tree).unwrap();
         // the direct path, from a blob store
         let pay_b = payload(&new_dir, &aot_b);
-        let (new, new_bytes) = build(&inp_b, &aot_b, &pay_b, &fixed(), T_BUILD, false).unwrap();
+        let (new, new_bytes) = build(&inp_b, &aot_b, &pay_b, &fixed(), T_BUILD, false, true).unwrap();
 
         let (a, b) = (describe(&old), describe(&new));
         let names = |m: &BTreeMap<String, (String, usize)>| m.iter().map(|(k, v)| format!("{k} {}", v.0)).collect::<Vec<_>>();
@@ -677,7 +677,7 @@ mod tests {
         let (inp_p, aot_p) = inputs(&pk_dir, Store::Packs);
         assert!(std::fs::read_dir(inp_p.join("system")).unwrap().count() == 1, "only p/");
         let pay_p = payload(&pk_dir, &aot_p);
-        let (packed, _) = build(&inp_p, &aot_p, &pay_p, &fixed(), T_BUILD, false).unwrap();
+        let (packed, _) = build(&inp_p, &aot_p, &pay_p, &fixed(), T_BUILD, false, true).unwrap();
         assert_eq!(names(&describe(&packed)), names(&b));
         for (i, (x, y)) in packed.inodes.iter().zip(&new.inodes).enumerate() {
             let strip = |x: &Ino| {
@@ -703,7 +703,7 @@ mod tests {
         let d = tmp("blobs");
         let (inp, aot) = inputs(&d, Store::Blobs);
         let pay = payload(&d, &aot);
-        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false).unwrap();
+        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false, true).unwrap();
         let img = d.join("v.img");
         anathema_media::apfs_tree_write::write(&t, &img, &opts()).unwrap();
         let back = read_image(&img);
@@ -802,9 +802,9 @@ mod tests {
         let rows: Vec<_> = app_rows().into_iter().filter(|r| !r.0.ends_with("/MacOS/Safari")).collect();
         write_part(&inp, "cryptex-app", &rows, Store::Blobs);
         let check = |e: anyhow::Error| assert!(format!("{e:#}").contains("has no Safari"), "{e:#}");
-        check(build(&inp, &aot, &payload(&d, &aot), &fixed(), T_BUILD, false).map(|_| ()).unwrap_err());
+        check(build(&inp, &aot, &payload(&d, &aot), &fixed(), T_BUILD, false, true).map(|_| ()).unwrap_err());
         #[cfg(unix)]
-        check(crate::root::assemble(&inp, &aot, &d.join("tree"), &d.join("base.jsonl")).unwrap_err());
+        check(crate::root::assemble(&inp, &aot, &d.join("tree"), &d.join("base.jsonl"), true).unwrap_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -836,7 +836,7 @@ mod tests {
             .collect();
         std::fs::write(&tsv, edited.join("\n") + "\n").unwrap();
         let pay = payload(&d, &aot);
-        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, true).unwrap();
+        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, true, true).unwrap();
         let img = d.join("v.img");
         anathema_media::apfs_tree_write::write(&t, &img, &opts()).unwrap();
         let c = anathema_media::apfs::open_image(&img).unwrap();
@@ -860,7 +860,7 @@ mod tests {
         let thing = find("/System/Library/LaunchDaemons/com.apple.thing.plist");
         assert!(v.xattrs(thing.id).unwrap().is_empty());
         // without --carry-meta nothing of it is there
-        let (t0, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false).unwrap();
+        let (t0, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false, true).unwrap();
         assert!(t0.inodes.iter().all(|i| i.flags == 0 && i.xattrs.is_empty()));
         let _ = std::fs::remove_dir_all(&d);
     }
