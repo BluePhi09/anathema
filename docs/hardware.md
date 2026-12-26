@@ -67,7 +67,7 @@ Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolli
 | Keyboard and touchpad over PS/2 | AnathemaPS2 | Works on a real PC | One HP laptop, with an earlier version. Two laptops reported dead keyboards with 0.1.2. |
 | Touchpad over HID on I2C (Intel and AMD) | AnathemaI2CHID | Works on a real PC | One HP laptop, with an earlier version. |
 | Interrupts of AMD laptops' touchpads | AnathemaAMDGPIO | Tried on a model only | AMD laptops have not been seen with it. |
-| Battery, lid and brightness | AnathemaPlatform | Not supported | |
+| Battery, lid and brightness | AnathemaPlatform | Tried on a model only | QEMU models of the battery, the charger and the lid. |
 | Faster AMD clocks | AnathemaCPPC | Not supported | |
 
 ### Graphics and other
