@@ -77,6 +77,7 @@ Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolli
 | Parts | Driver | State | What we know |
 | --- | --- | --- | --- |
 | Screens of virtual machines (virtio-gpu and others) | AnathemaFB | Tried on a model only | Virtual machines only. |
+| Screen of VMware's virtual machines (SVGA II) | AnathemaFB | Tried on a model only | It ran on QEMU's copy of this card, not in VMware yet. The processor draws, there's no 3D. The desktop takes the size of VMware's window; while it does, System Settings lists only that size. The boot argument `anvmtools=0` turns this off, `anfb=0` the driver. |
 | Network card of VMware's virtual machines (vmxnet3) | AnathemaVMX | Not supported | In development. |
 | Disk controller of VMware's virtual machines (PVSCSI) | AnathemaPVSCSI | Not supported | In development. |
 | NVIDIA graphics cards: RTX 30 (GA104, GA107) and RTX 50 | NVClean | Tried on a real card in a virtual machine | It needs NVIDIA's firmware, which the installer offers to download. Without it, or if the card doesn't start, the processor draws the desktop. |
