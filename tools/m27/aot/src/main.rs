@@ -211,6 +211,9 @@ fn find_cc() -> Result<(String, PathBuf), String> {
 fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), String> {
     let rtdir = PathBuf::from(env!("M27AOT_SOURCE_DIR")).join("rt");
     let free = if sdkfree { Some(find_cc()?) } else { None };
+    if let Some((cc, inc)) = &free {
+        check_sdkfree(cc, inc, &rtdir.join("sdkfree"))?;
+    }
     let out = PathBuf::from(outdir);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -269,6 +272,22 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
     Ok(())
 }
 
+/// rt/sdkfree is written by hand: a wrong number or a shifted field in it would compile and then go wrong inside macOS.
+/// check.c and check_cxx.cpp name every one with its value on macOS, so a runtime is built only if they compile.
+fn check_sdkfree(cc: &str, inc: &Path, sdkfree: &Path) -> Result<(), String> {
+    let check = |f: &str, more: &[&std::ffi::OsStr]| {
+        let mut c = Command::new(cc);
+        c.args(["-target", "x86_64-apple-macos14.0", "-fsyntax-only", "-nostdinc"]).args(more);
+        c.arg("-isystem").arg(inc).arg("-isystem").arg(sdkfree).arg(sdkfree.join(f));
+        run(&mut c).map_err(|e| format!("rt/sdkfree does not say what macOS has (sdkfree/{f}): {e}"))
+    };
+    check("check.c", &[])?;
+    match std::env::var_os("M27AOT_LIBCXX_INC") {
+        Some(l) => check("check_cxx.cpp", &["-std=c++17".as_ref(), "-nostdinc++".as_ref(), "-isystem".as_ref(), &l]),
+        None => Ok(()), // aot_cxx.cpp isn't built either
+    }
+}
+
 /// `--rt-same DIR`: builds the runtime again and compares: a release must be one that anybody can build again.
 fn rt_same(dir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), String> {
     let d = std::env::temp_dir().join(format!("m27aot-same-{}", std::process::id()));
@@ -293,6 +312,92 @@ mod rt_tests {
         let r = super::build_rt(d.to_str().unwrap(), "-O1", 4, true);
         let _ = std::fs::remove_dir_all(&d);
         r.unwrap();
+    }
+
+    fn headers(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() && !p.ends_with("libcxx") {
+                headers(&p, out);
+            } else if p.extension().is_some_and(|x| x == "h") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// check.c and check_cxx.cpp are compiled before each build without an SDK, but they only see what they name.
+    #[test]
+    fn every_number_and_structure_of_sdkfree_is_checked() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("rt/sdkfree");
+        let checks = ["check.c", "check_cxx.cpp"].map(|f| std::fs::read_to_string(dir.join(f)).unwrap()).concat();
+        let word = |s: &str| s.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>();
+        // what the checks name: the word after a parenthesis or a "struct"/"union", or an initializer
+        let named: std::collections::HashSet<String> = checks.split(['(', ' ', ')']).map(word).collect();
+        let (mut files, mut numbers, mut structures) = (vec![], vec![], vec![]);
+        headers(&dir, &mut files);
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            for l in text.lines().map(str::trim) {
+                if let Some((name, value)) = l.strip_prefix("#define ").and_then(|d| d.split_once(' ')) {
+                    let value = value.split("/*").next().unwrap();
+                    if !name.contains('(') && value.contains(|c: char| c.is_ascii_digit()) && !value.contains("__") {
+                        numbers.push(name.to_string());
+                    }
+                }
+                // a name at the end (`} stack_t;`) or a tag (`struct tm {`)
+                if let Some((_, end)) = l.rsplit_once('}').filter(|(b, _)| l.starts_with('}') || b.starts_with("typedef")) {
+                    structures.push(word(end));
+                } else if (l.starts_with("struct ") || l.starts_with("union ")) && l.contains('{') {
+                    structures.push(word(l.split_once(' ').unwrap().1));
+                }
+                if l.starts_with("struct ") && l.ends_with("};") && !l.starts_with("struct {") {
+                    structures.push(word(&l[7..]));
+                }
+            }
+            for body in text.split("enum").skip(1).filter_map(|e| e.split_once('{')?.1.split_once('}')) {
+                numbers.extend(body.0.split(',').filter(|e| e.contains('=')).map(word));
+            }
+        }
+        structures.retain(|s| !s.is_empty());
+        assert!(numbers.len() > 200 && structures.len() > 15, "{} {structures:?}", numbers.len());
+        let missing: Vec<_> = numbers.iter().chain(&structures).filter(|n| !named.contains(*n)).collect();
+        assert!(missing.is_empty(), "name these with macOS's value in rt/sdkfree/check.c: {missing:?}");
+    }
+
+    /// A wrong number, a wrong size and a shifted field each stop the build of the runtime.
+    #[test]
+    fn a_wrong_number_or_layout_in_sdkfree_is_refused() {
+        let Ok((cc, inc)) = super::find_cc() else { return };
+        let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("rt/sdkfree");
+        let d = std::env::temp_dir().join(format!("m27aot-sdkfree-{}", std::process::id()));
+        let mut files = vec![from.join("check.c"), from.join("check_cxx.cpp")];
+        headers(&from, &mut files);
+        for f in &files {
+            let to = d.join(f.strip_prefix(&from).unwrap());
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(f, to).unwrap();
+        }
+        let right = super::check_sdkfree(&cc, &inc, &d);
+        let wrong: Vec<_> = [
+            ("sys/mman.h", "#define MAP_ANON 0x1000", "#define MAP_ANON 0x20"),
+            ("pthread.h", "char __opaque[40]", "char __opaque[48]"),
+            ("signal.h", "    pid_t si_pid;\n    uid_t si_uid;\n", "    uid_t si_uid;\n    pid_t si_pid;\n"),
+        ]
+        .into_iter()
+        .map(|(f, a, b)| {
+            let text = std::fs::read_to_string(d.join(f)).unwrap();
+            assert_eq!(text.matches(a).count(), 1, "{f}: {a}");
+            std::fs::write(d.join(f), text.replace(a, b)).unwrap();
+            let r = super::check_sdkfree(&cc, &inc, &d);
+            std::fs::write(d.join(f), text).unwrap();
+            (b, r)
+        })
+        .collect();
+        std::fs::remove_dir_all(&d).unwrap();
+        right.unwrap();
+        for (what, r) in wrong {
+            assert!(r.is_err_and(|e| e.contains("sdkfree")), "passes with {what}");
+        }
     }
 }
 

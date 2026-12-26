@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <stddef.h>
+#include <pthread.h>
 #include <string>
 #include <locale>
 #include <sstream>
@@ -29,6 +30,10 @@ EQ((unsigned)std::ctype_base::space, 0x4000); EQ((unsigned)std::ctype_base::prin
 EQ((unsigned)std::ctype_base::upper, 0x8000); EQ((unsigned)std::ctype_base::lower, 0x1000); EQ((unsigned)std::ctype_base::alpha, 0x100);
 EQ((unsigned)std::ctype_base::digit, 0x400); EQ((unsigned)std::ctype_base::punct, 0x2000); EQ((unsigned)std::ctype_base::xdigit, 0x10000);
 EQ((unsigned)std::ctype_base::blank, 0x20000); EQ((unsigned)std::ctype_base::alnum, 0x500); EQ((unsigned)std::ctype_base::graph, 0x2500);
+/* the first word of an initializer is the signature libpthread checks */
+constexpr pthread_once_t once_init = PTHREAD_ONCE_INIT; EQ(once_init.__sig, 0x30B1BCBA);
+constexpr pthread_mutex_t mutex_init = PTHREAD_MUTEX_INITIALIZER; EQ(mutex_init.__sig, 0x32AAABA7);
+constexpr pthread_cond_t cond_init = PTHREAD_COND_INITIALIZER; EQ(cond_init.__sig, 0x3CB0B1BB);
 /* errno values: std::errc is these numbers */
 EQ(EPERM, 1);
 EQ(ENOENT, 2);
