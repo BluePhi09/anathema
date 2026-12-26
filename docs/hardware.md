@@ -76,6 +76,7 @@ Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolli
 
 | Parts | Driver | State | What we know |
 | --- | --- | --- | --- |
+| SD card readers: Realtek PCI Express readers (RTS5209, 5227, 5229, 522A, 5249, 525A, 5286, 5287, 5289) and standard ones (SDHCI) | AnathemaSD | Tried on a model only | Marked "New". Emulated readers only; of Realtek's, the RTS522A and RTS525A. |
 | Screens of virtual machines (virtio-gpu and others) | AnathemaFB | Tried on a model only | Virtual machines only. |
 | Screen of VMware's virtual machines (SVGA II) | AnathemaFB | Tried on a model only | But in VMware Workstation 26 an early version (1.1.0) drew the login screen and took a size asked for from inside. Sleep, restart and following the size of VMware's window were only seen on QEMU's copy of this card. The processor draws, there's no 3D. The desktop is meant to take the size of VMware's window; while it does, System Settings lists only that size. The boot argument `anvmtools=0` turns this off, `anfb=0` the driver. |
 | Network card of VMware's virtual machines (vmxnet3) | AnathemaVMX | Not supported | In development. |

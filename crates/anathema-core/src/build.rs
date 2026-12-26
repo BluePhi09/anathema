@@ -30,6 +30,8 @@ pub struct Ctx {
     pub test_vm: bool,
     /// `--installed`, so this PC is the one macOS will run on: its PCI functions. None: another PC, or not known
     pub pci: Option<Vec<(u16, u16)>>,
+    /// the classes of the same cards
+    pub classes: Vec<u32>,
 }
 
 /// Every build records this instead of the clock (a file that still has Apple's own mtime keeps it).
@@ -125,11 +127,11 @@ fn system_language(region: &str) -> String {
 }
 
 /// What the kernel step is made from.
-fn kernel_params(assets: &Path, test_vm: bool, pci: Option<&[(u16, u16)]>) -> String {
+fn kernel_params(assets: &Path, test_vm: bool, pci: Option<&[(u16, u16)]>, classes: &[u32]) -> String {
     format!("{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")) + " " + &fingerprint(&assets.join("AnathemaSandbox.kext")))
         + &crate::kexts::linkable().map(|k| fingerprint(&assets.join(k.folder()))).collect::<String>()
         // a PC with the card of a new driver gets a second collection, and the parts know it
-        + &format!(" {:?} ", crate::kexts::untried(assets, pci))
+        + &format!(" {:?} ", crate::kexts::untried(assets, pci, classes))
         + if crate::firmware::wifi_driver(pci).0 { "" } else { "no-wifi " }
 }
 
@@ -222,6 +224,7 @@ pub fn run(a: &Args) -> Result<()> {
         aot_glue: String::new(),
         test_vm: a.flag("test-vm"),
         pci: if a.flag("installed") { crate::check::pci() } else { None },
+        classes: if a.flag("installed") { crate::check::pci_classes() } else { Vec::new() },
     };
     let mut ctx = ctx;
     ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
@@ -530,7 +533,7 @@ pub fn run(a: &Args) -> Result<()> {
     }
     let root_params = if metal { format!("{root_params} metal {} {}", fingerprint(&ctx.assets.join(payload::GPU_VULKAN)), fingerprint(&ctx.assets.join(payload::GPU_METAL))) } else { root_params };
     // the volume takes the parts of the kernel collection along, so they are made before it. The Debug Kit is long here
-    let parts_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.pci.as_deref());
+    let parts_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.pci.as_deref(), &ctx.classes);
     let root_params = format!("{root_params} {parts_params}");
     if metal {
         if let Err(e) = crate::metal::fits(&ctx.assets) {
@@ -758,7 +761,7 @@ fn placed_room(target: u64, scratch: Option<u64>) -> Option<String> {
 /// The kernel step: the kernel and the kernel collection, which carries the volume's trust list. Without a usable list
 /// it fails, and so does the build. Returns the step's parameters (the boot partition's step builds on them).
 fn kernel_step(ctx: &Ctx, steps: &mut Steps, parts: &Path, kernel: &Path) -> Result<String> {
-    let kc_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.pci.as_deref()) + &fingerprint(&ctx.out.join(TRUST_CACHE));
+    let kc_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.pci.as_deref(), &ctx.classes) + &fingerprint(&ctx.out.join(TRUST_CACHE));
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(ctx, parts, kernel))?;
     Ok(kc_params)
 }
@@ -877,6 +880,7 @@ mod tests {
             aot_glue: String::new(),
             test_vm: false,
             pci: None,
+            classes: Vec::new(),
         };
         let entry = |flags| tc::Entry { cdhash: [1; 20], hash_type: tc::HASH_SHA256, flags };
         let mut damaged = tc::encode(&[7; 16], &[entry(tc::FLAG_M27AOT)]).unwrap();
@@ -955,9 +959,9 @@ mod tests {
     fn a_wifi_card_added_changes_the_kernel_step() {
         let d = std::env::temp_dir();
         let (without, with) = ([(0x8086, 0x15bc)], [(0x8086, 0x15bc), (0x8086, 0x2723)]);
-        let of = |pci: &[(u16, u16)]| kernel_params(&d, false, Some(pci));
+        let of = |pci: &[(u16, u16)]| kernel_params(&d, false, Some(pci), &[]);
         assert_ne!(of(&without), of(&with));
-        assert_eq!(of(&with), kernel_params(&d, false, None), "a PC nobody could ask keeps the driver");
+        assert_eq!(of(&with), kernel_params(&d, false, None, &[]), "a PC nobody could ask keeps the driver");
     }
 
     /// The kernel collection is copied onto the boot partition: a changed kext has to lay that out again.
@@ -970,7 +974,7 @@ mod tests {
         let kext = d.join("assets/AnathemaAccel.kext/binary");
         let esp_runs = || {
             let assets = d.join("assets");
-            let params = esp_params(&assets, &kernel_params(&assets, false, None), "uuid");
+            let params = esp_params(&assets, &kernel_params(&assets, false, None, &[]), "uuid");
             let mut ran = false;
             Steps { done: d.join("done"), key: "k".into() }.run("esp", "esp", &params, || {
                 ran = true;

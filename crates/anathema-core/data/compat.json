@@ -59,6 +59,12 @@
     {"match": {"class": 3075, "progif": 48}, "status": "partial", "detail": "xHCI works; at most 15 ports"},
     {"match": {"class": 3075}, "status": "unknown", "detail": "older USB controller, not tried"}
   ],
+  "card_reader": [
+    {"match": {"vendor": 4332, "device": [21001, 21031, 21033, 21034, 21065, 21082, 21126, 21127, 21129]}, "status": "partial", "detail": "Realtek SD card reader (AnathemaSD): new, only tried on an emulated reader, please report"},
+    {"match": {"vendor": 4480, "device": [59426, 59427]}, "status": "partial", "detail": "Ricoh SD card reader (AnathemaSD): new, only tried on an emulated reader, please report"},
+    {"match": {"class": 2053}, "status": "partial", "detail": "SD card reader (AnathemaSD): new, only tried on an emulated reader, please report"},
+    {"match": {}, "status": "unsupported", "detail": "no driver for this SD card reader yet"}
+  ],
   "input": [
     {"match": {"laptop": true}, "status": "partial", "detail": "should work, not tried on every laptop: keep a USB keyboard and mouse at hand"}
   ],

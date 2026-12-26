@@ -455,6 +455,25 @@ headers are carried unchanged, and the ported files say what was changed:
 
 `AnathemaMSK.cpp`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
 
+## OpenBSD rtsx(4), sdhc(4) and sdmmc(4) (AnathemaSD, SD card readers)
+
+`tools/m27/kext/AnathemaSD/` is a port of OpenBSD's card reader drivers. Every file taken from OpenBSD keeps its
+original copyright and licence header (ISC) and its `$OpenBSD$` revision line, followed by a note of what was changed:
+
+| File | From OpenBSD | Copyright |
+| --- | --- | --- |
+| `src/rtsx.cpp` | `sys/dev/ic/rtsx.c` 1.22; parts of `sys/dev/pci/rtsx_pci.c` 1.16 | Uwe Stuehler; Stefan Sperling |
+| `src/rtsx.h` | `sys/dev/ic/rtsxvar.h` 1.6 | Uwe Stuehler; Stefan Sperling |
+| `src/rtsxreg.h` | `sys/dev/ic/rtsxreg.h` 1.5, with the board's switch settings added | Uwe Stuehler; Stefan Sperling |
+| `src/sdhc.cpp` | `sys/dev/sdmmc/sdhc.c` 1.78; parts of `sys/dev/pci/sdhc_pci.c` 1.28 | Uwe Stuehler |
+| `src/sdhc.h` | `sys/dev/sdmmc/sdhcvar.h` 1.18 | Uwe Stuehler |
+| `src/sdhcreg.h` | `sys/dev/sdmmc/sdhcreg.h` 1.10, unchanged | Uwe Stuehler |
+| `src/sdcard.cpp` | `sys/dev/sdmmc/sdmmc_mem.c` 1.39; parts of `sdmmc.c` 1.62 | Uwe Stuehler |
+| `src/sdcard.h` | `sys/dev/sdmmc/sdmmcvar.h` 1.34 | Uwe Stuehler |
+| `src/sdmmcreg.h` | `sys/dev/sdmmc/sdmmcreg.h` 1.13, unchanged | Uwe Stuehler |
+
+`AnathemaSD.cpp`, `src/sd_os.h`, `info.c`, `kmod_glue.c`, `build.sh`, `Info.plist` and `tests/` are Anathema's own.
+
 ## OpenBSD re(4) (AnathemaRE, Realtek RTL8111/8168 Ethernet)
 
 `tools/m27/kext/AnathemaRE/` is a port of OpenBSD's re(4) driver. Every file taken from OpenBSD keeps its
