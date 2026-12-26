@@ -947,6 +947,14 @@ mod tests {
             let salt = p.get("salt").unwrap().as_data().unwrap();
             assert_eq!(p.get("entropy").unwrap().as_data().unwrap(), pbkdf2_sha512(b"correct horse", salt, ITERATIONS, 128));
 
+            let real = if full.is_empty() { "mallory" } else { full };
+            let ds = tree.join("private/var/db/dslocal/nodes/Default");
+            let share = Value::from_file(ds.join(format!("sharepoints/{real}\u{2019}s Public Folder.plist"))).unwrap();
+            let group = Value::from_file(ds.join("groups/com.apple.sharepoint.group.1.plist")).unwrap();
+            let one = |v: &Value, k: &str| v.as_dictionary().unwrap().get(k).unwrap().as_array().unwrap()[0].as_string().unwrap().to_string();
+            assert_eq!(one(&share, "directory_path"), "/Users/mallory/Public");
+            assert_eq!(one(&share, "sharepoint_group_id"), one(&group, "generateduid"));
+
             let gp = tree.join("Library/Preferences/.GlobalPreferences.plist");
             let zone = fs::read_link(tree.join("private/etc/localtime")).ok();
             if autologin {

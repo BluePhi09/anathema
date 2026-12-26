@@ -4,6 +4,7 @@
 mod pl;
 pub mod iconqueue;
 pub mod region;
+pub mod share;
 pub mod tree;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -361,6 +362,24 @@ impl Applier {
             .collect()
     }
 
+    /// The account's "Public Folder" share, which macOS makes with every account it creates (share.rs). A share that is
+    /// there is kept.
+    fn public_folder_share(&mut self, n: &str, user: &str, full_name: &str, uuid: &str) -> Result<()> {
+        let [group, record] = share::first_account(user, full_name, uuid)?;
+        if self.t.is_file(&join(n, &record.0)) {
+            return Ok(());
+        }
+        let folder = join(n, "sharepoints");
+        self.t.mkdir_p(&folder)?;
+        self.t.chown(&folder, 0, 0);
+        self.t.chmod(&folder, 0o700);
+        for (rel, data) in [group, record] {
+            self.t.write_bytes(&join(n, &rel), &data, 0o600, 0, Some(0))?;
+        }
+        say(&format!("public folder of {user} shared"));
+        Ok(())
+    }
+
     fn off(&mut self, p: &str) -> Result<()> {
         if self.t.is_file(p) {
             self.t.mv(p, &format!("{p}.off"))?;
@@ -709,6 +728,7 @@ impl Applier {
         self.t.chown(&p, 0, 0);
         self.t.chmod(&p, 0o600);
         say(&format!("fix37: {u} password set, uuid {uuid}"));
+        self.public_folder_share(&n, &u, &real, &uuid)?;
 
         // At the login window nobody's session is open, so there is nothing to lock, and its saver is Apple's video, which
         // keeps two cores busy without a GPU. In a session the saver stays on, it is the only idle lock.

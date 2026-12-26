@@ -17,6 +17,8 @@ pub mod logs;
 pub mod manifest;
 pub mod oldlog;
 pub mod revoked;
+#[cfg(unix)]
+pub mod share;
 pub mod state;
 pub mod trustlist;
 pub mod updater;

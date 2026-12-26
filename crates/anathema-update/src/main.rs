@@ -67,6 +67,8 @@ fn main() {
     if root == std::path::Path::new("/") {
         use anathema_update::{home, state::Paths};
         home::repair_all(&Paths::new(&root), home::FIRST_UID, &home::home_of);
+        // after the repair, which makes a missing Public folder
+        anathema_update::share::add_on_start(&Paths::new(&root), home::FIRST_UID);
     }
     let opener: Box<dyn EspOpener> = match esp {
         Some(p) => Box::new(FileEsp(p)),
