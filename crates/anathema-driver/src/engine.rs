@@ -139,6 +139,11 @@ impl<W: World> Engine<W> {
 
     fn save(&self, s: &Store) -> Result<(), Bad> {
         write_atomic(&self.dir.join("store.json"), &serde_json::to_vec_pretty(s).map_err(internal)?, 0o600).map_err(internal)?;
+        self.publish(s)
+    }
+
+    /// What follows from a saved store: the list everybody reads, and the window after login.
+    fn publish(&self, s: &Store) -> Result<(), Bad> {
         let state = self.state_of(s);
         write_atomic(&self.dir.join("state.json"), &serde_json::to_vec_pretty(&state).map_err(internal)?, 0o644).map_err(internal)?;
         let news = s.notice.is_some() && s.notice_session == s.session;
@@ -475,9 +480,20 @@ impl<W: World> Engine<W> {
         if r.map(|r| r.sha256) != s.trial || s.trial.is_none() {
             return bad("not-in-trial");
         }
-        self.boot().keep_trial().map_err(internal)?;
         s.keep(&now_rfc3339());
-        self.save(&s)?;
+        // The new memory takes its place on the drive before the boot partition is touched: a full drive must be able to
+        // say "nothing was changed" and be right.
+        let next = self.dir.join("store.next");
+        write_atomic(&next, &serde_json::to_vec_pretty(&s).map_err(internal)?, 0o600).map_err(internal)?;
+        if let Err(e) = self.boot().keep_trial() {
+            // the record may be there in spite of the error: then the next start takes it for kept (Store::new_start)
+            let _ = fs::remove_file(&next);
+            return Err(internal(e));
+        }
+        // It is kept now, whatever fails from here on: the next start reads the same from the boot partition.
+        if fs::rename(&next, self.dir.join("store.json")).is_ok() {
+            let _ = self.publish(&s);
+        }
         self.sweep(&s);
         self.answer(&s)
     }

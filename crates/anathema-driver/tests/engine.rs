@@ -391,6 +391,27 @@ fn nobody_gets_past_the_password() {
     assert_eq!(s.states(), ["1.0 kept true"]);
 }
 
+/// The macOS drive takes no more writes (here: a folder nobody may write to): "keep" says so and the boot partition is
+/// as it was, so "nothing was changed" is true.
+#[cfg(unix)]
+#[test]
+fn keep_on_a_drive_that_takes_no_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = system("nowrite");
+    s.try_it(&s.mine("1.0"));
+    s.restart(false);
+    let dir = s.d.join("Drivers");
+    let mode = |m| fs::set_permissions(&dir, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let before = fs::read(s.img()).unwrap();
+    let r = line(s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}));
+    mode(0o700);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(fs::read(s.img()).unwrap() == before, "the boot partition was written: {r}");
+    assert_eq!(s.restart(false), None);
+    assert_eq!(s.states(), ["1.0 trial-over false"]);
+}
+
 #[test]
 fn in_place_of_the_built_in_one() {
     let s = system("builtin");
