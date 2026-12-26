@@ -240,6 +240,11 @@ int aot_is_entry(u64 target);
 enum { AOT_BACK_ERROR = 7 };
 void aot_when_back(cpu_t *c, void (*fn)(void *arg, u64 *regs), void *arg);
 int aot_typed_stub_call(cpu_t *c, u64 target);
+/* The arguments of the call being made, kept over a lookup on its way: dyld's and the runtime's malloc can be the
+ * program's own, which comes back in on this cpu_t and leaves x0..x18 and v0..v7 as it likes. */
+typedef struct { u64 x[9]; v128 v[8]; } aot_args;
+static inline void aot_args_keep(aot_args *k, const cpu_t *c) { __builtin_memcpy(k->x, c->x, sizeof k->x), __builtin_memcpy(k->v, c->v, sizeof k->v); }
+static inline void aot_args_back(const aot_args *k, cpu_t *c) { __builtin_memcpy(c->x, k->x, sizeof k->x), __builtin_memcpy(c->v, k->v, sizeof k->v); }
 int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry);
 
 /* incoming frame built by aot_enter (offsets used by aot_x86.s) */

@@ -1551,7 +1551,10 @@ void aot_call_csig(cpu_t *c, u64 target, csig_cache *cc) {
     }
     asig *s = __atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
     if (!s) {
+        aot_args k;
+        aot_args_keep(&k, c);
         s = calloc(1, sizeof *s);
+        aot_args_back(&k, c);
         const char *e = cc->enc + (cc->enc[0] == '>');
         if (parse_sig(e, s) != 0) {
             aot_err("m27aot: bad C signature %s\n", cc->enc);
@@ -2595,12 +2598,15 @@ static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc) {
     spec *s = (spec *)__atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
     if (!s) {
         char *p = (char *)cc->enc + 2;
+        aot_args k;
+        aot_args_keep(&k, c);
         s = calloc(1, sizeof *s);
         for (int i = 0; i < 3; i++) {
             s->n[i] = strtoull(p, &p, 10);
             p += *p == ',';
         }
         s->fn = *p == ':' ? (u64)dlsym(RTLD_DEFAULT, p + 1) : 0;
+        aot_args_back(&k, c);
         if (!s->fn) s->fn = target;
         __atomic_store_n(&cc->sig, (asig *)s, __ATOMIC_RELEASE);
     }

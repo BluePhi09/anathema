@@ -74,7 +74,7 @@ static void aot_free_cpu(void *p) {
     u64 end = pthread_main_np() ? c->sp & ~4095ull : c->stack_hi;
     if (c->stack_lo && end > c->stack_lo && end <= c->stack_hi)
         munmap((void *)c->stack_lo, end - c->stack_lo);
-    free((u8 *)c - CPU_PRE);
+    munmap((u8 *)c - CPU_PRE, CPU_PRE + sizeof(cpu_t));
 }
 
 static int aot_key_ready;
@@ -788,10 +788,11 @@ cpu_t *aot_cpu(void) {
     c = pthread_getspecific(aot_key);
     if (c)
         return c;
-    void *mem = NULL;
-    if (posix_memalign(&mem, 64, CPU_PRE + sizeof(cpu_t)) != 0)
+    /* not from malloc: a program can put a zone of its own in front (Chromium, Firefox), and that enters translated code,
+     * which asks for the cpu_t again, without end */
+    void *mem = mmap(NULL, CPU_PRE + sizeof(cpu_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (mem == MAP_FAILED)
         abort();
-    memset(mem, 0, CPU_PRE + sizeof(cpu_t));
     c = (cpu_t *)((u8 *)mem + CPU_PRE); /* CEXC(c) is the word before it */
     /* in the window that IN_ARM_STACK knows, from a random place on, one for each image; elsewhere if there is no room */
     static u64 window;
@@ -1621,7 +1622,7 @@ extern const unsigned aot_nicsig;
  * Swift one. One dladdr per target, remembered in a direct-mapped cache of single words (target in
  * bits 0..47, swift in bit 48, table index + 1 in bits 49..63) so a racing thread never sees a
  * mismatched pair. */
-static csig_cache *icsig_for(u64 target, int *swift) {
+static csig_cache *icsig_for(cpu_t *c, u64 target, int *swift) {
     enum { N = 1024 };
     static u64 slot[N];
     const u64 mask = (1ull << 48) - 1;
@@ -1633,7 +1634,10 @@ static csig_cache *icsig_for(u64 target, int *swift) {
         return k ? &aot_icsig_cc[k - 1] : NULL;
     }
     Dl_info di = { 0 };
+    aot_args kept;
+    aot_args_keep(&kept, c);
     const char *n = dladdr((void *)target, &di) && di.dli_sname ? di.dli_sname : "";
+    aot_args_back(&kept, c);
     int sw = n[0] == '$' || (n[0] == '_' && n[1] == '$') || !strncmp(n, "swift_", 6);
     u64 k = 0;
     if ((u64)di.dli_saddr == target && n[0]) {
@@ -1686,11 +1690,19 @@ static int msgsend_call(cpu_t *c, u64 target) {
     };
     static int ready;
     if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
+        /* dlsym uses malloc. Where that is the program's own (see aot_cpu), its calls through pointers come here before the
+         * first one is done, and an allocator sends no messages. */
+        static cpu_t *asking;
+        if (__atomic_load_n(&asking, __ATOMIC_RELAXED) == c) return 0;
+        __atomic_store_n(&asking, c, __ATOMIC_RELAXED);
+        aot_args k;
+        aot_args_keep(&k, c);
         /* racing threads find the same addresses */
         for (unsigned i = 0; i < sizeof s / sizeof s[0]; i++) {
             s[i].fn = (u64)dlsym(RTLD_DEFAULT, s[i].name);
             s[i].st = (u64)dlsym(RTLD_DEFAULT, s[i].stret);
         }
+        aot_args_back(&k, c);
         __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
     }
     for (unsigned i = 0; i < sizeof s / sizeof s[0]; i++)
@@ -1747,7 +1759,7 @@ void aot_icall(cpu_t *c, u64 target) {
     if (aot_regarg_call(c, target)) return;
     if (aot_call_imp(c, target)) return;
     int sw;
-    csig_cache *cc = icsig_for(target, &sw);
+    csig_cache *cc = icsig_for(c, target, &sw);
     if (cc) {
         aot_call_csig(c, target, cc);
         return;
@@ -1839,7 +1851,7 @@ void aot_icall_sret(cpu_t *c, u64 target) {
     if (aot_regarg_call(c, target)) return;
     if (aot_call_imp(c, target)) return;
     int sw;
-    csig_cache *cc = icsig_for(target, &sw);
+    csig_cache *cc = icsig_for(c, target, &sw);
     if (cc) {
         aot_call_csig(c, target, cc);
         return;
