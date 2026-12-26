@@ -2347,17 +2347,19 @@ pub(crate) mod tests {
 
     #[test]
     fn the_bound_of_a_copied_index() {
-        // Qt's metacalls: 0: cmp w1, #1  1: b.hi 10  2: mov w3, w1  3..8: dispatch by x3 (adr x10, 0)  9: nop  10: ret
-        let mut code = vec![0x7100_043f, 0x5400_0128, 0x2a01_03e3];
-        code.extend(FAR);
-        code[5] = 0x3863_6909;
-        code[6] = 0x10ff_ff4a;
-        code.extend([0xd503_201f, RET]);
+        // Qt's metacalls: only the compare before `mov w3, w1` tells where table B ends. Read on, it has a case at table A's
+        // loop head, which brings another base there, and A is lost.
+        //   0: cbz x0, 12  1: adrp x8  2: add x8, x8, #0x100 (table A)  3: nop (loop head)  4..7: dispatch A (adr x10, 3)
+        //   8: b 3  9: ret  10: nop  11: ret  12: cmp w1, #1  13: b.hi 11  14: mov w3, w1  15: adrp x8
+        //   16: add x8, x8, #0x102 (table B)  17..20: dispatch B by x3 (adr x10, 3)  21: ret
+        let mut code = vec![0xb400_0180, FAR[0], FAR[1], 0xd503_201f, FAR[2], 0x10ff_ffca, FAR[4], FAR[5], b(-5), RET, 0xd503_201f, RET];
+        code.extend([0x7100_043f, 0x54ff_ffc8, 0x2a01_03e3, FAR[0], 0x9104_0908, 0x3863_6909, 0x10ff_fe2a, FAR[4], FAR[5], RET]);
         FIRST_PASS_ONLY.set(true);
-        let p = with_table(&code, &[CODE], &[9, 10, 5]);
+        let p = with_table(&code, &[CODE], &[5, 6, 7, 18, 0, 0]);
         FIRST_PASS_ONLY.set(false);
-        let got = cases(&p, 8).expect("the table is lost: 5 is no case");
-        assert!(got.contains(&9) && got.contains(&10));
+        assert_eq!(cases(&p, 7), Some(vec![8, 9]));
+        let b = cases(&p, 20).expect("table B is lost");
+        assert!(b.contains(&10) && b.contains(&21));
     }
 
     #[test]
