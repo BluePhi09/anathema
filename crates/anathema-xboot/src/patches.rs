@@ -450,6 +450,32 @@ pub const WORK_INTERVAL_PATCHES: &[Patch] = &[Patch {
     why: "work_interval_ctl: allow creating work intervals without the PRIV_WORK_INTERVAL grant (no amfi to grant it)",
 }];
 
+/// Keeps kHasF16C in the comm page, for comparisons.
+pub const KEEP_F16C_ARG: &str = "anxf16c=1";
+
+// applied unless anxf16c=1: commpage_init_cpu_capabilities (inlined before commpage_populate, no symbol of its own)
+// does `setif(bits, kHasF16C, cpuid_features() & CPUID_FEATURE_F16C)`, here as mov r15,rax / shr r15,35 /
+// and r15d,1<<26. The and gets a mask of 0, so the bit stays clear and every other one is as before.
+// macOS 27's x86_64 frameworks run on Macs only under Rosetta, which reports no F16C, so Apple's code for it is never
+// used there: the BNNS graph compiler then makes float16 matrix products that are all zeros, without an error (Live
+// Text reads nothing). It decides by this one bit. hw.optional.f16c is read from the same word and turns 0 too; cpuid
+// and machdep.cpu.features still name F16C for programs that use it themselves.
+pub const F16C_PATCHES: &[Patch] = &[Patch {
+    va: 0xffff_ff80_0040_41a8,
+    expect: &[0x49, 0x89, 0xc7, 0x49, 0xc1, 0xef, 0x23, 0x41, 0x81, 0xe7, 0x00, 0x00, 0x00, 0x04],
+    replace: &[0x49, 0x89, 0xc7, 0x49, 0xc1, 0xef, 0x23, 0x41, 0x81, 0xe7, 0x00, 0x00, 0x00, 0x00],
+    why: "comm page: no F16C, as on macs (BNNS graphs compute float16 matrix products as zeros with it; anxf16c=1 keeps it)",
+}];
+
+/// The F16C patch, or nothing when the boot arguments ask to keep the bit.
+pub fn f16c_patches(args: &str) -> &'static [Patch] {
+    if args.split_whitespace().any(|a| a == KEEP_F16C_ARG) {
+        &[]
+    } else {
+        F16C_PATCHES
+    }
+}
+
 // always applied: without a serial port PE_init_kprintf sends kprintf to the screen, which takes a lock. "TSC sync for
 // cpu" is printed while the other processors are held in a rendezvous: if one of them has that lock, the lock times out
 // and the kernel panics, this early often as a silent reset. Without the jump PE_kputc stays pal_serial_putc, which
