@@ -336,9 +336,10 @@ impl Program {
             idx_of.get(&s).copied()
         };
         let mut unions = vec![];
+        let mut returns = HashMap::new();
         for (ri, &s) in starts.iter().enumerate() {
             let e = self.range_end(s);
-            let mut last: Option<&Insn> = None;
+            let mut last: Option<(u64, &Insn)> = None;
             for (&a, (_, ins)) in self.insns.range(s..e) {
                 let tgt = match *ins {
                     Insn::B { off } | Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => {
@@ -364,15 +365,14 @@ impl Program {
                         }
                     }
                 }
-                last = Some(ins);
+                last = Some((a, ins));
             }
-            // fallthrough into the next range
+            // fallthrough into the next range. A call at the end is one that never returns, but not in dav1d's
+            // sum_y_lag1_left_neon: it calls a local function and runs on into the next one.
             let falls = match last {
                 None => false,
-                Some(i) => !matches!(
-                    i,
-                    Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Bl { .. } | Insn::Exc { .. } | Insn::Eret
-                ),
+                Some((a, &Insn::Bl { off })) => starts.get(ri + 1) == Some(&(a + 4)) && self.surely_returns((a as i64 + off) as u64, 0, &mut returns),
+                Some((_, i)) => !matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Exc { .. } | Insn::Eret),
             };
             if falls && ri + 1 < starts.len() && starts[ri + 1] == e {
                 unions.push((ri, ri + 1));
@@ -2196,6 +2196,39 @@ impl Program {
         v
     }
 
+    /// True if a path from `f` gets to a `ret` without a call, or only with calls that surely return too.
+    fn surely_returns(&self, f: u64, depth: u32, memo: &mut HashMap<u64, bool>) -> bool {
+        if let Some(&v) = memo.get(&f) {
+            return v;
+        }
+        if depth > 4 {
+            return false;
+        }
+        memo.insert(f, false); // a cycle proves nothing
+        let mut seen = std::collections::HashSet::new();
+        let mut todo = vec![f];
+        let mut found = false;
+        while let Some(a) = todo.pop() {
+            if seen.len() > 1000 || !seen.insert(a) {
+                continue;
+            }
+            let Some((_, ins)) = self.insns.get(&a) else { continue };
+            match *ins {
+                Insn::Ret { .. } => {
+                    found = true;
+                    break;
+                }
+                Insn::B { off } => todo.push((a as i64 + off) as u64),
+                Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => todo.extend([(a as i64 + off) as u64, a + 4]),
+                Insn::Bl { off } if !self.surely_returns((a as i64 + off) as u64, depth + 1, memo) => {}
+                Insn::Br { .. } | Insn::Blr { .. } | Insn::Exc { .. } | Insn::Eret | Insn::Unsup(_) => {}
+                _ => todo.push(a + 4),
+            }
+        }
+        memo.insert(f, found);
+        found
+    }
+
     /// True if no path of the function at `f` returns: no `ret`, `br` or jump out of its range, and its last
     /// instruction does not fall into the next function (a trap, a jump back, or a call to such a function).
     fn never_returns(&self, f: u64, depth: u32, memo: &mut HashMap<u64, bool>) -> bool {
@@ -2651,6 +2684,20 @@ pub(crate) mod tests {
         code.insert(1, 0x9104_096b);
         let p = with_table(&code, &[], &[0, 1, 3, 4]);
         assert_eq!(cases(&p, 7), Some(vec![9, 10, 12, 13]));
+    }
+
+    #[test]
+    fn a_call_at_the_end_of_a_function_that_returns() {
+        // dav1d's sum_y_lag1_left_neon: 0: bl 3  1: mov x0, x1 (a listed function)  2: ret  3: ret (called)
+        let mut code = [0x9400_0003, 0xaa01_03e0, RET, RET];
+        let all = [CODE, CODE + 4, CODE + 12];
+        let p = with_table(&code, &all, &[]);
+        assert_eq!(p.unit_of[&CODE], p.unit_of[&(CODE + 4)]);
+        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 12)]);
+        // called, but it never returns: what follows is another function
+        code[3] = 0x1400_0000;
+        let p = with_table(&code, &all, &[]);
+        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 4)]);
     }
 
     #[test]
