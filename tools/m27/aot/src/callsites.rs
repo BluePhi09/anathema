@@ -220,8 +220,10 @@ fn stack_words(args: &[(i64, i64)]) -> u32 {
 /// The runtime cannot see how many the callee takes. `swift`: the imports this can be true for. C functions with that many
 /// arguments do not exist among the imports, but plenty of calls (stat, memcpy) with a local buffer just stored at sp.
 /// `named`: the most words an import's name allows; not every store is seen, and words too many do no harm.
+/// The jump of a stub stores nothing itself, but comes last on the way out: it gets the most any call of that import has,
+/// or its smaller number would take the place of the caller's (Control Center lost four witness tables with the camera on).
 pub fn wide_calls(p: &Program, min: u32, swift: &dyn Fn(usize) -> bool, named: &dyn Fn(usize) -> u32) -> HashMap<u64, u32> {
-    let mut out = HashMap::new();
+    let (mut out, mut most) = (HashMap::new(), HashMap::new());
     for (&a, (_, ins)) in &p.insns {
         let leaves = match *ins {
             Insn::Bl { .. } | Insn::B { .. } => callee(p, a).is_some_and(swift),
@@ -236,7 +238,16 @@ pub fn wide_calls(p: &Program, min: u32, swift: &dyn Fn(usize) -> bool, named: &
             let n = stack_words(&stack_args(p, a)).max(callee(p, a).map_or(0, named));
             if n > min {
                 out.insert(a, n);
+                if let Some(i) = callee(p, a) {
+                    let m = most.entry(i).or_insert(0u32);
+                    *m = n.max(*m);
+                }
             }
+        }
+    }
+    for (&a, (_, ins)) in &p.insns {
+        if let (Insn::Br { .. }, Some(&n)) = (ins, callee(p, a).and_then(|i| most.get(&i))) {
+            out.insert(a, n);
         }
     }
     out
@@ -1067,7 +1078,6 @@ mod tests {
     }
 
     /// A function that stores `words` stack arguments, 100 and up, and calls import 0 through its GOT slot.
-    #[cfg(target_os = "linux")]
     fn call_with(words: u32) -> Vec<u32> {
         let frame = 8 * words + 32 & !15;
         let mut v = vec![0xd100_03ff | frame << 10, 0xa900_7bfd | (frame - 16) / 8 << 15]; // sub sp; stp x29, x30
@@ -1105,6 +1115,23 @@ mod tests {
         // a nil whose payload is not stored, then a local far above
         assert_eq!(stack_words(&[(0, 8), (16, 1), (24, 8), (64, 8)]), 4);
         assert_eq!(stack_words(&[(32, 8)]), 0);
+    }
+
+    /// The stub's jump comes after the call, so its count is the one that holds: never less than the caller stored.
+    #[test]
+    fn a_stub_does_not_shorten_a_call() {
+        let mut v = call_with(22);
+        let n = v.len();
+        assert_eq!(v[n - 6..n - 3], [ADRP_X9, LDR_X9, BLR_X9]);
+        v.splice(n - 6..n - 3, [0x9400_0004]); // bl to the stub behind the function's ret
+        v.extend([ADRP_X9, LDR_X9, 0xd61f_0120]);
+        let mut m = image(&v);
+        m.imports.push(crate::macho::Import { name: "_$s4Test4wideyyF".into(), lib_ordinal: 1, weak: false });
+        let p = Program::build(&m);
+        for named in [0, 18, 30] {
+            let w = wide_calls(&p, 16, &|_| true, &|_| named);
+            assert!(w.len() == 2 && w.values().all(|n| *n == named.max(22)), "{named} {w:x?}");
+        }
     }
 
     /// Both backends' code for a call with 22 stack words, run with the real runtime: the callee gets them all.

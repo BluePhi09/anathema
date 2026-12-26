@@ -374,7 +374,7 @@ pub fn signature(name: &str) -> Option<Sig> {
         }
     }
     let throws = notes.contains(&Note::Throws) as u16;
-    Some(Sig { args, tail: 4 + thunk + throws + (*generic).min(16) as u16 })
+    Some(Sig { args, tail: 4 + thunk + throws + (*generic).min(64) as u16 })
 }
 
 /// The least and the most stack words a call of `name` can have; (0, 0) for what isn't a plain Swift function.
@@ -753,6 +753,13 @@ mod tests {
         let (least, most) = stack_words(n);
         assert!(least >= 11 && most > crate::bridge::STACK_WORDS, "{least} {most}");
         assert_eq!(stack_words("_swift_retain"), (0, 0));
+    }
+
+    /// Control Center's camera and microphone session: twelve closures, twelve types and their twelve witness tables.
+    #[test]
+    fn twelve_generic_parameters() {
+        let n = "$s13MenuBarClient25MBAVModuleProviderSessionC25integratedDetachedMinimal0g8AttachedI00gH8Expanded0gjK00ghK7Alerted0gjkL004menubhI00mbjI00mbH6Banner0mbjN00mbhnL00mbjnL0ACxyc_q_SScq0_ycq2_SScq1_ycq3_SScq4_ycq5_SScq6_ycq8_SScq7_ycq9_SSctc7SwiftUI4ViewRzApQR_ApQR0_ApQR1_ApQR2_ApQR3_ApQR4_ApQR5_ApQR6_ApQR7_ApQR8_ApQR9_r10_lufc";
+        assert!(stack_words(n).1 >= 40, "{:?}", stack_words(n));
     }
 
     /// Reminders' ListInfo.init with a table that lacks the second half of a String? and the last argument (as the real one
