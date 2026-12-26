@@ -429,6 +429,15 @@ fn a_mounted_boot_partition() {
     assert!(anathema_driver::words::fault(&c).contains("drive called EFI"));
 }
 
+/// Small enough for one driver, too big for the collection the loader can take: said at the check, not after the password.
+#[test]
+fn too_big_for_the_collection() {
+    let s = system("huge");
+    let k = kext(&s.d.join("big"), "Big", "org.example.big", "1.0", "", vec![0; (64 << 20) - 0x10000], "_kernel_fn");
+    let c = s.check(&k);
+    assert_eq!(c["refused"]["code"], "too-big", "{c}");
+}
+
 #[test]
 fn in_place_of_the_built_in_one() {
     let s = system("builtin");

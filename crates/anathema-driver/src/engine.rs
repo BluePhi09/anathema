@@ -343,6 +343,12 @@ impl<W: World> Engine<W> {
                 out["fits_this_pc"] = on.fits.into();
                 out["device"] = on.name.into();
                 out["instead_of"] = shared.iter().map(|k| json!({"id": k.id, "name": k.name, "version": k.version})).collect();
+                // the same limit "try" has: nobody types a password for a driver that can't go in
+                match Self::collection(f.linked, &p.installed) {
+                    Ok(_) => {}
+                    Err(Bad("refused", r)) => out["refused"] = r["refused"].clone(),
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(out)

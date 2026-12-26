@@ -53,7 +53,7 @@ is text from the file and NOT verified: say "says it is from", never "is from". 
 | `several` | the kexts found | There is more than one driver in this file. Unpack it and choose one. |
 | `none` | | There is no driver (.kext) in this file. |
 | `damaged` | detail | This file is damaged or incomplete. |
-| `too-big` | | This file is too big for a driver. |
+| `too-big` | | This driver is too big to add. Nothing was changed. |
 | `apple` | id | Apple's own drivers come only with macOS 27.3. |
 | `protected` | id | This driver protects macOS and only comes with Anathema. |
 | `patcher` | id | Changes macOS while it runs (Lilu and its plug-ins). Anathema doesn't support that. |

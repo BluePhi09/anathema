@@ -19,7 +19,7 @@ pub fn refused(v: &Value) -> String {
         "several" => format!("There is more than one driver in this file: {n}. Unpack it and choose one."),
         "none" => "There is no driver (.kext) in this file.".into(),
         "damaged" => format!("This file is damaged or incomplete ({n})."),
-        "too-big" => "This file is too big for a driver.".into(),
+        "too-big" => "This driver is too big to add. Nothing was changed.".into(),
         "apple" => "Apple's own drivers come only with macOS 27.3.".into(),
         "protected" => "This driver protects macOS and only comes with Anathema.".into(),
         "patcher" => "It changes macOS while it runs (Lilu and its plug-ins). Anathema doesn't support that.".into(),
