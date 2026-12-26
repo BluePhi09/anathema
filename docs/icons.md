@@ -14,6 +14,7 @@ All of it is for macOS 27.3 (26C62). On a PC where macOS finds a Metal device, o
 | Our own drawing | Inside macOS' icon service, one step is replaced: turning an icon's layers into a picture. Finding icons, badges, storing and handing out stay macOS'. The installer uses the same drawing. | `crates/anathema-icondraw`, `tools/m27/r273/icondraw` |
 | Order of the queue | About 700 requests at the first login are for hidden data folders. They now wait until nobody else is in line, so the Dock and Finder come first. | `tools/m27/r273/iconqueue` |
 | Crash of the icon service | The service could read an app's icon catalogue after closing it, and quit. It now closes a catalogue a minute after its last use. | `tools/m27/r273/icondraw/whole.m` |
+| Icons in System Settings | Without a graphics card, Core Image translated a new OpenGL shader for each of these small icons, 1.5 to 6 seconds apiece. The icon service now uses Core Image's own software drawing for them. With a card that has Metal nothing changes. | `tools/m27/r273/iconqueue/symbols.c` |
 | Faster small icons | Up to 128 pixels, macOS' own drawing makes the masks of an icon's edge lines at the size needed, not at full size. In QEMU a typical 32-pixel icon took 54 ms, down from 155 ms. | shared cache patch `fix273im` in `tools/m27/r273/pipeline/gen_cache.py` |
 
 ## What it means for security
