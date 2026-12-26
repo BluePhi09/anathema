@@ -208,6 +208,22 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.wifi_password = "correct horse".into();
         st.wait("the sign-in to fail", |s| s.net.wifi.error.is_some())
     })?;
+    shot("06d-network-wifi-certificate-file", "net=wifi,privateca", &|st| {
+        offline(st)?;
+        st.app.go(Screen::Network);
+        let net = st.app.backend.state(|s| s.net.wifi.nets[4].clone());
+        st.app.net_view = NetView::SignIn(net);
+        st.app.wifi_login.user = "ada@example.edu".into();
+        st.app.wifi_password = "correct horse".into();
+        st.app.wifi_certs = true;
+        st.app.backend.send(Cmd::CertScan);
+        st.wait("the files", |s| s.net.wifi.cert_files.is_some())?;
+        st.app.wifi_cert_error = Some("“broken.cer” is not a certificate file, or it is damaged. Get a fresh copy from your school or workplace.".into());
+        let down = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -600.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
+        st.step_dt(vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0)), down], 0.05);
+        st.settle();
+        Ok(())
+    })?;
     shot("07-network-wifi-wrong-password", "net=wifi", &|st| {
         offline(st)?;
         st.app.go(Screen::Network);

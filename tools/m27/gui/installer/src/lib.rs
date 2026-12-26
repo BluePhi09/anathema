@@ -5,6 +5,7 @@ pub mod app;
 pub mod backend;
 pub mod bcd;
 pub mod bootmove;
+pub mod cert;
 #[cfg(target_os = "linux")]
 pub mod console;
 pub mod cooling;

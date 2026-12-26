@@ -220,6 +220,10 @@ pub struct App {
     pub(crate) wifi_login: Login,
     /// the rest of the sign-in settings are shown
     pub(crate) wifi_more: bool,
+    /// the certificate files are being offered
+    pub(crate) wifi_certs: bool,
+    /// why the certificate file that was picked cannot be used
+    pub(crate) wifi_cert_error: Option<String>,
     /// a join was under way at the last frame (when it fails, the password field takes the keyboard again)
     pub(crate) wifi_was_joining: bool,
     pub(crate) hidden_ssid: String,
@@ -301,6 +305,8 @@ impl App {
             wifi_show: false,
             wifi_login: Login::default(),
             wifi_more: false,
+            wifi_certs: false,
+            wifi_cert_error: None,
             wifi_was_joining: false,
             hidden_ssid: String::new(),
             open_details: Default::default(),

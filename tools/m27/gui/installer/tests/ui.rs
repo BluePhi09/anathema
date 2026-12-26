@@ -1940,11 +1940,15 @@ fn after_erasing_only_the_other_drives_count_for_no_other_system() {
 }
 
 /// The network with a user name is far down the list: the wheel is turned first, as a person would.
-fn pick_eduroam(st: &mut Stage) {
+fn down(st: &mut Stage) {
     let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -600.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
     st.step_dt(vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0)), wheel], 0.05);
     st.settle();
     st.settle();
+}
+
+fn pick_eduroam(st: &mut Stage) {
+    down(st);
     assert!(st.click("eduroam"));
 }
 
@@ -1992,4 +1996,30 @@ fn a_user_name_without_a_server_to_check_cannot_be_sent() {
     st.wait("the refusal", |s| s.net.wifi.error.is_some()).unwrap();
     let e = st.app.backend.state(|s| s.net.wifi.error.clone().unwrap());
     assert!(e.contains("does not belong to “radius.other.org”"), "{e}");
+}
+
+#[test]
+fn a_private_authority_is_joined_with_its_certificate_file() {
+    let mut st = stage("net=wifi,speed=900,privateca");
+    st.wait("the scan", |s| !s.net.wifi.nets.is_empty()).unwrap();
+    assert!(st.click("Begin"));
+    pick_eduroam(&mut st);
+    st.type_text("ada@example.edu");
+    assert!(st.click("Password"));
+    st.type_text("correct horse");
+    assert!(st.click("Join"));
+    st.wait("the refusal", |s| s.net.wifi.error.is_some()).unwrap();
+    let e = st.app.backend.state(|s| s.net.wifi.error.clone().unwrap());
+    assert!(e.contains("certificate file, use it below"), "{e}");
+    down(&mut st);
+    assert!(st.click("Use a certificate file from your school or workplace"));
+    st.wait("the files", |s| s.net.wifi.cert_files.is_some()).unwrap();
+    down(&mut st);
+    assert!(st.click("broken.cer on the installer’s USB drive"));
+    assert!(st.widget("Use the public authorities instead").is_none() && st.widget("Don’t use this file").is_none());
+    down(&mut st);
+    assert!(st.click("school-ca.pem on the installer’s USB drive"));
+    assert!(st.widget("Don’t use this file").is_some());
+    assert!(st.click("Join"));
+    st.wait("the network", |s| s.net.ready()).unwrap();
 }

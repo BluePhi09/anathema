@@ -127,6 +127,24 @@ pub struct Login {
     pub method: EapMethod,
     /// the server's name, if the network's instructions give one; else the part of the user name after the @
     pub server: String,
+    /// a certificate file the person chose: the server is checked against it in place of the public authorities
+    pub ca: Option<Ca>,
+}
+
+/// The certificates of a file a person chose (public data).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Ca {
+    pub file: String,
+    pub pem: String,
+}
+
+/// A certificate file found on a USB drive.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CertFile {
+    pub name: String,
+    /// the drive it is on, in words for the screen
+    pub on: String,
+    pub pem: Result<String, crate::cert::CertError>,
 }
 
 /// Never the password, wherever a login is printed.
@@ -178,6 +196,11 @@ pub struct WifiState {
     pub connected: Option<String>,
     pub error: Option<String>,
     pub gaps: Vec<WifiGap>,
+    /// the certificate files on the USB drives; None until somebody asks
+    #[serde(skip)]
+    pub cert_files: Option<Vec<CertFile>>,
+    #[serde(skip)]
+    pub cert_looking: bool,
     /// fetching b43 firmware: what it is doing now
     pub fetching: Option<String>,
     /// whether the files most Wi-Fi adapters need to start are there

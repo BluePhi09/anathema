@@ -99,7 +99,7 @@ fi
 # this checkout's programs, the installer too; a bundle can carry an older list
 install -D -m 644 "$repo/THIRD_PARTY_CRATES.txt" "$stage/ours/opt/anathema/LICENSES/THIRD_PARTY_CRATES.txt"
 # the licences of the fonts built into the installer travel with it (SIL OFL 1.1 asks for that)
-for f in "$repo"/installers/linux/fonts/OFL-*.txt; do install -m 644 "$f" "$stage/ours/opt/anathema/LICENSES/${f##*/}"; done
+for f in "$repo"/installers/linux/fonts/OFL-*.txt "$here"/licenses/*.txt; do install -m 644 "$f" "$stage/ours/opt/anathema/LICENSES/${f##*/}"; done
 install -m 755 "$work/target-aot/$t/release/m27aot" "$assets/m27aot"
 if [ -n "$libcxx" ]; then export M27AOT_LIBCXX_INC=$libcxx; fi
 "$work/target-aot/release/m27aot" --build-rt "$assets/rt" --sdkfree
@@ -168,6 +168,7 @@ say "the USB stick image"
 # start-up does it): for PCs that freeze or show nothing with the usual kernel arguments.
 python3 "$here/mkefi.py" --in "$dist/anathema-installer.efi" --out "$dist/anathema-installer-safe.efi" \
 	--add-cmdline "i8042.nopnp i8042.reset pcie_aspm=off nvme_core.default_ps_max_latency_us=0 anathema.safe"
+cp "$here"/licenses/*.txt "$stage/pack/lib/firmware/LICENSES/"
 python3 "$here/mkimage.py" --efi "$dist/anathema-installer.efi" --pack "$dist/wifi.sqfs" --id "$id" \
 	--licenses "$stage/pack/lib/firmware/LICENSES" --out "$dist/anathema-installer.img"
 

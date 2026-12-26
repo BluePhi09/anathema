@@ -57,6 +57,10 @@ while [ $# -gt 0 ]; do
 done
 [ -f "$bundle" ] || { echo "pack-from-bundle.sh: --bundle names the core bundle (a .tar.gz)" >&2; exit 2; }
 [ -f "$out/images/rootfs.cpio" ] && [ -f "$out/images/bzImage" ] || { echo "pack-from-bundle.sh: --br-out has no images/rootfs.cpio and images/bzImage" >&2; exit 2; }
+# a base system from before sign-ins with a user name would make an image that silently cannot do them
+for s in $(grep -E '^BR2_PACKAGE_(WPA_SUPPLICANT_EAP|CA_CERTIFICATES)=y' "$img/configs/anathema_installer_defconfig"); do
+	grep -qx "$s" "$out/.config" || { echo "pack-from-bundle.sh: --br-out was built without $s" >&2; exit 2; }
+done
 [ -z "$extra" ] || [ -d "$extra" ] || { echo "pack-from-bundle.sh: --stick-licenses names a folder" >&2; exit 2; }
 [ ! -e "$work" ] || { echo "pack-from-bundle.sh: $work exists; give a folder that does not" >&2; exit 2; }
 [ -z "$(git -C "$src" status --porcelain)" ] || { echo "pack-from-bundle.sh: $src has changes" >&2; exit 1; }
@@ -122,6 +126,7 @@ cp -a "$b/assets" "$stage/ours/opt/anathema/assets"
 [ ! -d "$b/LICENSES" ] || cp -a "$b/LICENSES" "$stage/ours/opt/anathema/LICENSES"
 # the licences of the fonts built into the installer travel with it (SIL OFL 1.1 asks for that)
 for f in "$src"/installers/linux/fonts/OFL-*.txt; do install -D -m 644 "$f" "$stage/ours/opt/anathema/LICENSES/${f##*/}"; done
+for f in "$img"/licenses/*.txt; do install -D -m 644 "$f" "$stage/ours/opt/anathema/LICENSES/${f##*/}"; done
 chmod 755 "$stage/ours/opt/anathema/anathema-core" "$stage/ours/opt/anathema/assets/m27aot"
 install -m 755 "$work/target-gui/$t/release/anathema-installer" "$stage/ours/usr/bin/anathema-installer"
 install -m 755 "$work/target-gui/$t/release/anathema-fake-core" "$stage/ours/usr/bin/anathema-fake-core"
@@ -198,7 +203,7 @@ python3 "$img/mkefi.py" --stub "$work/target-stub/x86_64-unknown-uefi/release/an
 python3 "$img/mkefi.py" --in "$dist/anathema-installer.efi" --out "$dist/anathema-installer-safe.efi" \
 	--add-cmdline "i8042.nopnp i8042.reset pcie_aspm=off nvme_core.default_ps_max_latency_us=0 anathema.safe"
 mkdir "$work/stick-licenses"
-cp "$stage/pack/lib/firmware/LICENSES"/* "$work/stick-licenses/"
+cp "$stage/pack/lib/firmware/LICENSES"/* "$img"/licenses/*.txt "$work/stick-licenses/"
 if [ -n "$extra" ]; then
 	for f in "$extra"/*; do
 		[ -f "$f" ] || { echo "pack-from-bundle.sh: --stick-licenses: $(basename "$f") is not a plain file" >&2; exit 1; }

@@ -308,10 +308,13 @@ impl Net {
         r
     }
 
-    /// Signs in to an 802.1X network. The server must show a certificate from a public authority for a name under
+    /// Signs in to an 802.1X network. The server must show a certificate from a public authority (or from the chosen file) for a name under
     /// the login's domain, or the handshake ends before the password is sent. There is no way around the check.
     pub fn sign_in(&self, iface: &str, net: &WifiNet, login: &Login) -> Result<(), JoinError> {
-        self.sign_in_with(iface, net, login, Path::new(CA_BUNDLE))
+        let Some(chosen) = &login.ca else { return self.sign_in_with(iface, net, login, Path::new(CA_BUNDLE)) };
+        // the certificates alone, not the file they came in; in RAM
+        fs::create_dir_all("/run/anathema").and_then(|()| fs::write(CHOSEN_CA, &chosen.pem)).map_err(|e| JoinError::Other(format!("the certificate could not be kept: {e}")))?;
+        self.sign_in_with(iface, net, login, Path::new(CHOSEN_CA))
     }
 
     fn sign_in_with(&self, iface: &str, net: &WifiNet, login: &Login, ca: &Path) -> Result<(), JoinError> {
@@ -361,6 +364,7 @@ impl Net {
 
 /// The public certificate authorities (Buildroot's ca-certificates package).
 const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+const CHOSEN_CA: &str = "/run/anathema/wifi-ca.pem";
 
 fn hex(s: &str) -> String {
     s.bytes().map(|b| format!("{b:02x}")).collect()
@@ -680,7 +684,7 @@ mod tests {
     fn a_sign_in_always_checks_the_server() {
         let net = WifiNet { ssid: "eduroam".into(), signal: 50, security: WifiSecurity::Enterprise };
         for method in EapMethod::ALL {
-            let login = Login { user: "ada@Example.edu".into(), password: "pa \"ss".into(), method, server: String::new() };
+            let login = Login { user: "ada@Example.edu".into(), password: "pa \"ss".into(), method, server: String::new(), ca: None };
             let domain = server_domain(&login.user, &login.server).unwrap();
             let s: HashMap<_, _> = eap_settings(&net, &login, &domain, Path::new(CA_BUNDLE)).into_iter().collect();
             assert_eq!(s["ca_cert"], "\"/etc/ssl/certs/ca-certificates.crt\"");

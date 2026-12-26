@@ -511,6 +511,7 @@ calls.
 | wireless-regdb | 2026.09.03 | ISC | the regulatory database |
 | libnl | 3.12.0 | LGPL-2.1+ | netlink for wpa_supplicant and iw |
 | OpenSSL | 3.5.10 | Apache-2.0 | cryptography for wpa_supplicant |
+| ca-certificates (the Mozilla CA list) | 20260816+nmu1 | MPL-2.0 (the data; the package's GPL-2.0+ script is not shipped) | the public certificate authorities a Wi-Fi sign-in server is checked against |
 | zlib | 1.4 | Zlib | kmod |
 | b43-fwcutter | 019 | BSD-2-Clause | extracts Broadcom firmware on the user's PC (see below) |
 | usbmuxd | git 78a75a31 (after 1.1.1) | GPL-2.0 or GPL-3.0 | pairs with an iPhone ("Trust This Computer?") so it shares its connection over USB; run as its own program, started at boot |
@@ -527,6 +528,10 @@ calls.
 image, unmodified, built by Buildroot from the project's releases (pinned by hash; `image/package/anathema-*`).
 The installer does not link them and does not call into them: usbmuxd runs beside it and the kernel's ipheth driver
 does the rest. Their licence texts and sources go out with the image like the kernel's and busybox's.
+
+**Certificate authorities.** The data is unmodified. A notice with the licence and where the source is ships on the
+stick and in the image (`image/licenses/ca-certificates.txt`), and `certdata.txt` goes into the licence archive
+(`image/licence-archive.py`).
 
 **Firmware.** Only files that a built network or storage driver declares, that linux-firmware carries and that
 Ubuntu ships are taken (`image/board/firmware.py`); the image build fails if one is missing. The licence file

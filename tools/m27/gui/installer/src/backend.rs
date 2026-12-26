@@ -19,6 +19,8 @@ pub enum Cmd {
     WifiScan,
     WifiJoin(WifiNet, String),
     WifiSignIn(WifiNet, Login),
+    /// look for certificate files on the USB drives
+    CertScan,
     FetchB43(bool),
     CheckApple,
     HwCheck,
@@ -249,6 +251,15 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         Cmd::WifiSignIn(net, login) => {
             sh.secret(&login.password);
             net_command(sh, NetWork::Join(net, WifiKey::Login(login)))
+        }
+        Cmd::CertScan => {
+            sh.set(|s| s.net.wifi.cert_looking = true);
+            let found = sh.platform.cert_files();
+            sh.log("info", format!("wifi: {} certificate file(s) found", found.len()));
+            sh.set(|s| {
+                s.net.wifi.cert_files = Some(found);
+                s.net.wifi.cert_looking = false;
+            });
         }
         Cmd::WifiJoin(net, password) => {
             sh.secret(&password);
@@ -686,7 +697,10 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, key: &WifiKey) {
             let text = match e {
                 JoinError::WrongPassword => "That password did not work. Check it and try again.".to_string(),
                 JoinError::SignInRefused => "The network did not accept the sign-in. Check the user name, the password and the sign-in method.".to_string(),
-                JoinError::ServerUntrusted => "This installer can’t check that this is really your network: its certificate is not from a public authority. Your password was not sent. Use a cable or a phone instead.".to_string(),
+                JoinError::ServerUntrusted => match key {
+                    WifiKey::Login(Login { ca: Some(ca), .. }) => format!("The certificate file “{}” does not match this network, so your password was not sent. Use the file your school or workplace gives for this network.", ca.file),
+                    _ => "This installer can’t check that this is really your network: its certificate is not from a public authority. Your password was not sent. If your school or workplace gives a certificate file, use it below. Otherwise use a cable or a phone.".to_string(),
+                },
                 JoinError::ServerName(d) => format!("The server that answered does not belong to “{d}”, so your password was not sent. Check the user name or the server name."),
                 JoinError::ServerDate => "The network’s certificate is not valid on this PC’s date, so your password was not sent. Check the date in the PC’s firmware settings, or use a cable.".to_string(),
                 JoinError::NotFound => format!("\"{}\" is no longer in range.", net.ssid),

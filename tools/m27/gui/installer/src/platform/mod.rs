@@ -156,6 +156,8 @@ pub trait Platform: Send + Sync {
     fn wifi_join(&self, iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError>;
     /// An 802.1X network. The server's certificate is always checked.
     fn wifi_sign_in(&self, iface: &str, net: &WifiNet, login: &Login) -> Result<(), JoinError>;
+    /// The certificate files in the top folder of the installer's USB drive and of other FAT drives, read only.
+    fn cert_files(&self) -> Vec<CertFile>;
     /// Downloads Broadcom's driver archive and cuts the b43 firmware out of it, on this PC.
     fn fetch_b43_firmware(&self, legacy: bool, note: Note) -> Result<(), String>;
     /// Can Apple's download servers be reached? Names, then a connection. (Trust is proven by the licence fetch.)

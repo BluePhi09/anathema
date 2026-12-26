@@ -4,6 +4,7 @@
 
 use crate::app::{bullet, Act, App, Dialog, Foot, NetView, Screen};
 use crate::backend::Cmd;
+use crate::cert::CertError;
 use crate::model::*;
 use crate::theme::*;
 use crate::widgets::{self as w, Btn, Field, Mark, Tone};
@@ -363,6 +364,9 @@ impl App {
                         self.wifi_password.clear();
                         if net.security == WifiSecurity::Enterprise {
                             self.wifi_login.server.clear();
+                            self.wifi_login.ca = None;
+                            self.wifi_certs = false;
+                            self.wifi_cert_error = None;
                             self.net_view = NetView::SignIn(net.clone());
                             self.focus_request = Some("User name");
                         } else {
@@ -543,6 +547,7 @@ impl App {
         let n = self.snap.net.wifi.clone();
         w::text(ui, Type::Item, INK, format!("Sign in to “{}”.", net.ssid));
         w::para(ui, Type::Body, INK2, "Use the user name and password your school or workplace gave you. A school’s user name often looks like an email address.");
+        w::para(ui, Type::Body, INK2, "macOS will ask for this sign-in once more after the installation, so keep it at hand.");
         let r = Field::new("User name").width(360.0).no_line().show(ui, &mut self.wifi_login.user);
         if self.take_focus("User name") {
             r.request_focus();
@@ -568,6 +573,7 @@ impl App {
         let help = if needed { "Needed with this user name: your network’s instructions give it." } else { "Only if your network’s instructions give one." };
         Field::new("Server name").width(360.0).help(help).show(ui, &mut self.wifi_login.server);
         w::para(ui, Type::Small, INK2, "Your password is sent only to a server that proves it belongs to this name.");
+        self.certificate_choice(ui);
         w::details(ui, "Sign-in method", &mut self.wifi_more);
         if self.wifi_more {
             for m in EapMethod::ALL {
@@ -583,6 +589,61 @@ impl App {
             self.wifi_password.clear();
             self.net_view = NetView::Main;
             self.net_change = false;
+        }
+    }
+
+    /// What the network's certificate is checked against: the public authorities, or a file from a USB drive.
+    fn certificate_choice(&mut self, ui: &mut Ui) {
+        if let Some(ca) = self.wifi_login.ca.clone() {
+            w::para(ui, Type::Small, INK, format!("The network’s certificate is checked against your file “{}”.", ca.file));
+            if w::link(ui, "Don’t use this file").clicked() {
+                self.wifi_login.ca = None;
+            }
+            return;
+        }
+        if !self.wifi_certs {
+            if w::link(ui, "Use a certificate file from your school or workplace").clicked() {
+                self.wifi_certs = true;
+                self.wifi_cert_error = None;
+                self.backend.send(Cmd::CertScan);
+            }
+            return;
+        }
+        let n = &self.snap.net.wifi;
+        let (looking, found) = (n.cert_looking, n.cert_files.clone());
+        w::para(ui, Type::Small, INK2, "Copy the file (.pem, .crt, .cer or .mobileconfig) to the top folder of this installer’s USB drive or of another USB drive formatted as FAT32.");
+        match found {
+            _ if looking => w::waiting(ui, "Looking on the USB drives…", ""),
+            None => {}
+            Some(found) => {
+                if found.is_empty() {
+                    w::para(ui, Type::Small, INK, "No certificate file was found.");
+                }
+                for f in &found {
+                    if w::row(ui, &format!("{} on {}", f.name, f.on), false).clicked() {
+                        match &f.pem {
+                            Ok(pem) => {
+                                self.wifi_login.ca = Some(Ca { file: f.name.clone(), pem: pem.clone() });
+                                self.wifi_certs = false;
+                                self.wifi_cert_error = None;
+                            }
+                            Err(e) => {
+                                self.wifi_cert_error = Some(match e {
+                                    CertError::TooLarge => format!("“{}” is too large to be a certificate file.", f.name),
+                                    CertError::Damaged => format!("“{}” is not a certificate file, or it is damaged. Get a fresh copy from your school or workplace.", f.name),
+                                })
+                            }
+                        }
+                    }
+                }
+                if let Some(e) = &self.wifi_cert_error {
+                    w::para(ui, Type::Small, RED, e.clone());
+                }
+                if w::link(ui, "Look again").clicked() {
+                    self.wifi_cert_error = None;
+                    self.backend.send(Cmd::CertScan);
+                }
+            }
         }
     }
 

@@ -61,6 +61,15 @@ folder = tree / "buildroot/anathema-image-folder"
 shutil.rmtree(folder)
 shutil.copytree(src / "tools/m27/gui/image", folder, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
 
+# the list of certificate authorities is MPL-2.0 data: its notice and its source go out with the image
+ca = list(br.glob("build/ca-certificates-*"))
+need(len(ca) == 1, "the output folder has no built ca-certificates")
+(tree / "sources/ca-certificates").mkdir(parents=True, exist_ok=True)
+for name in ("mozilla/certdata.txt", "debian/copyright"):
+    shutil.copyfile(ca[0] / name, tree / "sources/ca-certificates" / pathlib.Path(name).name)
+for f in (folder / "licenses").iterdir():
+    shutil.copyfile(f, tree / "stick-licenses" / f.name)
+
 # the notices that came with the engine, as this bundle ships them
 notices = tree / "engine-bundle-notices"
 shutil.rmtree(notices)
