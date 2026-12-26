@@ -153,6 +153,7 @@ impl Updater<'_> {
             if before == Stage::Exchanging && s.stage()?.is_some_and(|x| x.1 == Stage::New) {
                 // nobody could log in to the new system yet: it still has all its starts
                 self.start_does_not_count("its files are in place");
+                self.room_was_made(&version);
             }
             return Ok(true);
         }

@@ -353,6 +353,7 @@ fn a_full_drive_is_never_sent_into_a_restart() {
     pc.free.set(3 << 30);
     assert!(pc.loader());
     assert_eq!(pc.helper("6th", ALL, |u| u.process_queue()).1, 1);
+    says("is installed");
     pc.starts();
     pc.is(true, "with room again");
     // an undo restarts too

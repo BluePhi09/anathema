@@ -357,6 +357,10 @@ impl Target {
 
 const ROOM_TO_START: u64 = 2 << 30;
 
+fn installed_says(version: &str) -> String {
+    format!("Update {version} is installed. Restart to use it.")
+}
+
 #[cfg(unix)]
 fn free_bytes(at: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
@@ -686,7 +690,7 @@ impl<'a> Updater<'a> {
             // new programs, launchd's own helper among them, so nothing could start any more, not even the restart
             self.log(&format!("system update {}: the next start puts its files in place", m.version));
         }
-        Ok(format!("Update {} is installed. Restart to use it.", m.version))
+        Ok(installed_says(&m.version))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1084,6 +1088,13 @@ impl<'a> Updater<'a> {
     pub(crate) fn wait_for_room(&self, version: &str) {
         self.starts_anew("the disk is almost full, the files wait for the next start", true);
         self.set("failed", "apply", version, "check", 1.0, &format!("Your disk is almost full, so update {version} is not finished yet. Free up at least 2 GB of space, then restart your Mac."));
+    }
+    /// The files are in place after all: no "almost full" any more.
+    pub(crate) fn room_was_made(&self, version: &str) {
+        let s = fs::read(self.paths.status()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
+        if s["state"] == "failed" && s["action"] == "apply" {
+            self.set("done", "apply", version, "check", 1.0, &installed_says(version));
+        }
     }
     fn starts_anew(&self, why: &str, this_one: bool) {
         let r = (|| -> Result<bool, String> {
