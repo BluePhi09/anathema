@@ -679,7 +679,6 @@ impl Applier {
 
         say("== fix5/fix68: daemons that crash in QEMU (the crash reporters stay on)");
         for j in [
-            "com.apple.AirPlayXPCHelper",
             "com.apple.analyticsd",
             "com.apple.audioanalyticsd",
             "com.apple.ecosystemanalyticsd",
@@ -1031,7 +1030,6 @@ impl Applier {
             "com.apple.findmy.findmylocateagent",
             "com.apple.icloud.searchpartyuseragent",
             "com.apple.SoftwareUpdateNotificationManager",
-            "com.apple.AirPlayUIAgent",
             "com.apple.sirittsd",
             "com.apple.mobilerepaird",
         ] {

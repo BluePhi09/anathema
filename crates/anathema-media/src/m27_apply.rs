@@ -532,6 +532,10 @@ fn new_home(t: &mut Tree, home: &str, uid: u32, gid: u32) -> Result<()> {
     Ok(())
 }
 
+/// fix5/fix68: daemons moved aside. The crash reporters (ReportCrash, ReportCrash.Root, osanalyticshelper) and AirPlayXPCHelper
+/// used to be in this list: they stay on. Without AirPlayXPCHelper no AirPlay speaker or screen is listed.
+const DAEMONS_OFF: [&str; 7] = ["analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "security.cryptexd", "watchdogd", "wifianalyticsd"];
+
 /// fix2: `_PanicOnCrash` out of every LaunchDaemon plist (text edit for XML, so nothing else in the file changes).
 pub fn remove_panic_on_crash(t: &mut Tree) -> Result<usize> {
     let mut n = 0;
@@ -982,8 +986,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     t.say("== fix2");
     remove_panic_on_crash(t)?;
     t.say("== fix5/fix68, fix7");
-    // the crash reporters (ReportCrash, ReportCrash.Root, osanalyticshelper) used to be in this list: they stay on
-    for j in ["AirPlayXPCHelper", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
+    for j in DAEMONS_OFF {
         t.off(&ld(&format!("com.apple.{j}.plist")))?;
     }
     t.say("== no EndpointSecurity kext: endpointsecurityd and xprotectd only fail to start");
@@ -1270,6 +1273,16 @@ pub fn untar(rd: &mut dyn std::io::Read, t: &mut Tree) -> Result<UntarStats> {
 mod tests {
     use super::*;
     use crate::plist_io::normalize;
+
+    /// the two ways to make the volume switch off the same daemons
+    #[test]
+    fn daemons_off_are_those_of_apply_sh() {
+        let sh = include_str!("../../../tools/m27/r273/pipeline/guest/apply.sh");
+        let list = sh.split_once("== fix5/fix68").unwrap().1.split_once("for j in ").unwrap().1.split_once("; do").unwrap().0;
+        let sh: Vec<_> = list.split_whitespace().filter_map(|w| w.strip_prefix("com.apple.")).collect();
+        assert_eq!(sh, DAEMONS_OFF);
+        assert!(!DAEMONS_OFF.iter().any(|j| j.contains("AirPlay")), "no AirPlay device is listed without it");
+    }
 
     pub struct Tmp(pub PathBuf);
     impl Tmp {

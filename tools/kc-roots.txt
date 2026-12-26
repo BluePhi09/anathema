@@ -78,3 +78,5 @@ com.apple.nke.pppoe
 # game controllers: a PlayStation 4 pad in games, Safari and System Settings
 com.apple.iokit.IOGameControllerFamily
 com.apple.driver.AppleGameControllerPersonality
+# the kernel side of clocksyncd: AirPlay speakers get their clock from it, without it every start of the sound fails after 4 s
+com.apple.plugin.IOgPTPPlugin
