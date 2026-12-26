@@ -72,8 +72,8 @@ What ships: `tools/m27/metal/assets.sh DIR` runs both and puts `AnathemaMetal.bu
 `anathema-vulkan-macos-x86_64.tar.gz` (about 12 MB and 23 MB, licence texts inside) into an assets folder.
 `anathema-core build` installs them in every system whose assets have them: the bundle in `/System/Library/Extensions`,
 the package's `/Library/Anathema/Vulkan` in it as `Contents/Resources/Vulkan` (sandboxed programs, WebKit's GPU process among
-them, may read and run code there but not in `/Library/Anathema`). Its files for `/usr/local` (links and manifests for
-Khronos' loader) are left out: a program that brings the loader finds our drivers only with
+them, may read and run code there but not in `/Library/Anathema`). Its test programs (`bin`) and its files
+for `/usr/local` (links and manifests for Khronos' loader) are left out: a program that brings the loader finds our drivers only with
 `VK_DRIVER_FILES=/System/Library/Extensions/AnathemaMetal-MARK.bundle/Contents/Resources/Vulkan/icd.d/NAME.json`.
 The GUI installer image takes them from its bundle or `tools/m27/gui/image/build.sh --metal DIR`. With a hardware Vulkan
 device processes get Metal; on a CPU device or none the gate turns Metal and the display pipes off for the boot
