@@ -75,6 +75,10 @@ These were in the status table before. They have been tried in QEMU and on the m
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-25
+
+- DriverKit drivers start (branch agent/dext-slots). Every dext crashed before its first line (`AppleUserHIDDrivers`: SIGBUS in dyld's `ProtectedStack::getRange`). On x86_64 the macOS dyld has one more function in the table libdyld calls it through (`_dyld_get_main_func`, `SUPPPORT_PRE_LC_MAIN` in Apple's published dyld) than DriverKit's libdyld was built with, so eight calls went one function too far to the front. The installer moves them one slot further in the copy of the DriverKit cache it already makes and signs; no check is relaxed. 27.3 in QEMU, development image, a tablet plugged in after the start, headless and full: without 6 crash reports and no driver, with none, the driver stays and both of its services start. No real PC yet.
+
 ### 2026-12-24
 
 - **SECURITY: this tightens checks** of the build scripts (branch agent/pipe-checks). Six checks that must stop a build or a USB write could let a bad input through: `list | grep -q X` under `pipefail` ends the program that writes the list, and the match then counts as "not found". They look for unresolved symbols in the kext collection, an active line in the stick's `cmdline.txt`, a drive in use as mounted or swap, and a volume still mounted in a folder about to be deleted. They read the whole list first now, and the link report names every unresolved symbol with every kext that wants it (before: 40 symbols, three kexts each). `test_pipe_checks.sh` (in CI) gives each check a bad input 300 times: 300 refused, 0 to 4 with the old lines. No image was built from main with it yet.
