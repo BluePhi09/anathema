@@ -110,8 +110,8 @@ musl) and the UEFI stub, and writes `anathema-installer.efi` (USB and PXE use th
 `anathema-installer.img` (the USB stick: write it with any image writer). The work folder needs about 15 GB and
 must not be in RAM. `image/mkefi.py --in FILE --show` says what a finished file carries.
 
-`--dev-rt` marks a **test image**: the translator's runtime objects are built here on Linux instead of being
-the pinned macOS-built set, so the image carries `/etc/anathema/dev-rt` and the installer passes
+`--dev-rt` marks a **test image**: the translator's runtime objects are built here without a manifest
+(tools/m27/rt-manifest.sh writes one, and checks them), so the image carries `/etc/anathema/dev-rt` and the installer passes
 `--allow-dev-rt` to the core, which relaxes the core's check of those objects (it still warns). A release image
 must instead carry the pinned `rt` folder with its `rt.manifest` and no marker; nothing else differs.
 

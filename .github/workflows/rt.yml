@@ -1,7 +1,8 @@
 name: runtime objects
 
-# The runtime that m27aot links into every recompiled binary must be built on macOS with the real SDK; the installer
-# ships exactly these files (rt.manifest pins them to the commit) and anathema-core refuses any other build.
+# The runtime that m27aot links into every recompiled binary. The installer ships exactly these files: rt.manifest pins them
+# to the commit, and anathema-core refuses any without it. Linux builds the same (tools/m27/rt-manifest.sh, the image's
+# tools/m27/gui/image/parts.sh); what counts is m27aot --check-rt-release, not where they were built.
 on:
   push:
     branches: [main]

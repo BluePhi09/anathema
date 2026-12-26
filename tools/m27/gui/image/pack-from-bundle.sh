@@ -97,7 +97,7 @@ git -C "$src" merge-base --is-ancestor "$cut_from" "$head_commit" || { echo "pac
 for k in AnathemaAMFI AnathemaSandbox; do [ -f "$b/assets/$k.kext/Contents/MacOS/$k" ] || { echo "pack-from-bundle.sh: the bundle has no $k.kext; macOS does not start without it" >&2; exit 1; }; done
 grep -aq 'license-sha256' "$b/anathema-core" || { echo "pack-from-bundle.sh: this core cannot bind a download to the reviewed licence" >&2; exit 1; }
 "$b/assets/m27aot" --backends | grep -qx cranelift || { echo "pack-from-bundle.sh: the bundle's m27aot has no cranelift backend (build it with --features cranelift)" >&2; exit 1; }
-"$b/assets/m27aot" --check-rt "$b/assets/rt" || { echo "pack-from-bundle.sh: the bundle's runtime does not go with its m27aot: build both from the same commit (tools/m27/rt-manifest.sh)" >&2; exit 1; }
+"$b/assets/m27aot" --check-rt-release "$b/assets/rt" || { echo "pack-from-bundle.sh: the bundle's runtime does not go with its m27aot: build both from the same commit (tools/m27/rt-manifest.sh)" >&2; exit 1; }
 # every kext of data/kexts.json that ships, and the Metal layer: a missing one is a card without its driver on the user's PC
 "$b/anathema-core" assets --assets "$b/assets" || { echo "pack-from-bundle.sh: the bundle's assets are not complete" >&2; exit 1; }
 # Releases reuse bundles, and the app in one is a built program: a new version number in the source does not reach it.

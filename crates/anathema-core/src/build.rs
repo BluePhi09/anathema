@@ -342,8 +342,8 @@ pub fn run(a: &Args) -> Result<()> {
     }
     if aot_mode != "none" {
         need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
-        need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects, built on macOS (tools/m27/rt-manifest.sh)")?;
-        crate::rt::verify(&ctx.assets.join("rt"), a.flag("allow-dev-rt"))?;
+        need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects (tools/m27/rt-manifest.sh)")?;
+        crate::rt::verify(&ctx.assets.join("rt"), &ctx.assets.join(executable("m27aot")), a.flag("allow-dev-rt"))?;
         root::check_backend(&ctx.assets.join(executable("m27aot")), &ctx.aot_backend)?;
         // front ends show this and tests check it: a build must never fall back to the slow backend unnoticed
         ev::emit(json!({"event": "translator", "backend": ctx.aot_backend, "glue": if ctx.aot_backend == "cranelift" { ctx.aot_glue.as_str() } else { "clang" }, "clang": ctx.clang.as_ref().map(|c| c.display().to_string()).unwrap_or_default()}));
