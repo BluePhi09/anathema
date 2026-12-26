@@ -1166,6 +1166,15 @@ mod tests {
         assert!(aot_list("converted").contains(name), "{name} is not in aot_targets.txt");
     }
 
+    /// Nobody ever opens this app, but its name, com.apple.Settings, is the one 37 of the extensions that tell System
+    /// Settings' search about their pages belong to. Without its program LaunchServices has no usable record of it, linkd
+    /// refuses all 37, and the search finds nothing (0.1.3: 3 entries instead of 764).
+    #[test]
+    fn the_app_that_settings_search_needs_is_translated() {
+        let name = "System/Library/CoreServices/SettingsPlaceholder.app/Contents/MacOS/SettingsPlaceholder";
+        assert!(Targets::new("all").wants(name), "{name} is left out: the search in System Settings stays empty");
+    }
+
     #[test]
     fn the_services_taken_from_the_arm_cryptex_are_translated() {
         for name in CRYPTEX_OS_PROGRAMS {
