@@ -124,11 +124,22 @@ fn connect_all() {
     }
 }
 
-/// The other system's boot partition with its loader on it. A drive that has just been switched on may need a moment.
-fn find_other(s: &Settings) -> Option<Handle> {
+/// Whether a partition with this id is in the PC, whatever is on it and whether it can be read.
+fn partition_here(partition: [u8; 16]) -> bool {
+    let Ok(all) = boot::locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else { return true };
+    all.iter().any(|h| {
+        // only looking. An exclusive open takes a whole drive away from the firmware's partition driver, and its
+        // partitions (ours too) are gone with it
+        let params = OpenProtocolParams { handle: *h, agent: boot::image_handle(), controller: None };
+        unsafe { boot::open_protocol::<DevicePath>(params, OpenProtocolAttributes::GetProtocol) }.ok().and_then(|p| partition_signature(&p)) == Some(partition)
+    })
+}
+
+/// What `look` finds. A drive that has just been switched on may need a moment.
+fn wait_for<T>(look: impl Fn() -> Option<T>) -> Option<T> {
     for wait in 0..12 {
-        if let Some(v) = volume(s.partition, &s.path) {
-            return Some(v);
+        if let Some(found) = look() {
+            return Some(found);
         }
         if wait % 4 == 0 {
             connect_all();
@@ -561,11 +572,22 @@ pub fn run() -> Status {
     connect_all();
     let mut screen = Screen::open();
     // the other system, if its file is where the settings say
-    let other_volume = settings.as_ref().and_then(find_other);
+    let other_volume = settings.as_ref().and_then(|s| wait_for(|| volume(s.partition, &s.path)));
     let other = settings.as_ref().filter(|_| other_volume.is_some());
+    // the other drive is not in this PC at all (a stick that was taken out). A drive that is there without the file is not
+    let gone = match (&settings, &unread) {
+        (Some(s), _) => other.is_none() && !partition_here(s.partition),
+        (None, Some(u)) => !u.seen.is_empty() && wait_for(|| u.seen.iter().any(|p| partition_here(*p)).then_some(())).is_none(),
+        _ => false,
+    };
     let mut note = String::new();
-    if let (None, Some(s)) = (other, settings.as_ref()) {
-        note = format!("{} was not found.\nCheck that its drive is plugged in.", s.name);
+    let missing = match (&settings, &unread) {
+        (Some(s), _) if other.is_none() => Some(&s.name),
+        (None, Some(u)) if gone => Some(&u.on),
+        _ => None,
+    };
+    if let Some(name) = missing {
+        note = format!("{name} was not found.\nCheck that its drive is plugged in.");
     } else if settings.is_none() && unread.is_none() {
         // the installer puts this menu only where another system is, and always with settings: none, or an empty file,
         // is damage. Starting macOS would be a choice nobody made
@@ -637,7 +659,7 @@ pub fn run() -> Status {
     }
     // a countdown only to what was chosen
     let other_ready = note.is_empty() && items[at] == Item::Other;
-    let mut left = counts_down(settings.is_some() || unread.is_some(), macos_first, other_ready, stop).then_some(SECONDS * 10);
+    let mut left = counts_down(settings.is_some() || unread.is_some(), macos_first, other_ready, gone, stop).then_some(SECONDS * 10);
     // where it asks and macOS is the only thing to start, restarting is the way to the PC's boot menu
     if !note.is_empty() || unread.as_ref().is_some_and(|u| !u.macos) {
         items.push(Item::Restart);
@@ -652,7 +674,7 @@ pub fn run() -> Status {
         for l in note.lines() {
             lines.push((l.into(), false));
         }
-        if let Some(u) = &unread {
+        if let Some(u) = unread.as_ref().filter(|_| !gone) {
             // two short lines: they must fit a small screen
             lines.push((format!("{}: {}", u.on, if u.old { "an older system." } else { "could not be read." }), false));
             lines.push(("Its system is in the PC's boot menu.".into(), false));

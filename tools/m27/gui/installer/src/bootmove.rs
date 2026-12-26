@@ -52,9 +52,12 @@ pub fn is_menu(bytes: &[u8]) -> bool {
 }
 
 /// `start.cfg` where the menu has nothing of another drive to start: it asks at every start, or counts down to macOS.
-pub fn unread_settings(on: &str, old: bool, macos: bool) -> String {
+/// `seen`: partitions of the drives meant; the menu counts down when none of them is in the PC any more. More of them
+/// than the menu reads are none at all: a list that is cut short could miss the drive that is still there.
+pub fn unread_settings(on: &str, old: bool, macos: bool, seen: &[[u8; 16]]) -> String {
     let on: String = on.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(80).collect();
-    format!("unread={}\nwhy={}\ndefault={}\n", if on.trim().is_empty() { "A drive" } else { &on }, if old { "old" } else { "read" }, if macos { "macos" } else { "ask" })
+    let ids: String = if seen.len() > 40 { String::new() } else { seen.iter().map(|id| format!("seen={}\n", id.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect() };
+    format!("unread={}\nwhy={}\ndefault={}\n{ids}", if on.trim().is_empty() { "A drive" } else { &on }, if old { "old" } else { "read" }, if macos { "macos" } else { "ask" })
 }
 
 /// A file that is whole or not there: written beside, flushed, read back, then given its name.
@@ -126,8 +129,9 @@ pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Load
 
 /// The same where there is nothing of the other drive to start: ours is listed last and the menu asks, or goes to
 /// macOS.
-pub fn choose_unread(root: &Path, vars: &Path, esp: Esp, menu: &[u8], on: &str, old: bool, macos: bool) -> Result<Vec<String>, String> {
-    place(root, vars, menu, unread_settings(on, old, macos), |said| match efi::add_listed(vars, &esp.option(efi::OWN_PATH), esp.unique) {
+#[allow(clippy::too_many_arguments)]
+pub fn choose_unread(root: &Path, vars: &Path, esp: Esp, menu: &[u8], on: &str, old: bool, macos: bool, seen: &[[u8; 16]]) -> Result<Vec<String>, String> {
+    place(root, vars, menu, unread_settings(on, old, macos, seen), |said| match efi::add_listed(vars, &esp.option(efi::OWN_PATH), esp.unique) {
         crate::model::BootEntry::Listed { number } => {
             said.push(format!("boot entry Boot{number:04X} is last in the boot order"));
             Ok(())
@@ -353,5 +357,16 @@ mod tests {
         assert!(can_start(&root, &vars));
         fs::write(vars.join(efi::entry_file(1)), efi::variable(&ESP.option(efi::LOADER_PATH))).unwrap();
         assert!(can_start(&root, &vars));
+    }
+
+    #[test]
+    fn the_settings_name_the_partitions_to_look_for() {
+        let mut id = [9; 16];
+        id[0] = 0xab;
+        assert_eq!(unread_settings("A drive", false, false, &[id]), "unread=A drive\nwhy=read\ndefault=ask\nseen=ab090909090909090909090909090909\n");
+        // more than the menu reads: none, never a part of them
+        assert!(unread_settings("A drive", false, false, &[id; 40]).contains("seen="));
+        assert!(!unread_settings("A drive", false, false, &[id; 41]).contains("seen="));
+        assert!(unread_settings(&"x".repeat(80), true, true, &[id; 40]).len() < 2048);
     }
 }
