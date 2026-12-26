@@ -38,6 +38,7 @@ one AnathemaACPIPlatform tests/ranges_test.cpp
 one AnathemaACPIPlatform tests/irq_test.cpp
 one AnathemaACPIPlatform tests/capabilities_test.cpp
 one AnathemaACPIPlatform tests/ports_test.cpp
+one AnathemaACPIPlatform tests/rootread_test.cpp
 
 echo "== AnathemaACPIPlatform/ssealign/tests/run.sh"
 bash "$K/AnathemaACPIPlatform/ssealign/tests/run.sh" 5000 30
