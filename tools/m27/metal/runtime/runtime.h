@@ -21,15 +21,28 @@ void anaMakeAliasable(id resource);
 @interface _MTLDevice : NSObject <MTLDevice>
 @end
 
+// the pages behind newBufferWithBytesNoCopy, mapped a second time. Apple's Metal holds them from the making of the buffer until the
+// GPU is done, even if the program unmaps them or puts something else there meanwhile (WindowServer does); its own address doesn't
+struct AnaPages {
+	void *at = nullptr; // the program's first byte, at our address
+	static std::shared_ptr<AnaPages> hold(void *p, size_t len); // null: can't be mapped again
+	~AnaPages();
+private:
+	void *_theirs = nullptr;
+	uint64_t _base = 0, _size = 0;
+};
+
 // a Vulkan buffer that lives until its last user (a buffer object or an in-flight command buffer) lets go
 struct AnaMem {
 	AnaAlloc a;
+	std::shared_ptr<AnaPages> pages; // a is these pages, or a copy of them
 	bool recycled = false; // from AnaVk::takeRecycled: goes back there
 	void (^gone)(void) = nil; // the program's own memory: tells it that nobody uses it any more
 	explicit AnaMem(const AnaAlloc &x) : a(x) {}
 	~AnaMem()
 	{
 		recycled ? AnaVk::get()->giveRecycled(a) : AnaVk::get()->free(a);
+		pages.reset(); // before the program frees them
 		if (gone) gone();
 	}
 };
