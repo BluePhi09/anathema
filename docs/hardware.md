@@ -12,7 +12,7 @@ For the installer 0.1.3 (beta). Problems and what to try are in [troubleshooting
 
 ## Wi-Fi cards
 
-Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the installer: it shows the maker's licence and downloads the files on your PC after a yes. After a no, macOS works and Wi-Fi stays off. A hidden network does not come back by itself after its access point was away for about a minute; opening the Wi-Fi settings brings it back.
+Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the installer: it shows the maker's licence and downloads the files on your PC after a yes. After a no, macOS works and Wi-Fi stays off. The driver is installed only on a PC that has one of these cards during the installation: after adding a card, or moving the drive to another PC, install again. A hidden network does not come back by itself after its access point was away for about a minute; opening the Wi-Fi settings brings it back.
 
 | Cards | Driver | State | What we know |
 | --- | --- | --- | --- |

@@ -33,6 +33,8 @@ pub struct Ctx {
     /// is in every build whose assets have it. The patch changes Apple's signed shared cache (signed again ad hoc, as the
     /// other cache patches are).
     pub gpu: bool,
+    /// AnxWiFi80211 goes into the kernel collection if the assets have it (firmware::wifi_driver)
+    pub wifi: bool,
 }
 
 /// Every build records this instead of the clock (a file that still has Apple's own mtime keeps it).
@@ -128,8 +130,8 @@ fn system_language(region: &str) -> String {
 }
 
 /// What the kernel step is made from.
-fn kernel_params(assets: &Path, test_vm: bool) -> String {
-    format!("{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")) + " " + &fingerprint(&assets.join("AnathemaSandbox.kext")))
+fn kernel_params(assets: &Path, test_vm: bool, wifi: bool) -> String {
+    format!("{}{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, if wifi { "" } else { " no-wifi" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")) + " " + &fingerprint(&assets.join("AnathemaSandbox.kext")))
         + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&assets.join(k))).collect::<String>()
 }
 
@@ -222,6 +224,7 @@ pub fn run(a: &Args) -> Result<()> {
         aot_glue: String::new(),
         test_vm: a.flag("test-vm"),
         gpu: a.flag("gpu"),
+        wifi: true,
     };
     let mut ctx = ctx;
     ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
@@ -521,8 +524,14 @@ pub fn run(a: &Args) -> Result<()> {
     }
     let root_params = if metal { format!("{root_params} metal {} {}", fingerprint(&ctx.assets.join(payload::GPU_VULKAN)), fingerprint(&ctx.assets.join(payload::GPU_METAL))) } else { root_params };
     let root_params = if ctx.gpu { format!("{root_params} gpu") } else { root_params };
+    // only the installer runs on the PC it installs (--installed): a stick may be for another one
+    if ctx.assets.join("AnxWiFi80211.kext/Contents/Info.plist").is_file() {
+        let (wifi, line) = crate::firmware::wifi_driver(crate::check::pci().filter(|_| installed).as_deref());
+        ctx.wifi = wifi;
+        ev::log(line);
+    }
     // the volume takes the parts of the kernel collection along, so they are made before it. The Debug Kit is long here
-    let parts_params = kernel_params(&ctx.assets, ctx.test_vm);
+    let parts_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.wifi);
     let root_params = format!("{root_params} {parts_params}");
     if ctx.gpu {
         for a in [payload::GPU_VULKAN, payload::GPU_METAL, "AnathemaFB.kext"] {
@@ -756,7 +765,7 @@ fn placed_room(target: u64, scratch: Option<u64>) -> Option<String> {
 /// The kernel step: the kernel and the kernel collection, which carries the volume's trust list. Without a usable list
 /// it fails, and so does the build. Returns the step's parameters (the boot partition's step builds on them).
 fn kernel_step(ctx: &Ctx, steps: &mut Steps, parts: &Path, kernel: &Path) -> Result<String> {
-    let kc_params = kernel_params(&ctx.assets, ctx.test_vm) + &fingerprint(&ctx.out.join(TRUST_CACHE));
+    let kc_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.wifi) + &fingerprint(&ctx.out.join(TRUST_CACHE));
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(ctx, parts, kernel))?;
     Ok(kc_params)
 }
@@ -875,6 +884,7 @@ mod tests {
             aot_glue: String::new(),
             test_vm: false,
             gpu: false,
+            wifi: true,
         };
         let entry = |flags| tc::Entry { cdhash: [1; 20], hash_type: tc::HASH_SHA256, flags };
         let mut damaged = tc::encode(&[7; 16], &[entry(tc::FLAG_M27AOT)]).unwrap();
@@ -948,6 +958,28 @@ mod tests {
         assert!(first == second, "two default writes differ");
     }
 
+    /// An installation carried on after a Wi-Fi card was added or removed links the collection again.
+    #[test]
+    fn a_wifi_card_added_reruns_the_kernel_steps() {
+        let d = std::env::temp_dir().join(format!("anathema-wifi-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("done")).unwrap();
+        for step in ["kernel-parts", "kernel"] {
+            let runs = |wifi| {
+                let mut ran = false;
+                Steps { done: d.join("done"), key: "k".into() }.run(step, step, &kernel_params(&d, false, wifi), || {
+                    ran = true;
+                    Ok(())
+                }).unwrap();
+                ran
+            };
+            assert!(runs(false) && !runs(false), "{step}: once without a card");
+            assert!(runs(true) && !runs(true), "{step}: again with one");
+            assert!(runs(false), "{step}: again without");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// The kernel collection is copied onto the boot partition: a changed kext has to lay that out again.
     #[test]
     fn a_changed_kext_reruns_the_esp_step() {
@@ -958,7 +990,7 @@ mod tests {
         let kext = d.join("assets/AnathemaAccel.kext/binary");
         let esp_runs = || {
             let assets = d.join("assets");
-            let params = esp_params(&assets, &kernel_params(&assets, false), "uuid");
+            let params = esp_params(&assets, &kernel_params(&assets, false, true), "uuid");
             let mut ran = false;
             Steps { done: d.join("done"), key: "k".into() }.run("esp", "esp", &params, || {
                 ran = true;

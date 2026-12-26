@@ -56,9 +56,10 @@ fn judge(rules: &Value, kind: &str, facts: &Value) -> (String, String) {
     ("unknown".into(), "not tried yet".into())
 }
 
-/// (vendor, device) of every PCI function of the PC this runs on, None where this system can't be asked.
+/// (vendor, device) of every PCI function of the PC this runs on, None where this system can't be asked. Every PC has
+/// some: an empty list is a list that could not be read.
 pub fn pci() -> Option<Vec<(u16, u16)>> {
-    Some(probe().ok()?.pci.iter().map(|p| (p.vendor, p.device)).collect())
+    Some(probe().ok()?.pci.iter().map(|p| (p.vendor, p.device)).collect()).filter(|p: &Vec<_>| !p.is_empty())
 }
 
 pub fn run() -> Result<()> {

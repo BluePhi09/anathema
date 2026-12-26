@@ -487,6 +487,9 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
         aot_glue: String::new(),
         test_vm: false,
         gpu: false,
+        // the person asked for the drivers of this set, often on another computer: all of them. A set without the Wi-Fi
+        // driver is refused for a system that has it (`fits`)
+        wifi: true,
     };
     fs::create_dir_all(&out)?;
     let held = out.join(crate::build::TRUST_CACHE);
@@ -565,7 +568,7 @@ pub fn parts(ctx: &Ctx, out: &Path) -> Result<()> {
         ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
-    let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
+    let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, id)| (ctx.wifi || *id != IO80211_DRIVER) && ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
     realtek_notice(&ctx.assets)?;
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
