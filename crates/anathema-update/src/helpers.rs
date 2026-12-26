@@ -22,7 +22,7 @@ const HELPERS: [(&str, &[u8]); 4] = [
     ("btstub", guest!("anathema-btstub")),
     ("sustub", guest!("anathema-sustub")),
 ];
-/// Every file that names one of them by path, and the launchd job to load again after the change.
+/// Every file that names one of them by path, and the launchd job that file defines.
 const NAMING: [(&str, Option<&str>); 4] = [
     ("usr/libexec/init_featureflags", None),
     ("Library/LaunchDaemons/com.anathema.bootfix.plist", Some("com.anathema.bootfix")),
@@ -39,9 +39,16 @@ fn put(to: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     fs::rename(&tmp, to)
 }
 
-/// The jobs whose plist changed (launchd still has the old path until they are loaded again). Nothing is removed
-/// unless everything before it worked, so a failure leaves the system as it was able to start.
-pub fn move_root_helpers(root: &Path) -> io::Result<Vec<(&'static str, &'static str)>> {
+/// Whether launchd still has a job loaded that runs a program from the old place. `print` is `launchctl print` of one
+/// job, empty for a job that isn't loaded; when it can't be asked, the answer is yes.
+pub fn old_path_loaded(print: impl Fn(&str) -> io::Result<String>) -> bool {
+    NAMING.iter().filter_map(|(_, label)| *label).any(|label| print(label).map_or(true, |t| t.contains(OLD)))
+}
+
+/// launchd reads the changed jobs at the next start, and until then starts them from the old place again (bootfix every
+/// five minutes, the stubs when they are next asked for). So the old files stay while `old_loaded` and go at a later run.
+/// Nothing is removed unless everything before it worked, so a failure leaves the system as it was able to start.
+pub fn move_root_helpers(root: &Path, old_loaded: bool) -> io::Result<()> {
     // the installer stick's job, left on installed systems: it runs a script from /usr/local/m27 at every start
     if root.join("usr/local/m27/installer-mode").symlink_metadata().is_err() {
         let job = root.join("Library/LaunchDaemons/m27.installer.plist");
@@ -56,7 +63,7 @@ pub fn move_root_helpers(root: &Path) -> io::Result<Vec<(&'static str, &'static 
 
     let old = |n: &str| root.join(format!("{}{n}", &OLD[1..]));
     if !HELPERS.iter().any(|(n, _)| old(n).symlink_metadata().is_ok()) {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let dir = root.join("Library/Anathema");
     fs::create_dir_all(&dir)?;
@@ -64,8 +71,7 @@ pub fn move_root_helpers(root: &Path) -> io::Result<Vec<(&'static str, &'static 
     for (n, data) in HELPERS {
         put(&root.join(format!("{}{n}", &NEW[1..])), data, 0o755)?;
     }
-    let mut jobs = Vec::new();
-    for (f, label) in NAMING {
+    for (f, _) in NAMING {
         let p = root.join(f);
         let text = match fs::read_to_string(&p) {
             Ok(t) => t,
@@ -77,9 +83,9 @@ pub fn move_root_helpers(root: &Path) -> io::Result<Vec<(&'static str, &'static 
         }
         let mode = fs::metadata(&p)?.permissions().mode() & 0o7777;
         put(&p, text.replace(OLD, NEW).as_bytes(), mode)?;
-        if let Some(label) = label {
-            jobs.push((label, f));
-        }
+    }
+    if old_loaded {
+        return Ok(());
     }
     for (n, _) in HELPERS {
         match fs::remove_file(old(n)) {
@@ -87,7 +93,7 @@ pub fn move_root_helpers(root: &Path) -> io::Result<Vec<(&'static str, &'static 
             _ => {}
         }
     }
-    Ok(jobs)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -112,7 +118,18 @@ mod tests {
         }
         put_in(r, "Library/LaunchDaemons/m27.installer.plist", "job");
         put_in(r, "usr/local/m27/m27-installer-agent.sh", "agent");
-        assert_eq!(move_root_helpers(r).unwrap().len(), 3);
+        // the start that moves them: launchd loaded the old paths before this helper ran
+        let loaded = |l: &str| Ok(format!("program = /usr/local/sbin/anathema-{l}"));
+        assert!(old_path_loaded(loaded));
+        move_root_helpers(r, old_path_loaded(loaded)).unwrap();
+        for (n, _) in HELPERS {
+            assert!(r.join(format!("usr/local/sbin/anathema-{n}")).exists(), "{n}: a loaded job can still start it");
+        }
+        // the next start: jobs from the new place, one not loaded
+        let next = |l: &str| Ok(if l.ends_with("sustub") { String::new() } else { "program = /Library/Anathema/x".into() });
+        assert!(!old_path_loaded(next));
+        assert!(old_path_loaded(|_| Err(io::Error::other("no launchctl"))));
+        move_root_helpers(r, old_path_loaded(next)).unwrap();
         for (n, data) in HELPERS {
             assert_eq!(fs::read(r.join(format!("Library/Anathema/anathema-{n}"))).unwrap(), data);
             assert!(!r.join(format!("usr/local/sbin/anathema-{n}")).exists());
@@ -121,6 +138,6 @@ mod tests {
             assert_eq!(fs::read_to_string(r.join(f)).unwrap(), "<string>/Library/Anathema/anathema-datavol</string>");
         }
         assert!(!r.join("usr/local/m27").exists() && !r.join("Library/LaunchDaemons/m27.installer.plist").exists());
-        assert!(move_root_helpers(r).unwrap().is_empty());
+        move_root_helpers(r, false).unwrap();
     }
 }
