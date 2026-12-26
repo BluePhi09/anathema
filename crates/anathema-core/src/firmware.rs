@@ -89,7 +89,14 @@ pub fn wifi_driver(pci: Option<&[(u16, u16)]>) -> (bool, String) {
     let Some(pci) = pci.filter(|p| !p.is_empty()) else {
         return (true, "Wi-Fi: the cards of the PC this is for are not known here, driver included".into());
     };
-    let cards: Vec<String> = wanted(&List::ours(), Some(pci), &|k| k == "AnxWiFi80211").into_iter().flat_map(|w| w.cards).collect();
+    // by the cards, not by the files to fetch: Atheros's need none
+    let l = List::ours();
+    let ids: Vec<&str> = l
+        .rows("cards")
+        .filter(|c| c["on"] != false && c["kexts"].as_array().into_iter().flatten().any(|k| k == "AnxWiFi80211"))
+        .flat_map(|c| c["pci"].as_array().into_iter().flatten().filter_map(Value::as_str))
+        .collect();
+    let cards: Vec<String> = pci.iter().filter(|(v, d)| ids.iter().any(|i| takes(i, *v, *d))).map(|(v, d)| format!("{v:04x}:{d:04x}")).collect();
     if cards.is_empty() {
         return (false, "Wi-Fi: no supported card, driver left out".into());
     }
@@ -337,6 +344,12 @@ mod tests {
         let rtl = wanted(&l, Some(&[(0x10ec, 0xc852)]), &|_| true);
         assert_eq!((names(&rtl), s(rtl[0].licence, "name")), (vec!["rtw8852c_fw-2.bin".to_string()], "LICENCE.rtlwifi_firmware.txt"));
         assert!(wanted(&l, Some(&[(0x10ec, 0x8852), (0x10ec, 0xb852), (0x10ec, 0xb851), (0x10ec, 0x8922)]), &|_| true).is_empty());
+        // the older ones have a file each and the same licence; Atheros's cards need none, so there is no question
+        for (id, file) in [(0xb821, "rtw8821c_fw.bin"), (0xc821, "rtw8821c_fw.bin"), (0xb822, "rtw8822b_fw.bin"), (0xc822, "rtw8822c_fw.bin"), (0xc82f, "rtw8822c_fw.bin"), (0xd723, "rtw8723d_fw.bin")] {
+            let rtl = wanted(&l, Some(&[(0x10ec, id)]), &|_| true);
+            assert_eq!((names(&rtl), s(rtl[0].licence, "name")), (vec![file.to_string()], "LICENCE.rtlwifi_firmware.txt"), "{id:x}");
+        }
+        assert!(wanted(&l, Some(&[(0x168c, 0x0032)]), &|_| true).is_empty());
         // an unknown PC gets the files of every generation that is on
         let off = |f: &Value| !l.rows("cards").any(|c| c["on"] != false && c["files"].as_array().unwrap().contains(&f["file"]));
         assert_eq!(names(&wanted(&l, None, &|_| true)).len(), l.rows("files").filter(|f| !off(f)).count());
@@ -348,7 +361,7 @@ mod tests {
 
     #[test]
     fn only_a_pc_with_a_wifi_card_gets_the_driver() {
-        for id in [(0x8086, 0x2723), (0x14c3, 0x0616), (0x17cb, 0x1103), (0x10ec, 0xc852)] {
+        for id in [(0x8086, 0x2723), (0x14c3, 0x0616), (0x17cb, 0x1103), (0x10ec, 0xc852), (0x10ec, 0xc821), (0x168c, 0x0032)] {
             let (on, line) = wifi_driver(Some(&[(0x8086, 0x15bc), id]));
             assert_eq!((on, line), (true, format!("Wi-Fi: card {:04x}:{:04x}, driver included", id.0, id.1)));
         }

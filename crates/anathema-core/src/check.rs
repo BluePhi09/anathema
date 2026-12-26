@@ -254,14 +254,19 @@ mod tests {
         assert_eq!(bcm.0, if kexts::linkable().any(|k| k.name == "AnathemaBGE") { "partial" } else { "unsupported" });
         let other = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x14e4, "device": 0x1657}));
         assert_eq!(other.0, "unsupported");
-        // Realtek Wi-Fi: only the RTL8852CE has a driver; a sister of it and an RTL8822CE are named as not there yet
+        // Realtek Wi-Fi: the RTL8852CE and four older chips have a driver; the sisters of the first are named as not there yet
         let wifi = |d: u32| judge(&rules, "network", &json!({"class": 0x280, "vendor": 0x10ec, "device": d}));
-        assert_eq!(wifi(0xc852).0, "partial");
+        for ours in [0xc852, 0xb821, 0xc821, 0xb822, 0xc822, 0xc82f, 0xd723] {
+            assert_eq!(wifi(ours).0, "partial", "{ours:x}");
+        }
         for sister in [0x8852, 0xb852, 0xb851, 0x8922] {
             let (status, detail) = wifi(sister);
             assert!(status == "unsupported" && detail.contains("only the RTL8852CE has one"), "{sister:x}: {detail}");
         }
-        assert_eq!(wifi(0xc822).0, "unsupported");
+        // Atheros: the AR9300 family; an older AR9285 and a QCA9377 have none
+        let ath = |d: u32| judge(&rules, "network", &json!({"class": 0x280, "vendor": 0x168c, "device": d})).0;
+        assert!([0x30, 0x32, 0x33, 0x34, 0x36, 0x37].iter().all(|d| ath(*d) == "partial"));
+        assert_eq!((ath(0x2b).as_str(), ath(0x42).as_str()), ("unsupported", "unsupported"));
         // an older table said "no sound" while the driver was in every installation
         let sound = judge(&rules, "audio", &json!({"class": 0x403, "progif": 0, "vendor": 0x8086, "device": 0xa348}));
         assert_eq!(sound.0, "partial");

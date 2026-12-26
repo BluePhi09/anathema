@@ -199,6 +199,45 @@ Realtek's firmware (`rtw89/rtw8852c_fw-2.bin` in linux-firmware) is not in this 
 PC fetches it after Realtek's licence was shown and accepted. A build with `RTW89_FW_DIR` embeds it in the kext; a built kext
 or stick that is handed out that way must carry the licence (`LICENCE.rtlwifi_firmware.txt`).
 
+## Linux rtw88 (Wi-Fi driver, Realtek RTL8821CE, RTL8822BE, RTL8822CE, RTL8723DE)
+
+`tools/m27/kext/AnathemaWiFi/src/rtw88/linux/` is Realtek's rtw88 from Linux v7.3.8 (`drivers/net/wireless/realtek/rtw88`). Every file says
+`SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause` and is used under **BSD-3-Clause**, with its own header kept; the full terms are in
+`LICENSE.BSD-3-Clause` beside them. The first commit of each is Realtek's text unmodified, so git shows what was changed.
+
+Copyright (c) 2018-2025 Realtek Corporation; `rtw8723x.c` and `.h` (c) 2024 Fiona Klute, `sdio.h` (c) 2021 Martin
+Blumenstingl and Jernej Skrabec (each file says so itself). The same holds for it as for rtw89 above: a copy that is handed out comes with the notice,
+conditions and disclaimer, and nothing GPL-only was read or used.
+
+Realtek's firmware (`rtw88/rtw8821c_fw.bin`, `rtw8822b_fw.bin`, `rtw8822c_fw.bin`, `rtw8723d_fw.bin` in linux-firmware) is not in this
+repository and not in a release either: fetched on the person's PC, under the same licence (`LICENCE.rtlwifi_firmware.txt`). A build with
+`RTW88_FW_DIR=dir` embeds it, and a kext or stick handed out that way must carry the licence.
+
+## FreeBSD's Atheros hardware layer (Wi-Fi drivers, Atheros AR9380, AR9485, AR9580, AR9462, AR1111, QCA9565)
+
+From FreeBSD src (revision cf678cafceed), in `tools/m27/kext/AnathemaWiFi/src/ath9k/hal/`, each file with its own header kept:
+
+- `ar9300/` from `sys/contrib/dev/ath/ath_hal/ar9300/`: ISC, Copyright (c) 2002-2014 Atheros Communications, Inc. and Qualcomm Atheros,
+  Inc., (c) 2002-2009 Sam Leffler, Errno Consulting. Not taken: the makefile and what the driver doesn't use of it. Changed, each place marked "ANX" or "Anathema":
+  - `ar9300_attach.c`, `ar9300_freebsd.c`: no entries for radar, spectral scan, Bluetooth coexistence and the other parts left out.
+  - `ar9300_eeprom.c`: calibration that can't be read counts as blank, a damaged block's length is checked, and waits for a chip that no
+    longer answers come to an end.
+  - `ar9300_xmit.c`: no copy to a status ring that isn't there yet.
+  - `osprey_reg_map_macro.h`: only the 21 macros in use.
+- `ah.c`, `ah.h`, `ah_*.h`, `ah_regdomain.c`, `ah_regdomain/`, `ar5416/`, `dev/ath/ath_hal/ar5212/` from `sys/dev/ath/ath_hal/`, and `ath_hal/ah_btcoex.h`:
+  ISC, Copyright (c) 2002-2009 Sam Leffler, Errno Consulting; (c) 2002-2011 Atheros Communications, Inc.; (c) 2014 Qualcomm Atheros, Inc. Changed: `ah_desc.h`
+  (a transmit report's number has 16 bits).
+- `net80211/_ieee80211.h`, `net80211/ieee80211_regdomain.h` from `sys/net80211/`: BSD-2-Clause, Copyright (c) 2001 Atsushi Onoe,
+  2002-2008 Sam Leffler, Errno Consulting. Unchanged.
+
+Written anew for this project, because FreeBSD's files of these names carry no licence or one with terms of its own:
+`ar9300/ar9300_stub.h`, `ar9300/ar9300_stub_funcs.h`, `ar9300/ar9300_freebsd.h`, `ar9300/ar9300_freebsd_inc.h`,
+`ar9003/ar9300_devid.h`; also `ah_osdep.h` and `opt_ah.h`. No code from Linux's ath9k (parts of which are GPL) was used or read.
+
+The driver over that layer (`src/ath9k/*.c`, `*.cpp`) is this project's; the order of its calls follows FreeBSD's `if_ath.c`,
+`if_ath_tx_edma.c` and `if_ath_rx_edma.c` (`sys/dev/ath/`, BSD-2-Clause, Copyright (c) 2002-2009 Sam Leffler, Errno Consulting).
+The chips need no firmware.
+
 ## OpenBSD crypto and net80211 (Wi-Fi drivers)
 
 From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file with its own header kept:
