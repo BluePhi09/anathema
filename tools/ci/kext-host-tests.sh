@@ -30,7 +30,6 @@ one AnathemaAccel test.cpp '-DANA_METAL_MARK="0123456789abcdef"'
 bash "$K/../metal/tests/mark.sh"
 one AnathemaAMDGPIO test.cpp
 one AnathemaCPPC test.cpp
-one AnathemaDriveGuard test.cpp
 one AnathemaI2CHID test.cpp -Wno-missing-field-initializers
 one AnathemaPlatform test.cpp
 one AnathemaUSBConsole test.cpp
@@ -39,6 +38,8 @@ one AnathemaACPIPlatform tests/irq_test.cpp
 
 echo "== AnathemaACPIPlatform/ssealign/tests/run.sh"
 bash "$K/AnathemaACPIPlatform/ssealign/tests/run.sh" 5000 30
+echo "== AnathemaDriveGuard/tests/run.sh"
+bash "$K/AnathemaDriveGuard/tests/run.sh"
 echo "== AnathemaAMFI/tests/run.sh"
 ANX_SANITIZE=1 bash "$K/AnathemaAMFI/tests/run.sh"
 echo "== AnathemaSandbox/tests/run.sh"
