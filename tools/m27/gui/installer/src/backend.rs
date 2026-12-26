@@ -1405,7 +1405,8 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
             Place::Beside(r) => layout_beside(r.size, macos),
         }
         .ok_or_else(|| fail("prepare-check", "The drive is too small for the size that was chosen.".into(), ""))?;
-        sh.log("info", format!("layout: macOS {}, build area {}", human_size(layout.macos), human_size(layout.scratch)));
+        let grows = layout.grows_to().map(|b| format!(", grows to {} at the first start", human_size(b))).unwrap_or_default();
+        sh.log("info", format!("layout: macOS {}, build area {}{grows}", human_size(layout.macos), human_size(layout.scratch)));
         let t = writing(sh, disk, || sh.platform.prepare_target(disk, layout, &place, &note)).map_err(|e| {
             let written = sh.state.lock().unwrap().written.contains(&disk.key());
             fail("prepare", format!("The drive could not be prepared: {}.", e.text), if written { "The drive may already have been erased." } else { "" })
@@ -1501,6 +1502,9 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
     match sh.platform.volume_target(&target).map_err(|e| fail("build", e, "The drive was removed or replaced during the installation. Connect it again and start over."))? {
         Some(dev) => build.extend(["--target".to_string(), dev.display().to_string()]),
         None => build.extend(["--size".to_string(), target.layout.macos.to_string()]),
+    }
+    if let Some(b) = target.layout.grows_to() {
+        build.extend(["--grow-to".to_string(), b.to_string()]);
     }
     build.extend(["--installed".to_string(), "--aot".into(), "all".into(), "--jobs".into(), jobs.to_string(), "--user".into(), account.user.clone(), "--password-stdin".into()]);
     if !cmd.build_flags.is_empty() {

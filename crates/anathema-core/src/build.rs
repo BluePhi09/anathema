@@ -297,6 +297,7 @@ pub fn run(a: &Args) -> Result<()> {
     };
     let keyboard_stamp = payload::keyboard(&account, a.opt("keyboard"))?;
     let region_stamp = payload::region(&account, a.opt("timezone"), a.opt("region"), a.opt("language"))?;
+    let grow_stamp = payload::grow(&account, a.opt("grow-to"))?;
     let source = match a.opt("source") {
         Some(s) => s.to_string(),
         // a whole package when there is one (fetch --full, or an older fetch), else the block store
@@ -520,7 +521,7 @@ pub fn run(a: &Args) -> Result<()> {
     let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
     let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
     let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries dcache" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
-    let root_params = with_choices(&root_params, &keyboard_stamp, &region_stamp);
+    let root_params = with_choices(&root_params, &keyboard_stamp, &region_stamp) + &grow_stamp;
     // the Metal layer goes into every system whose assets have it (the installers' do); without it apps get no Metal
     let metal = payload::has_metal_layer(&ctx.assets);
     if !metal {

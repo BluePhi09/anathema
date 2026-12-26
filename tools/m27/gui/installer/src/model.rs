@@ -5,20 +5,20 @@ use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-/// What the drive screen calls a drive that an installation was started on and never finished.
-/// See `Disk::unfinished_parts`.
+/// Our partitions of installations that were started and never finished. See `Disk::unfinished_parts`.
 pub fn unfinished_triple(parts: &[Part], table: &str) -> Option<Vec<usize>> {
     if table != "GPT" {
         return None;
     }
     let kinds = ["Linux filesystem", "Encrypted Linux"];
-    let find = |new: &str, old: &str, fs: &[&str]| -> Option<usize> {
-        let hits: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| (p.name == new || p.name == old) && kinds.contains(&p.kind.as_str()) && fs.contains(&p.fs.as_str())).map(|(i, _)| i).collect();
-        // a name that is also used by a finished (differently typed) partition is fine, but two unfinished ones are not
-        (hits.len() == 1).then(|| hits[0])
-    };
-    if let (Some(e), Some(m), Some(b)) = (find(crate::gpt::NAME_ESP, crate::gpt::OLD_NAMES[0], &["", "FAT32"]), find(crate::gpt::NAME_MACOS, crate::gpt::OLD_NAMES[1], &["", "APFS"]), find(crate::gpt::NAME_BUILD, crate::gpt::OLD_NAMES[2], &[""])) {
-        return Some(vec![e, m, b]);
+    // a name that is also used by a finished (differently typed) partition is fine: only the not-yet-final types count
+    let find = |new: &str, old: &str, fs: &[&str]| -> Vec<usize> { parts.iter().enumerate().filter(|(_, p)| (p.name == new || p.name == old) && kinds.contains(&p.kind.as_str()) && fs.contains(&p.fs.as_str())).map(|(i, _)| i).collect() };
+    let (e, m, b) = (find(crate::gpt::NAME_ESP, crate::gpt::OLD_NAMES[0], &["", "FAT32"]), find(crate::gpt::NAME_MACOS, crate::gpt::OLD_NAMES[1], &["", "APFS"]), find(crate::gpt::NAME_BUILD, crate::gpt::OLD_NAMES[2], &[""]));
+    // Whole sets only, as many of each. More than one set (a second installation stopped beside the first) only under
+    // our present names: the earlier ones are names other systems use too.
+    let present = e.iter().chain(&m).chain(&b).all(|&i| [crate::gpt::NAME_ESP, crate::gpt::NAME_MACOS, crate::gpt::NAME_BUILD].contains(&parts[i].name.as_str()));
+    if !e.is_empty() && e.len() == m.len() && m.len() == b.len() && (e.len() == 1 || present) {
+        return Some([e, m, b].concat());
     }
     // the table already final, but the loader's folder still under its waiting name: the cut came in the last second
     // (exactly one boot partition of ours that is waiting, and one macOS partition of ours)
@@ -775,8 +775,8 @@ impl Disk {
     /// The three partitions need no look at the loader: the build area goes in the same table write that gives the other
     /// two their types, and macOS does not find its volume on a partition without the APFS type.
     /// The three partitions of an installation of ours that was started and never finished (a build area still in the
-    /// table, all three with a not-yet-final type), found among whatever else the drive holds. Exactly one of each name:
-    /// two half-made installs, or a name on another type, is "don't know" and gives None.
+    /// table, all three with a not-yet-final type), found among whatever else the drive holds. Two such installations
+    /// give the partitions of both; a part of a set, or a name on another type, is "don't know" and gives None.
     pub fn unfinished_parts(&self) -> Option<Vec<usize>> {
         unfinished_triple(&self.parts, &self.table)
     }
@@ -784,6 +784,11 @@ impl Disk {
     /// A stopped, failed or cut installation beside other things: our three partitions can be removed on their own.
     pub fn stopped_beside(&self) -> bool {
         self.unfinished_parts().is_some() && !self.is_unfinished()
+    }
+
+    /// Unfinished installations and nothing else (two of them, say): removing them leaves the drive empty.
+    pub fn stopped_alone(&self) -> bool {
+        self.stopped_beside() && self.unfinished_parts().is_some_and(|u| u.len() == self.parts.len())
     }
 
     pub fn is_unfinished(&self) -> bool {
@@ -879,13 +884,29 @@ pub struct Layout {
 /// 512 MiB: continuing an interrupted installation needs a temporary loader and installer on it, and with the Wi-Fi
 /// pack 200 MiB left about 36 MB (destinal's review of the shared layout). The text installer follows after beta1.
 pub const ESP_SIZE: u64 = 512 * MIB;
-pub const MACOS_MIN: u64 = 40 * GIB;
+/// The least macOS is given. An installation of 0.1.3 writes 26.8 GB (25.0 GiB), so this leaves 7 GiB; where macOS got
+/// all there is room for, it also takes over the build area at its first start (`Layout::grows_to`).
+pub const MACOS_MIN: u64 = 32 * GIB;
 pub const MACOS_MAX: u64 = 512 * GIB;
-/// The build area. With the core writing the volume straight onto its partition, main's engine peaked at 52.4 GiB
-/// (the e2e of #351, 2026-12-19); 64 GiB leaves 18 % for the file system's own needs and room to be wrong, and a
-/// drive sold as 120 GB still fits. (An engine with the later fast-install commits peaked at 39.6 GiB.)
-pub const SCRATCH_SIZE: u64 = 64 * GIB;
+/// The build area (Apple's download, the translated files, the image). A full installation of 0.1.3, download and
+/// translation included, peaked at 39.3 GiB (the installer's own "peak build area", 2026-12-25; 39.2 to 39.3 in every run
+/// of that release). 48 GiB leaves 22 % for the file system's own needs and room to be wrong.
+pub const SCRATCH_SIZE: u64 = 48 * GIB;
 pub const DISK_MIN: u64 = ESP_SIZE + MACOS_MIN + SCRATCH_SIZE + 2 * GIB;
+
+impl Layout {
+    /// macOS was given all there is room for: the bytes its partition grows to when macOS first starts, taking over the
+    /// working space behind it. None when less was chosen, or when MACOS_MAX is what stopped it (more than the working
+    /// space is left then). A MiB is left out, so that the target never passes the end of the space.
+    pub fn grows_to(&self) -> Option<u64> {
+        (self.macos < MACOS_MAX && self.scratch < SCRATCH_SIZE + GIB).then(|| (self.macos + self.scratch - MIB) / MIB * MIB)
+    }
+
+    /// What macOS has once it has started.
+    pub fn macos_after(&self) -> u64 {
+        self.grows_to().unwrap_or(self.macos)
+    }
+}
 
 /// The most macOS can get on a drive of this size: everything but the boot partition and the build area.
 pub fn macos_room(disk_size: u64) -> Option<u64> {
@@ -895,11 +916,14 @@ pub fn macos_room(disk_size: u64) -> Option<u64> {
     Some(((disk_size - ESP_SIZE - SCRATCH_SIZE - 4 * MIB) / GIB * GIB).min(MACOS_MAX))
 }
 
-/// What macOS gets when the user does not say: about half of what fits, never under 64 GiB (when that fits) and
+/// Drives up to about 140 GB give macOS everything (it then grows into the build area too).
+const DEFAULT_FLOOR: u64 = 80 * GIB;
+
+/// What macOS gets when the user does not say: about half of what fits, never under 80 GiB (when that fits) and
 /// never over 256 GiB, so a second system has room on a large drive and macOS has room on a small one.
 pub fn macos_default(disk_size: u64) -> Option<u64> {
     let room = macos_room(disk_size)?;
-    Some((room / 2 / GIB * GIB).clamp((64 * GIB).min(room), (256 * GIB).min(room)))
+    Some((room / 2 / GIB * GIB).clamp(DEFAULT_FLOOR.min(room), (256 * GIB).min(room)))
 }
 
 /// The layout with macOS at `macos` bytes (the default when None). The build area is whatever is left behind it.
@@ -919,7 +943,7 @@ pub fn layout_beside(size: u64, macos: Option<u64>) -> Option<Layout> {
         return None;
     }
     let room = ((size - ESP_SIZE - SCRATCH_SIZE) / GIB * GIB).min(MACOS_MAX);
-    let default = (room / 2 / GIB * GIB).clamp((64 * GIB).min(room), (256 * GIB).min(room));
+    let default = (room / 2 / GIB * GIB).clamp(DEFAULT_FLOOR.min(room), (256 * GIB).min(room));
     let macos = macos.unwrap_or(default) / GIB * GIB;
     if !(MACOS_MIN..=room).contains(&macos) {
         return None;
@@ -1264,15 +1288,21 @@ pub fn exact_duration(secs: f64) -> String {
 mod size_tests {
     use super::*;
 
-    /// The numbers the user is told: a drive sold as 120 GB (120,034,123,776 bytes is the usual one) is enough, and
-    /// the build area holds main's measured peak with room to spare.
+    /// The limit itself: what an installation was measured to need, with the reserve, and nothing hidden on top.
     #[test]
-    fn a_120_gb_drive_is_enough_and_the_build_area_has_a_margin() {
-        assert_eq!(smallest_drive_gb(), 120);
-        assert!(macos_room(120_034_123_776).is_some_and(|m| m >= MACOS_MIN));
-        assert!(macos_room(100 * 1_000_000_000).is_none());
-        let peak = 524 * GIB / 10; // 52.4 GiB
+    fn the_least_room_is_the_measured_need_and_a_reserve() {
+        let peak = 393 * GIB / 10; // 39.3 GiB of build area
+        let written = 25 * GIB; // the macOS volume as it is written
         assert!(SCRATCH_SIZE * 85 / 100 >= peak, "the build area keeps 15 % above the measured peak");
+        assert!(MACOS_MIN >= written + 6 * GIB, "macOS has room left as written");
+        assert_eq!(REGION_MIN, ESP_SIZE + MACOS_MIN + SCRATCH_SIZE + GIB);
+        assert_eq!(DISK_MIN, REGION_MIN + GIB);
+        assert!(layout_beside(REGION_MIN - MIB, None).is_none());
+        assert!(layout_beside(REGION_MIN, None).is_some_and(|l| l.macos == MACOS_MIN + GIB && l.grows_to().is_some()));
+        // a tester's 75 GB partition: too small for what is measured (41.8 + 26.8 GB + the boot partition, no reserve)
+        assert!(layout_beside(75 * 1_000_000_000, None).is_none());
+        assert_eq!(smallest_drive_gb(), 120);
+        assert!(macos_room(100 * 1_000_000_000).is_some_and(|m| m >= MACOS_MIN));
     }
 }
 
@@ -1319,11 +1349,11 @@ pub(crate) mod place_tests {
 
     #[test]
     fn too_little_free_space_offers_nothing() {
-        // 100 GiB of space left is not enough for 200 MiB + 40 + 64 + 1 GiB
-        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 500 * GIB + MIB * 2);
+        // 80 GiB of space left is not enough for 512 MiB + 32 + 48 + 1 GiB
+        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 480 * GIB + MIB * 2);
         assert!(d.regions().is_empty());
-        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 506 * GIB);
-        assert_eq!(d.regions().len(), 1, "106 GiB free is enough");
+        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 483 * GIB);
+        assert_eq!(d.regions().len(), 1, "83 GiB free is enough");
     }
 
     #[test]
@@ -1378,6 +1408,24 @@ pub(crate) mod place_tests {
     }
 
     #[test]
+    fn macos_grows_into_the_working_space_only_when_it_got_all_there_was_room_for() {
+        let disk = 128_035_676_160u64;
+        // a small drive: the recommended size is all there is room for
+        let l = layout_with(disk, None).unwrap();
+        assert_eq!(Some(l.macos), macos_room(disk));
+        let to = l.grows_to().unwrap();
+        assert!(to <= disk - ESP_SIZE - 4 * MIB && to > l.macos + SCRATCH_SIZE - 2 * MIB);
+        assert_eq!(layout_with(disk, Some(MACOS_MIN)).unwrap().grows_to(), None);
+        // a large drive: the recommended size leaves room on purpose, and the cap leaves far more than the working space
+        assert_eq!(layout_with(2000 * GIB, None).unwrap().grows_to(), None);
+        assert_eq!(layout_with(2000 * GIB, Some(MACOS_MAX)).unwrap().grows_to(), None);
+        // beside something: never past the end of the free stretch
+        let size = 200 * GIB;
+        let l = layout_beside(size, macos_room_beside(size)).unwrap();
+        assert!(l.grows_to().is_some_and(|to| to < size - ESP_SIZE));
+    }
+
+    #[test]
     fn layouts_inside_a_region_leave_no_margin_and_respect_the_minimum() {
         let size = 150 * GIB;
         let l = layout_beside(size, None).unwrap();
@@ -1387,7 +1435,7 @@ pub(crate) mod place_tests {
         assert!(layout_beside(REGION_MIN - MIB, None).is_none());
         assert_eq!(layout_beside(REGION_MIN, Some(MACOS_MIN)).map(|l| l.macos), Some(MACOS_MIN));
         assert!(layout_beside(REGION_MIN, Some(MACOS_MIN + 5 * GIB)).is_none(), "more than fits");
-        assert_eq!(macos_room_beside(REGION_MIN), Some(41 * GIB));
+        assert_eq!(macos_room_beside(REGION_MIN), Some(33 * GIB));
     }
 
     #[test]
@@ -1447,10 +1495,15 @@ pub(crate) mod place_tests {
         }
         let d = gpt_disk(alone, 600 * GIB);
         assert!(d.is_unfinished() && !d.stopped_beside());
-        // two half-made installs: don't know which is which
+        // two installations stopped beside each other: the partitions of both are ours
         let mut p = windows();
         p.extend(ours3());
         p.extend(ours3());
+        let d = gpt_disk(p.clone(), 600 * GIB);
+        assert_eq!(d.unfinished_parts().map(|mut s| { s.sort(); s }), Some((p.len() - 6..p.len()).collect()));
+        assert!(d.stopped_beside());
+        // a whole set and part of another: don't know
+        p.pop();
         assert_eq!(gpt_disk(p, 600 * GIB).unfinished_parts(), None);
         // a finished install beside it does not count as part of the half-made one
         let mut p = windows();
@@ -1464,6 +1517,14 @@ pub(crate) mod place_tests {
         p.extend(ours3());
         p[4].fs = "ext4".into();
         assert!(!gpt_disk(p, 600 * GIB).stopped_beside());
+        assert!(!gpt_disk(windows().into_iter().chain(ours3()).collect(), 600 * GIB).stopped_alone());
+        let mut two = ours3();
+        two.extend(ours3().into_iter().map(|mut x| {
+            x.number += 3;
+            x.start += 300 * GIB;
+            x
+        }));
+        assert!(gpt_disk(two, 600 * GIB).stopped_alone());
         let mut p = windows();
         p.extend(ours3());
         let mut d = gpt_disk(p, 600 * GIB);

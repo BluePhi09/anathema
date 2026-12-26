@@ -48,9 +48,26 @@ L=/System/Cryptexes/Rosetta/System/Library
 # 5. The Data volume, if the boot task did not mount it (see anathema-datavol).
 n=0; until diskutil list >/dev/null 2>&1 || [ $n -ge 60 ]; do n=$((n+1)); sleep 1; done
 /Library/Anathema/anathema-datavol
+
+# 6. macOS was given all there was room for, and the installer's working space lies empty behind it: grow into it
+#    (#610). Only to the size the installer worked out, so nothing else behind is ever taken. The file goes once the
+#    container has the size; a cut or a refusal leaves it for the next start.
+G=/var/db/anathema-grow
+if [ -s $G ]; then
+	want=$(cat $G)
+	size() { diskutil info / | sed -n 's/.*Container Total Space:.*(\([0-9]*\) Bytes).*/\1/p'; }
+	s=$(diskutil info / | awk '/APFS Physical Store/ {print $NF}')
+	have=$(size)
+	if [ "${have:-0}" -lt $((want - 16777216)) ]; then
+		diskutil apfs resizeContainer "$s" "${want}B" > /var/log/anathema-grow.log 2>&1
+		have=$(size)
+	fi
+	if [ "${have:-0}" -ge $((want - 16777216)) ]; then rm -f $G; say "macOS has ${have} bytes"
+	else say "macOS could not grow to ${want} bytes, see /var/log/anathema-grow.log"; fi
+fi
 : > /var/run/anathema-bootfix.done
 
-# 6. FileVault can't protect this disk: the system and the files of its users lie on one volume, and
+# 7. FileVault can't protect this disk: the system and the files of its users lie on one volume, and
 #    FileVault fails on the nearly empty one at /System/Volumes/Data (error 13, probably as it's no volume group). Its switch in System Settings doesn't say so. It goes on after
 #    the password, offers no recovery key and encrypts nothing. macOS has a setting for a Mac that must not turn
 #    FileVault on, dontAllowFDEEnable: the switch is off and dimmed, and fdesetup says why it refuses. A file in

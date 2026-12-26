@@ -636,10 +636,15 @@ impl App {
 
     /// The layout the chosen drive gets with the size the user picked.
     pub fn chosen_layout(&self) -> Option<crate::model::Layout> {
+        self.layout_wanting(self.macos_size)
+    }
+
+    /// The same for another answer to the size question.
+    pub(crate) fn layout_wanting(&self, macos_size: Option<u64>) -> Option<crate::model::Layout> {
         let d = self.chosen_disk()?;
         match self.chosen_place() {
             Place::Whole => {
-                let want = match self.macos_size {
+                let want = match macos_size {
                     Some(u64::MAX) => macos_room(d.size),
                     other => other,
                 };
@@ -647,7 +652,7 @@ impl App {
                 layout_with(d.size, want).or_else(|| layout_with(d.size, None))
             }
             Place::Beside(r) => {
-                let want = match self.macos_size {
+                let want = match macos_size {
                     Some(u64::MAX) => macos_room_beside(r.size),
                     other => other,
                 };
@@ -1162,7 +1167,8 @@ impl App {
                     ui.spacing_mut().item_spacing.y = S12;
                     let what = if region.partition.is_some() { "the empty section" } else { "free space" };
                     match layout {
-                        Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and the rest is working space while installing, which is free again afterwards.", human_size(region.size), human_size(l.macos))),
+                        Some(l) if l.grows_to().is_some() => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what} and gets {}. Part of that is working space while installing, which macOS takes over when it first starts.", human_size(region.size), human_size(l.macos_after()))),
+                        Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and {} behind it is working space while installing, which stays empty afterwards.", human_size(region.size), human_size(l.macos), human_size(SCRATCH_SIZE))),
                         None => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}.", human_size(region.size))),
                     };
                     if let Some(line) = after_line(&self.snap.other, self.start_choice, &self.snap.disks) {
@@ -1210,7 +1216,7 @@ impl App {
                         w::para(ui, Type::Body, INK2, "Erasing the unfinished installation… This takes a few seconds. Don’t switch the PC off.");
                     }
                     StartOver::Done(id) if mine(id) => {
-                        w::para(ui, Type::Body, INK, if disk.stopped_beside() { "Done. The unfinished installation is gone and its room is free again. Everything else on the drive is as it was." } else { "Done. The drive is empty again and ready for a new installation." });
+                        w::para(ui, Type::Body, INK, if disk.stopped_beside() && !disk.stopped_alone() { "Done. The unfinished installation is gone and its room is free again. Everything else on the drive is as it was." } else { "Done. The drive is empty again and ready for a new installation." });
                         buttons(ui, &mut |ui| {
                             let r = w::button(ui, Btn::Primary, "Close", true);
                             if self.take_focus("Close") {
@@ -1235,7 +1241,10 @@ impl App {
                     }
                     _ => {
                         w::notice(ui, Tone::Warn, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
-                        if disk.stopped_beside() {
+                        if disk.stopped_alone() {
+                            w::para(ui, Type::Body, INK2, "macOS was started more than once on this drive and never finished. Those sections are removed and the drive is left empty.");
+                            w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
+                        } else if disk.stopped_beside() {
                             w::para(ui, Type::Body, INK2, "macOS was started next to other things on this drive and never finished. Those sections are removed and their room is free again. Everything else on the drive stays exactly as it is.");
                             w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
                         } else {
@@ -1513,7 +1522,8 @@ impl App {
 
     fn prev_dialog_closed(&self) -> bool {
         // no control of a dialog was on the screen last frame
-        !self.last_widgets.iter().any(|i| matches!(i.label.as_str(), "Read it again" | "Keep installing" | "Cancel" | "Search" | "Close"))
+        // (every dialog needs one of these, or its default takes the focus back from the others on every frame)
+        !self.last_widgets.iter().any(|i| matches!(i.label.as_str(), "Read it again" | "Keep installing" | "Cancel" | "Search" | "Close" | "Done"))
     }
 
     /// True once, for the control that was asked to take the focus.

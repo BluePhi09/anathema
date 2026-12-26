@@ -961,8 +961,9 @@ impl App {
                                 // erasing: no word of free room, which reads as if what is there stayed
                                 Place::Whole => (!erasing_destroys(d)).then(|| d.size - l.esp - l.macos),
                             };
-                            let left = left.map(|b| format!("{SEP}free {}", human_size(b))).unwrap_or_default();
-                            w::text_nowrap(ui, Type::SysLabel, INK2, format!("After installing: macOS {}{left}", human_size(l.macos)));
+                            // macOS takes what is behind it over: nothing stays free then
+                            let left = left.filter(|_| l.grows_to().is_none()).map(|b| format!("{SEP}free {}", human_size(b))).unwrap_or_default();
+                            w::text_nowrap(ui, Type::SysLabel, INK2, format!("After installing: macOS {}{left}", human_size(l.macos_after())));
                         }
                         if selected && d.bus == Bus::Usb {
                             w::text(ui, Type::Small, INK2, "This is a USB drive. Keep it plugged in until the installation is done. Afterwards, start the PC from it through the boot menu (F12 on most PCs).");
@@ -1080,7 +1081,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = S8;
                     let said = if all {
-                        format!("macOS gets {}, as much as fits in {where_}.", human_size(l.macos))
+                        format!("macOS gets {}, as much as fits in {where_}.", human_size(l.macos_after()))
                     } else if erases {
                         format!("macOS gets {} of {where_}.", human_size(l.macos))
                     } else {
@@ -1108,17 +1109,20 @@ impl App {
         let gb = |b: u64| (b as f64 / 1e9).floor() as u64;
         let (min_gb, max_gb) = ((MACOS_MIN as f64 / 1e9).ceil() as u64, gb(room));
         let custom = !matches!(self.macos_size, None | Some(u64::MAX));
+        let most = self.layout_wanting(Some(u64::MAX));
+        let (most_shown, grows) = (most.map_or(room, |l| l.macos_after()), most.is_some_and(|l| l.grows_to().is_some()));
+        let def_shown = if def == room { most_shown } else { def };
         let typed: Option<u64> = self.size_text.trim().parse::<u64>().ok().filter(|v| (min_gb..=max_gb).contains(v));
         let mut close = escape;
         w::modal(ctx, "size", "macOS size", 520.0, |ui| {
             let rest = if self.chosen_place() == Place::Whole && erasing_destroys(&d) { "The drive is erased first, and what macOS doesn’t get is left empty." } else { "What is left stays free for another system or for later." };
             w::para(ui, Type::Body, INK2, format!("Choose how much of your {} macOS gets. {rest}", drive_name(&self.snap.disks, &d)));
             let mut on = self.macos_size.is_none();
-            if w::tick(ui, &mut on, &format!("Recommended: {}", human_size(def))).clicked() {
+            if w::tick(ui, &mut on, &format!("Recommended: {}", human_size(def_shown))).clicked() {
                 self.macos_size = None;
             }
             let mut on = self.macos_size == Some(u64::MAX);
-            if w::tick(ui, &mut on, &format!("As much as fits: {}", human_size(room))).clicked() {
+            if w::tick(ui, &mut on, &format!("As much as fits: {}", human_size(most_shown))).clicked() {
                 self.macos_size = Some(u64::MAX);
             }
             let mut on = custom;
@@ -1136,7 +1140,8 @@ impl App {
                     self.macos_size = Some(v * 1_000_000_000);
                 }
             }
-            w::para(ui, Type::Small, INK2, format!("macOS needs at least {min_gb} GB. The last {} of the drive is working space while installing, so macOS cannot have it; it is free again afterwards.", human_size(SCRATCH_SIZE)));
+            let after = if grows { "With as much as fits, macOS takes it over when it first starts; with a smaller size it stays empty." } else { "It stays empty afterwards." };
+            w::para(ui, Type::Small, INK2, format!("macOS needs at least {min_gb} GB. The installer works in {} behind macOS. {after}", human_size(SCRATCH_SIZE)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let r = w::button(ui, Btn::Primary, "Done", !custom || typed.is_some());
                 if self.take_focus("Done") {
