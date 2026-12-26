@@ -13,6 +13,7 @@
 //   anametal=2 (the lite profile only, owner decision 2026-12-16): every process, WindowServer and UI apps included,
 //     except those named in the same plist's array "Never" or started with ANATHEMA_METAL=0 (to bisect crashes
 //     without a new stick).
+//   the video decoder's service (kPicturesInMemory), in every mode: never, unless named in the plist's "Processes".
 //   WindowServer, in every mode: only when the GPU display path is on (gpuDisplayPath below), since 2026-12-16 (owner
 //     decision). With a device but a software-composited display it draws window contents beside their frames, with
 //     solid black boxes for shadows; without one it is fully in software and draws them right. Apps are not affected.
@@ -399,6 +400,10 @@ static BOOL optedIn(const char **why, BOOL *processor)
 	const char *e = getenv("ANATHEMA_METAL");
 	NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
 	const int mode = bootMode();
+	if (anaCopiesItself(me, (e && !strcmp(e, "1")) || ([d[@"Processes"] isKindOfClass:[NSArray class]] && [d[@"Processes"] containsObject:@(me)]))) {
+		*why = "its pictures are in main memory: copied there, not by the card and back";
+		return NO;
+	}
 	if (mode == 2 || mode == -1) { // lite, and the default: no UI gate
 		NSArray *never = [d[@"Never"] isKindOfClass:[NSArray class]] ? d[@"Never"] : nil;
 		if ([never containsObject:@(me)]) {
