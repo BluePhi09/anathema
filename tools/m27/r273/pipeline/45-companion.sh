@@ -52,6 +52,13 @@ printf 'Applications/Anathema.app/Contents/MacOS/Anathema\tAnathema.x86\nApplica
 SRC_ROOT=$SRC_ROOT M27AOT=$AOT PATH="$P/portable/bin:$PATH" python3 "$M27T/importcheck.py" aot "$O/ic" > "$O/importcheck.log" 2> "$O/importcheck.err" \
 	|| { cat "$O/importcheck.err" >&2; die "importcheck failed"; }
 for exe in Anathema anathema-update-helper anathema-driver; do cp "$O/ic/$exe.x86" "$O/Anathema.app/Contents/MacOS/$exe"; done
+# sealed last: the seal names the translated programs. SEAL_APP: a built seal_app, for hosts without cargo
+if [ -z "${SEAL_APP:-}" ]; then
+	command -v cargo > /dev/null || die "set SEAL_APP to a built seal_app (crates/anathema-translate/examples), or install cargo"
+	( cd "$REPO" && CARGO_TARGET_DIR=$WORK/aot-target cargo build --release -q -p anathema-translate --example seal_app )
+	SEAL_APP=$WORK/aot-target/release/examples/seal_app
+fi
+"$SEAL_APP" "$O/Anathema.app" || die "can't seal Anathema.app"
 # the driver manager's launch daemon has one place, the installer's
 DRIVER_PLIST=$O/driver.plist
 sed -n '/^const DRIVER_PLIST/,/^"#;/p' "$REPO/crates/anathema-rootapply/src/lib.rs" | sed -e '1s/^.*r#"//' -e '$d' > "$DRIVER_PLIST"
