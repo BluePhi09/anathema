@@ -3,7 +3,7 @@ use anathema_xboot::acpi::{
 };
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
-    apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, commpage_enter_blob_fits, loadkexts_blob_fits,
+    apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, commpage_enter_blob_fits, loadkexts_blob_fits,
     patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
@@ -510,4 +510,73 @@ fn kputc_cave_and_site_point_where_they_should() {
 fn kext(rel: &str) -> String {
     let path = format!("{}/../../tools/m27/kext/{rel}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init (no {path})"))
+}
+
+const TIGER: u32 = 0x0008_06c1;
+const ROCKET: u32 = 0x000a_0671;
+const ALDER: u32 = 0x0009_0672;
+const RAPTOR_U: u32 = 0x000b_06a3;
+const N3710: u32 = 0x0004_06c4;
+const HASWELL: u32 = 0x0003_06c3;
+const COMET: u32 = 0x000a_0655;
+
+fn intel(leaf1_eax: u32, hybrid: bool, per_core: u32, threads: u32, listed: Option<u32>) -> IntelTopology {
+    intel_topology(&IntelCpu { leaf1_eax, hybrid, per_core, threads, listed })
+}
+
+#[test]
+fn intel_processors_unknown_to_the_kernel_take_the_msr_patches() {
+    for eax in [TIGER, 0x0008_06d1, 0x000a_0660, ROCKET, ALDER, 0x0009_06a3, 0x000b_0671, RAPTOR_U, 0x000b_06f2, N3710] {
+        assert!(intel_takes_msr_patches(eax, false), "{eax:#x}");
+    }
+    // the processors the kernel knows: only where the install asks for it, as before
+    for eax in [HASWELL, COMET] {
+        assert!(!intel_takes_msr_patches(eax, false), "{eax:#x}");
+        assert!(intel_takes_msr_patches(eax, true), "{eax:#x}");
+    }
+}
+
+#[test]
+fn hybrid_intel_processors_get_the_flat_topology() {
+    // Core 3 100U (2 cores with 2 threads, 4 with one), i9-14900KF (8 with 2, 16 with one)
+    assert_eq!(intel(RAPTOR_U, true, 2, 8, Some(8)), IntelTopology::Flat);
+    assert_eq!(intel(0x000b_0671, true, 2, 32, Some(32)), IntelTopology::Flat);
+    // an odd number of threads, or a MADT that lists others than the package has
+    assert_eq!(intel(ALDER, false, 2, 13, None), IntelTopology::Flat);
+    assert_eq!(intel(ALDER, false, 2, 16, Some(12)), IntelTopology::Flat);
+    // equal cores
+    assert_eq!(intel(TIGER, false, 2, 8, Some(8)), IntelTopology::Kernel);
+    assert_eq!(intel(ROCKET, false, 2, 16, None), IntelTopology::Kernel);
+    // processors the kernel knows are never touched
+    assert_eq!(intel(HASWELL, false, 2, 8, Some(4)), IntelTopology::Kernel);
+    assert_eq!(intel(COMET, false, 2, 20, Some(8)), IntelTopology::Kernel);
+}
+
+#[test]
+fn leaf15_patch_only_where_the_kernel_would_divide_by_zero() {
+    let hz = 3_600_000_000;
+    // Comet Lake with a filled leaf (24 MHz crystal, 300/2) and with an empty or missing one
+    assert!(tsc_leaf15_patch(COMET, 0x16, 2, 300, hz).is_none());
+    assert!(tsc_leaf15_patch(COMET, 0x16, 0, 300, hz).is_some());
+    assert!(tsc_leaf15_patch(COMET, 0x16, 2, 0, hz).is_some());
+    assert!(tsc_leaf15_patch(COMET, 0xd, 7, 832, hz).is_some());
+    // no measured speed: better the kernel's own stop than a clock of 0 Hz
+    assert!(tsc_leaf15_patch(COMET, 0x16, 0, 0, 0).is_none());
+    // spoofed to Haswell, or Haswell: the kernel never reads the leaf
+    assert!(tsc_leaf15_patch(TIGER, 0x1b, 0, 0, hz).is_none());
+    assert!(tsc_leaf15_patch(HASWELL, 0xd, 0, 0, hz).is_none());
+}
+
+#[test]
+fn madt_counts_enabled_processors() {
+    let mut t = vec![0u8; 44];
+    t[..4].copy_from_slice(b"APIC");
+    for (id, flags) in [(0u8, 1u8), (1, 1), (8, 2), (9, 0)] {
+        t.extend_from_slice(&[0, 8, id, id, flags, 0, 0, 0]);
+    }
+    t.extend_from_slice(&[9, 16, 0, 0, 24, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+    let n = t.len() as u32;
+    t[4..8].copy_from_slice(&n.to_le_bytes());
+    assert_eq!(anathema_xboot::acpi::madt_enabled_cpus(&t), Some(3));
+    assert_eq!(anathema_xboot::acpi::madt_enabled_cpus(&t[..50]), None);
 }

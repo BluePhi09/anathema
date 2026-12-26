@@ -53,7 +53,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, qtn_wait_ms, write_qtn_mailbox, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -279,6 +279,26 @@ mod uefi_app {
             out.push((saved_table_name(t, n), t));
         }
         out
+    }
+
+    // cores and threads of the package from cpuid leaf 0xb; without it, leaf 1's count with one thread per core
+    fn read_intel_cpu(leaf1_eax: u32) -> IntelCpu {
+        use core::arch::x86_64::{__cpuid, __cpuid_count};
+        let max = __cpuid(0).eax;
+        let (mut per_core, mut threads) = (1, (__cpuid(1).ebx >> 16 & 0xff).max(1));
+        if max >= 0xb {
+            let (c, t) = (__cpuid_count(0xb, 0).ebx & 0xffff, __cpuid_count(0xb, 1).ebx & 0xffff);
+            if c != 0 && t >= c {
+                (per_core, threads) = (c, t);
+            }
+        }
+        IntelCpu {
+            leaf1_eax,
+            hybrid: max >= 7 && __cpuid_count(7, 0).edx & 1 << 15 != 0,
+            per_core,
+            threads,
+            listed: acpi_find(b"APIC").and_then(anathema_xboot::acpi::madt_enabled_cpus),
+        }
     }
 
     fn read_amd_topology() -> AmdTopology {
@@ -2360,14 +2380,12 @@ mod uefi_app {
             r.ebx == 0x6874_7541 && r.edx == 0x6974_6e65 && r.ecx == 0x444d_4163
         };
         let leaf1_eax = core::arch::x86_64::__cpuid(1).eax;
-        // an intel cpu the kernel's cpuid_set_cpufamily does not map (alder lake and newer). The install writes
-        // \anathema\xpatch-amd on every stick, but the amd set on an intel cpu breaks the kernel's cache topology
-        // (LLCDepth -1, cpu_topology_start faults), so here only the haswell spoof is used and those files are ignored.
+        // an intel cpu the kernel's cpuid_set_cpufamily does not map (tiger lake and newer) is spoofed to haswell and
+        // takes the same msr patches as the known ones
         let intel_unknown = !is_amd && intel_needs_cpuid_spoof(leaf1_eax);
-        let want_amd_patch = is_amd
-            || (!intel_unknown
-                && (fs.read(cstr16!("\\anathema\\xpatch-amd")).is_ok()
-                    || fs.read(cstr16!("\\anathema\\xpatch-spoof")).is_ok()));
+        let amd_set_asked = fs.read(cstr16!("\\anathema\\xpatch-amd")).is_ok()
+            || fs.read(cstr16!("\\anathema\\xpatch-spoof")).is_ok();
+        let want_amd_patch = is_amd || intel_takes_msr_patches(leaf1_eax, amd_set_asked);
         // core, thread and cache counts for the kernel; \\anathema\\xamdflat reports every thread as its own package
         let topo = if !is_amd {
             None
@@ -2378,7 +2396,19 @@ mod uefi_app {
         };
         // Build the vectors before ExitBootServices. The kernel patch loop
         // runs after the UEFI allocator is gone and must only borrow them.
-        let topo_patches = topo.as_ref().map(amd_topology_patches).unwrap_or_default();
+        let mut dyn_patches = match topo.as_ref() {
+            Some(t) => amd_topology_patches(t),
+            None if !intel_unknown => Vec::new(),
+            None => {
+                let cpu = read_intel_cpu(leaf1_eax);
+                let t = intel_topology(&cpu);
+                println!("intel cpu: {} threads, {} on this core, hybrid={}, {:?} in the MADT: topology {:?}", cpu.threads, cpu.per_core, cpu.hybrid, cpu.listed, t);
+                match t {
+                    IntelTopology::Kernel => Vec::new(),
+                    IntelTopology::Flat => amd_topology_patches(&AmdTopology::FLAT),
+                }
+            }
+        };
         if let Some(t) = topo {
             println!(
                 "amd cpu detected: {} cores, {} threads, {} threads per last level cache",
@@ -2402,6 +2432,14 @@ mod uefi_app {
         // some firmware stalls for too long (0.2 % on a Lenovo 83JN), and macOS's clock would be slow by as much
         let tsc_100ms = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1).unwrap_or(t_tsc1 - t_tsc0);
         println!("tsc: {} ticks in 100 ms, {} in the firmware's", tsc_100ms, t_tsc1 - t_tsc0);
+        if !is_amd {
+            let max = core::arch::x86_64::__cpuid(0).eax;
+            let l15 = core::arch::x86_64::__cpuid_count(0x15, 0);
+            if let Some(p) = tsc_leaf15_patch(leaf1_eax, max, l15.eax, l15.ebx, tsc_100ms * 10) {
+                println!("tsc: cpuid leaf 0x15 is empty (highest leaf {:#x}), the kernel gets the measured speed", max);
+                dyn_patches.push(p);
+            }
+        }
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
             let r = tsc_ratio_from_delta(tsc_100ms);
             println!("tsc: about {} MHz, ratio {}", tsc_100ms / 100_000, r);
@@ -3528,7 +3566,7 @@ mod uefi_app {
                 com1(d.why);
                 com1("\n");
             }
-            for pt in &topo_patches {
+            for pt in &dyn_patches {
                 let dst = core::slice::from_raw_parts_mut((pt.va - KBASE) as *mut u8, pt.expect.len());
                 match apply_dyn_patch_in_buf(dst, pt.va, pt) {
                     PatchOutcome::Applied => com1("anathema-xboot: patched "),
