@@ -9,4 +9,5 @@ for a in "$@"; do
 	case $a in -fuse-ld=* | -nodefaultlibs | -m64) ;; *) args+=("$a") ;; esac
 done
 [ -z "${ANATHEMA_LOOKUP:-}" ] || args+=(-undefined dynamic_lookup)
-exec ld64.lld -L"$ANATHEMA_STUBS" -F"$ANATHEMA_STUBS" "${args[@]}"
+# -S: no debug map. It names the target folder, and the program's UUID is a hash over it: another folder, other bytes.
+exec ld64.lld -S -L"$ANATHEMA_STUBS" -F"$ANATHEMA_STUBS" "${args[@]}"

@@ -23,7 +23,7 @@ check() { # DIR
 	local p bad=0
 	for p in $PARTS; do
 		[ -s "$1/$p" ] && [ -s "$1/$p.sources" ] || { echo "parts.sh: $1/$p: the part or its list of sources is missing" >&2; bad=1; continue; }
-		(cd "$root" && sha256sum --quiet -c "$1/$p.sources" 2>&1) | head -5 | sed "s#^#parts.sh: $p was made from another #" >&2 || { echo "parts.sh: $p does not fit this tree" >&2; bad=1; }
+		(cd "$root" && sha256sum --quiet -c "$1/$p.sources" 2>&1) | head -5 | sed "s#^#parts.sh: $p was made from other sources: #" >&2 || { echo "parts.sh: $p does not fit this tree" >&2; bad=1; }
 	done
 	# the runtime: m27aot compares it with its own sources (rt.stamp) and looks at the objects
 	local tool=$CARGO_TARGET_DIR/release/m27aot
