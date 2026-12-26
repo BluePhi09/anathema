@@ -387,6 +387,10 @@ impl Mover {
         }
         let some = !rest.is_empty() || self.root.walk("Users/Migration Leftovers").is_ok();
         self.say(&format!("{}: {} put in place, {} left out, {} not moved", if out == Outcome::Done { "done" } else { "ended" }, self.placed, self.left, self.failed));
+        // the only list of what went where: with the job over, no later try writes it again
+        if let Some(f) = &self.log {
+            let _ = f.sync_all();
+        }
         db.sync();
         self.tell(out, id, some)?;
         self.over(&db, &mark, &resume)?;
