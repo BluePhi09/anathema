@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation'
+current-version: 1
+compatibility-version: 1
+exports:
+  - targets: [ x86_64-macos ]
+    symbols: [ _CFRelease, _CFEqual, _CFGetTypeID, _CFStringGetTypeID, _CFUUIDGetConstantUUIDWithBytes, _CFUUIDCreateFromUUIDBytes, ___CFConstantStringClassReference ]
+...

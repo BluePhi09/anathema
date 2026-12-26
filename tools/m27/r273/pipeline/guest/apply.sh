@@ -35,6 +35,13 @@ off $LD/com.apple.bluetoothd.plist
 # (../../btstub) holds it and answers "nothing here". In /System, so that the name is there before WindowServer first asks.
 inst $W/anathema-btstub $MP/usr/local/sbin/anathema-btstub 755 0:0
 inst $W/com.anathema.btstub.plist $LD/com.anathema.btstub.plist 644 0:0
+# A silent sound output (../../nosound), shown only while there is no other: without any, macOS's own Podcasts crashes at Play.
+HALP=$MP/Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver/Contents
+/bin/mkdir -p $HALP/MacOS; /usr/sbin/chown -R 0:0 $MP/Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver
+inst $W/anathema-nosound $HALP/MacOS/AnathemaNoSound 755 0:0
+inst $W/anathema-nosound-Info.plist $HALP/Info.plist 644 0:0
+inst $W/anathema-nosoundd $MP/usr/local/sbin/anathema-nosoundd 755 0:0
+inst $W/com.anathema.nosound.plist $LD/com.anathema.nosound.plist 644 0:0
 
 say "== fix273b: system users and groups from the helper's dslocal (the host can't read the template's)"
 # Before the login user is made: the admin group only exists after this. The helper's own accounts (uid >= 500) are

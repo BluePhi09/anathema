@@ -25,6 +25,11 @@ const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest
 // Holds bluetoothd's service name while bluetoothd is off (tools/m27/r273/btstub has the source and the build).
 const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
 const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
+// A silent sound output and the watcher that shows it only while there is no other one (tools/m27/r273/nosound).
+const NOSOUND: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosound");
+const NOSOUND_INFO: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-nosound-Info.plist");
+const NOSOUNDD: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosoundd");
+const NOSOUNDD_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.nosound.plist");
 // Answers in softwareupdated's place while that is off (tools/m27/r273/sustub has the source and the build).
 const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
 const SUSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.sustub.plist");
@@ -436,6 +441,20 @@ impl Applier {
             self.t.write_bytes(&p, b, mode, 0, Some(0))?;
             say(&format!("installed {}", rel(&p)));
         }
+
+        // Without any output macOS's own Podcasts crashes at Play and Web Audio stands still.
+        say("== a silent sound output for PCs without a sound driver");
+        let hal = "/Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver/Contents";
+        for (p, b, mode) in [
+            (format!("{hal}/MacOS/AnathemaNoSound"), NOSOUND, 0o755),
+            (format!("{hal}/Info.plist"), NOSOUND_INFO.replace("\r\n", "\n").as_bytes(), 0o644),
+            ("/usr/local/sbin/anathema-nosoundd".to_string(), NOSOUNDD, 0o755),
+            (format!("{ld}/com.anathema.nosound.plist"), NOSOUNDD_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
+        ] {
+            self.t.write_bytes(&p, b, mode, 0, Some(0))?;
+            say(&format!("installed {}", rel(&p)));
+        }
+        self.t.chown_r(hal.trim_end_matches("/Contents"), 0, 0); // new folders take the group of /Library, admin
 
         say("== fix273b: system users and groups from the helper's dslocal");
         if let Some(s) = self.dslocal.clone() {

@@ -410,6 +410,13 @@ fn applies_like_apply_sh() {
     assert!(m.contains_key("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off"));
     assert_eq!(m["/usr/local/sbin/anathema-btstub"], (0, 0, 0o755));
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.btstub.plist"], (0, 0, 0o644));
+    // the silent output: coreaudiod takes a plug-in, launchd a job, only from root
+    let hal = "/Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver";
+    for (p, mode) in [("", 0o755), ("/Contents", 0o755), ("/Contents/MacOS", 0o755), ("/Contents/MacOS/AnathemaNoSound", 0o755), ("/Contents/Info.plist", 0o644)] {
+        assert_eq!(m[&format!("{hal}{p}")[..]], (0, 0, mode), "{p}");
+    }
+    assert_eq!(m["/usr/local/sbin/anathema-nosoundd"], (0, 0, 0o755));
+    assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.nosound.plist"], (0, 0, 0o644));
     assert_eq!(m["/usr/local/sbin/anathema-sustub"], (0, 0, 0o755));
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.sustub.plist"], (0, 0, 0o644));
     assert!(!m.contains_key("/private/var/db/.AppleSetupDone"));
