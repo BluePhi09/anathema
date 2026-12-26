@@ -178,9 +178,11 @@ are not handled.
 - `AnathemaLid` notifies the root domain of the lid (`kIOPMClamshellClosed`, `kIOPMClamshellOpened`), reads it again
   right after a wake, and publishes `AppleClamshellState` as a resource, which IOGraphics waits for. Opening the lid
   wakes a sleeping machine.
-- **What a closed lid does** (since 1.2.0, `laptop_policy.h`): the driver turns the display off and leaves the machine running. Waking was
+- **What a closed lid does** (since 1.2.1, `laptop_policy.h`): the driver turns the display off and leaves the machine running. Waking was
   never tried on a real laptop, and one that doesn't come back takes unsaved work with it. The screen locks if the password setting asks for
   it when the display goes off. Nothing happens with a second display, or when the lid is already closed at the start. Opening it lights the display again.
+  The firmware's own screen has no "off": it goes on showing the last picture, so there the driver takes the panel's backlight to its lowest
+  `_BCM` level (off on some panels, only dim on others; without `_BCM` it stays lit).
 - Boot-arg `anlid_sleep=1` hands the lid to the root domain, as on a Mac: closing it then sleeps the machine, but only once a desktop
   runs (IOGraphics enables lid sleep, `kIOPMEnableClamshell` in the published `IOFramebuffer.cpp`), and without a second display on power.
   In QEMU the desktop with AnathemaFB went to S3 32 s after the lid closed. The firmware's screen refuses S3.
