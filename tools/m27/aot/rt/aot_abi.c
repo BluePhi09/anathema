@@ -1705,6 +1705,22 @@ static int aot_peek(u64 a, void *buf, u64 n) {
     mach_vm_size_t got = 0;
     return mach_vm_read_overwrite(mach_task_self(), a, n, (mach_vm_address_t)buf, &got) == KERN_SUCCESS && got == n;
 }
+/* Is x0 a block and target the function it is called by? 1 if that returns a struct in memory (by the block's signature; also
+ * without one), 0 if it does not, -1 if this is no such block. */
+int aot_block_sret(u64 x0, u64 target) {
+    static u64 isa[3];
+    if (!__atomic_load_n(&isa[2], __ATOMIC_ACQUIRE)) {
+        static const char *const n[3] = { "_NSConcreteStackBlock", "_NSConcreteMallocBlock", "_NSConcreteGlobalBlock" };
+        for (int i = 0; i < 3; i++) __atomic_store_n(&isa[i], (u64)dlsym(RTLD_DEFAULT, n[i]), __ATOMIC_RELEASE);
+    }
+    u64 b[4], sig; /* Block_layout: isa, flags and reserved, invoke, descriptor */
+    if (x0 < 0x1000 || (x0 & 7) || !aot_peek(x0, b, 32) || b[2] != target || !b[0]) return -1;
+    if (b[0] != isa[0] && b[0] != isa[1] && b[0] != isa[2]) return -1;
+    if (!(b[1] & 1u << 30) || !aot_peek(b[3] + (b[1] & 1u << 25 ? 32 : 16), &sig, 8) || !sig) return 1;
+    aty ret;
+    parse_type((const char *)sig, &ret);
+    return ty_unusable(&ret) || ret_in_memory(&ret);
+}
 /* What is at p, read without faulting (a register the bridge only guesses at may hold anything), copied to w:
  * 0 no alternate-layout string, 1 an empty one (zeroed memory looks like that too), 2 a string with characters and
  * a NUL right after them. */

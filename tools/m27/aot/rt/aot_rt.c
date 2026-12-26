@@ -1636,10 +1636,15 @@ static int has_swift(const u8 *mh) {
  * NSViewController.ttrm_childSupplementalTarget(forAction:sender:) -> Any? was "__swift_closure_destructor.16", taken
  * for a C function, and got the selector as its sender (Reminders crashed at every Command-Q). So a function without a
  * symbol of its own is a Swift one if its library has Swift.
+ * Except a block: Swift makes its invoke function too, nameless or with a Swift name, but it has the C convention. Whoever
+ * calls it passes the block in x0, which tells (aot_block_sret); it is the same for every call of one function, so the
+ * answer is remembered with the rest. An @objc method's thunk is C too; the program gets its address from the runtime,
+ * and aot_call_imp knows it from there.
  * One dladdr per target, remembered in a direct-mapped cache of single words (target in
  * bits 0..47, swift in bit 48, table index + 1 in bits 49..63) so a racing thread never sees a
  * mismatched pair. */
-static csig_cache *icsig_for(u64 target, int *swift) {
+int aot_block_sret(u64 x0, u64 target); /* aot_abi.c */
+static csig_cache *icsig_for(u64 target, u64 x0, int *swift) {
     enum { N = 1024 };
     static u64 slot[N];
     const u64 mask = (1ull << 48) - 1;
@@ -1654,6 +1659,7 @@ static csig_cache *icsig_for(u64 target, int *swift) {
     const char *n = dladdr((void *)target, &di) && di.dli_sname ? di.dli_sname : "";
     int sw = n[0] == '$' || (n[0] == '_' && n[1] == '$') || !strncmp(n, "swift_", 6);
     if (!sw && (!n[0] || (u64)di.dli_saddr != target)) sw = has_swift(di.dli_fbase);
+    if (sw && aot_block_sret(x0, target) == 1) sw = 0;
     u64 k = 0;
     if ((u64)di.dli_saddr == target && n[0]) {
         unsigned lo = 0, hi = aot_nicsig;
@@ -1766,7 +1772,7 @@ void aot_icall(cpu_t *c, u64 target) {
     if (aot_regarg_call(c, target)) return;
     if (aot_call_imp(c, target)) return;
     int sw;
-    csig_cache *cc = icsig_for(target, &sw);
+    csig_cache *cc = icsig_for(target, c->x[0], &sw);
     if (cc) {
         aot_call_csig(c, target, cc);
         return;
@@ -1858,7 +1864,7 @@ void aot_icall_sret(cpu_t *c, u64 target) {
     if (aot_regarg_call(c, target)) return;
     if (aot_call_imp(c, target)) return;
     int sw;
-    csig_cache *cc = icsig_for(target, &sw);
+    csig_cache *cc = icsig_for(target, c->x[0], &sw);
     if (cc) {
         aot_call_csig(c, target, cc);
         return;
