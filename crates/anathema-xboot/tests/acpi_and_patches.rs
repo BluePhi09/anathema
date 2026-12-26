@@ -3,7 +3,7 @@ use anathema_xboot::acpi::{
 };
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
-    apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, commpage_enter_blob_fits, loadkexts_blob_fits,
+    apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, patches_out_of_place, tsc_leaf15_patch, IntelCpu, IntelTopology, commpage_enter_blob_fits, loadkexts_blob_fits,
     patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
@@ -579,4 +579,21 @@ fn madt_counts_enabled_processors() {
     t[4..8].copy_from_slice(&n.to_le_bytes());
     assert_eq!(anathema_xboot::acpi::madt_enabled_cpus(&t), Some(3));
     assert_eq!(anathema_xboot::acpi::madt_enabled_cpus(&t[..50]), None);
+}
+
+#[test]
+fn patches_that_do_not_fit_the_kernel_are_named_before_the_start() {
+    let lists = [EARLY_NMI_PATCHES, KPRINTF_PATCHES];
+    let all: Vec<&Patch> = lists.iter().flat_map(|l| l.iter()).collect();
+    let site = |pa: u64| *all.iter().find(|p| p.va - KBASE == pa).unwrap();
+    let fits = |pa: u64, _: usize| Some(site(pa).expect);
+    assert!(patches_out_of_place(&lists, fits).is_empty());
+    // patched in the file already
+    assert!(patches_out_of_place(&lists, |pa, _| Some(site(pa).replace)).is_empty());
+    // another kernel at one place, and a file that ends before it
+    let gone = KPRINTF_PATCHES[0].va;
+    for other in [Some(&[0x90u8; 4][..]), None] {
+        let bad = patches_out_of_place(&lists, |pa, n| if pa == gone - KBASE { other } else { fits(pa, n) });
+        assert_eq!(bad.iter().map(|p| p.va).collect::<Vec<_>>(), [gone]);
+    }
 }

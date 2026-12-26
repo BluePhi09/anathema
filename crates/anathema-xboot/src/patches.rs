@@ -632,6 +632,19 @@ pub fn apply_patch_in_buf(buf: &mut [u8], buf_base_va: u64, patch: &Patch) -> Pa
     apply_bytes(buf, buf_base_va, patch.va, patch.expect, patch.replace)
 }
 
+/// The patches whose place in the kernel file holds neither the bytes they expect nor their own, asked before the
+/// firmware is gone: while they are applied, only the serial port can say so.
+pub fn patches_out_of_place<'p, 'f>(lists: &[&'p [Patch]], file_bytes: impl Fn(u64, usize) -> Option<&'f [u8]>) -> Vec<&'p Patch> {
+    lists
+        .iter()
+        .flat_map(|l| l.iter())
+        .filter(|p| {
+            let there = file_bytes(p.va - KBASE, p.expect.len());
+            there != Some(p.expect) && there != Some(p.replace)
+        })
+        .collect()
+}
+
 fn apply_bytes(buf: &mut [u8], buf_base_va: u64, va: u64, expect: &[u8], replace: &[u8]) -> PatchOutcome {
     let Some(off_u64) = va.checked_sub(buf_base_va) else {
         return PatchOutcome::OutOfBounds;
