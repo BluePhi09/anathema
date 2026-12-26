@@ -27,6 +27,9 @@ const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest
 // Shuts the PC down in order when the battery driver says the battery is empty; launchd starts it on that and never without a battery.
 pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
 pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
+/// Keeps audiomxd from spinning at the login window; the file says why.
+pub const LOGIN_AUDIO_PL: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-login-audio.pl");
+pub const LOGIN_AUDIO_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.login-audio.plist");
 /// At login, once per account: Apple's own call chooses the default picture, so that Settings shows its name and preview.
 pub const WALLPAPER_JS: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-wallpaper.js");
 pub const WALLPAPER_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist");
@@ -728,6 +731,13 @@ impl Applier {
         say(&format!("installed {}", rel(np)));
         let np = "/System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist";
         self.t.write_bytes(np, BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        say("== a quiet login window: audiomxd spins while nobody is logged in");
+        let np = "/Library/Anathema/anathema-login-audio";
+        self.t.write_bytes(np, LOGIN_AUDIO_PL.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        let np = "/System/Library/LaunchDaemons/net.summyt.anathema.login-audio.plist";
+        self.t.write_bytes(np, LOGIN_AUDIO_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
 
         say("== no SMC: PerfPowerServices spins");

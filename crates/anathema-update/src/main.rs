@@ -95,6 +95,17 @@ fn main() {
         Ok(_) => {}
         Err(e) => eprintln!("writing the empty battery's job: {e}"),
     }
+    // the job that keeps the login window quiet, on systems installed before it (login_audio.rs)
+    #[cfg(unix)]
+    match anathema_update::login_audio::write_job(&root) {
+        Ok(true) if root == std::path::Path::new("/") => {
+            // never a bootout first: SIP refuses it, and launchd then drops the job for good when it ends. An older one
+            // that runs goes on until the next start.
+            let _ = std::process::Command::new("/bin/launchctl").args(["bootstrap", "system", &format!("/{}", anathema_update::login_audio::PLIST)]).status();
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("writing the login window's sound job: {e}"),
+    }
     // the login job that gives Settings the wallpaper's name and preview (wallpaper.rs): each account's next login runs it
     #[cfg(unix)]
     if let Err(e) = anathema_update::wallpaper::write_job(&root) {

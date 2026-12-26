@@ -730,6 +730,9 @@ pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/g
 pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
 
 pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
+/// Keeps audiomxd from spinning at the login window; the file says why.
+pub const LOGIN_AUDIO_PL: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-login-audio.pl");
+pub const LOGIN_AUDIO_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.login-audio.plist");
 pub const WALLPAPER_JS: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-wallpaper.js");
 pub const WALLPAPER_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist");
 
@@ -841,7 +844,10 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.mkdir("Library/Anathema")?;
     t.set("Library/Anathema", Some(0), Some(0), Some(0o755));
     t.put("Library/Anathema/anathema-battery-empty", BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+    t.put("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    t.say("== a quiet login window: audiomxd spins while nobody is logged in");
+    t.put("Library/Anathema/anathema-login-audio", LOGIN_AUDIO_PL.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("System/Library/LaunchDaemons/net.summyt.anathema.login-audio.plist", LOGIN_AUDIO_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// fix273sb, fix273ksa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
@@ -1913,6 +1919,11 @@ mod tests {
         assert_eq!(t.mode_of("Library/Anathema/anathema-battery-empty").unwrap(), 0o755);
         assert_eq!(t.mode_of("Library/Anathema").unwrap(), 0o755);
         assert!(BATTERY_PLIST.contains("<string>/Library/Anathema/anathema-battery-empty</string>"));
+        let l = pl("System/Library/LaunchDaemons/net.summyt.anathema.login-audio.plist");
+        assert!(l.get("RunAtLoad").is_some() && l.get("KeepAlive").is_some() && l.get("AbandonProcessGroup").is_some());
+        assert!(LOGIN_AUDIO_PLIST.contains("<string>/Library/Anathema/anathema-login-audio</string>"));
+        assert!(fs::read_to_string(r.join("Library/Anathema/anathema-login-audio")).unwrap().starts_with("#!/usr/bin/perl -T\n"));
+        assert_eq!(t.mode_of("Library/Anathema/anathema-login-audio").unwrap(), 0o755);
     }
 
     #[test]

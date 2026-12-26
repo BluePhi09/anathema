@@ -12,4 +12,8 @@ fn the_helper_brings_the_battery_job() {
     let plist = fs::read_to_string(t.path().join("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist")).unwrap();
     assert!(plist.contains("<string>/Library/Anathema/anathema-battery-empty</string>"));
     assert!(t.path().join("Library/Anathema/anathema-battery-empty").is_file());
+    // and the login window's sound job
+    let plist = fs::read_to_string(t.path().join("System/Library/LaunchDaemons/net.summyt.anathema.login-audio.plist")).unwrap();
+    assert!(plist.contains("<string>/Library/Anathema/anathema-login-audio</string>"));
+    assert!(t.path().join("Library/Anathema/anathema-login-audio").is_file());
 }

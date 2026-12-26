@@ -144,6 +144,9 @@ say "== shut down in order when a laptop battery is empty"
 /bin/mkdir -p $MP/Library/Anathema && /usr/sbin/chown 0:0 $MP/Library/Anathema && /bin/chmod 755 $MP/Library/Anathema || exit 1
 inst $W/anathema-battery-empty.sh $MP/Library/Anathema/anathema-battery-empty 755 0:0
 inst $W/net.summyt.anathema.battery-empty.plist $LD/net.summyt.anathema.battery-empty.plist 644 0:0
+say "== a quiet login window: audiomxd spins while nobody is logged in"
+inst $W/anathema-login-audio.pl $MP/Library/Anathema/anathema-login-audio 755 0:0
+inst $W/net.summyt.anathema.login-audio.plist $LD/net.summyt.anathema.login-audio.plist 644 0:0
 
 say "== no SMC: PerfPowerServices spins"
 # with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;

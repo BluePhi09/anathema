@@ -18,6 +18,8 @@ pub mod helpers;
 #[cfg(unix)]
 pub mod home;
 pub mod logs;
+#[cfg(unix)]
+pub mod login_audio;
 pub mod manifest;
 pub mod oldlog;
 pub mod revoked;
