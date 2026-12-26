@@ -137,7 +137,8 @@ AnaPages::~AnaPages()
 		// buffer on Venus); with initial bytes the copy below covers it all
 		_needsZero = !bytes;
 		if (bytes) { // Private with initial bytes: no CPU pointer, so through a staging buffer
-			[self fill:vk from:(const uint8_t *)bytes];
+			if (![self fill:vk from:(const uint8_t *)bytes])
+				return nil;
 		}
 	}
 	return self;

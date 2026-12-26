@@ -1415,6 +1415,26 @@ int main(int argc, char **argv)
 			for (int i = 0; i < 5; i++) { sum += bad[i][0] + bad[i][1]; [s appendFormat:@"%s: %d and %d wrong; ", how[i], bad[i][0], bad[i][1]]; }
 			result(69, !sum && freed == 2 && !early, @"client memory, by buffer and by a texture over it: %@freed %d of 2, %d too early", s, freed, early);
 		}
+		if (want(only, 70)) { // small private buffers, more than one block of memory, then shared ones: each has contents, zeroed, its own
+			enum { P = 400, S = 100, L = 65536 };
+			NSMutableArray<id<MTLBuffer>> *all = [NSMutableArray array];
+			for (int i = 0; i < P; i++) {
+				id<MTLBuffer> b = [dev newBufferWithLength:L options:MTLResourceStorageModePrivate];
+				if (b) [all addObject:b];
+			}
+			int none = 0, dirty = 0, mixed = 0;
+			for (int i = 0; i < S; i++) {
+				id<MTLBuffer> b = [dev newBufferWithLength:L options:MTLResourceStorageModeShared];
+				uint32_t *c = b.contents;
+				if (!c) { none++; continue; }
+				for (int k = 0; k < L / 4; k++) dirty += c[k] != 0;
+				for (int k = 0; k < L / 4; k++) c[k] = (uint32_t)i;
+				[all addObject:b];
+			}
+			for (NSUInteger i = P; i < all.count; i++)
+				for (int k = 0; k < L / 4; k++) mixed += ((uint32_t *)all[i].contents)[k] != ((uint32_t *)all[i].contents)[0];
+			result(70, all.count == P + S && !none && !dirty && !mixed, @"%lu buffers, %d shared without contents, %d words not zero, %d overwritten", all.count, none, dirty, mixed);
+		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;
 			NSError *e = nil;
