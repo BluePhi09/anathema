@@ -513,18 +513,19 @@ static put_tag_t *nil_put[NIL_TYPES];
 // with values String? writes the second one). A 1 can only be the program's, wherever it is.
 #define NILS 8
 // Reading a 2 is a guess, the program's third or a native second one: an operator of an async sequence gets what Combine wrote.
-static int nil_program(const void *v, const u64 *frame, int tasks) { return IN_ARM_STACK(v) || whose_call_past(frame, tasks) == SWL_ARM; }
+static int nil_program(const void *v, const u64 *frame) { return IN_ARM_STACK(v) || whose_call_past(frame, 0) == SWL_ARM; }
 static void nil_written(u64 *ref, u32 tag, const u64 *frame) {
     // Called by our own runtime, of whichever image: witness_rule wants to see the library's rule. The program comes by aot_xcall.
     if (code_of((const void *)frame[1], 1) == C_PROGRAM) return;
-    // Concurrency's memory can hold a 2 that Combine wrote, x86_64's second nil. So the program's third one, a 2 as well, isn't
-    // written there: next_call makes it from x86_64's.
-    if (*ref == 2 * (u64)(tag - 1) && nil_program(ref, frame, tag == 2)) *ref = tag - 1;
+    // Not by way of Concurrency: nothing there tells whose sequence it is that ends. Such a call starts at the queue, as the task
+    // that waits for the element isn't on the stack, and native code has task groups and streams of its own, whose compiler has
+    // put x86_64's number into the comparison (Finder: DesktopServicesUI retained a 1). The program's get theirs from next_call.
+    if (*ref == 2 * (u64)(tag - 1) && nil_program(ref, frame)) *ref = tag - 1;
 }
 #define NIL_FN(i) static u32 nil_tag_##i(const void *v, u32 empties, const void *md) { \
         u64 ref; \
         memcpy(&ref, (const u8 *)v + nil_types[i].at, 8); \
-        if (ref - 1 < NILS && (ref == 1 || (ref < empties && nil_program(v, __builtin_frame_address(0), 0)))) return (u32)ref + 1; \
+        if (ref - 1 < NILS && (ref == 1 || (ref < empties && nil_program(v, __builtin_frame_address(0))))) return (u32)ref + 1; \
         return nil_was[i](v, empties, md); \
     } \
     static void nil_store_##i(void *v, u32 tag, u32 empties, const void *md) { \
