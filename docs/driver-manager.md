@@ -52,7 +52,7 @@ is text from the file and NOT verified: say "says it is from", never "is from". 
 | `not-a-driver` | | This is not a kernel extension. |
 | `several` | the kexts found | There is more than one driver in this file. Unpack it and choose one. |
 | `none` | | There is no driver (.kext) in this file. |
-| `damaged` | detail | This file is damaged or incomplete. |
+| `damaged` | detail (not said to people) | This file is damaged. Download it again. |
 | `too-big` | | This driver is too big to add. Nothing was changed. |
 | `apple` | id | Apple's own drivers come only with macOS 27.3. |
 | `protected` | id | This driver protects macOS and only comes with Anathema. |
@@ -93,7 +93,7 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
 | `no-parts` | the parts are missing (an installation from before 0.1.3 has no service and no socket at all, see 2) | This installation can't add drivers yet. Update Anathema to 0.1.3 or newer first. |
 | `parts-other` | parts don't belong to this system (an update brought another collection) | The files needed to add drivers don't match this version of Anathema. |
 | `no-room` | + `needed_mb`, `free_mb` | Not enough room on the boot partition: N MB needed, N MB free. |
-| `disk-full` | macOS volume | Not enough free space on the macOS drive. |
+| `disk-full` | macOS volume | The macOS drive is full. Free some space and try again. Nothing was changed. |
 | `update-waiting` | a system update is not finished | An update is waiting for a restart. Restart first, then try again. |
 | `boot-partition-open` | + `detail`: macOS has the boot partition mounted | Anathema's boot partition is open. Eject the drive called EFI and try again. |
 | `no-boot-partition` | + `detail` | Anathema's boot partition wasn't found. |

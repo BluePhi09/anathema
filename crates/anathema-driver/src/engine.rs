@@ -73,7 +73,12 @@ fn bad<T>(code: &'static str) -> Result<T, Bad> {
 }
 
 fn internal(e: impl std::fmt::Display) -> Bad {
-    Bad("internal", json!({"detail": e.to_string()}))
+    let e = e.to_string();
+    // ENOSPC, however deep it comes from: a full drive is nothing that "went wrong"
+    if e.contains("(os error 28)") {
+        return Bad("disk-full", json!({}));
+    }
+    Bad("internal", json!({"detail": e}))
 }
 
 fn boot_fault(e: Fault) -> Bad {
@@ -757,4 +762,16 @@ pub fn private(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{internal, line};
+
+    #[test]
+    fn a_full_drive_is_said_plainly() {
+        let e = std::io::Error::from_raw_os_error(28);
+        let said = crate::words::fault(&line(Err(internal(e))));
+        assert_eq!(said, "The macOS drive is full. Free some space and try again. Nothing was changed.");
+    }
 }

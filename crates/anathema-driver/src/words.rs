@@ -18,7 +18,8 @@ pub fn refused(v: &Value) -> String {
         "not-a-driver" => "This is not a driver (a kernel extension, .kext).".into(),
         "several" => format!("There is more than one driver in this file: {n}. Unpack it and choose one."),
         "none" => "There is no driver (.kext) in this file.".into(),
-        "damaged" => format!("This file is damaged or incomplete ({n})."),
+        // what exactly is wrong stays in the answer's `names`: it means nothing to most people
+        "damaged" => "This file is damaged. Download it again.".into(),
         "too-big" => "This driver is too big to add. Nothing was changed.".into(),
         "apple" => "Apple's own drivers come only with macOS 27.3.".into(),
         "protected" => "This driver protects macOS and only comes with Anathema.".into(),
@@ -45,7 +46,7 @@ pub fn fault(v: &Value) -> String {
         "no-parts" => "This installation can't add drivers yet. Update Anathema to 0.1.3 or newer first.".into(),
         "parts-other" => "The files needed to add drivers don't match this version of Anathema.".into(),
         "no-room" => format!("There is not enough room on the boot partition: {} MB needed, {} MB free.", v["needed_mb"], v["free_mb"]),
-        "disk-full" => "There is not enough free space on the macOS drive.".into(),
+        "disk-full" => "The macOS drive is full. Free some space and try again. Nothing was changed.".into(),
         "update-waiting" => "An update is waiting for a restart. Restart first, then try again.".into(),
         "boot-partition-open" => "Anathema's boot partition is open. Eject the drive called EFI and try again.".into(),
         "no-boot-partition" => "Anathema's boot partition wasn't found.".into(),
@@ -130,6 +131,12 @@ pub fn window(state: &Value) -> Option<(String, String, bool)> {
 mod tests {
     use super::window;
     use serde_json::json;
+
+    #[test]
+    fn a_damaged_file_is_said_without_the_parsers_words() {
+        let v = json!({"code": "damaged", "count": 1, "names": ["no zip end of central directory"]});
+        assert_eq!(super::refused(&v), "This file is damaged. Download it again.");
+    }
 
     #[test]
     fn only_a_driver_that_was_switched_off_gets_a_warning() {
