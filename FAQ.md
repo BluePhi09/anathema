@@ -94,6 +94,12 @@ Use test accounts with unique, disposable passwords. Rebuild older sticks to pic
 
 The kernel has storage drivers and can see internal disks. Writing USB media and installing to a target are separate destructive operations. Back up your data and disconnect drives you want to protect.
 
+### Does FileVault work?
+
+No. The disk macOS starts from is **not encrypted**, and FileVault can't change that on Anathema yet. Older versions let you turn the switch on in System Settings and then encrypted nothing: if you did that, your data isn't protected. The switch is now off and can't be turned on. macOS says "This setting has been configured by a profile" beside it; that is Anathema's own setting, nobody manages your PC.
+
+Other drives can be encrypted: use APFS (Encrypted) in Disk Utility, or Encrypt in Finder. Keep the password, there is no other way in.
+
 ### Is it legal?
 
 Anathema contains no Apple code, firmware or images. Apple's license for macOS says it may be used on Apple-branded hardware. Anathema is research into how the platform works. What you do with it is your responsibility. This is not legal advice.
