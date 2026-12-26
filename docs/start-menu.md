@@ -20,7 +20,7 @@ Firmware differs a lot. Some add entries of their own, some reorder the list by 
 | Only Anathema | An entry that starts macOS directly. There is no start menu. |
 | Another system, and you keep it first (the preselected choice) | The other system first in the order, Anathema last. |
 | Another system, and you choose macOS first | Anathema first, the other system right behind it. |
-| A drive that could not be read | Anathema last in the order. Its menu asks. Nothing of the other system is moved. |
+| A drive that could not be read | Anathema last in the order. Its menu asks while the drive can be read at a start, and counts down to macOS when it still can't be read or is gone. Nothing of the other system is moved. |
 
 If the PC does not keep the order it was given, the installer puts the old order back and says so.
 

@@ -4,6 +4,7 @@
 use super::disks::{self, part_name};
 use crate::model::CertFile;
 use crate::bcd::{self, Behind};
+use crate::bootmove::KnownBy;
 use crate::efi;
 use crate::gpt::{self, *};
 use crate::model::*;
@@ -1155,7 +1156,7 @@ enum Scan {
     Several(Vec<Found>),
     /// a drive with nothing the menu can start; true: it was read and holds an old system; then the partitions of all
     /// such drives, empty when one of them has none to know it by
-    Unclear(String, bool, Vec<[u8; 16]>),
+    Unclear(String, bool, KnownBy),
 }
 
 /// Whether a drive without a GPT may start a system: a partition marked active (Windows in BIOS mode, older Linux), or
@@ -1201,11 +1202,12 @@ fn holds_a_system(esp: &Path) -> bool {
 /// and has no name (true: an old one); and the USB drives with such a thing, which don't count. `mounted` shows a boot partition's files, false when they can't be read;
 /// `named` gives the start-up files the firmware's own entries name on a partition.
 #[allow(clippy::type_complexity)]
-fn loaders_on(all: &[Disk], target: &Disk, place: &Place, open: &dyn Fn(&Disk) -> Option<File>, mounted: &dyn Fn(&Disk, u32, &mut dyn FnMut(&Path)) -> bool, named: &dyn Fn([u8; 16]) -> Vec<(String, String)>) -> (Vec<Found>, Option<(String, bool, Vec<[u8; 16]>)>, Vec<String>) {
+fn loaders_on(all: &[Disk], target: &Disk, place: &Place, open: &dyn Fn(&Disk) -> Option<File>, mounted: &dyn Fn(&Disk, u32, &mut dyn FnMut(&Path)) -> bool, named: &dyn Fn([u8; 16]) -> Vec<(String, String)>) -> (Vec<Found>, Option<(String, bool, KnownBy)>, Vec<String>) {
     let mut unclear: Option<(String, bool)> = None;
     let mut left_out: Vec<String> = vec![];
-    // the partitions of every drive that counts without a name, and whether one of them has none
-    let (mut seen, mut unknown): (Vec<[u8; 16]>, bool) = (vec![], false);
+    // the partitions of every drive that counts without a name, the size of each that shows none, and whether nothing
+    // tells one of them (its size says nothing about the drive the menu is on itself)
+    let (mut known, mut unknown) = (KnownBy::default(), false);
     let mut found: Vec<Found> = vec![];
     // two drives that would be called the same are told apart by their serial numbers
     let name = |d: &Disk| crate::model::drive_name(all, d);
@@ -1219,8 +1221,11 @@ fn loaders_on(all: &[Disk], target: &Disk, place: &Place, open: &dyn Fn(&Disk) -
         let mut doubt = |old: bool, was_read: bool| {
             if d.bus != Bus::Usb || d.id == target.id || !was_read {
                 unclear.get_or_insert_with(|| (name(d), old));
-                seen.extend(&ids);
-                unknown |= ids.is_empty();
+                known.seen.extend(&ids);
+                if ids.is_empty() {
+                    known.sizes.push(d.size);
+                    unknown |= d.id == target.id;
+                }
             } else if !left_out.contains(&name(d)) {
                 left_out.push(name(d));
             }
@@ -1287,12 +1292,14 @@ fn loaders_on(all: &[Disk], target: &Disk, place: &Place, open: &dyn Fn(&Disk) -
             }
         }
     }
-    seen.sort_unstable();
-    seen.dedup();
+    known.seen.sort_unstable();
+    known.seen.dedup();
+    known.sizes.sort_unstable();
+    known.sizes.dedup();
     if unknown {
-        seen.clear();
+        known = KnownBy::default();
     }
-    (found, unclear.map(|(on, old)| (on, old, seen)), left_out)
+    (found, unclear.map(|(on, old)| (on, old, known)), left_out)
 }
 
 /// What a firmware knows the partitions of a drive by: each one's own id in a GPT, the drive's signature in an MBR.
@@ -1484,7 +1491,7 @@ impl Found {
 /// `scan` where nobody can be asked any more: several that were not chosen from are left alone, and the menu asks.
 fn settled(scan: Scan) -> Scan {
     match scan {
-        Scan::Several(s) => Scan::Unclear(s.first().map(|f| f.on.clone()).unwrap_or_default(), false, s.iter().map(|f| f.loader.unique).collect()),
+        Scan::Several(s) => Scan::Unclear(s.first().map(|f| f.on.clone()).unwrap_or_default(), false, KnownBy { seen: s.iter().map(|f| f.loader.unique).collect(), sizes: vec![] }),
         other => other,
     }
 }
@@ -1825,7 +1832,7 @@ mod tests {
         // nothing on it, and the installer's own
         assert_eq!(look_at("usb-empty", Bus::Usb, None, false, &vec![0; (sectors * SECTOR) as usize], None), (no_name.clone(), None, false));
         assert_eq!(look_at("usb-no-files", Bus::Usb, None, false, &gpt_drive(), Some(&[])), (no_name.clone(), None, false));
-        // what the menu will look for: the partitions of every drive that counts, none when one of them has none
+        // what the menu will look for: the partitions of the drive that counts, its size when it shows none
         let seen = |bus, sectors: &[u8]| {
             let image = std::env::temp_dir().join(format!("anathema-ids-{}", std::process::id()));
             fs::write(&image, sectors).unwrap();
@@ -1836,16 +1843,30 @@ mod tests {
             let _ = fs::remove_file(&image);
             (ids, unread.map(|u| u.2))
         };
-        assert_eq!(seen(Bus::Usb, &gpt_drive()), (vec![[9; 16]], Some(vec![[9; 16]])));
+        assert_eq!(seen(Bus::Usb, &gpt_drive()), (vec![[9; 16]], Some(KnownBy { seen: vec![[9; 16]], sizes: vec![] })));
         // an MBR drive is known by its signature; without one, or without any partition, by nothing
         let mut old = active();
-        assert_eq!(seen(Bus::Sata, &old), (vec![], Some(vec![])));
+        assert_eq!(seen(Bus::Sata, &old), (vec![], Some(KnownBy { seen: vec![], sizes: vec![old.len() as u64] })));
         old[440..444].copy_from_slice(&[1, 2, 3, 4]);
         let mut id = [0; 16];
         id[..4].copy_from_slice(&[1, 2, 3, 4]);
-        assert_eq!(seen(Bus::Sata, &old), (vec![id], Some(vec![id])));
+        assert_eq!(seen(Bus::Sata, &old), (vec![id], Some(KnownBy { seen: vec![id], sizes: vec![] })));
         old[450] = 0;
         assert_eq!(seen(Bus::Sata, &old).0, Vec::<[u8; 16]>::new());
+        // a drive that can't be read (here: a file open for writing only) next to one that can: both are looked for.
+        // Not so when it is the drive macOS goes to: the menu is on that one itself
+        let image = std::env::temp_dir().join(format!("anathema-dead-{}", std::process::id()));
+        fs::write(&image, gpt_drive()).unwrap();
+        let size = gpt_drive().len() as u64;
+        let disk = |id: &str, size: u64, unrecognised: bool| Disk { id: id.into(), model: "T".into(), serial: id.into(), size, bus: Bus::Sata, rotational: false, table: "".into(), parts: vec![], systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised, guid: String::new() };
+        let known = |target: &str| {
+            let all = [disk("sdx", size, false), disk("sdy", 4096 * 1024, true)];
+            let open = |d: &Disk| if d.id == "sdy" { OpenOptions::new().write(true).open(&image).ok() } else { File::open(&image).ok() };
+            loaders_on(&all, &disk(target, size, false), &Place::Beside(Region { start: 0, size: 0, partition: None }), &open, &|_, _, _| false, &|_| vec![]).1.unwrap().2
+        };
+        assert_eq!(known("nvme0n1"), KnownBy { seen: vec![[9; 16]], sizes: vec![4096 * 1024] });
+        assert_eq!(known("sdy"), KnownBy::default());
+        fs::remove_file(&image).unwrap();
         assert_eq!(look_at("usb-ours", Bus::Usb, Some(Refusal::BootMedium), false, &gpt_drive(), Some(live)), (no_name, None, false));
     }
 

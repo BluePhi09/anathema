@@ -96,6 +96,43 @@ pub struct Unread {
     pub macos: bool,
     /// partitions of the drives this is about, to see whether any of them is still there. Empty: nothing can tell
     pub seen: alloc::vec::Vec<[u8; 16]>,
+    /// how large those of them are (in bytes) on which the installer saw no partition
+    pub sizes: alloc::vec::Vec<u64>,
+}
+
+/// What is known now about the drives the settings are about.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Meant {
+    /// one of them is there and can be read, or nothing can tell
+    Here,
+    /// none can be read, and there is a drive that gives nothing but errors
+    Unreadable,
+    /// none is in the PC
+    Gone,
+}
+
+/// `part`: a partition the settings name is there. `drives`: every drive but the menu's own, its size and whether its
+/// first block could be read.
+pub fn meant(seen: bool, sizes: &[u64], old: bool, part: bool, drives: &[(u64, bool)]) -> Meant {
+    let broken = drives.iter().any(|d| !d.1);
+    if part || drives.iter().any(|d| d.1 && sizes.contains(&d.0)) {
+        Meant::Here
+    } else if !seen && sizes.is_empty() {
+        // settings from before the installer wrote what to look for: it could not read a drive then, and there is
+        // none now that can be read
+        if !old && broken && !drives.iter().any(|d| d.1) { Meant::Unreadable } else { Meant::Here }
+    } else if broken {
+        Meant::Unreadable
+    } else {
+        Meant::Gone
+    }
+}
+
+/// Whether macOS is all this PC can start, so that asking would be for nothing at every start. `chosen`: the other
+/// system is the one that starts by itself. Then macOS takes its place only where its drive was taken out, and never
+/// because that drive has gone bad.
+pub fn only_macos(meant: Meant, chosen: bool) -> bool {
+    meant == Meant::Gone || meant == Meant::Unreadable && !chosen
 }
 
 /// A partition's id as the settings write it: 32 hex digits.
@@ -114,8 +151,10 @@ pub fn parse_unread(text: &str) -> Option<Unread> {
     let value = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='));
     let on: String = value("unread")?.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(80).collect();
     // one line that is not an id, and nothing is known for sure about which drives are meant
-    let seen = text.lines().filter_map(|l| l.trim().strip_prefix("seen=")).map(id).collect::<Option<_>>().unwrap_or_default();
-    (!on.is_empty()).then(|| Unread { on, old: value("why") == Some("old"), macos: value("default") == Some("macos"), seen })
+    let seen = text.lines().filter_map(|l| l.trim().strip_prefix("seen=")).map(id).collect::<Option<_>>();
+    let sizes = text.lines().filter_map(|l| l.trim().strip_prefix("size=")).map(|v| v.parse().ok()).collect::<Option<_>>();
+    let (seen, sizes) = seen.zip(sizes).unwrap_or_default();
+    (!on.is_empty()).then(|| Unread { on, old: value("why") == Some("old"), macos: value("default") == Some("macos"), seen, sizes })
 }
 
 /// Whether "without restarting" is offered. It starts the other system another way than its own boot entry does, so
@@ -237,12 +276,12 @@ pub fn not_started(what: &str, macos: bool, refused: bool) -> String {
     alloc::format!("{what} could not be started.\n{next}")
 }
 
-/// Whether the menu counts down: to what was chosen, or to macOS when the other drive is not in the PC. `readable`: the
+/// Whether the menu counts down: to what was chosen, or to macOS when it is all there is. `readable`: the
 /// settings were understood (of either kind). `macos`: macOS is the choice, by default or asked for this once.
-/// `other_ready`: the other system is there, has its entry, and nothing is wrong with it. `gone`: no partition of the
-/// other drive is there, so waiting for a key would be for nothing, at every start. `stopped`: the loop guard.
-pub fn counts_down(readable: bool, macos: bool, other_ready: bool, gone: bool, stopped: bool) -> bool {
-    readable && !stopped && (macos || other_ready || gone)
+/// `other_ready`: the other system is there, has its entry, and nothing is wrong with it. `alone`: see
+/// `only_macos`. `stopped`: the loop guard.
+pub fn counts_down(readable: bool, macos: bool, other_ready: bool, alone: bool, stopped: bool) -> bool {
+    readable && !stopped && (macos || other_ready || alone)
 }
 
 /// Whether a boot entry is switched on (the first bit of its attributes).
@@ -568,13 +607,43 @@ mod tests {
     }
 
     #[test]
+    fn a_drive_that_went_bad_does_not_hold_up_macos() {
+        const A: u64 = 500_107_862_016;
+        const B: u64 = 1_000_204_886_016;
+        // what is meant: partitions, sizes, an old system; a partition is there; the drives there -> what it is, and
+        // whether macOS starts by itself where the menu was to ask, and where the other system is the default
+        for (what, seen, sizes, old, part, drives, is, ask, chosen) in [
+            ("its partition is there", true, &[][..], false, true, &[(A, true)][..], Meant::Here, false, false),
+            ("taken out", true, &[], false, false, &[], Meant::Gone, true, true),
+            ("taken out, another drive is fine", true, &[], false, false, &[(B, true)], Meant::Gone, true, true),
+            ("went bad", true, &[], false, false, &[(A, false)], Meant::Unreadable, true, false),
+            ("an old system's drive went bad", true, &[], true, false, &[(A, false)], Meant::Unreadable, true, false),
+            ("never could be read", false, &[A], false, false, &[(A, false)], Meant::Unreadable, true, false),
+            ("can be read again", false, &[A], false, false, &[(A, true)], Meant::Here, false, false),
+            ("never could be read, taken out", false, &[A], false, false, &[(B, true)], Meant::Gone, true, true),
+            ("one bad, the other one is back", true, &[A], false, true, &[(A, false), (B, true)], Meant::Here, false, false),
+            ("old settings, still bad", false, &[], false, false, &[(A, false)], Meant::Unreadable, true, false),
+            ("old settings, a readable drive may be it", false, &[], false, false, &[(A, false), (B, true)], Meant::Here, false, false),
+            ("old settings, nothing there", false, &[], false, false, &[], Meant::Here, false, false),
+            ("old settings, an old system", false, &[], true, false, &[(A, false)], Meant::Here, false, false),
+        ] {
+            let got = meant(seen, sizes, old, part, drives);
+            assert_eq!((got, only_macos(got, false), only_macos(got, true)), (is, ask, chosen), "{what}");
+        }
+    }
+
+    #[test]
     fn the_menu_counts_down_only_to_what_was_chosen() {
         let ask = parse_unread("unread=500 GB drive\nwhy=old\ndefault=ask\n").unwrap();
-        assert_eq!(ask, Unread { on: "500 GB drive".into(), old: true, macos: false, seen: alloc::vec![] });
+        assert_eq!(ask, Unread { on: "500 GB drive".into(), old: true, macos: false, seen: alloc::vec![], sizes: alloc::vec![] });
         let ids = |lines: &str| parse_unread(&alloc::format!("unread=a\n{lines}")).unwrap().seen;
         assert_eq!(ids("seen=09090909090909090909090909090909\nseen=01000000000000000000000000000000\n"), alloc::vec![[9; 16], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]);
         // a damaged line: what is left could miss the drive that is still there
         assert!(ids("seen=09090909090909090909090909090909\nseen=0909\n").is_empty());
+        let both = |lines: &str| parse_unread(&alloc::format!("unread=a\n{lines}")).map(|u| (u.seen.len(), u.sizes)).unwrap();
+        assert_eq!(both("seen=09090909090909090909090909090909\nsize=500107862016\n"), (1, alloc::vec![500107862016]));
+        assert_eq!(both("seen=09090909090909090909090909090909\nsize=5x\n"), (0, alloc::vec![]));
+        assert_eq!(both("seen=0909\nsize=5\n"), (0, alloc::vec![]));
         let mac = parse_unread("unread=a\nwhy=read\ndefault=macos\n").unwrap();
         assert!(mac.macos);
         assert_eq!(parse("unread=a\ndefault=macos\n"), None);
@@ -678,6 +747,8 @@ mod tests {
             "Choose it in the PC's boot menu.",
             "Check that its drive is plugged in.",
             "Its system is in the PC's boot menu.",
+            "A drive in this PC could not be read.",
+            "macOS starts without it.",
             "Arrows and Enter, or the number",
             "This is normal.",
         ]

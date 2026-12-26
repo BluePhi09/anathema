@@ -107,6 +107,7 @@ It asks instead of guessing. Choose your system.
 - **"This PC does not restart into the other system by itself."** Choose the entry that ends in "started from here", or use the PC's boot menu. You also see this after eight starts in a row within a few minutes, for example during Windows updates. Then nothing is wrong. With Windows and BitLocker, "started from here" may ask for your recovery key.
 - **A drive could not be read, or holds an older kind of system.** Start that system from the PC's boot menu.
 - **Your other system was not found.** Take other USB drives out, then look for it in the PC's boot menu.
+- **"A drive in this PC could not be read."** The drive of the system you start first gives errors. The menu waits, so that macOS does not take its place by itself. macOS starts with Enter. Check the drive's cable, and save what is on it while you can.
 - Some systems start only from a drive's standard start-up file and have no entry of their own. With such a system the menu waits at each start, unless you chose macOS first.
 
 ## At the login window
