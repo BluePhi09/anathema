@@ -8,12 +8,14 @@
     {"match": {"vendor": "Apple"}, "status": "unsupported", "detail": "Anathema boots PCs; a Mac only builds the stick"}
   ],
   "storage": [
+    {"match": {"vendor": 32902, "remapped": true}, "status": "unsupported", "detail": "NVMe drive hidden behind Intel RAID mode (RST): no driver; switch from RAID to AHCI in the firmware setup"},
     {"match": {"class": 262, "progif": 1}, "status": "supported", "detail": "AHCI"},
     {"match": {"class": 262}, "status": "supported", "detail": "AHCI"},
     {"match": {"class": 260, "vendor": 32902, "device": 10274}, "status": "supported", "detail": "Intel RAID mode, driven as AHCI"},
     {"match": {"class": 260, "vendor": 32902, "device": [10274, 10278, 10282, 35844, 35845, 35846, 35847, 35854, 35855, 39940, 39941, 39942, 39943, 39950, 39951, 35972, 35973, 35974, 35975, 35982, 35983, 40069, 40071, 40079, 40197, 40199, 41221, 41222, 41223, 41231, 41606, 41614, 41814, 727, 1750, 1751, 41862, 17364, 17365, 17366, 17367]}, "status": "partial", "detail": "Intel RAID mode, driven as AHCI; only 8086:2822 has run on a PC"},
-    {"match": {"class": 260, "vendor": 32902, "device": [8221, 10432, 18047, 19517, 32011, 39435, 42879, 44299]}, "status": "partial", "detail": "Intel VMD with NVMe drives behind it (AnathemaVMD): tried in a simulated PC only, no real one yet; doesn't work with the IOMMU on. Drives joined in a RAID aren't supported"},
-    {"match": {"class": 260}, "status": "unsupported", "detail": "switch the SATA mode to AHCI in the firmware setup"},
+    {"match": {"class": 260, "vendor": 32902, "device": [8221, 10432, 18047, 19517, 32011, 39435, 42879, 44299]}, "status": "partial", "detail": "Intel VMD with NVMe drives behind it (AnathemaVMD), RAID drives kept untouched (AnathemaDriveGuard): new, tried in a simulated PC only, no real one yet; doesn't work with the IOMMU on. Drives joined in a RAID aren't supported"},
+    {"match": {"class": 260, "vendor": [32902, 4130, 4098]}, "status": "unsupported", "detail": "RAID mode: no driver; switch from RAID to AHCI in the firmware setup (Intel VMD off; AMD boards: NVMe RAID off too)"},
+    {"match": {"class": 260}, "status": "unsupported", "detail": "RAID card: no driver"},
     {"match": {"class": 257}, "status": "unsupported", "detail": "IDE mode: no driver; switch the SATA mode from IDE to AHCI in the firmware setup"},
     {"match": {"class": 263}, "status": "unsupported", "detail": "SAS card: no driver"},
     {"match": {"class": 264}, "status": "partial", "detail": "NVMe driver is Apple's; not tried on real hardware"}
@@ -58,6 +60,7 @@
     {"match": {"vendor": 4098}, "status": "partial", "detail": "framebuffer only, not tried"}
   ],
   "audio": [
+    {"match": {"class": 1152, "vendor": 4130, "device": 5602}, "status": "unsupported", "detail": "AMD audio coprocessor (built-in microphones, on some laptops the speakers too): no driver"},
     {"match": {"vendor": 6900}, "status": "unknown", "detail": "virtio-sound: not tried"},
     {"match": {"class": 1027, "vendor": 4098, "device": [17275, 17283]}, "status": "unsupported", "detail": "old AMD chipset sound (SB450 to SB950): AnathemaHDA passes over vendor 1002"},
     {"match": {"class": 1027, "vendor": 4098}, "status": "unsupported", "detail": "HDMI and DisplayPort sound of AMD graphics: no driver"},

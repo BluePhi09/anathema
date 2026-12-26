@@ -888,7 +888,7 @@ impl App {
         let offered = |d: &Disk| d.refusal.is_none() || !d.regions().is_empty();
         let usable = disks.iter().filter(|d| offered(d)).count();
         if disks.is_empty() {
-            w::notice(ui, Tone::Note, "No drives found.", "This PC shows no internal drive. If it has one, its storage may be set to RAID in the PC’s setup screen (BIOS): switch that to AHCI and start again, or choose Look again.", |_| {});
+            w::notice(ui, Tone::Note, "No drives found.", "This PC shows no internal drive. If it has one, its storage may be set to RAID in the PC’s setup screen (BIOS): switch that to AHCI and start again, or choose Look again. Back up first: an installed Windows may not start after the change.", |_| {});
             return;
         }
         w::para(ui, Type::Title, INK, format!("Choose where macOS goes: a whole drive of {} or more, which is erased, or {} of free space on a drive that has another system, which keeps everything else. Nothing changes until you confirm.", human_size(DISK_MIN), human_size(REGION_MIN)));
@@ -2070,11 +2070,14 @@ pub fn describe(i: &CheckItem) -> Row {
         ("secure-boot", Unsupported | Partial, _) => "If this PC has Windows with BitLocker, save its recovery key first: Windows can ask for it afterwards. Then turn Secure Boot off in the PC’s setup screen (BIOS), before starting macOS.",
         ("secure-boot", Unknown, _) => "We couldn’t tell whether Secure Boot is on. If macOS doesn’t start: if Windows uses BitLocker, save its recovery key first, then turn Secure Boot off in the PC’s setup screen (BIOS).",
         ("storage", Supported, _) => "Your drives can be used.",
+        ("storage", Partial, _) if new => "New: your drives sit behind Intel VMD, and our driver for it has only run in a simulated PC. If macOS doesn’t find them, turn VMD off in the PC’s setup screen (BIOS). An installed Windows may not start afterwards, so back up first.",
         ("storage", Partial, _) => "Your drives should work. This kind hasn’t been tried on many PCs yet.",
         ("storage", Unknown, _) => "We don’t know yet whether macOS can use these drives.",
         ("storage", Unsupported, _) if i.detail.starts_with("IDE mode") => "macOS can’t use drives in IDE mode. In the PC’s setup screen (BIOS), switch the storage setting from IDE to AHCI, then start the installer again.",
         ("storage", Unsupported, _) if i.detail.starts_with("SAS") => "macOS can’t use drives on this card.",
-        ("storage", Unsupported, _) => "macOS can’t use the drives the way this PC is set up. In the PC’s setup screen (BIOS), switch the storage setting from RAID to AHCI, then start the installer again.",
+        ("storage", Unsupported, _) if i.detail.starts_with("RAID card") => "macOS can’t use drives on this RAID card.",
+        ("storage", Unsupported, _) if i.detail.starts_with("NVMe drive hidden") => "This PC hides an NVMe drive behind its RAID setting, so macOS can’t see it. In the PC’s setup screen (BIOS), switch the storage setting from RAID to AHCI, then start the installer again. Back up first: an installed Windows may not start afterwards, and drives joined into one (RAID) stop working as one.",
+        ("storage", Unsupported, _) => "macOS can’t see drives while this PC is set to RAID. In the PC’s setup screen (BIOS), switch the storage setting to AHCI (also turn off VMD or NVMe RAID if listed), then start the installer again. Back up first: an installed Windows may not start afterwards, and drives joined into one (RAID) stop working as one.",
         ("network", Supported, true) => "Wi-Fi works in macOS.",
         ("network", Partial, true) if new => "New: nobody has used this Wi-Fi on a real PC yet. Keep an Ethernet cable at hand, and please tell us whether it works.",
         ("network", Partial, true) => "Wi-Fi should work in macOS. It hasn’t been tried on every PC yet.",
@@ -2092,6 +2095,7 @@ pub fn describe(i: &CheckItem) -> Row {
         ("audio", Supported, _) => "Sound works in macOS.",
         ("audio", Partial, _) => "Sound from speakers and headphones should work in macOS. Microphones don’t yet.",
         ("audio", Unsupported, _) if i.detail.contains("HDMI") => "No sound over HDMI or DisplayPort in macOS yet. Use the PC’s own sound sockets.",
+        ("audio", Unsupported, _) if i.detail.starts_with("AMD audio coprocessor") => "The built-in microphone won’t work in macOS yet, and on some laptops the speakers won’t either.",
         ("audio", Unsupported, _) => "No sound in macOS on this PC for now.",
         ("audio", Unknown, _) => "We don’t know yet whether sound works in macOS on this PC.",
         ("card_reader", Partial, _) if new => "New: nobody has tried this one on a real PC yet. Please tell us whether it works.",
@@ -2111,7 +2115,7 @@ pub fn describe(i: &CheckItem) -> Row {
         ("cpu", Supported) => Some("Expected"),
         ("secure-boot", Supported) => Some("Good"),
         ("secure-boot", Partial | Unsupported) => Some("Turn off"),
-        ("network" | "card_reader" | "usb", Partial) if new => Some("New"),
+        ("storage" | "network" | "card_reader" | "usb", Partial) if new => Some("New"),
         ("usb", Partial) => Some("Works"),
         _ => None,
     };
@@ -2173,6 +2177,27 @@ mod tests {
             seen += new as u32;
         }
         assert!(seen >= 5, "only {seen} rows of the table say new");
+    }
+
+    /// Every storage and sound row of the core's table gets words of its own that agree with its verdict.
+    #[test]
+    fn hidden_drives_and_amd_audio_have_their_words() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../../../../crates/anathema-core/data/compat.json")).unwrap();
+        let row = |item: &str, status, detail: &str| describe(&CheckItem { item: item.into(), name: "1022:15e2".into(), status, detail: detail.into() });
+        for rule in table["storage"].as_array().unwrap() {
+            let detail = rule["detail"].as_str().unwrap();
+            let status = match rule["status"].as_str().unwrap() { "supported" => Support::Supported, "partial" => Support::Partial, _ => Support::Unsupported };
+            let r = row("storage", status, detail);
+            assert!(!r.detail.is_empty(), "{detail}");
+            assert_eq!(r.chip == Some("New"), detail.contains(": new, "), "{detail}");
+            // whoever is told to leave RAID mode is told what that can do to Windows
+            if detail.starts_with("RAID mode") || detail.starts_with("NVMe drive hidden") || detail.contains(": new, ") {
+                assert!(r.detail.contains("AHCI") || r.detail.contains("VMD off"), "{}", r.detail);
+                assert!(r.detail.contains("Windows"), "{}", r.detail);
+            }
+        }
+        let acp = table["audio"][0]["detail"].as_str().unwrap();
+        assert!(row("audio", Support::Unsupported, acp).detail.contains("microphone"));
     }
 
     #[test]
