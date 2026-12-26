@@ -628,6 +628,8 @@ pub const KSA: &str = "System/Library/CoreServices/KeyboardSetupAssistant.app";
 pub const HEADLESS_OFF: &[&str] = &[
     "com.apple.WindowServer",
     "com.apple.loginwindow",
+    // its first session start asks loginwindow; without it logind kills itself in libxpc, one crash report per start
+    "com.apple.logind",
 ];
 /// The line the headless image prints on the serial console once launchd runs jobs and the root volume is writable,
 /// with the seconds since the kernel started and the serial ttys there are (one of them is the daemon's line).
