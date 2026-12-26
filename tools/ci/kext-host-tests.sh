@@ -55,6 +55,8 @@ CC=clang bash "$K/AnathemaHDA/test/run.sh" >/dev/null
 echo "ok"
 echo "== AnathemaWiFi/test/run.sh"
 bash "$K/AnathemaWiFi/test/run.sh"
+echo "== AnathemaUSB2/tests/run.sh"
+bash "$K/AnathemaUSB2/tests/run.sh"
 echo "== AnathemaPVSCSI/tests/run.sh"
 bash "$K/AnathemaPVSCSI/tests/run.sh" quick
 echo "== shared/tests/run.sh"
