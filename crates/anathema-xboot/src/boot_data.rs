@@ -514,23 +514,47 @@ pub fn edid_sizes(edid: &[u8]) -> Vec<(usize, usize)> {
     out
 }
 
+/// On a screen taller than this macOS draws the firmware picture at 2x: sharp, but without a graphics driver twice as
+/// slow to the desktop and in drawing as half the size (measured at 3840x2160 in QEMU). The person can still choose it.
+const TALLEST_AT_1X: usize = 1600;
+
+/// The mode to use on a `size` screen whose own size is too fine: half of it, else the largest of the same shape up to
+/// 1440 lines. None: the screen is not that fine, or the firmware offers nothing that fits.
+fn readable(modes: &[(usize, usize)], size: (usize, usize)) -> Option<usize> {
+    let (w, h) = size;
+    if h <= TALLEST_AT_1X {
+        return None;
+    }
+    let half = modes.iter().position(|&m| m == (w / 2, h / 2) && m.1 >= 720);
+    // within 1%: 1366x768 and the like are not exact
+    let same_shape = |m: (usize, usize)| (m.0 * h).abs_diff(m.1 * w) * 100 <= m.1 * w;
+    half.or_else(|| {
+        (0..modes.len())
+            .filter(|&i| (720..=1440).contains(&modes[i].1) && same_shape(modes[i]))
+            .max_by_key(|&i| modes[i].1)
+    })
+}
+
 /// Which mode to switch to when nobody named one (`\anathema\xgop` absent); None: leave the firmware's mode. `modes`
 /// are the sizes the firmware offers in the current pixel format. The screen's own size first; else the current mode if
 /// it is big enough for macOS's windows (1024x768); else the largest, and with an EDID only one the screen names.
+/// Where that is taller than `TALLEST_AT_1X`, a readable size of the same shape instead.
 pub fn choose_gop_mode(modes: &[(usize, usize)], current: (usize, usize), edid: Option<&[u8]>) -> Option<usize> {
     let at = |size| modes.iter().position(|m| *m == size);
     let native = edid.and_then(edid_native);
-    if let Some(i) = native.and_then(at) {
-        return (modes[i] != current).then_some(i);
-    }
-    if current.0 >= 1024 && current.1 >= 768 {
-        return None;
-    }
-    let named = edid.map(edid_sizes).filter(|s| !s.is_empty());
-    let best = (0..modes.len())
-        .filter(|&i| named.as_ref().is_none_or(|n| n.contains(&modes[i])))
-        .max_by_key(|&i| modes[i].0 * modes[i].1)?;
-    (modes[best].0 * modes[best].1 > current.0 * current.1).then_some(best)
+    let wanted = if let Some(i) = native.and_then(at) {
+        Some(i)
+    } else if current.0 >= 1024 && current.1 >= 768 {
+        None
+    } else {
+        let named = edid.map(edid_sizes).filter(|s| !s.is_empty());
+        (0..modes.len())
+            .filter(|&i| named.as_ref().is_none_or(|n| n.contains(&modes[i])))
+            .max_by_key(|&i| modes[i].0 * modes[i].1)
+            .filter(|&i| modes[i].0 * modes[i].1 > current.0 * current.1)
+    };
+    let size = wanted.map_or(current, |i| modes[i]);
+    readable(modes, size).or(wanted).filter(|&i| modes[i] != current)
 }
 
 #[cfg(test)]
@@ -592,5 +616,25 @@ mod gop_choice_tests {
         assert_eq!(edid_native(&i), None);
         assert_eq!(choose_gop_mode(&OFFERED, (800, 600), Some(&[0; 128])), Some(4));
         assert_eq!(choose_gop_mode(&[], (800, 600), None), None);
+    }
+
+    #[test]
+    fn a_very_fine_screen_gets_a_size_that_can_be_read() {
+        // the list of OVMF's picture at 3840x2160, shortened
+        let ovmf = [(640, 480), (800, 600), (1280, 720), (1920, 1080), (2560, 1440), (2560, 1600), (3840, 2160)];
+        assert_eq!(choose_gop_mode(&ovmf, (3840, 2160), None), Some(3));
+        assert_eq!(choose_gop_mode(&ovmf, (800, 600), Some(&edid(3840, 2160))), Some(3));
+        // the person is already on it
+        assert_eq!(choose_gop_mode(&ovmf, (1920, 1080), None), None);
+        // 1440p and 1600 lines stay as they are
+        assert_eq!(choose_gop_mode(&ovmf, (2560, 1440), Some(&edid(2560, 1440))), None);
+        assert_eq!(choose_gop_mode(&ovmf, (2560, 1600), None), None);
+        // no half: the largest of the same shape
+        assert_eq!(choose_gop_mode(&[(1600, 900), (2560, 1440), (3840, 2160)], (3840, 2160), None), Some(1));
+        // a laptop's 2880x1800 (16:10)
+        assert_eq!(choose_gop_mode(&[(1024, 768), (1920, 1200), (2880, 1800)], (2880, 1800), None), Some(1));
+        // nothing of the same shape: the own size stays
+        assert_eq!(choose_gop_mode(&[(800, 600), (1024, 768), (3840, 2160)], (3840, 2160), None), None);
+        assert_eq!(choose_gop_mode(&[(800, 600), (3840, 2160)], (800, 600), None), Some(1));
     }
 }

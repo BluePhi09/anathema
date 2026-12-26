@@ -17,6 +17,9 @@ fn main() -> uefi::Status {
 fn main() {}
 
 #[cfg(target_os = "uefi")]
+mod size_menu;
+
+#[cfg(target_os = "uefi")]
 mod uefi_app {
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -3157,6 +3160,7 @@ mod uefi_app {
                 // \anathema\xgop (e.g. 1440x900) switches the mode first; without that file the screen's own size is
                 // taken (boot_data::choose_gop_mode). The kernel then gets the new mode's size, stride and framebuffer,
                 // read below. Only a mode in the current pixel format; none found: unchanged.
+                crate::size_menu::ask(&mut gop, &mut fs);
                 let cur = gop.current_mode_info();
                 let mut list = String::new();
                 let mut pick = None;
