@@ -663,6 +663,11 @@ impl Applier {
         let np = "/usr/local/sbin/anathema-bootfix";
         self.t.write_bytes(np, BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
+        // anathema-bootfix grows macOS's partition to this many bytes at the first start, and removes the file
+        if let Ok(bytes) = fs::read(pay.join("creds/grow")) {
+            self.t.write_bytes("/private/var/db/anathema-grow", &bytes, 0o644, 0, Some(0))?;
+            say("macOS takes over the installer's working space at its first start");
+        }
         let np = "/usr/local/sbin/anathema-datavol";
         self.t.write_bytes(np, DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));

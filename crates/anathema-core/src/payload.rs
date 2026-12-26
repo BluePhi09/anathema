@@ -428,6 +428,19 @@ pub fn keyboard(dir: &Path, id: Option<&str>) -> Result<String> {
     }
 }
 
+/// Keeps the size macOS's partition grows to at its first start (the installer's working space, when macOS was given all
+/// there is room for) beside the account for root-apply, and returns what it adds to the stamp of the root step.
+pub fn grow(dir: &Path, bytes: Option<&str>) -> Result<String> {
+    let file = dir.join("grow");
+    let Some(b) = bytes else {
+        let _ = fs::remove_file(&file);
+        return Ok(String::new());
+    };
+    let b: u64 = b.parse().context("--grow-to is a number of bytes")?;
+    fs::write(&file, format!("{b}\n"))?;
+    Ok(format!(" grow {b}"))
+}
+
 /// Keeps the time zone ("Europe/Berlin"), country ("DE") and language ("de") chosen in the installer beside the
 /// account for root-apply, and returns what they add to the stamp of the root step. A value nobody knows is logged and
 /// left out: it is no reason to stop.
@@ -586,7 +599,7 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
-    for name in ["user", "fullname", "keyboard", "region", "shd.b64", "kcpassword"] {
+    for name in ["user", "fullname", "keyboard", "region", "grow", "shd.b64", "kcpassword"] {
         if account.join(name).exists() {
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
@@ -827,6 +840,11 @@ mod tests {
     fn an_unknown_layout_does_not_stop_the_build_or_leave_an_old_one() {
         let d = std::env::temp_dir().join(format!("anathema-keyboard-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
+        assert_eq!(grow(&d, Some("1000000")).unwrap(), " grow 1000000");
+        assert_eq!(fs::read_to_string(d.join("grow")).unwrap(), "1000000\n");
+        assert!(grow(&d, Some("all")).is_err());
+        assert_eq!(grow(&d, None).unwrap(), "");
+        assert!(!d.join("grow").exists());
         assert_eq!(keyboard(&d, Some("fr")).unwrap(), " keyboard fr");
         assert_eq!(fs::read_to_string(d.join("keyboard")).unwrap(), "fr\n");
         for id in [Some("xx"), None] {

@@ -803,6 +803,20 @@ pub const MACOS_MAX: u64 = 512 * GIB;
 pub const SCRATCH_SIZE: u64 = 64 * GIB;
 pub const DISK_MIN: u64 = ESP_SIZE + MACOS_MIN + SCRATCH_SIZE + 2 * GIB;
 
+impl Layout {
+    /// macOS was given all there is room for: the bytes its partition grows to when macOS first starts, taking over the
+    /// working space behind it. None when less was chosen, or when MACOS_MAX is what stopped it (more than the working
+    /// space is left then). A MiB is left out, so that the target never passes the end of the space.
+    pub fn grows_to(&self) -> Option<u64> {
+        (self.macos < MACOS_MAX && self.scratch < SCRATCH_SIZE + GIB).then(|| (self.macos + self.scratch - MIB) / MIB * MIB)
+    }
+
+    /// What macOS has once it has started.
+    pub fn macos_after(&self) -> u64 {
+        self.grows_to().unwrap_or(self.macos)
+    }
+}
+
 /// The most macOS can get on a drive of this size: everything but the boot partition and the build area.
 pub fn macos_room(disk_size: u64) -> Option<u64> {
     if disk_size < DISK_MIN {
@@ -1291,6 +1305,24 @@ pub(crate) mod place_tests {
         empty.blank = false;
         let d = gpt_disk(vec![empty], 300 * GIB);
         assert!(d.regions().iter().all(|r| r.partition.is_none()));
+    }
+
+    #[test]
+    fn macos_grows_into_the_working_space_only_when_it_got_all_there_was_room_for() {
+        let disk = 128_035_676_160u64;
+        // a small drive: the recommended size is all there is room for
+        let l = layout_with(disk, None).unwrap();
+        assert_eq!(Some(l.macos), macos_room(disk));
+        let to = l.grows_to().unwrap();
+        assert!(to <= disk - ESP_SIZE - 4 * MIB && to > l.macos + SCRATCH_SIZE - 2 * MIB);
+        assert_eq!(layout_with(disk, Some(MACOS_MIN)).unwrap().grows_to(), None);
+        // a large drive: the recommended size leaves room on purpose, and the cap leaves far more than the working space
+        assert_eq!(layout_with(2000 * GIB, None).unwrap().grows_to(), None);
+        assert_eq!(layout_with(2000 * GIB, Some(MACOS_MAX)).unwrap().grows_to(), None);
+        // beside something: never past the end of the free stretch
+        let size = 200 * GIB;
+        let l = layout_beside(size, macos_room_beside(size)).unwrap();
+        assert!(l.grows_to().is_some_and(|to| to < size - ESP_SIZE));
     }
 
     #[test]
