@@ -27,6 +27,7 @@
 #include <string.h>
 #include <IOKit/IOKitLib.h>
 #include <objc/message.h>
+#include <objc/runtime.h>
 #include <sys/sysctl.h>
 #include <stdlib.h>
 #include "drivers.h"
@@ -451,6 +452,45 @@ static BOOL optedIn(const char **why, BOOL *processor)
 	return NO;
 }
 
+// Weather's cards without the capture of what is behind them (kPlainPanels says why): switched off, and a dark tint instead, on
+// which the white text stays readable under a white sky too. Their filters go as well, they would blur the tint's edges.
+// CABackdropLayer isn't in the SDK's headers, and the gate doesn't link QuartzCore: everybody with a Metal device loads it.
+static void (*oldSetGroup)(id, SEL, NSString *), (*oldSetEnabled)(id, SEL, BOOL), (*oldSetFilters)(id, SEL, NSArray *);
+static BOOL plainPanel(id layer) { return [[layer valueForKey:@"groupName"] isEqual:@(kPlainPanelGroup)]; }
+static void newSetEnabled(id layer, SEL sel, BOOL on) { oldSetEnabled(layer, sel, on && !plainPanel(layer)); }
+static void newSetFilters(id layer, SEL sel, NSArray *filters) { oldSetFilters(layer, sel, plainPanel(layer) ? nil : filters); }
+static void newSetGroup(id layer, SEL sel, NSString *name)
+{
+	oldSetGroup(layer, sel, name);
+	if (!plainPanel(layer)) return;
+	static CFTypeRef tint;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		CFTypeRef (*rgb)(double, double, double, double) = dlsym(RTLD_DEFAULT, "CGColorCreateGenericRGB");
+		if (rgb) tint = rgb(0, 0, 0, 0.25);
+		os_log(gateLog(), "%{public}s: its panels are plain, WindowServer draws in software", getprogname());
+	});
+	oldSetEnabled(layer, @selector(setEnabled:), NO);
+	oldSetFilters(layer, @selector(setFilters:), nil);
+	((void (*)(id, SEL, CFTypeRef))objc_msgSend)(layer, @selector(setBackgroundColor:), tint);
+}
+static void plainPanels(void)
+{
+	Class c = NSClassFromString(@"CABackdropLayer");
+	Method g = class_getInstanceMethod(c, @selector(setGroupName:)), e = class_getInstanceMethod(c, @selector(setEnabled:)),
+	       f = class_getInstanceMethod(c, @selector(setFilters:));
+	if (!g || !e || !f) {
+		os_log_error(gateLog(), "no CABackdropLayer with a group and a switch: the panels stay as they are");
+		return;
+	}
+	oldSetGroup = (void *)method_getImplementation(g);
+	oldSetEnabled = (void *)method_getImplementation(e);
+	oldSetFilters = (void *)method_getImplementation(f);
+	class_replaceMethod(c, @selector(setFilters:), (IMP)newSetFilters, method_getTypeEncoding(f));
+	class_replaceMethod(c, @selector(setEnabled:), (IMP)newSetEnabled, method_getTypeEncoding(e));
+	class_replaceMethod(c, @selector(setGroupName:), (IMP)newSetGroup, method_getTypeEncoding(g));
+}
+
 @implementation AnathemaMetalDevice
 
 // Metal makes the device with [[cls alloc] initWithAcceleratorPort:]. The decision is taken here, in +alloc: a
@@ -496,6 +536,10 @@ static BOOL optedIn(const char **why, BOOL *processor)
 		return nil;
 	}
 	if (processor) [impl anaProcessorOnly];
+	if (anaPlainPanels(processor, getprogname())) {
+		static dispatch_once_t once; // a program may make its device more than once
+		dispatch_once(&once, ^{ plainPanels(); });
+	}
 	os_log(gateLog(), "Metal device for %{public}s (%{public}s)", getprogname(), why);
 	return [impl allocWithZone:zone];
 }
