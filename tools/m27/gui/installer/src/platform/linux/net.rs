@@ -283,7 +283,7 @@ impl Net {
                     set("psk", &quoted)?;
                 }
             }
-            WifiSecurity::Enterprise => return Err(JoinError::Other("this network asks for a user name and a certificate".into())),
+            WifiSecurity::Enterprise => return Err(JoinError::Other("this network asks for a user name".into())),
         }
         c.ask(&format!("SELECT_NETWORK {id}")).map_err(other)?;
         let mut not_found = 0;
@@ -308,6 +308,48 @@ impl Net {
         r
     }
 
+    /// Signs in to an 802.1X network. The server must show a certificate from a public authority (or from the chosen file) for a name under
+    /// the login's domain, or the handshake ends before the password is sent. There is no way around the check.
+    pub fn sign_in(&self, iface: &str, net: &WifiNet, login: &Login) -> Result<(), JoinError> {
+        let Some(chosen) = &login.ca else { return self.sign_in_with(iface, net, login, Path::new(CA_BUNDLE)) };
+        // the certificates alone, not the file they came in; in RAM
+        fs::create_dir_all("/run/anathema").and_then(|()| fs::write(CHOSEN_CA, &chosen.pem)).map_err(|e| JoinError::Other(format!("the certificate could not be kept: {e}")))?;
+        self.sign_in_with(iface, net, login, Path::new(CHOSEN_CA))
+    }
+
+    fn sign_in_with(&self, iface: &str, net: &WifiNet, login: &Login, ca: &Path) -> Result<(), JoinError> {
+        let other = |e: String| JoinError::Other(e);
+        let domain = server_domain(&login.user, &login.server).ok_or(JoinError::Other("no server name to check".into()))?;
+        if fs::metadata(ca).map_or(true, |m| m.len() == 0) {
+            return Err(JoinError::Other("the list of certificate authorities is missing from this installer".into()));
+        }
+        let c = self.supplicant(iface).map_err(other)?;
+        c.attach().map_err(other)?;
+        let _ = c.ask("REMOVE_NETWORK all");
+        let id = c.ask("ADD_NETWORK").map_err(other)?.trim().to_string();
+        for (k, v) in eap_settings(net, login, &domain, ca) {
+            let r = c.ask(&format!("SET_NETWORK {id} {k} {v}")).map_err(other)?;
+            if !r.starts_with("OK") {
+                // without this setting the check could be weaker: give up
+                let _ = c.ask(&format!("REMOVE_NETWORK {id}"));
+                return Err(JoinError::Other(format!("the adapter refused the setting {k}")));
+            }
+        }
+        c.ask(&format!("SELECT_NETWORK {id}")).map_err(other)?;
+        let mut not_found = 0;
+        let mut verdict = None;
+        c.wait_event(Duration::from_secs(40), |e| {
+            verdict = eap_verdict(e, &domain, &mut not_found);
+            verdict.is_some()
+        });
+        let r = verdict.unwrap_or(Err(JoinError::Timeout));
+        if r.is_err() {
+            // at once: a supplicant that keeps trying a wrong password can get the account locked
+            let _ = c.ask(&format!("REMOVE_NETWORK {id}"));
+        }
+        r
+    }
+
     pub fn shutdown(&self) {
         for (_, mut c) in self.dhcp.lock().unwrap().drain() {
             let _ = c.kill();
@@ -318,6 +360,63 @@ impl Net {
             let _ = c.wait();
         }
     }
+}
+
+/// The public certificate authorities (Buildroot's ca-certificates package).
+const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+const CHOSEN_CA: &str = "/run/anathema/wifi-ca.pem";
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The network block of an 802.1X sign-in, as SET_NETWORK pairs.
+fn eap_settings(net: &WifiNet, login: &Login, domain: &str, ca: &Path) -> Vec<(&'static str, String)> {
+    let user = login.user.trim();
+    let mut v = vec![
+        ("ssid", hex(&net.ssid)),
+        ("scan_ssid", "1".into()),
+        ("key_mgmt", "WPA-EAP WPA-EAP-SHA256".into()),
+        ("ieee80211w", "1".into()),
+        ("eap", if login.method == EapMethod::Peap { "PEAP" } else { "TTLS" }.into()),
+        ("identity", hex(user)),
+        ("password", format!("\"{}\"", login.password)),
+        ("ca_cert", format!("\"{}\"", ca.display())),
+        ("domain_suffix_match", format!("\"{domain}\"")),
+        ("phase2", if login.method == EapMethod::TtlsPap { "\"auth=PAP\"" } else { "\"auth=MSCHAPV2\"" }.into()),
+    ];
+    // outside the encrypted tunnel only the realm is told, not who signs in
+    if let Some((_, realm)) = user.rsplit_once('@') {
+        v.push(("anonymous_identity", hex(&format!("anonymous@{realm}"))));
+    }
+    v
+}
+
+/// What an event of wpa_supplicant says about a sign-in that is under way; None: nothing yet. Only the start of an
+/// event is read, because what follows can quote the server's certificate.
+fn eap_verdict(event: &str, domain: &str, not_found: &mut u32) -> Option<Result<(), JoinError>> {
+    let e = event.strip_prefix('<').and_then(|r| r.split_once('>')).map_or(event, |(_, rest)| rest);
+    if e.starts_with("CTRL-EVENT-CONNECTED") {
+        return Some(Ok(()));
+    }
+    if let Some(r) = e.strip_prefix("CTRL-EVENT-EAP-TLS-CERT-ERROR reason=") {
+        // the numbers of wpa_supplicant's enum tls_fail_reason
+        return Some(Err(match r.split(' ').next().and_then(|n| n.parse::<u32>().ok()) {
+            Some(3 | 4) => JoinError::ServerDate,
+            Some(5 | 6 | 9 | 10) => JoinError::ServerName(domain.to_string()),
+            _ => JoinError::ServerUntrusted,
+        }));
+    }
+    if e.starts_with("CTRL-EVENT-EAP-FAILURE") || e.starts_with("CTRL-EVENT-AUTH-REJECT") {
+        return Some(Err(JoinError::SignInRefused));
+    }
+    if e.starts_with("CTRL-EVENT-NETWORK-NOT-FOUND") {
+        *not_found += 1;
+        if *not_found >= 3 {
+            return Some(Err(JoinError::NotFound));
+        }
+    }
+    None
 }
 
 /// wpa_supplicant's control interface: a datagram socket of our own, connected to the one it serves.
@@ -579,6 +678,42 @@ mod tests {
         assert_eq!((n[2].security, n[2].signal), (WifiSecurity::Open, 0));
         assert_eq!(n[3].security, WifiSecurity::Enterprise);
         assert_eq!(n[4].security, WifiSecurity::Wep);
+    }
+
+    #[test]
+    fn a_sign_in_always_checks_the_server() {
+        let net = WifiNet { ssid: "eduroam".into(), signal: 50, security: WifiSecurity::Enterprise };
+        for method in EapMethod::ALL {
+            let login = Login { user: "ada@Example.edu".into(), password: "pa \"ss".into(), method, server: String::new(), ca: None };
+            let domain = server_domain(&login.user, &login.server).unwrap();
+            let s: HashMap<_, _> = eap_settings(&net, &login, &domain, Path::new(CA_BUNDLE)).into_iter().collect();
+            assert_eq!(s["ca_cert"], "\"/etc/ssl/certs/ca-certificates.crt\"");
+            assert_eq!(s["domain_suffix_match"], "\"example.edu\"");
+            assert_eq!(s["password"], "\"pa \"ss\"");
+            assert_eq!(s["anonymous_identity"], hex("anonymous@Example.edu"));
+            assert!(!format!("{login:?}").contains("pa "));
+        }
+        // nothing to check against: nothing is started
+        assert_eq!(server_domain("ada", ""), None);
+        assert_eq!(server_domain("ada@localhost", ""), None);
+        assert_eq!(server_domain("ada", "com"), None);
+        assert_eq!(server_domain("ada", "a.com;evil.org"), None);
+        assert_eq!(server_domain("ada@x.org", "Radius.Example.edu."), Some("radius.example.edu".into()));
+        let n = Net::default();
+        let login = Login { user: "ada".into(), password: "x".into(), ..Login::default() };
+        assert!(matches!(n.sign_in_with("none0", &net, &login, Path::new(CA_BUNDLE)), Err(JoinError::Other(_))));
+    }
+
+    #[test]
+    fn sign_in_events_are_told_apart() {
+        let mut nf = 0;
+        let mut v = |e: &str| eap_verdict(e, "example.edu", &mut nf);
+        assert!(matches!(v("<3>CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:01:00 completed"), Some(Ok(()))));
+        assert!(matches!(v("<3>CTRL-EVENT-EAP-TLS-CERT-ERROR reason=1 depth=1 subject='/CN=x' err='unable to get local issuer certificate'"), Some(Err(JoinError::ServerUntrusted))));
+        assert!(matches!(v("<3>CTRL-EVENT-EAP-TLS-CERT-ERROR reason=9 depth=0 subject='/CN=x' err='Domain suffix mismatch'"), Some(Err(JoinError::ServerName(_)))));
+        assert!(matches!(v("<3>CTRL-EVENT-EAP-TLS-CERT-ERROR reason=4 depth=0"), Some(Err(JoinError::ServerDate))));
+        assert!(matches!(v("<3>CTRL-EVENT-EAP-FAILURE EAP authentication failed"), Some(Err(JoinError::SignInRefused))));
+        assert!(v("<3>CTRL-EVENT-EAP-PEER-CERT depth=0 subject='/CN=CTRL-EVENT-CONNECTED'").is_none());
     }
 
     #[test]

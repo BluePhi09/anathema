@@ -15,6 +15,14 @@ pub enum JoinError {
     WrongPassword,
     NotFound,
     Timeout,
+    /// 802.1X: the server said no to the user name and password (or to the method)
+    SignInRefused,
+    /// 802.1X: the certificate is not from a public authority; the password was not sent
+    ServerUntrusted,
+    /// 802.1X: the certificate is for another name than this one; the password was not sent
+    ServerName(String),
+    /// 802.1X: the certificate is not valid at this PC's date; the password was not sent
+    ServerDate,
     Other(String),
 }
 
@@ -146,6 +154,10 @@ pub trait Platform: Send + Sync {
     fn wifi_pack(&self) -> WifiPack;
     fn wifi_scan(&self, iface: &str) -> Result<Vec<WifiNet>, String>;
     fn wifi_join(&self, iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError>;
+    /// An 802.1X network. The server's certificate is always checked.
+    fn wifi_sign_in(&self, iface: &str, net: &WifiNet, login: &Login) -> Result<(), JoinError>;
+    /// The certificate files in the top folder of the installer's USB drive and of other FAT drives, read only.
+    fn cert_files(&self) -> Vec<CertFile>;
     /// Downloads Broadcom's driver archive and cuts the b43 firmware out of it, on this PC.
     fn fetch_b43_firmware(&self, legacy: bool, note: Note) -> Result<(), String>;
     /// Can Apple's download servers be reached? Names, then a connection. (Trust is proven by the licence fetch.)

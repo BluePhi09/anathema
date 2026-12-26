@@ -19,6 +19,9 @@ pub enum Cmd {
     NetStatic(String, Ipv4),
     WifiScan,
     WifiJoin(WifiNet, String),
+    WifiSignIn(WifiNet, Login),
+    /// look for certificate files on the USB drives
+    CertScan,
     FetchB43(bool),
     CheckApple,
     HwCheck,
@@ -265,9 +268,22 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         Cmd::NetStatic(iface, ip) => net_command(sh, NetWork::Static(iface, ip)),
         // also looks again for adapters that cannot work as they are (a cable having worked, nobody looked yet)
         Cmd::WifiScan => wifi_prepare(sh),
+        Cmd::WifiSignIn(net, login) => {
+            sh.secret(&login.password);
+            net_command(sh, NetWork::Join(net, WifiKey::Login(login)))
+        }
+        Cmd::CertScan => {
+            sh.set(|s| s.net.wifi.cert_looking = true);
+            let found = sh.platform.cert_files();
+            sh.log("info", format!("wifi: {} certificate file(s) found", found.len()));
+            sh.set(|s| {
+                s.net.wifi.cert_files = Some(found);
+                s.net.wifi.cert_looking = false;
+            });
+        }
         Cmd::WifiJoin(net, password) => {
             sh.secret(&password);
-            net_command(sh, NetWork::Join(net, password))
+            net_command(sh, NetWork::Join(net, WifiKey::Password(password)))
         }
         Cmd::FetchB43(legacy) => fetch_b43(sh, legacy),
         Cmd::CheckApple => check_apple(sh),
@@ -468,11 +484,17 @@ enum NetWork {
     Auto,
     Dhcp(String),
     Static(String, Ipv4),
-    Join(WifiNet, String),
+    Join(WifiNet, WifiKey),
     /// a link came up, or came back; the address set by hand, if it had one
     Back(String, Option<Ipv4>),
     /// an answer that arrived after the attempt somebody waited for
     Late(String, Ipv4),
+}
+
+/// What a Wi-Fi network is joined with.
+enum WifiKey {
+    Password(String),
+    Login(Login),
 }
 
 /// Runs a network command; if another is under way (joining a Wi-Fi network takes seconds, longer with a wrong
@@ -506,7 +528,7 @@ fn net_run(sh: &Arc<Shared>) {
                 }
             }
             Some(NetWork::Static(iface, ip)) => net_static(sh, &iface, ip),
-            Some(NetWork::Join(net, password)) => wifi_join(sh, net, &password),
+            Some(NetWork::Join(net, key)) => wifi_join(sh, net, &key),
             Some(NetWork::Back(iface, fixed)) => net_back(sh, &iface, fixed),
             Some(NetWork::Late(iface, ip)) => {
                 if sh.state.lock().unwrap().net.phase == NetPhase::Offline {
@@ -671,14 +693,17 @@ fn wifi_scan(sh: &Arc<Shared>) {
     });
 }
 
-fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
+fn wifi_join(sh: &Arc<Shared>, net: WifiNet, key: &WifiKey) {
     let Some(iface) = sh.state.lock().unwrap().net.wifi.iface.clone() else { return };
     sh.set(|s| {
         s.net.wifi.joining = Some(net.ssid.clone());
         s.net.wifi.error = None;
     });
     sh.log("info", format!("wifi: joining a network ({:?}, signal {} %)", net.security, net.signal));
-    let r = sh.platform.wifi_join(&iface, &net, password);
+    let r = match key {
+        WifiKey::Password(p) => sh.platform.wifi_join(&iface, &net, p),
+        WifiKey::Login(l) => sh.platform.wifi_sign_in(&iface, &net, l),
+    };
     match r {
         Ok(()) => {
             sh.set(|s| s.net.wifi.connected = Some(net.ssid.clone()));
@@ -692,9 +717,20 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
             });
         }
         Err(e) => {
-            sh.log("warn", format!("wifi: not joined: {e:?}"));
+            // the server name comes from the user name's realm, which says where someone studies or works
+            match &e {
+                JoinError::ServerName(_) => sh.log("warn", "wifi: not joined: the server does not belong to the expected name".into()),
+                e => sh.log("warn", format!("wifi: not joined: {e:?}")),
+            }
             let text = match e {
                 JoinError::WrongPassword => "That password did not work. Check it and try again.".to_string(),
+                JoinError::SignInRefused => "The network did not accept the sign-in. Check the user name, the password and the sign-in method.".to_string(),
+                JoinError::ServerUntrusted => match key {
+                    WifiKey::Login(Login { ca: Some(ca), .. }) => format!("The certificate file “{}” does not match this network, so your password was not sent. Use the file your school or workplace gives for this network.", ca.file),
+                    _ => "This installer can’t check that this is really your network: its certificate is not from a public authority. Your password was not sent. If your school or workplace gives a certificate file, use it below. Otherwise use a cable or a phone.".to_string(),
+                },
+                JoinError::ServerName(d) => format!("The server that answered does not belong to “{d}”, so your password was not sent. Check the user name or the server name."),
+                JoinError::ServerDate => "The network’s certificate is not valid on this PC’s date, so your password was not sent. Check the date in the PC’s firmware settings, or use a cable.".to_string(),
                 JoinError::NotFound => format!("\"{}\" is no longer in range.", net.ssid),
                 JoinError::Timeout => format!("\"{}\" did not answer in time. Try again, or move closer to the router.", net.ssid),
                 JoinError::Other(_) => format!("Couldn’t join \"{}\". Check the password and try again, or use a cable.", net.ssid),
