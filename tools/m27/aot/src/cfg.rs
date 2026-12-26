@@ -512,9 +512,10 @@ impl Program {
             // The cases that are joins, by `br`: a table read on past its end has cases that do not exist, and one of them
             // between the write of a table's base and its dispatch lost that table (expat's little2_contentTok).
             let mut cases: HashMap<u64, Vec<u64>> = HashMap::new();
+            let mut seen: HashMap<u64, (Vec<u64>, Option<(u64, u64)>)> = HashMap::new(); // each table as last found
             for round in 0.. {
                 let mut passed = std::collections::HashSet::new();
-                let (r, t, vals, retry, near) = self.scan_range(m, s, e, &joins, &external, &formed, &cases, &stops, &mut passed, &same, &calls, &mut now);
+                let (mut r, mut t, vals, retry, near) = self.scan_range(m, s, e, &joins, &external, &formed, &cases, &stops, &mut passed, &same, &calls, &mut now);
                 same = vals;
                 let n = stops.len();
                 stops.extend(t.iter().map(|&(tab, _)| tab));
@@ -529,7 +530,8 @@ impl Program {
                     }
                 }
                 // (also when no path into a join went through it: the case before a case may run into it)
-                for (a, ts) in near {
+                for (a, ts, all, at) in near {
+                    seen.insert(a, (all, at));
                     if cases.get(&a) != Some(&ts) {
                         again = true;
                         cases.insert(a, ts);
@@ -542,8 +544,6 @@ impl Program {
                 if !again || round == 8 {
                     // dispatches still unresolved: the optimistic pass (table bases kept in other registers and
                     // copied back, which the walk above never sees as one value)
-                    let mut r = r;
-                    let mut t = t;
                     #[cfg(test)]
                     let second = !tests::FIRST_PASS_ONLY.get();
                     #[cfg(not(test))]
@@ -554,6 +554,13 @@ impl Program {
                         for (a, ts, tab, end) in self.optimistic_tables(m, s, e, &mut tables, &stops2, &calls, &external, &formed) {
                             r.insert(a, Resolved::Table(ts));
                             t.push((tab, end));
+                        }
+                    }
+                    // A table an earlier round found and a false case then lost (Qt: a table with no known end before it): as it was.
+                    for (a, (ts, at)) in std::mem::take(&mut seen) {
+                        if second && !r.contains_key(&a) {
+                            r.insert(a, Resolved::Table(ts));
+                            t.extend(at);
                         }
                     }
                     for (a, v) in &r {
@@ -641,7 +648,7 @@ impl Program {
         same: &DefVals,
         calls: &Calls,
         reads: &mut Vec<(u64, u64)>,
-    ) -> (HashMap<u64, Resolved>, Vec<(u64, u64)>, DefVals, bool, Vec<(u64, Vec<u64>)>) {
+    ) -> (HashMap<u64, Resolved>, Vec<(u64, u64)>, DefVals, bool, Vec<(u64, Vec<u64>, Vec<u64>, Option<(u64, u64)>)>) {
         reads.clear();
         let mut res: HashMap<u64, Resolved> = HashMap::new();
         let mut tabs: Vec<(u64, u64)> = vec![];
@@ -774,7 +781,7 @@ impl Program {
                                 // where it ends at the latest, by the index's bound and the next address the code forms
                                 let n = self.index_bound(a).map_or(u64::MAX, |n| tab.saturating_add(n << lg));
                                 let n = n.min(formed.range(tab + 1..).next().copied().unwrap_or(u64::MAX)).min(stop);
-                                near.push((a, self.read_table(m, base, tab, lg, signed, sh, s, n, formed)));
+                                near.push((a, self.read_table(m, base, tab, lg, signed, sh, s, n, formed), ts.clone(), Some((tab, tab + ((ts.len() as u64) << lg)))));
                                 tabs.push((tab, tab + ((ts.len() as u64) << lg)));
                                 res.insert(a, Resolved::Table(ts));
                             }
@@ -782,7 +789,7 @@ impl Program {
                         V::Row { base } if matches!(ins, Insn::Br { .. }) => {
                             let ts = self.branch_row(base);
                             if ts.len() > 1 {
-                                near.push((a, ts.clone()));
+                                near.push((a, ts.clone(), ts.clone(), None));
                                 res.insert(a, Resolved::Table(ts));
                             }
                         }
@@ -991,11 +998,18 @@ impl Program {
     /// `b.hs` (n) shortly before the dispatch.
     fn index_bound(&self, a: u64) -> Option<u64> {
         let back: Vec<(u64, &Insn)> = self.insns.range(a.saturating_sub(64)..a).rev().map(|(&x, (_, i))| (x, i)).collect();
-        let idx = back.iter().find_map(|(_, i)| match **i {
+        let mut idx = back.iter().find_map(|(_, i)| match **i {
             Insn::Ld { addr: Addr::Reg { rm, .. }, .. } => Some(rm),
             _ => None,
         })?;
         for &(x, i) in &back {
+            // the compare may be on the register the index was copied from (Qt's metacalls: `cmp w1, #5; b.hi; mov w8, w1`)
+            if let Insn::LogSh { op: crate::decode::LogOp::Orr, inv: false, rd, rn: ZR, rm, amt: 0, .. } = *i {
+                if rd == idx && rm != ZR {
+                    idx = rm;
+                    continue;
+                }
+            }
             match *i {
                 Insn::LogImm { op: crate::decode::LogOp::And, rd, imm, .. } if rd == idx && imm != 0 && (imm & (imm + 1)) == 0 => return Some(imm + 1),
                 Insn::Bfm { op: 2, rd, immr: 0, imms, .. } if rd == idx => return Some(1u64 << (imms as u64 + 1).min(32)),
@@ -2329,6 +2343,21 @@ pub(crate) mod tests {
         FIRST_PASS_ONLY.set(false);
         let got = cases(&p, 5).expect("the table is lost");
         assert!(got.contains(&6) && got.contains(&8));
+    }
+
+    #[test]
+    fn the_bound_of_a_copied_index() {
+        // Qt's metacalls: 0: cmp w1, #1  1: b.hi 10  2: mov w3, w1  3..8: dispatch by x3 (adr x10, 0)  9: nop  10: ret
+        let mut code = vec![0x7100_043f, 0x5400_0128, 0x2a01_03e3];
+        code.extend(FAR);
+        code[5] = 0x3863_6909;
+        code[6] = 0x10ff_ff4a;
+        code.extend([0xd503_201f, RET]);
+        FIRST_PASS_ONLY.set(true);
+        let p = with_table(&code, &[CODE], &[9, 10, 5]);
+        FIRST_PASS_ONLY.set(false);
+        let got = cases(&p, 8).expect("the table is lost: 5 is no case");
+        assert!(got.contains(&9) && got.contains(&10));
     }
 
     #[test]
