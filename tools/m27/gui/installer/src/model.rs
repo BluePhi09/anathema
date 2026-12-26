@@ -5,20 +5,20 @@ use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-/// What the drive screen calls a drive that an installation was started on and never finished.
-/// See `Disk::unfinished_parts`.
+/// Our partitions of installations that were started and never finished. See `Disk::unfinished_parts`.
 pub fn unfinished_triple(parts: &[Part], table: &str) -> Option<Vec<usize>> {
     if table != "GPT" {
         return None;
     }
     let kinds = ["Linux filesystem", "Encrypted Linux"];
-    let find = |new: &str, old: &str, fs: &[&str]| -> Option<usize> {
-        let hits: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| (p.name == new || p.name == old) && kinds.contains(&p.kind.as_str()) && fs.contains(&p.fs.as_str())).map(|(i, _)| i).collect();
-        // a name that is also used by a finished (differently typed) partition is fine, but two unfinished ones are not
-        (hits.len() == 1).then(|| hits[0])
-    };
-    if let (Some(e), Some(m), Some(b)) = (find(crate::gpt::NAME_ESP, crate::gpt::OLD_NAMES[0], &["", "FAT32"]), find(crate::gpt::NAME_MACOS, crate::gpt::OLD_NAMES[1], &["", "APFS"]), find(crate::gpt::NAME_BUILD, crate::gpt::OLD_NAMES[2], &[""])) {
-        return Some(vec![e, m, b]);
+    // a name that is also used by a finished (differently typed) partition is fine: only the not-yet-final types count
+    let find = |new: &str, old: &str, fs: &[&str]| -> Vec<usize> { parts.iter().enumerate().filter(|(_, p)| (p.name == new || p.name == old) && kinds.contains(&p.kind.as_str()) && fs.contains(&p.fs.as_str())).map(|(i, _)| i).collect() };
+    let (e, m, b) = (find(crate::gpt::NAME_ESP, crate::gpt::OLD_NAMES[0], &["", "FAT32"]), find(crate::gpt::NAME_MACOS, crate::gpt::OLD_NAMES[1], &["", "APFS"]), find(crate::gpt::NAME_BUILD, crate::gpt::OLD_NAMES[2], &[""]));
+    // Whole sets only, as many of each. More than one set (a second installation stopped beside the first) only under
+    // our present names: the earlier ones are names other systems use too.
+    let present = e.iter().chain(&m).chain(&b).all(|&i| [crate::gpt::NAME_ESP, crate::gpt::NAME_MACOS, crate::gpt::NAME_BUILD].contains(&parts[i].name.as_str()));
+    if !e.is_empty() && e.len() == m.len() && m.len() == b.len() && (e.len() == 1 || present) {
+        return Some([e, m, b].concat());
     }
     // the table already final, but the loader's folder still under its waiting name: the cut came in the last second
     // (exactly one boot partition of ours that is waiting, and one macOS partition of ours)
@@ -691,8 +691,8 @@ impl Disk {
     /// The three partitions need no look at the loader: the build area goes in the same table write that gives the other
     /// two their types, and macOS does not find its volume on a partition without the APFS type.
     /// The three partitions of an installation of ours that was started and never finished (a build area still in the
-    /// table, all three with a not-yet-final type), found among whatever else the drive holds. Exactly one of each name:
-    /// two half-made installs, or a name on another type, is "don't know" and gives None.
+    /// table, all three with a not-yet-final type), found among whatever else the drive holds. Two such installations
+    /// give the partitions of both; a part of a set, or a name on another type, is "don't know" and gives None.
     pub fn unfinished_parts(&self) -> Option<Vec<usize>> {
         unfinished_triple(&self.parts, &self.table)
     }
@@ -1363,10 +1363,15 @@ pub(crate) mod place_tests {
         }
         let d = gpt_disk(alone, 600 * GIB);
         assert!(d.is_unfinished() && !d.stopped_beside());
-        // two half-made installs: don't know which is which
+        // two installations stopped beside each other: the partitions of both are ours
         let mut p = windows();
         p.extend(ours3());
         p.extend(ours3());
+        let d = gpt_disk(p.clone(), 600 * GIB);
+        assert_eq!(d.unfinished_parts().map(|mut s| { s.sort(); s }), Some((p.len() - 6..p.len()).collect()));
+        assert!(d.stopped_beside());
+        // a whole set and part of another: don't know
+        p.pop();
         assert_eq!(gpt_disk(p, 600 * GIB).unfinished_parts(), None);
         // a finished install beside it does not count as part of the half-made one
         let mut p = windows();
