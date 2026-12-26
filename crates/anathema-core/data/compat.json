@@ -46,7 +46,7 @@
     {"match": {"vendor": 32902, "device": [1046, 1050, 2582, 3346]}, "status": "partial", "detail": "Works, but graphics will be slow. The new driver (AnathemaHSW) has only been tried on the HD 4600 of desktop processors and is off here."},
     {"match": {"vendor": 32902}, "status": "partial", "detail": "Works, but graphics will be slow."},
     {"match": {"pci": ["10de:2480-24ff", "10de:2580-25ff", "10de:2b80-2bff", "10de:2c00-2c7f", "10de:2d00-2dff", "10de:2f00-2fff"]}, "status": "partial", "detail": "NVIDIA RTX 30 and RTX 50 (NVClean): new, draws the desktop with the card once its firmware from NVIDIA is there (the installation asks); without it graphics will be slow"},
-    {"match": {"vendor": 5549, "device": 1029}, "status": "partial", "detail": "VMware's virtual screen (AnathemaFB): any window size, drawn by the processor; new, tried on QEMU's copy of this card only, please report"},
+    {"match": {"vendor": 5549, "device": 1029}, "status": "partial", "detail": "VMware's virtual screen (AnathemaFB): drawn by the processor, no 3D; an early version drew the login screen in VMware Workstation 26, the rest was tried on QEMU's copy of this card only, please report"},
     {"match": {"vendor": 4318}, "status": "partial", "detail": "framebuffer only, no acceleration yet"},
     {"match": {"vendor": 4098}, "status": "partial", "detail": "framebuffer only, not tried"}
   ],
