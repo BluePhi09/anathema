@@ -184,9 +184,9 @@ if [ $AUTOLOGIN = 1 ]; then
 	inst $W/creds/kcpassword $MP/private/etc/kcpassword 600 root:wheel
 fi
 
-say "== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return (3 of 37 off)"
+say "== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return (2 of 37 off)"
 /bin/mkdir -p $CS/UAUPlugins.off
-for b in ScreenTimeUAU CalendarMigrationUserAccountUpdaterPlugin MiniLauncherPlugin; do
+for b in ScreenTimeUAU CalendarMigrationUserAccountUpdaterPlugin; do
 	[ -d $CS/UAUPlugins/$b.bundle ] && /bin/mv $CS/UAUPlugins/$b.bundle $CS/UAUPlugins.off/ && say "off $b"
 done
 
@@ -196,13 +196,17 @@ for p in $(/usr/bin/find $MP/System/Library/Audio $MP/Library/Audio -maxdepth 4 
 	/bin/mv "$p" $MP/usr/local/disabled/ && say "moved ${p#$MP/}"
 done
 
-say "== fix105/fix273g: MiniBuddyLaunch = false (loginwindow would run Setup instead of the desktop)"
-/bin/mkdir -p $UH/Library/Preferences
-for p in $UH/Library/Preferences/com.apple.loginwindow $MP/Library/Preferences/com.apple.loginwindow; do
-	/usr/bin/defaults write $p MiniBuddyLaunch -bool false
-done
-/usr/sbin/chown 501:20 $UH/Library/Preferences/com.apple.loginwindow.plist
-/bin/chmod 600 $UH/Library/Preferences/com.apple.loginwindow.plist $MP/Library/Preferences/com.apple.loginwindow.plist
+# The installer has asked the first user already. Only them: a user added later gets Apple's Setup Assistant.
+# .skipbuddy is Apple's own way to leave one account out. MiniBuddyLaunch = false in the user's preferences isn't one:
+# at the first login the login window's plugin sees a new account and sets it to true.
+say "== fix105/fix273g: .skipbuddy for the first user"
+/bin/mkdir -p $UH
+: > $UH/.skipbuddy
+/usr/sbin/chown 501:20 $UH/.skipbuddy
+/bin/chmod 600 $UH/.skipbuddy
+LL=$MP/Library/Preferences/com.apple.loginwindow
+/usr/bin/defaults delete $LL MiniBuddyLaunch 2>/dev/null && say "removed a stale MiniBuddyLaunch for everybody"
+[ ! -e $LL.plist ] || /bin/chmod 600 $LL.plist
 
 
 say "== fix273h..wv: m27aot builds of the 27.3 arm64e-only binaries"

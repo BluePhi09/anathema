@@ -183,6 +183,7 @@ fn applies_like_apply_sh() {
     std::os::unix::fs::symlink("private/var", tree.join("var")).unwrap();
     put(&tree, &format!("{nd}/groups/admin.plist"), &bin(&dict(vec![("name", strs(&["admin"])), ("users", strs(&["root", "old"])), ("groupmembers", strs(&["abc"]))])));
     put(&tree, "System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle/Contents/file", b"x");
+    put(&tree, "System/Library/CoreServices/UAUPlugins/MiniLauncherPlugin.bundle/Contents/file", b"x");
     put(&tree, "usr/libexec/init_featureflags", b"stock");
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64", b"stock cache");
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64.03", b"stock cache");
@@ -376,7 +377,12 @@ fn applies_like_apply_sh() {
     let (v, b) = load(&tree.join("Library/Preferences/com.apple.loginwindow.plist"));
     assert!(b);
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUser").unwrap().as_string(), Some("alice"));
-    assert_eq!(v.as_dictionary().unwrap().get("MiniBuddyLaunch").unwrap().as_boolean(), Some(false));
+    // Setup Assistant: off for the first user, whom the installer has asked, on for everybody added later
+    assert!(v.as_dictionary().unwrap().get("MiniBuddyLaunch").is_none());
+    assert!(tree.join("Users/alice/.skipbuddy").exists());
+    assert!(!tree.join("Library/User Template/Non_localized/.skipbuddy").exists());
+    assert!(tree.join("System/Library/CoreServices/UAUPlugins/MiniLauncherPlugin.bundle/Contents/file").exists());
+    let (v, _) = load(&tree.join("Library/Preferences/com.apple.loginwindow.plist"));
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").unwrap().as_boolean(), Some(false));
     assert_eq!(fs::read(tree.join("private/etc/kcpassword")).unwrap(), b"kc");
     // the login window has no screen saver; a session keeps macOS's own idle time, its saver is the only idle lock
@@ -497,6 +503,7 @@ fn no_autologin_without_kcpassword() {
     put(&tree, ll, &bin(&dict(vec![
         ("autoLoginUser", Value::String("bob".into())),
         ("autoLoginUserScreenLocked", Value::Boolean(false)),
+        ("MiniBuddyLaunch", Value::Boolean(false)),
         ("SHOWFULLNAME", Value::Boolean(true)),
     ])));
     put(&tree, "private/etc/kcpassword", b"stale");
@@ -520,7 +527,7 @@ fn no_autologin_without_kcpassword() {
     assert!(d.get("autoLoginUser").is_none(), "a stale autoLoginUser survived");
     assert!(d.get("autoLoginUserScreenLocked").is_none(), "autoLoginUserScreenLocked was left or written");
     assert_eq!(d.get("SHOWFULLNAME").unwrap().as_boolean(), Some(true));
-    assert_eq!(d.get("MiniBuddyLaunch").unwrap().as_boolean(), Some(false));
+    assert!(d.get("MiniBuddyLaunch").is_none(), "a stale MiniBuddyLaunch keeps Setup Assistant from later users");
     assert!(!tree.join("private/etc/kcpassword").exists(), "a stale kcpassword survived");
     assert!(!fs::read_to_string(&mf).unwrap().contains("kcpassword"));
 
@@ -534,9 +541,7 @@ fn no_autologin_without_kcpassword() {
     fs::create_dir_all(&tree2).unwrap();
     let args: Vec<String> = [tree2.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf2.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
     anathema_rootapply::run(&args).unwrap();
-    let (v, _) = load(&tree2.join(ll));
-    assert!(v.as_dictionary().unwrap().get("autoLoginUser").is_none());
-    assert!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").is_none());
+    assert!(!tree2.join(ll).exists(), "nothing to set for everybody, but the file was made");
     assert!(!tree2.join("private/etc/kcpassword").exists());
     let _ = fs::remove_dir_all(&work);
 }

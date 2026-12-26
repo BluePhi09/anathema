@@ -858,7 +858,7 @@ impl Applier {
 
         say("== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return");
         self.t.mkdir_p(&format!("{cs}/UAUPlugins.off"))?;
-        for b in ["ScreenTimeUAU", "CalendarMigrationUserAccountUpdaterPlugin", "MiniLauncherPlugin"] {
+        for b in ["ScreenTimeUAU", "CalendarMigrationUserAccountUpdaterPlugin"] {
             let bp = format!("{cs}/UAUPlugins/{b}.bundle");
             if self.t.is_dir(&bp) {
                 self.t.mv(&bp, &format!("{cs}/UAUPlugins.off/"))?;
@@ -882,14 +882,19 @@ impl Applier {
             }
         }
 
-        say("== fix105/fix273g: MiniBuddyLaunch = false");
-        self.t.mkdir_p(&format!("{uh}/Library/Preferences"))?;
-        let uhl = format!("{uh}/Library/Preferences/com.apple.loginwindow");
-        self.defaults(&uhl, "MiniBuddyLaunch", Value::Boolean(false))?;
-        self.defaults(ll, "MiniBuddyLaunch", Value::Boolean(false))?;
-        self.t.chown(&format!("{uhl}.plist"), 501, 20);
-        self.t.chmod(&format!("{uhl}.plist"), 0o600);
-        self.t.chmod(&format!("{ll}.plist"), 0o600);
+        // The installer has asked the first user already. Only them: a user added later gets Apple's Setup Assistant.
+        // .skipbuddy is Apple's own way to leave one account out. MiniBuddyLaunch = false in the user's preferences
+        // isn't one: at the first login the login window's plugin sees a new account and sets it to true.
+        say("== fix105/fix273g: .skipbuddy for the first user");
+        self.t.mkdir_p(&uh)?;
+        self.t.write_bytes(&format!("{uh}/.skipbuddy"), b"", 0o600, 501, Some(20))?;
+        let llp = format!("{ll}.plist");
+        if self.t.is_file(&llp) {
+            if self.edit(&llp, |d| pl::remove_key(d, "MiniBuddyLaunch"))? {
+                say("removed a stale MiniBuddyLaunch for everybody");
+            }
+            self.t.chmod(&llp, 0o600);
+        }
 
         say("== fix273h..wv: m27aot builds of the 27.3 arm64e-only binaries");
         self.t.mkdir_p("/usr/local/aot")?;
