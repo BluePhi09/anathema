@@ -176,6 +176,8 @@ pub struct Sim {
     /// tests: a laptop without its power adapter
     pub unplugged: AtomicBool,
     /// tests: the installer's USB drive has been taken out
+    keep_trying: AtomicBool,
+    wifi_released: AtomicBool,
     pub drive_out: AtomicBool,
     /// tests: nothing beyond the router answers, so the core's downloads fail
     no_internet: PathBuf,
@@ -228,6 +230,31 @@ impl Sim {
         std::fs::write(self.dir.join("hold-download"), b"").expect("the simulated PC's folder");
     }
 
+    /// Tests: lets the download go on that `hold_download` stopped.
+    pub fn release_download(&self) {
+        let _ = std::fs::remove_file(self.dir.join("hold-download"));
+    }
+
+    /// Tests that bring the connection back themselves: the installation does not give up meanwhile, however long the
+    /// test takes over it on a busy PC.
+    pub fn keep_trying(&self) {
+        self.keep_trying.store(true, Ordering::SeqCst);
+    }
+
+    /// Ends the scans and joins of the "slowscan" and "slowjoin" scenarios.
+    pub fn release_wifi(&self) {
+        self.wifi_released.store(true, Ordering::SeqCst);
+    }
+
+    /// A slow scan or join stands until a test ends it, so that the test cannot be too late for it. Nobody ends it
+    /// when the installer is only being shown: then it ends by itself.
+    fn hold_wifi(&self) {
+        let t = std::time::Instant::now();
+        while !self.wifi_released.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(120) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Tests: the phone is plugged in, or unplugged (and the internet with it, unless there is a cable).
     pub fn plug_phone(&self, there: bool) {
         let n = if there { self.phone_times.fetch_add(1, Ordering::SeqCst) + 1 } else { 0 };
@@ -239,7 +266,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { drive_out: AtomicBool::new(false), unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::default(), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { keep_trying: AtomicBool::new(false), wifi_released: AtomicBool::new(false), drive_out: AtomicBool::new(false), unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::default(), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -380,6 +407,9 @@ impl Platform for Sim {
     fn time_scale(&self) -> f64 {
         self.sc.speed
     }
+    fn keeps_trying(&self) -> bool {
+        self.keep_trying.load(Ordering::SeqCst)
+    }
 
     fn ifaces(&self) -> Vec<Iface> {
         let wired = |carrier| Iface { name: "enp3s0".into(), kind: IfKind::Wired, carrier: carrier && !self.no_link.load(Ordering::SeqCst), driver: "r8169".into(), up: true, index: 2 };
@@ -456,11 +486,11 @@ impl Platform for Sim {
         }
     }
     fn wifi_scan(&self, _iface: &str) -> Result<Vec<WifiNet>, String> {
-        self.pause(if self.sc.slow_scan { 60.0 } else { 2.0 });
+        if self.sc.slow_scan { self.hold_wifi() } else { self.pause(2.0) }
         Ok(demo_wifi())
     }
     fn wifi_join(&self, _iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError> {
-        self.pause(if self.sc.slow_join { 40.0 } else { 2.5 });
+        if self.sc.slow_join { self.hold_wifi() } else { self.pause(2.5) }
         match net.security {
             WifiSecurity::Enterprise => Err(JoinError::Other("this network asks for a user name and a certificate".into())),
             WifiSecurity::Open => Ok(()),
@@ -471,7 +501,7 @@ impl Platform for Sim {
         .map(|()| self.wifi_joined.store(true, Ordering::SeqCst))
     }
     fn wifi_sign_in(&self, _iface: &str, _net: &WifiNet, login: &Login) -> Result<(), JoinError> {
-        self.pause(if self.sc.slow_join { 40.0 } else { 2.5 });
+        if self.sc.slow_join { self.hold_wifi() } else { self.pause(2.5) }
         let domain = server_domain(&login.user, &login.server).ok_or(JoinError::Other("no server name to check".into()))?;
         // the pretend network's server is radius.example.edu
         if domain != "example.edu" && domain != "radius.example.edu" {

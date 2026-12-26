@@ -68,7 +68,8 @@ pub struct Runner {
     pub canvas: Canvas,
     pub ppp: f32,
     pub debug: Option<Arc<DebugShared>>,
-    start: Instant,
+    /// None: the clock moves only when `time_skip` does
+    start: Option<Instant>,
     /// added to the clock: the screenshot maker jumps ahead so animations are at rest in every picture
     pub time_skip: f64,
     pub frames: u64,
@@ -80,11 +81,17 @@ impl Runner {
     pub fn new(backend: Backend, width: usize, height: usize) -> Runner {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
-        Runner { app: App::new(backend), ctx, canvas: Canvas::new(width, height), ppp: crate::theme::scale_for(width as u32, height as u32), debug: None, start: Instant::now(), time_skip: 0.0, frames: 0, painted: Vec::new() }
+        Runner { app: App::new(backend), ctx, canvas: Canvas::new(width, height), ppp: crate::theme::scale_for(width as u32, height as u32), debug: None, start: Some(Instant::now()), time_skip: 0.0, frames: 0, painted: Vec::new() }
     }
 
     pub fn now(&self) -> f64 {
-        self.start.elapsed().as_secs_f64() + self.time_skip
+        self.start.map_or(0.0, |t| t.elapsed().as_secs_f64()) + self.time_skip
+    }
+
+    /// For tests and pictures: only `time_skip` moves the clock, so that how long a busy PC takes over a frame is not
+    /// mistaken for a person waiting at the page.
+    pub fn stepped_clock(&mut self) {
+        self.start = None;
     }
 
     pub fn frame(&mut self, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) -> FrameOut {

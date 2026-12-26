@@ -121,6 +121,10 @@ pub trait Platform: Send + Sync {
     fn time_scale(&self) -> f64 {
         1.0
     }
+    /// The simulated PC only: a test will bring the connection back, so there is no giving up on it.
+    fn keeps_trying(&self) -> bool {
+        false
+    }
 
     /// Resize BAR is seen to be on. False says nothing: it is not proof that it is off.
     fn resize_bar_on(&self) -> bool {

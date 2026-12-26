@@ -30,7 +30,9 @@ impl Stage {
     pub fn new(scenario: &str, width: usize, height: usize) -> Result<Stage, String> {
         let sim = Arc::new(Sim::new(Scenario::parse(scenario)?));
         let backend = Backend::new(sim.clone(), Arc::new(|| {}));
-        Ok(Stage { run: Runner::new(backend, width, height), sim })
+        let mut run = Runner::new(backend, width, height);
+        run.stepped_clock();
+        Ok(Stage { run, sim })
     }
 
     /// One frame, a second later: animations are at rest in every picture, and waits for quiet have passed.
