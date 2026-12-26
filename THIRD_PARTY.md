@@ -266,6 +266,30 @@ Licence: MIT, Copyright (c) 2006-2024 Intel Corporation; `i915_reg.h` also Copyr
 file's own header was checked; the notice is kept at the top of `idisp.cpp`. Nothing was taken from `i915_module.c`, the
 GVT files or the DRM core. `idisp_test.cpp` compares with values that i915 programmed on a real PC.
 
+## VMware's SVGA headers and OpenBSD vmt(4) (AnathemaFB, VMware's screen)
+
+`tools/m27/kext/AnathemaFB/svga_core.h` takes its register and command numbers from VMware's device header `svga_reg.h`
+(Copyright 1998-2021 VMware, Inc.; SPDX `GPL-2.0 OR MIT`, used under MIT). `vmrpc_core.h` takes the names of the screen's
+capabilities from `resolution-set.c` of VMware's SVGA Device Developer Kit (Copyright (C) 1998-2009 VMware, Inc.; MIT).
+The code is Anathema's own. The MIT notice of both:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+> documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+> rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+> persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+> Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+> WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+> OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The message channel to the host in `vmrpc_core.h` follows OpenBSD `sys/dev/pv/vmt.c` revision 1.34 (ISC, Copyright (c)
+2007 David Crawshaw, Copyright (c) 2008 David Gwynne), whose notice is kept at the top of the file. Nothing was taken
+from open-vm-tools.
+
 ## OpenBSD axen(4) (AnathemaAXEN)
 
 `tools/m27/kext/AnathemaAXEN/AnathemaAXEN.cpp` is a port of OpenBSD `sys/dev/usb/if_axen.c` revision 1.34 (ISC,

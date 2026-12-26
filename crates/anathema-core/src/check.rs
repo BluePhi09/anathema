@@ -270,6 +270,10 @@ mod tests {
         // an older table said "no sound" while the driver was in every installation
         let sound = judge(&rules, "audio", &json!({"class": 0x403, "progif": 0, "vendor": 0x8086, "device": 0xa348}));
         assert_eq!(sound.0, "partial");
+        // VMware's screen: SVGA II has a driver, no other id of theirs
+        let vmware = |d: u32| judge(&rules, "gpu", &json!({"class": 0x300, "vendor": 0x15ad, "device": d}));
+        assert!(vmware(0x405).0 == "partial" && vmware(0x405).1.contains("AnathemaFB"));
+        assert!(!vmware(0x406).1.contains("AnathemaFB"));
         let sata = judge(&rules, "storage", &json!({"class": 0x104, "vendor": 0x8086, "device": 0x2822}));
         assert_eq!(sata.0, "supported");
     }
