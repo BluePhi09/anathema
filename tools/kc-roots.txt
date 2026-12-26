@@ -50,3 +50,7 @@ com.apple.driver.usb.IOUSBHostHIDDevice
 com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot
 com.apple.iokit.IOHIDEventDriver
 com.apple.iokit.IOHIDEventDriverSafeBoot
+# USB serial adapters with a DriverKit driver (FTDI, CH340, PL2303): without this their driver is not found
+com.apple.driver.driverkit.serial
+# CDC ACM serial adapters and boards: /dev/cu.usbmodem*
+com.apple.driver.usb.cdc.acm
