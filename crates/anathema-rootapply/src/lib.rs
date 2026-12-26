@@ -18,6 +18,8 @@ pub use tree::{Data, Inode, MemFs, Meta, Node, Tree};
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
 const NETDETECT: &[u8] = include_bytes!("../data/netdetect.plist");
 const FUSEBOARD: &[u8] = include_bytes!("../data/FuseBoard.plist");
+/// What an update does about each setting the installer writes (tools/release/settings.txt).
+const SETTINGS: &str = include_str!("../../../tools/release/settings.txt");
 const KEYBOARDS: &str = include_str!("../data/keyboards.tsv");
 const HYBRIDSEARCH: &[u8] = include_bytes!("../data/GenerativeLearningPlatform.plist");
 // apply.sh takes these from next to itself (see anathema-bootfix.sh for what the job does at boot)
@@ -36,9 +38,9 @@ const CLCAT: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/libx
 const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
 const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
 // A silent sound output and the watcher that shows it only while there is no other one (tools/m27/r273/nosound).
-const NOSOUND: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosound");
-const NOSOUND_INFO: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-nosound-Info.plist");
-const NOSOUNDD: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosoundd");
+pub const NOSOUND: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosound");
+pub const NOSOUND_INFO: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-nosound-Info.plist");
+pub const NOSOUNDD: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosoundd");
 const NOSOUNDD_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.nosound.plist");
 // Answers in softwareupdated's place while that is off (tools/m27/r273/sustub has the source and the build).
 const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
@@ -47,7 +49,7 @@ const SUSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/
 pub const CLTNOTE: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-cltnote");
 pub const CLTNOTE_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.cltnote.plist");
 // a boot task is done before the first daemon starts, so it also mounts the Data volume: mds aborts without it
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early\nexit 0\n";
+const FEATUREFLAGS: &str = include_str!("../data/init_featureflags.sh");
 
 // the on-stick disk installer (the app comes with the payload), as tools/m27/r273/usb/fix-usb/pay/apply.sh installs it
 const INSTALL_SH: &str = include_str!("../../../tools/m27/r273/usb/agent/install-to-disk.sh");
@@ -59,43 +61,10 @@ pub const INSTALLER_SCRIPTS: [&str; 3] = [INSTALL_SH, AGENT_SH, AGENT_PLIST];
 // Anathema.app, the companion every install ships (docs/companion-app.md), as pipeline/45-companion.sh installs it.
 // The root update helper is a plain launch daemon: SMAppService needs a valid signature and the translated app has
 // none. launchd starts it whenever a request lands in the spool, and once at boot.
-const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>net.summyt.anathema.updater</string>
-  <key>ProgramArguments</key>
-  <array><string>/Library/Anathema/anathema-update-helper</string></array>
-  <key>QueueDirectories</key>
-  <array><string>/Library/Anathema/Updates/requests</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>StandardErrorPath</key><string>/Library/Logs/Anathema/updater.err</string>
-  <key>StandardOutPath</key><string>/Library/Logs/Anathema/updater.log</string>
-</dict>
-</plist>
-"#;
+const UPDATER_PLIST: &str = include_str!("../data/net.summyt.anathema.updater.plist");
 /// The driver manager (crates/anathema-driver): launchd starts it for whoever connects to its socket, and once at every
 /// start to see what became of a driver on trial. Everybody may connect; it asks for an administrator itself.
-const DRIVER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>net.summyt.anathema.driver</string>
-  <key>ProgramArguments</key>
-  <array><string>/Library/Anathema/anathema-driver</string><string>serve</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>Sockets</key>
-  <dict>
-    <key>Listener</key>
-    <dict>
-      <key>SockPathName</key><string>/var/run/net.summyt.anathema.driver.sock</string>
-      <key>SockPathMode</key><integer>438</integer>
-    </dict>
-  </dict>
-  <key>StandardErrorPath</key><string>/Library/Logs/Anathema/driver.err</string>
-</dict>
-</plist>
-"#;
+const DRIVER_PLIST: &str = include_str!("../data/net.summyt.anathema.driver.plist");
 /// The version of the whole system, written into every new installation. This is its only place: the pipeline
 /// (45-companion.sh), the companion app (generate-xcodeproj.py) and the release scripts read it here. A release is an
 /// installer with this very version (installer-release.yml, pack-from-bundle.sh). An older number would offer a fresh
@@ -376,6 +345,15 @@ fn rel(p: &str) -> &str {
     p.trim_start_matches('/')
 }
 
+/// Whether an update knows what to do about this setting. Homes have their own repair (`home`), and headless test images
+/// (`HEADLESS_OFF`) and the installer's own stick (disabled.501) are never updated.
+pub fn setting_listed(file: &str, key: &str) -> bool {
+    if !file.starts_with("/Library/Preferences/") && !file.starts_with("/private/var/root/Library/Preferences/") && file != "/private/var/db/com.apple.xpc.launchd/disabled.plist" {
+        return true;
+    }
+    SETTINGS.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('\t')).any(|(f, r)| f == file && r.split_once('\t').is_some_and(|(k, _)| k == key || k == "*"))
+}
+
 impl Applier {
     fn glob(&self, dir: &str, prefix: &str, suffix: &str) -> Vec<String> {
         self.t
@@ -435,6 +413,7 @@ impl Applier {
     /// `defaults write BASE KEY value`: binary result, existing meta kept, new files 0644
     fn defaults(&mut self, base: &str, key: &str, val: Value) -> Result<()> {
         let p = format!("{base}.plist");
+        debug_assert!(setting_listed(&p, key), "{key} in {p} is not in tools/release/settings.txt: an update would leave it out");
         let mut v = if self.t.is_file(&p) {
             let bytes = self.t.read(&p)?;
             match pl::load(&bytes) {
@@ -946,7 +925,7 @@ impl Applier {
         if self.t.lexists(f) {
             self.t.mv(f, &format!("{f}.real"))?;
         }
-        self.t.write_bytes(f, FEATUREFLAGS.as_bytes(), 0o755, 0, Some(0))?;
+        self.t.write_bytes(f, FEATUREFLAGS.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
 
         say("== fix273wn: wallpaper = Golden Gate still");
         let s = format!("{uh}/Library/Application Support/com.apple.wallpaper/Store");

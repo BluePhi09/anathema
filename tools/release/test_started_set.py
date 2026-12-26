@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""python3 tools/release/test_started_set.py: which settings of two installations an update brings, and which stop the kit."""
+import hashlib, importlib.util, io, json, os, plistlib, re, subprocess, sys, tarfile, tempfile, unittest
+
+spec = importlib.util.spec_from_file_location("started_set", os.path.join(os.path.dirname(os.path.abspath(__file__)), "started-set.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+
+JOBS = "/private/var/db/com.apple.xpc.launchd/disabled.plist"
+SHOP = "/Library/Preferences/com.apple.commerce.plist"
+
+
+class Installation:
+    """What settings() asks of a Disk."""
+    def __init__(self, name, files):
+        self.disk, self.values = name, files
+        self.prefs = {f: ("f", 0o644, "") for f in files}
+        self.folders = {os.path.dirname(f) for f in s.RULES}
+
+    def get(self, path, tmp):
+        with open(tmp, "wb") as f: plistlib.dump(self.values[path], f)
+        return tmp
+
+
+def installation(name, change=lambda v: None):
+    """One where every setting of the list is as the installer writes it (here: True)."""
+    v = {f: {k: True for k in keys} for f, keys in s.RULES.items()}
+    change(v)
+    return Installation(name, v)
+
+
+class Layer(unittest.TestCase):
+    """Folders of the Metal layer carry its mark, so the version before never has them."""
+    B, V = "/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle", "/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan"
+
+    def disk(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".tsv") as f:
+            f.write("path\ttype\tmode\tsize\tsha256_or_target\n")
+            for q, t, h in ((self.B, "d", ""), (self.B + "/Contents/Info.plist", "f", "aa"), (self.V + "/lib/a.dylib", "l", "b.dylib"), (s.LAYER_JOB, "f", "bb"), ("/System/Library/Extensions/AnathemaMetal.kext/x", "f", "cc")):
+                f.write(f"{q}\t{t}\t644\t1\t{h}\n")
+            f.flush(); return s.Disk("", "disk", f.name)
+
+    def test_it_is_no_change_of_single_files(self):
+        self.assertEqual(sorted(self.disk().files), ["/System/Library/Extensions/AnathemaMetal.kext/x", s.LAYER_JOB])
+
+    def test_it_has_to_be_the_installations(self):
+        started = {"layer": self.disk().layer}
+        plist, link = {"path": self.B + "/Contents/Info.plist", "sha256": "aa"}, {"path": self.V + "/lib/a.dylib", "link": "b.dylib"}
+        self.assertEqual(s.layer_wrong(started, [plist, link]), [])
+        for files in ([plist], [], [{**plist, "sha256": "ab"}, link], [plist, link, {"path": self.V + "/more", "sha256": "aa"}]):
+            self.assertEqual(len(s.layer_wrong(started, files)), max(1, 2 - len(files)))
+
+    def test_the_drivers_are_laid_out_as_the_installer_does(self):
+        """In the layer's bundle, their manifests pointing there, without the package's test programs."""
+        old, was = "/Library/Anathema/Vulkan", s.LAYER_JOB.replace(s.JOBS, s.OLD_JOBS)
+        with tempfile.TemporaryDirectory() as tmp:
+            for d in ("AnathemaMetal.bundle", "AnathemaAccel.kext"):
+                os.makedirs(f"{tmp}/{d}/Contents/Resources/Metal")
+                with open(f"{tmp}/{d}/Contents/Info.plist", "wb") as f: plistlib.dump({"AnathemaMetalMark": "0123456789abcdef"}, f)
+            job = f"{tmp}/AnathemaMetal.bundle/Contents/Resources/Metal/net.summyt.anathema.metalshaders.plist"
+            with open(job, "wb") as f: f.write(b"job")
+            package = {"/lib/a.dylib": b"driver", "/icd.d/a.json": f"{old}/lib/a.dylib".encode(), "/bin/vktest": b"program"}
+            with tarfile.open(f"{tmp}/anathema-vulkan-macos-x86_64.tar.gz", "w:gz") as t:
+                for n, data in package.items():
+                    e = tarfile.TarInfo("." + old + n); e.size, e.mode = len(data), 0o755; t.addfile(e, io.BytesIO(data))
+            sha = lambda b: hashlib.sha256(b).hexdigest()
+            with open(f"{tmp}/AnathemaMetal.bundle/Contents/Info.plist", "rb") as f: plist = f.read()
+            layer = {f"{self.B}/Contents/Info.plist": sha(plist), f"{self.V}/lib/a.dylib": sha(b"driver"), f"{self.V}/icd.d/a.json": sha(f"{self.V}/lib/a.dylib".encode())}
+            for n, v in (("started", {"layer": layer}), ("parts", {"files": [{"path": s.LAYER_JOB, "was": was, "old": ["aa"], "new": "bb"}]})):
+                with open(f"{tmp}/{n}.json", "w") as f: json.dump(v, f)
+            r = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "metal-layer.py"), tmp, tmp + "/kit", tmp + "/parts.json", tmp + "/started.json"], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            with open(f"{tmp}/parts.json") as f: parts = json.load(f)
+            self.assertEqual([x["path"] for x in parts["layer"]["files"]], sorted(layer))
+            # its job keeps the place it comes from
+            self.assertEqual(parts["files"], [{"path": s.LAYER_JOB, "was": was, "old": ["aa"], "new": sha(b"job")}])
+
+
+class Moved(unittest.TestCase):
+    """0.2.0 has our jobs in another folder than 0.1.3."""
+    A, B = "/Library/LaunchDaemons/com.anathema.bootfix.plist", "/System/Library/LaunchDaemons/com.anathema.bootfix.plist"
+
+    def test_gone_there_and_new_here_is_one_entry(self):
+        other = [{"path": "/usr/bin/x", "old": ["1"], "new": "2"}, {"path": "/Library/LaunchDaemons/m27.installer.plist", "old": ["3"]}]
+        for new in ("bb", "aa"):  # the same job in another folder is a change as well
+            files = [{"path": self.A, "old": ["aa", "ab"]}, *other, {"path": self.B, "old": [], "new": new, "mode": 0o644}]
+            self.assertEqual(s.moved(files), [*other, {"path": self.B, "was": self.A, "old": ["aa", "ab"], "new": new}])
+
+    def test_all_else_stays_as_it_is(self):
+        gone, new = {"path": self.A, "old": ["aa"]}, {"path": self.B, "old": [], "new": "bb", "mode": 0o644}
+        theirs = [{"path": q, "old": ["aa"], **n} for q, n in (("/Library/LaunchDaemons/org.example.plist", {}), ("/System/Library/LaunchDaemons/org.example.plist", {"old": [], "new": "aa"}))]
+        for files in ([gone], [new], theirs, [gone, {"path": self.B, "old": ["cc"], "new": "bb"}], [gone, {"path": self.B, "old": ["cc"]}]):
+            self.assertEqual(s.moved(files), files)
+
+    def test_the_updater_moves_the_same_ones(self):
+        with open(os.path.join(s.REPO, "crates/anathema-update/src/system.rs"), encoding="utf-8") as f: rust = f.read()
+        self.assertEqual(re.findall(r'"([^"]+)"', re.search(r"OUR_JOBS: \[&str; \d+\] = \[(.*?)\];", rust, re.S)[1]), list(s.OUR_JOBS))
+
+
+class Started(unittest.TestCase):
+    def disk(self, *more):
+        with tempfile.NamedTemporaryFile("w", suffix=".tsv") as f:
+            for q in ("/Library/LaunchDaemons/com.apple.postfixsetup.plist", *more): f.write(f"{q}\tf\t644\t1\taa\n")
+            f.flush(); return s.Disk("", "disk", f.name)
+
+    def test_the_version_before_has_to_have_started_too(self):
+        fresh, started = self.disk(), self.disk("/private/var/db/diagnostics/Persist/a.tracev3")
+        self.assertIsNone(s.never_started((started, started)))
+        for d in ((fresh, started), (started, fresh), (started, started, fresh)): self.assertIn("never been started", s.never_started(d))
+
+
+class Loader(unittest.TestCase):
+    """An installation beside another system has the start menu at EFI/BOOT and the loader at EFI/Anathema."""
+    OURS, MENU = b"MZ anathema-xboot: " + "\\anathema\\xkernel".encode("utf-16-le"), b"MZ anathema-start-menu 1"
+
+    def boot(self, **at):
+        d = s.Disk("", "disk", os.devnull)
+        d.on_esp = lambda name: {"EFI/BOOT/BOOTX64.EFI": at.get("first"), "EFI/Anathema/BOOTX64.EFI": at.get("own")}.get(name)
+        return d.boot("EFI/BOOT/BOOTX64.EFI")
+
+    def test_the_start_menu_is_not_the_loader(self):
+        self.assertEqual(self.boot(first=self.MENU, own=self.OURS), self.OURS)
+        self.assertEqual(self.boot(first=self.OURS), self.OURS)
+        self.assertIsNone(self.boot(first=self.MENU))
+
+
+class Parts(unittest.TestCase):
+    """What the kernel collection is linked from comes with an update, or an updated Mac can add no driver."""
+    def test_the_disk_lists_them_and_nothing_else_of_the_driver_manager(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".tsv") as f:
+            for q in (*s.PARTS, "/Library/Anathema/Drivers/state.json", "/Library/Anathema/Drivers/added/x"): f.write(f"{q}\tf\t644\t1\taa\n")
+            f.flush(); self.assertEqual(sorted(s.Disk("", "disk", f.name).files), sorted(s.PARTS))
+
+    def test_the_record_has_to_be_the_one_every_mac_makes(self):
+        self.assertIsNone(s.parts_wrong({"collection": "aa"}, "aa"))
+        for r in ({}, {"collection": "bb"}, {"collection": "aa", "without_new": {"collection": "cc", "drivers": ["x"]}}): self.assertTrue(s.parts_wrong(r, "aa"))
+
+
+class Settings(unittest.TestCase):
+    def of(self, new, old=lambda v: None, also=()):
+        with tempfile.TemporaryDirectory() as d:
+            return s.settings(installation("old", old), installation("new", new), os.path.join(d, "x"), [installation("also", a) for a in also])
+
+    def refused(self, words, *a, **k):
+        with self.assertRaises(SystemExit) as e: self.of(*a, **k)
+        self.assertIn(words, str(e.exception))
+
+    def test_the_same_brings_nothing(self):
+        self.assertEqual(self.of(lambda v: None), [])
+
+    def test_a_job_no_longer_switched_off_comes_on_again(self):
+        want = [{"file": JOBS, "key": "com.apple.modelmanagerd", "old": [True], "new": None, "mode": 0o644}]
+        self.assertEqual(self.of(lambda v: v[JOBS].pop("com.apple.modelmanagerd")), want)
+        # the last one: the file itself is gone in the new installation
+        self.assertEqual({e["key"] for e in self.of(lambda v: v.pop(JOBS))}, set(s.RULES[JOBS]))
+
+    def test_every_job_in_launchds_list_is_brought(self):
+        self.assertEqual(set(s.RULES[JOBS].values()), {"bring"})
+
+    def test_there_has_to_be_the_same_everywhere(self):
+        self.refused("AutoUpdate in " + SHOP, lambda v: v[SHOP].pop("AutoUpdate"))
+        self.refused("AutoUpdate in " + SHOP, lambda v: v.pop(SHOP))
+        self.refused("AutoUpdate in " + SHOP, lambda v: v[SHOP].update(AutoUpdate=1))
+        self.refused("AutoUpdate in " + SHOP, lambda v: None, old=lambda v: v[SHOP].pop("AutoUpdate"))
+        self.refused("AutoUpdate in " + SHOP, lambda v: None, also=[lambda v: v[SHOP].update(AutoUpdate=False)])
+
+    def test_once_may_be_gone_but_not_another(self):
+        file = "/Library/Preferences/com.apple.SoftwareUpdate.plist"; key = "AutomaticCheckEnabled"
+        self.assertEqual(self.of(lambda v: v[file].pop(key)), [])
+        self.refused(key, lambda v: v[file].update({key: False}))
+
+    def test_there_needs_a_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "settings.txt")
+            for rule, bad in (("there", True), ("bring", True), ("once", True), ("person", False)):
+                with open(f, "w") as o: o.write(f"{SHOP}\t*\t{rule}\n")
+                if bad: self.assertRaises(SystemExit, s.rules, f)
+                else: self.assertEqual(s.rules(f), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

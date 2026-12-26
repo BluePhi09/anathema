@@ -2,10 +2,11 @@
 
 use crate::blockdev::{Aligned, Dev};
 use crate::esp::DiskSource;
-use core_foundation::base::{kCFAllocatorDefault, CFType, TCFType};
+use core_foundation::base::{kCFAllocatorDefault, CFType, CFTypeRef, TCFType};
 use core_foundation::data::CFData;
+use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
 #[link(name = "IOKit", kind = "framework")]
@@ -18,6 +19,26 @@ extern "C" {
         options: u32,
     ) -> core_foundation::base::CFTypeRef;
     fn IOObjectRelease(object: u32) -> i32;
+    fn IOServiceMatching(name: *const c_char) -> *mut std::ffi::c_void;
+    fn IOServiceGetMatchingService(main_port: u32, matching: *mut std::ffi::c_void) -> u32;
+}
+
+/// For how long nobody has pressed a key or moved a mouse; since the start of macOS when nobody has yet.
+pub fn idle() -> Option<std::time::Duration> {
+    // SAFETY: plain IOKit calls; the lookup takes the matching dictionary, the property follows the create rule
+    let v = unsafe {
+        let hid = IOServiceGetMatchingService(0, IOServiceMatching(c"IOHIDSystem".as_ptr()));
+        if hid == 0 {
+            return None;
+        }
+        let raw = IORegistryEntryCreateCFProperty(hid, CFString::new("HIDIdleTime").as_concrete_TypeRef(), kCFAllocatorDefault, 0);
+        IOObjectRelease(hid);
+        if raw.is_null() {
+            return None;
+        }
+        CFType::wrap_under_create_rule(raw)
+    };
+    u64::try_from(v.downcast::<CFNumber>()?.to_i64()?).ok().map(std::time::Duration::from_nanos)
 }
 
 /// `boot-uuid` of IODeviceTree:/chosen (our loader sets it from xargs.txt).
@@ -45,6 +66,66 @@ pub fn chosen_boot_uuid() -> Result<String, String> {
             return Ok(s.to_string().trim().to_string());
         }
         Err("The boot volume record has an unexpected type.".into())
+    }
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFDictionaryGetValue(d: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+    fn CFArrayGetCount(a: CFTypeRef) -> isize;
+    fn CFArrayGetValueAtIndex(a: CFTypeRef, i: isize) -> CFTypeRef;
+}
+
+/// "window" when a program other than WindowServer (process `server`) has a usable one on the screen, else "nothing", or
+/// "no screen" when macOS only has the one it makes up for a PC without any; None: there is no answer. A daemon of the system is told about the windows of whoever has the screen (seen in 0.1.2, before
+/// and after a login). CoreGraphics is opened only here: the updater itself never talks to WindowServer.
+pub fn windows(server: i64) -> Option<&'static str> {
+    const ON_SCREEN: u32 = 1;
+    // SAFETY: the signature of CGWindowListCopyWindowInfo; the array follows the create rule, what it holds the get rule
+    unsafe {
+        let lib = libc::dlopen(c"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics".as_ptr(), libc::RTLD_LAZY);
+        if lib.is_null() {
+            return None;
+        }
+        let f = libc::dlsym(lib, c"CGWindowListCopyWindowInfo".as_ptr());
+        if f.is_null() {
+            return None;
+        }
+        let copy: extern "C" fn(u32, u32) -> CFTypeRef = std::mem::transmute(f);
+        let list = copy(ON_SCREEN, 0);
+        if list.is_null() {
+            return None;
+        }
+        let list = CFType::wrap_under_create_rule(list);
+        let number = |d: CFTypeRef, key: &str| -> Option<f64> {
+            let v = CFDictionaryGetValue(d, CFString::new(key).as_CFTypeRef());
+            (!v.is_null()).then(|| CFType::wrap_under_get_rule(v).downcast::<CFNumber>()?.to_f64()).flatten()
+        };
+        let all: Vec<_> = (0..CFArrayGetCount(list.as_CFTypeRef()))
+            .filter_map(|i| {
+                let w = CFArrayGetValueAtIndex(list.as_CFTypeRef(), i);
+                let b = CFDictionaryGetValue(w, CFString::new("kCGWindowBounds").as_CFTypeRef());
+                if b.is_null() {
+                    return None;
+                }
+                Some((number(w, "kCGWindowOwnerPID")? as i64, number(b, "Width")?, number(b, "Height")?))
+            })
+            .collect();
+        // WindowServer's own background is always there: without it this is no answer
+        if all.is_empty() {
+            return None;
+        }
+        if crate::trial::usable(&all, server) {
+            return Some("window");
+        }
+        let made_up = || -> Option<bool> {
+            let get = |name: &CStr| Some(libc::dlsym(lib, name.as_ptr())).filter(|f| !f.is_null());
+            let displays: extern "C" fn(u32, *mut u32, *mut u32) -> i32 = std::mem::transmute(get(c"CGGetOnlineDisplayList")?);
+            let vendor: extern "C" fn(u32) -> u32 = std::mem::transmute(get(c"CGDisplayVendorNumber")?);
+            let (mut ids, mut n) = ([0u32; 16], 0);
+            (displays(16, ids.as_mut_ptr(), &mut n) == 0).then(|| ids.iter().take(n as usize).all(|d| vendor(*d) == u32::from_be_bytes(*b"unkn")))
+        };
+        Some(if made_up() == Some(true) { "no screen" } else { "nothing" })
     }
 }
 

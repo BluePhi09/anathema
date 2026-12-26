@@ -489,28 +489,13 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
         return Ok(());
     }
     let out = PathBuf::from(a.need("out")?);
-    let ctx = Ctx {
-        cache: a.path("cache").unwrap_or_else(crate::default_cache),
-        out: out.clone(),
-        assets: crate::build::assets_dir(a)?,
-        jobs: 1,
-        store: anathema_media::m27::Store::Tree,
-        image_from_entries: false,
-        clang: None,
-        aot_backend: String::new(),
-        aot_glue: String::new(),
-        test_vm: false,
-        // the loader starts it once and goes back by itself: no second collection without the new drivers
-        pci: Some(Vec::new()),
-        classes: Vec::new(),
-    };
     fs::create_dir_all(&out)?;
     let held = out.join(crate::build::TRUST_CACHE);
     ensure!(!held.exists(), "{} exists already: use an empty folder for --out", held.display());
     fs::write(&held, list)?;
     let work = out.join("collection-work");
+    let made = link_from(&a.path("cache").unwrap_or_else(crate::default_cache), &crate::build::assets_dir(a)?, &out, &work);
     let parts_dir = out.join("parts");
-    let made = parts(&ctx, &parts_dir).and_then(|()| build(&ctx, &parts_dir, &work));
     fs::remove_file(&held)?;
     let new = made.and_then(|()| read(&work.join("xkc.bin")));
     let ok = new.and_then(|new| fits(&old, &new));
@@ -526,6 +511,27 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
     ok?;
     ev::emit(serde_json::json!({"event": "collection", "path": file.display().to_string(), "sha256": hash::sha256(&fs::read(&file)?)}));
     Ok(())
+}
+
+/// [`build`] on the machine itself: `list` is the folder with the list of system programs.
+pub(crate) fn link_from(cache: &Path, assets: &Path, list: &Path, work: &Path) -> Result<()> {
+    let ctx = Ctx {
+        cache: cache.into(),
+        out: list.into(),
+        assets: assets.into(),
+        jobs: 1,
+        store: anathema_media::m27::Store::Tree,
+        image_from_entries: false,
+        clang: None,
+        aot_backend: String::new(),
+        aot_glue: String::new(),
+        test_vm: false,
+        // the loader starts it once and goes back by itself: no second collection without the new drivers
+        pci: Some(Vec::new()),
+        classes: Vec::new(),
+    };
+    let parts_dir = list.join("parts");
+    parts(&ctx, &parts_dir).and_then(|()| build(&ctx, &parts_dir, work))
 }
 
 /// The installed system runs with the kexts of its own collection: without its sandbox kext, for one, launchd restarts the
@@ -824,6 +830,18 @@ mod tests {
     }
 
     /// A fresh installation has a spare kext collection, and the loader takes it when the first one is damaged
+    /// A driver that joins the collection has to be able to come with an update, too.
+    #[test]
+    fn a_kit_may_hold_every_kext_of_the_collection() {
+        let list = include_str!("../../../tools/release/kit-files.txt");
+        for k in kexts::all().iter().filter(|k| k.ship != kexts::Ship::No) {
+            let k = &k.name;
+            for part in ["Info.plist\t", "MacOS/"] {
+                assert!(list.contains(&format!("\nassets/{k}.kext/Contents/{part}")), "{k}'s {part} is missing in tools/release/kit-files.txt");
+            }
+        }
+    }
+
     #[test]
     fn the_loader_uses_the_spare_collection_of_a_fresh_install() {
         use anathema_xboot::update::{undo_damaged, Outcome};

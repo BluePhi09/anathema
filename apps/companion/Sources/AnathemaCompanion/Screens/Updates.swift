@@ -19,14 +19,14 @@ struct UpdatesView: View {
                 if model.install == .idle { check } else { installing }
                 // the offer may be gone (not checked, or withdrawn) while a build is still wanted
                 if model.buildOffer == nil && model.wantedBuild != nil { WantedBuild() }
-                if model.canUndo && !model.install.busy { undo }
-                if model.appChecker != nil { appSection }
+                if model.canUndo && !model.needsAdmin && !model.install.busy { undo }
+                if model.appChecker != nil && !model.appLeads && !(model.appFirst && model.install == .idle) { appSection }
                 if model.driversEnabled && model.driversChecker != nil { DriversSection() }
                 Toggle(isOn: $model.autoCheck) {
                     Text("Check for updates automatically").font(AppFonts.sys(15, bold: true)).foregroundStyle(Theme.ink)
                 }
                 .toggleStyle(CheckboxStyle())
-                Text("Anathema checks GitHub for new versions \(model.autoCheck ? "when it opens" : "only when you press Check now"). GitHub can see your IP address. Your name and hardware list are not sent. The update itself downloads only when you press Install update or Update the app.\(model.driversEnabled ? " Drivers download only when you press Add drivers. GitHub can see which drivers you download." : "")")
+                Text("Anathema checks GitHub for new versions \(model.autoCheck ? "once a day and when it opens, and tells you once about each" : "only when you press Check now"). GitHub can see your IP address. Nothing about you or this Mac is sent. The update itself downloads only when you press Install update or Update the app.\(model.driversEnabled ? " Drivers download only when you press Add drivers. GitHub can see which drivers you download." : "")")
                     .voice(18, color: Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
                 if !model.autoCheck {
@@ -38,11 +38,13 @@ struct UpdatesView: View {
             }
             .padding(.trailing, 4).padding(.bottom, 12)
         }
+        // seen here, so the daily check does not bring it up again
+        .onChange(of: model.offers, initial: true) { _, offers in model.prefs.tell(offers) }
         .confirmationDialog("Go back to Anathema \(model.undoVersion ?? "the previous version")?", isPresented: $confirmUndo, titleVisibility: .visible) {
             Button("Undo update") { Task { await model.undoLastUpdate() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your files are not touched. Your Mac needs to restart to finish.")
+            Text(model.undoWarning)
         }
     }
 
@@ -59,13 +61,24 @@ struct UpdatesView: View {
         switch model.update {
         case .available where model.buildOffer != nil:
             BuildOffer()
+        case .available(let u) where model.appFirst:
+            Text("Anathema \(u.version) is available.").voice(23).accessibilityAddTraits(.isHeader)
+            Text("It comes in two steps. First the Anathema app, which takes a moment. The app then opens again and offers you the second step, the system.")
+                .voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            Text("Step 1 of 2: the app").sysText(14, bold: true)
+            appState
+        case .available(let u) where model.wholeOffer != nil:
+            whole(u)
         case .available(let u):
             Text("A system update is available.").voice(23).accessibilityAddTraits(.isHeader)
             Text(versionLine(u)).sysText(14, bold: true)
             if let notes = model.manifest.flatMap({ $0.notes.isEmpty ? nil : $0.notes }) ?? u.notes {
                 Text(notes).voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
-            if model.services != nil && u.assets != nil {
+            if model.needsAdmin {
+                adminOnly
+                SysButton(title: "Check now") { Task { await model.checkForUpdates(manual: true) } }
+            } else if model.services != nil && u.assets != nil {
                 Text("Your Mac needs to restart to finish. The previous version is kept, so you can undo it.")
                     .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
                 HStack {
@@ -78,6 +91,11 @@ struct UpdatesView: View {
                     SysButton(title: "Check now") { Task { await model.checkForUpdates(manual: true) } }
                 }
             }
+        case .upToDate where model.appLeads:
+            Text("A new version of the Anathema app is ready.").voice(23).accessibilityAddTraits(.isHeader)
+            appState
+            Text("The rest of Anathema is up to date.").voice(18, color: Theme.ink2)
+            SysButton(title: "Check now") { Task { await model.checkForUpdates(manual: true) } }
         case .upToDate:
             Text("You are up to date.").voice(23).accessibilityAddTraits(.isHeader)
             if let line = upToDateLine { Text(line).voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true) }
@@ -92,6 +110,46 @@ struct UpdatesView: View {
             Text(model.autoCheck ? "Not checked yet." : "Automatic checks are off.").voice(23).accessibilityAddTraits(.isHeader)
             SysButton(title: "Check now", isDefault: true) { Task { await model.checkForUpdates(manual: true) } }
         }
+    }
+
+    /// An update of the whole system: what it takes is said before it starts.
+    @ViewBuilder private func whole(_ u: AvailableUpdate) -> some View {
+        Text("Anathema \(u.version) is available.").voice(23).accessibilityAddTraits(.isHeader)
+        Text(versionLine(u)).sysText(14, bold: true)
+        if let notes = model.manifest.flatMap({ $0.notes.isEmpty ? nil : $0.notes }) ?? u.notes {
+            Text(notes).voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+        if model.needsAdmin {
+            adminOnly
+            SysButton(title: "Check now") { Task { await model.checkForUpdates(manual: true) } }
+        } else {
+            Text(wholeNeeds).voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if let free = model.roomToFree {
+                HazardBox {
+                    Text("There is not enough free space.").sysText(14, bold: true)
+                    Text("Free up \(Safety.formatSize(free)) more, then press Check now.").voice(18)
+                }
+                SysButton(title: "Check now", isDefault: true) { Task { await model.checkForUpdates(manual: true) } }
+            } else {
+                HStack {
+                    SysButton(title: "Install update", isDefault: true) { Task { await model.installUpdate() } }
+                    SysButton(title: "Check now") { Task { await model.checkForUpdates(manual: true) } }
+                }
+            }
+        }
+    }
+
+    private var wholeNeeds: String {
+        let p = model.manifest?.prepare
+        let time = p?.minutes.map { "Getting it ready takes \(UpdateText.duration($0))." } ?? "Getting it ready takes a while."
+        let room = p.map { " It needs \(Safety.formatSize($0.room)) of free space." } ?? ""
+        let apple = (p?.download ?? 0) > 0 ? " Most of the download comes from Apple, which can see your IP address." : ""
+        return "\(time) You can keep using your Mac and stop at any time. A laptop should be plugged in, and it pauses while it is closed.\(room) Your Mac restarts twice at the end, and only when you say so. The version you have now is kept, so you can undo the update.\(apple)"
+    }
+
+    private var adminOnly: some View {
+        Text("Only an administrator of this Mac can install it. Ask them to log in and open Updates in Anathema.")
+            .sysText(14, bold: true).fixedSize(horizontal: false, vertical: true)
     }
 
     private func versionLine(_ u: AvailableUpdate) -> String {
@@ -164,14 +222,16 @@ struct UpdatesView: View {
     @ViewBuilder private var appCheck: some View {
         switch model.appStatus {
         case .available(let u):
-            Text("A new version of the app is available: \(u.version).").voice(19)
+            Text(model.appLeads ? "Version \(u.version). You have \(model.appVersion)." : "A new version of the app is available: \(u.version).").voice(19)
             if let notes = u.notes {
                 Text(notes).voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
-            if model.services != nil {
+            if model.needsAdmin {
+                adminOnly
+            } else if model.services != nil {
                 Text("The app closes and opens again when it is done. Your Mac does not need to restart.")
                     .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
-                SysButton(title: "Update the app") { Task { await model.installAppUpdate() } }
+                SysButton(title: "Update the app", isDefault: model.appLeads || model.appFirst) { Task { await model.installAppUpdate() } }
             }
         case .upToDate:
             Text("The app is up to date. This is version \(model.appVersion).").voice(18, color: Theme.ink2)
@@ -209,6 +269,22 @@ struct UpdatesView: View {
             Text("Checking that the update is genuine\u{2026}").voice(23).accessibilityAddTraits(.isHeader)
             progress(1, label: "Verifying")
             Text("Every file is checked against the Anathema signature before anything is installed.").sysText(13, color: Theme.ink2)
+        case .makingFiles(let message, let fraction):
+            Text(model.stopping ? "Stopping\u{2026}" : "Getting the update ready\u{2026}").voice(23).accessibilityAddTraits(.isHeader)
+            progress(fraction, label: "Getting ready")
+            Text(message.isEmpty ? "Checking the update." : message).sysText(13, color: Theme.ink2)
+            Text("You can keep using your Mac, and you can close this window. Nothing changes until you restart.")
+                .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if !model.stopping { SysButton(title: "Stop") { model.stopPreparing() } }
+        case .paused(let version):
+            Text("The update to Anathema \(version) is not finished.").voice(23).accessibilityAddTraits(.isHeader)
+            Text("What is done so far is kept. Your Mac works as before.").voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            SysButton(title: "Continue", isDefault: true) { Task { await model.installUpdate() } }
+        case .ready(let version):
+            Text("Anathema \(version) is ready to install.").voice(23).accessibilityAddTraits(.isHeader)
+            Text("Save your work, close your apps and plug in a laptop first. Your Mac restarts by itself after a few minutes, and then once more to finish. Wait for the second restart before you log in.")
+                .voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            SysButton(title: "Restart and install", isDefault: true) { Task { await model.finishWhole() } }
         case .installing(let step, let fraction):
             Text("Installing the update\u{2026}").voice(23).accessibilityAddTraits(.isHeader)
             progress(fraction, label: "Install")
@@ -219,10 +295,10 @@ struct UpdatesView: View {
             Text("\(UpdateText.step(step)). Keep your Mac on until this finishes.").sysText(13, color: Theme.ink2)
         case .installed(let version):
             Text("Anathema \(version) is installed.").voice(23).accessibilityAddTraits(.isHeader)
-            restart("Restart your Mac to start using it.")
+            restart(model.manifest?.whole == true ? Self.twice : "Restart your Mac to start using it.")
         case .rolledBack:
             Text("The previous version is back.").voice(23).accessibilityAddTraits(.isHeader)
-            restart("Restart your Mac to start using it.")
+            restart(Self.restarting)
         case .failed(let f):
             VStack(alignment: .leading, spacing: 10) {
                 HazardBox {
@@ -238,6 +314,10 @@ struct UpdatesView: View {
     private func progress(_ fraction: Double, label: String) -> some View {
         HardProgressBar(fraction: fraction, label: label).frame(maxWidth: 520)
     }
+
+    private static let restarting = "Your Mac is restarting. If it does not, close your open apps and press Restart now. Some apps may not open until then."
+
+    private static let twice = "Your Mac is restarting, and it restarts once more by itself to finish. Wait for that before you log in. If nothing happens now, close your open apps and press Restart now."
 
     @ViewBuilder private func restart(_ line: String) -> some View {
         Text(line).voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)

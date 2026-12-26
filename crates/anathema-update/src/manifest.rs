@@ -14,6 +14,15 @@ pub const MANIFEST_MAX: u64 = 1024 * 1024;
 /// The one file of an app update.
 pub const APP_TAR: &str = "Anathema.app.tar";
 pub const APP_TARGET: &str = "app:Anathema.app";
+/// The system programs a system update replaces, one tar (programs.rs). Helpers that cannot do that refuse the target.
+pub const PROGRAMS_TAR: &str = "programs.tar";
+pub const PROGRAMS_TARGET: &str = "programs:programs.tar";
+/// The signed list of the system files an update of the whole system exchanges (system.rs). This Mac has made them before.
+pub const PARTS: &str = "parts.json";
+pub const PARTS_TARGET: &str = "system:parts.json";
+/// What this Mac makes the new system files and the kext collection with (prepare.rs).
+pub const KIT: &str = "kit.tar";
+pub const KIT_TARGET: &str = "system:kit.tar";
 /// Where a drivers update puts its files on the ESP. The installer links them from there.
 pub const DRIVERS_DIR: &str = "anathema/drivers";
 
@@ -52,6 +61,12 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos: Option<MacOs>,
     pub files: Vec<FileEntry>,
+}
+
+impl Manifest {
+    pub fn has(&self, target: &str) -> bool {
+        self.files.iter().any(|f| f.target == target)
+    }
 }
 
 pub fn parse_key(b64: &str) -> Result<VerifyingKey, String> {
@@ -157,6 +172,11 @@ fn check_macos(m: &MacOs) -> bool {
     version && build
 }
 
+/// Whether a system update's file goes to the boot partition, not to the volume.
+pub fn for_esp(target: &str) -> bool {
+    ![PROGRAMS_TARGET, PARTS_TARGET, KIT_TARGET].contains(&target)
+}
+
 /// Returns the path on the ESP (without the `esp:` prefix) for an allowed target.
 pub fn esp_path(target: &str) -> Result<&str, String> {
     let bad = || format!("target {target:?} is not allowed");
@@ -243,6 +263,35 @@ pub fn validate(m: &Manifest) -> Result<(), String> {
                 return Err(format!("bad or missing match for {}", f.name));
             }
             &driver_path
+        } else if !app && f.target == PROGRAMS_TARGET {
+            if f.name != PROGRAMS_TAR || f.component != "programs" {
+                return Err(format!("the programs of an update are {PROGRAMS_TAR} for {PROGRAMS_TARGET}"));
+            }
+            // the list of system programs, which has to name them, is in the kext collection
+            if !m.files.iter().any(|f| f.target.eq_ignore_ascii_case("esp:anathema/xkc.bin")) {
+                return Err("an update that replaces programs needs a kext collection".into());
+            }
+            PROGRAMS_TARGET
+        } else if !app && f.target == PARTS_TARGET {
+            if f.name != PARTS || f.component != "system" {
+                return Err(format!("the list of system files is {PARTS} for {PARTS_TARGET}"));
+            }
+            if !m.files.iter().any(|f| f.target.eq_ignore_ascii_case("esp:anathema/xkc.bin")) {
+                return Err("an update of the whole system needs a kext collection".into());
+            }
+            if m.files.iter().any(|f| f.target == PROGRAMS_TARGET) {
+                return Err("an update brings single programs or the whole system, not both".into());
+            }
+            PARTS_TARGET
+        } else if !app && f.target == KIT_TARGET {
+            if f.name != KIT || f.component != "system" || !m.has(PARTS_TARGET) {
+                return Err(format!("{KIT} goes with {PARTS}"));
+            }
+            // linked on the Mac, where it always has this name
+            if !m.files.iter().any(|f| f.target.eq_ignore_ascii_case("esp:anathema/xkc.bin") && f.name == "xkc.bin") {
+                return Err("the kext collection of an update with a kit is xkc.bin".into());
+            }
+            KIT_TARGET
         } else if !app {
             esp_path(&f.target)?
         } else if f.name == APP_TAR && f.target == APP_TARGET && f.component == "app" {
@@ -256,7 +305,7 @@ pub fn validate(m: &Manifest) -> Result<(), String> {
         if f.sha256.len() != 64 || !f.sha256.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(format!("bad sha256 for {}", f.name));
         }
-        if !app && !matches!(f.component.as_str(), "loader" | "kernel" | "kexts" | "boot-args" | "other") {
+        if !app && for_esp(path) && !matches!(f.component.as_str(), "loader" | "kernel" | "kexts" | "boot-args" | "other") {
             return Err(format!("bad component {:?}", f.component));
         }
         // FAT is case-insensitive, so compare lowercase

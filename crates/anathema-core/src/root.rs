@@ -605,60 +605,8 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         let missing: Vec<&str> = crate::rt::FILES.into_iter().filter(|f| !rt.join(f).is_file()).collect();
         ensure!(missing.is_empty(), "the assets in {} lack the runtime objects {} (build them with `m27aot --build-rt {}`)", ctx.assets.display(), missing.join(", "), rt.display());
     }
-    // one single-threaded m27aot per job: its Cranelift pass keeps ~1.5 of 2 threads busy and its CFG pass one, so
-    // 8 x 1 finished the 1,072 programs of 26C62 about 10 % sooner than 4 x 2 (ANATHEMA_AOT_THREADS overrides). The
-    // biggest programs need ~1.2 GiB each, so no more run at once than the free memory holds.
-    let per = std::env::var("ANATHEMA_AOT_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or(1);
-    let workers = aot_workers(ctx.jobs, per, queue.len(), mem_available());
-    ev::log(format!("{workers} programs at a time"));
-    // biggest programs first: the run ends with many small ones in parallel instead of one huge one alone
-    // (ANATHEMA_AOT_ORDER=name: the old order). The outputs do not depend on the order.
-    let mut order: Vec<usize> = (0..queue.len()).collect();
-    if std::env::var("ANATHEMA_AOT_ORDER").as_deref() != Ok("name") {
-        let size = |i: &usize| queue[*i].1.len().unwrap_or(0);
-        order.sort_by_key(|i| std::cmp::Reverse(size(i)));
-    }
-    let (next, done) = (AtomicUsize::new(0), Mutex::new((0u64, ev::Progress::new("binaries"), Vec::<String>::new())));
-    // biggest first: the count of programs runs far from linear in time, the bytes of code done much closer
-    let code_total: u64 = queue.iter().map(|(_, src)| src.len().unwrap_or(0)).sum();
-    let code = Mutex::new((0u64, ev::Progress::for_step("aot/code", "bytes")));
-    let times = Mutex::new(String::from("program\tinput_bytes\tseconds\n"));
-    let t_all = std::time::Instant::now();
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                let (rel, src) = &queue[i];
-                let t = std::time::Instant::now();
-                let how = How { backend: &ctx.aot_backend, glue: &ctx.aot_glue, clang: ctx.clang.as_deref() };
-                let r = one(&tool, &rt, how, rel, src, out, ctx.jobs.div_ceil(workers));
-                times.lock().unwrap().push_str(&format!("{rel}\t{}\t{:.2}\n", src.len().unwrap_or(0), t.elapsed().as_secs_f64()));
-                {
-                    let mut c = code.lock().unwrap();
-                    c.0 += src.len().unwrap_or(0);
-                    let n = c.0;
-                    c.1.at(n, code_total);
-                }
-                let mut d = done.lock().unwrap();
-                d.0 += 1;
-                let n = d.0;
-                d.1.at(n, queue.len() as u64);
-                if let Err(e) = r {
-                    ev::warn(format!("m27aot: {rel}: {e:#}"));
-                    d.2.push(rel.clone());
-                }
-            });
-        }
-    });
-    // per-program wall times, for finding what the stage waits on
-    let _ = fs::write(out.join("times.tsv"), times.into_inner().unwrap());
-    ev::log(format!("recompiling took {:.0} s on {workers} workers of {per} threads", t_all.elapsed().as_secs_f64()));
-    // one that failed beside others may only have been short of memory (the kernel ends the biggest then): once more, alone
-    let failed = try_alone(done.into_inner().unwrap().2, |rel| {
-        let (_, src) = queue.iter().find(|(r, _)| r == rel).context("not in the queue")?;
-        let how = How { backend: &ctx.aot_backend, glue: &ctx.aot_glue, clang: ctx.clang.as_deref() };
-        one(&tool, &rt, how, rel, src, out, 1)
-    });
+    let how = How { backend: &ctx.aot_backend, glue: &ctx.aot_glue, clang: ctx.clang.as_deref() };
+    let failed = translate_all(&tool, &rt, how, &queue, ctx.jobs, out, &|_| ());
     if let Some(r) = failed.iter().find(|r| required.contains(*r)) {
         bail!("m27aot could not build {r}, which the desktop needs (log in {})", out.display());
     }
@@ -679,6 +627,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         caches,
         layers,
         aot_paths: queue.iter().filter(|(r, _)| !failed.contains(r)).map(|(r, _)| r.clone()).collect(),
+        absent: HashSet::new(),
         m27aot: tool.clone(),
     };
     crate::seals::check(out, |at| all.get(at).filter(|e| e.kind == 'f').map(|e| e.src.read()).transpose(), |p, f| crate::seals::unseal_with(&tool, p, f))?;
@@ -689,6 +638,156 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         crate::seals::companion(&ctx.assets.join(COMPANION_APP), out, &programs)?;
     }
     Ok(())
+}
+
+/// `translate`: the installer's translation step on its own, for programs in a plain folder: m27aot, then importcheck.
+/// Prints one line for each finished program, `sha256 bytes path`. Two machines that agree on the lines made the same
+/// files; `--discard` keeps none of them. TREE is laid out as the system volume, SYSTEM is the root that has the shared
+/// cache (`/` on an installed system), `--libraries` the one asked for other libraries when that is another.
+pub fn translate(a: &crate::Args) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let (tree, out) = (PathBuf::from(a.need("originals")?), PathBuf::from(a.need("out")?));
+    let (tool, rt) = (PathBuf::from(a.need("m27aot")?), PathBuf::from(a.need("rt")?));
+    let system = PathBuf::from(a.need("system")?);
+    let jobs: usize = match a.opt("jobs") {
+        Some(j) => j.parse().context("--jobs")?,
+        None => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
+    };
+    ensure!(jobs > 0, "--jobs is at least 1");
+    let mut queue = Vec::new();
+    for rel in fs::read_to_string(a.need("list")?)?.lines().filter(|l| !l.is_empty()) {
+        let src = Loc::whole(tree.join(rel));
+        ensure!(slice_of(&src.head(4096).with_context(|| rel.to_string())?) == Slice::ArmOnly, "{rel} is not an arm64 program");
+        queue.push((rel.to_string(), src));
+    }
+    queue.sort();
+    let all: HashSet<String> = queue.iter().map(|q| q.0.clone()).collect();
+    // a few at a time when nothing is kept: all of them are 4 GB
+    let batch = if a.flag("discard") { 64 } else { queue.len().max(1) };
+    let mut bad = 0;
+    let tools = Tools { m27aot: tool, rt, libraries: a.path("libraries").unwrap_or_else(|| system.clone()), system, absent: a.opt("absent").unwrap_or("").split(',').filter(|l| !l.is_empty()).map(String::from).collect() };
+    for part in queue.chunks(batch) {
+        let failed = translate_part(&tools, part, &all, jobs, &out, &|_| (), &|at| there(&tools.system.join(at)))?;
+        let done: Vec<&String> = part.iter().map(|q| &q.0).filter(|r| !failed.contains(*r)).collect();
+        for rel in &done {
+            let p = out.join(finished(rel));
+            let b = fs::read(&p)?;
+            println!("{:x} {} {rel}", Sha256::digest(&b), b.len());
+            if a.flag("discard") {
+                fs::remove_file(&p)?;
+            }
+        }
+        bad += failed.len();
+        for rel in failed {
+            println!("FAILED 0 {rel}");
+        }
+    }
+    ensure!(bad == 0, "{bad} programs could not be translated");
+    Ok(())
+}
+
+/// What translating on the machine itself takes: the translator and its runtime, the system whose shared cache has the
+/// Intel libraries, and where the rest of them is.
+pub(crate) struct Tools {
+    pub m27aot: PathBuf,
+    pub rt: PathBuf,
+    pub system: PathBuf,
+    pub libraries: PathBuf,
+    /// libraries that count as missing though they are there (prepare.rs)
+    pub absent: HashSet<String>,
+}
+
+/// A file's content, None when there is none.
+pub(crate) fn there(p: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        r => r.map(Some).with_context(|| format!("reading {}", p.display())),
+    }
+}
+
+/// The name [`translate_part`] gives a finished program.
+pub(crate) fn finished(rel: &str) -> String {
+    format!("{}.x86", flat(rel))
+}
+
+/// The installer's translation step for `part`, into `out`; returns those that failed. `all`: every program of the system
+/// that is translated. `volume` reads a file as the finished system has it: a bundle's seal goes when its CodeResources
+/// is not the one Apple sealed, as in an installation (seals.rs), or the program's hash is not the one the update asks for.
+pub(crate) fn translate_part(t: &Tools, part: &[(String, Loc)], all: &HashSet<String>, jobs: usize, out: &Path, tick: &(dyn Fn(u64) + Sync), volume: &dyn Fn(&str) -> Result<Option<Vec<u8>>>) -> Result<HashSet<String>> {
+    fs::create_dir_all(out)?;
+    let how = How { backend: BACKENDS[0], glue: "cranelift", clang: None };
+    let failed = translate_all(&t.m27aot, &t.rt, how, part, jobs, out, tick);
+    let done = part.iter().map(|q| &q.0).filter(|r| !failed.contains(*r));
+    fs::write(out.join("list.tsv"), done.map(|r| format!("{r}\t{}\n", finished(r))).collect::<String>())?;
+    let volume = |at: &str| match part.iter().find(|q| q.0 == at) {
+        Some((_, original)) => original.read().map(Some),
+        None => volume(at),
+    };
+    crate::seals::check(out, volume, |p, f| crate::seals::unseal_with(&t.m27aot, p, f))?;
+    // the caches and folders check_inputs names
+    let cache = crate::importcheck::cache_files(&t.system.join("System/Library/dyld"));
+    ensure!(cache.iter().any(|c| c.0 == "dyld_shared_cache_x86_64"), "{} has no shared cache", t.system.display());
+    let layer = crate::importcheck::Layer::Dir(t.libraries.clone());
+    let inp = crate::importcheck::Inputs { caches: vec![cache], layers: vec![layer], aot_paths: all.clone(), absent: t.absent.clone(), m27aot: t.m27aot.clone() };
+    crate::importcheck::run(out, &inp)?;
+    Ok(failed)
+}
+
+/// m27aot for every program of QUEUE, a few at a time; returns those that failed. TICK gets the size of each one that is done.
+fn translate_all(tool: &Path, rt: &Path, how: How, queue: &[(String, Loc)], jobs: usize, out: &Path, tick: &(dyn Fn(u64) + Sync)) -> HashSet<String> {
+    // one single-threaded m27aot per job: its Cranelift pass keeps ~1.5 of 2 threads busy and its CFG pass one, so
+    // 8 x 1 finished the 1,072 programs of 26C62 about 10 % sooner than 4 x 2 (ANATHEMA_AOT_THREADS overrides). The
+    // biggest programs need ~1.2 GiB each, so no more run at once than the free memory holds.
+    let per = std::env::var("ANATHEMA_AOT_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or(1);
+    let workers = aot_workers(jobs, per, queue.len(), mem_available());
+    ev::log(format!("{workers} programs at a time"));
+    // biggest programs first: the run ends with many small ones in parallel instead of one huge one alone
+    // (ANATHEMA_AOT_ORDER=name: the old order). The outputs do not depend on the order.
+    let mut order: Vec<usize> = (0..queue.len()).collect();
+    if std::env::var("ANATHEMA_AOT_ORDER").as_deref() != Ok("name") {
+        let size = |i: &usize| queue[*i].1.len().unwrap_or(0);
+        order.sort_by_key(|i| std::cmp::Reverse(size(i)));
+    }
+    let (next, done) = (AtomicUsize::new(0), Mutex::new((0u64, ev::Progress::new("binaries"), Vec::<String>::new())));
+    // biggest first: the count of programs runs far from linear in time, the bytes of code done much closer
+    let code_total: u64 = queue.iter().map(|(_, src)| src.len().unwrap_or(0)).sum();
+    let code = Mutex::new((0u64, ev::Progress::for_step("aot/code", "bytes")));
+    let times = Mutex::new(String::from("program\tinput_bytes\tseconds\n"));
+    let t_all = std::time::Instant::now();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                let (rel, src) = &queue[i];
+                let t = std::time::Instant::now();
+                let r = one(tool, rt, how, rel, src, out, jobs.div_ceil(workers));
+                times.lock().unwrap().push_str(&format!("{rel}\t{}\t{:.2}\n", src.len().unwrap_or(0), t.elapsed().as_secs_f64()));
+                {
+                    let mut c = code.lock().unwrap();
+                    c.0 += src.len().unwrap_or(0);
+                    let n = c.0;
+                    c.1.at(n, code_total);
+                }
+                tick(src.len().unwrap_or(0));
+                let mut d = done.lock().unwrap();
+                d.0 += 1;
+                let n = d.0;
+                d.1.at(n, queue.len() as u64);
+                if let Err(e) = r {
+                    ev::warn(format!("m27aot: {rel}: {e:#}"));
+                    d.2.push(rel.clone());
+                }
+            });
+        }
+    });
+    // per-program wall times, for finding what the stage waits on
+    let _ = fs::write(out.join("times.tsv"), times.into_inner().unwrap());
+    ev::log(format!("recompiling took {:.0} s on {workers} workers of {per} threads", t_all.elapsed().as_secs_f64()));
+    // one that failed beside others may only have been short of memory (the kernel ends the biggest then): once more, alone
+    try_alone(done.into_inner().unwrap().2, |rel| {
+        let (_, src) = queue.iter().find(|(r, _)| r == rel).context("not in the queue")?;
+        one(tool, rt, how, rel, src, out, 1)
+    })
 }
 
 /// What importcheck looks at: the Rosetta cryptex's dyld cache and the system volume. A tree store is asked on the
@@ -868,6 +967,16 @@ impl Early {
 const AOT_MEM_EACH: u64 = 1536 << 20;
 
 /// Free memory as the kernel counts it (MemAvailable), when it says.
+#[cfg(target_os = "macos")]
+pub(crate) fn mem_available() -> Option<u64> {
+    let (mut n, mut len) = (0u64, 8usize);
+    // SAFETY: a NUL terminated name, and 8 bytes for a 64 bit number
+    let r = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&mut n as *mut u64).cast(), &mut len, std::ptr::null_mut(), 0) };
+    // macOS keeps next to nothing free and gives back what it only cached: all but what it and the person's apps need
+    (r == 0).then(|| n.saturating_sub(3 << 30))
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn mem_available() -> Option<u64> {
     let m = fs::read_to_string("/proc/meminfo").ok()?;
     let kb: u64 = m.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
@@ -1135,6 +1244,24 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bar of an update stood still for minutes: it only heard of a whole round of programs.
+    #[test]
+    fn each_translated_program_is_counted_when_it_is_done() {
+        let t = std::env::temp_dir().join(format!("anathema-count-{}", std::process::id()));
+        fs::create_dir_all(t.join("out")).unwrap();
+        let queue: Vec<(String, Loc)> = [5usize, 700, 30].iter().map(|&n| {
+            let p = t.join(n.to_string());
+            fs::write(&p, vec![0; n]).unwrap();
+            (format!("usr/bin/{n}"), Loc::whole(p))
+        }).collect();
+        let heard = Mutex::new(Vec::new());
+        let how = How { backend: BACKENDS[0], glue: "cranelift", clang: None };
+        // no translator there: every program ends at once, and is tried once more without being counted again
+        let failed = translate_all(&t.join("none"), &t, how, &queue, 1, &t.join("out"), &|n| heard.lock().unwrap().push(n));
+        fs::remove_dir_all(&t).unwrap();
+        assert_eq!((failed.len(), heard.into_inner().unwrap()), (3, vec![700, 30, 5]));
+    }
 
     #[test]
     fn an_aot_list_file_names_exactly_what_is_translated() {
@@ -1430,5 +1557,38 @@ mod tests {
         let e = check_backend(&tool, "cranelift").unwrap_err();
         assert_eq!(e.downcast_ref::<crate::Fail>().unwrap().code, "assets");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A seal that doesn't fit the volume's CodeResources is taken out of a part's builds too, before anything else reads
+    /// them. The system here has no shared cache, which is what the part stops at next.
+    #[cfg(unix)]
+    #[test]
+    fn a_part_keeps_no_seal_that_names_another_file() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("anathema-part-{}", std::process::id()));
+        let (tool, out) = (d.join("m27aot"), d.join("out"));
+        fs::create_dir_all(&out).unwrap();
+        let program = crate::seals::tests::program;
+        let sealed = program(Sha256::digest(b"resources").into(), 7);
+        fs::write(d.join("unsealed"), program([0; 32], 2)).unwrap();
+        // --sign PROGRAM ...: the only thing it is asked for, the builds are there already
+        fs::write(&tool, format!("#!/bin/sh\n[ \"$1\" = --sign ] && cp '{}' \"$2\"\n", d.join("unsealed").display())).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut part = vec![];
+        for n in ["A", "B"] {
+            let rel = format!("{n}.app/Contents/MacOS/{n}");
+            fs::write(d.join(n), &sealed).unwrap();
+            fs::write(out.join(finished(&rel)), &sealed).unwrap();
+            part.push((rel, Loc::whole(d.join(n))));
+        }
+        let t = Tools { m27aot: tool, rt: d.clone(), system: d.join("system"), libraries: d.clone(), absent: HashSet::new() };
+        let volume = |at: &str| Ok(Some(if at.starts_with("A") { b"resources".to_vec() } else { b"changed".to_vec() }));
+        let e = translate_part(&t, &part, &HashSet::new(), 1, &out, &|_| (), &volume).unwrap_err();
+        assert!(format!("{e:#}").contains("no shared cache"), "{e:#}");
+        let now = |i: usize| fs::read(out.join(finished(&part[i].0))).unwrap();
+        assert_eq!(now(0), sealed);
+        assert_eq!(now(1), program([0; 32], 2));
+        fs::remove_dir_all(&d).unwrap();
     }
 }

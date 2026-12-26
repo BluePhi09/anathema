@@ -155,23 +155,25 @@ pub fn companion(app: &Path, aotdir: &Path, programs: &[(&str, PathBuf)]) -> Res
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
 
     /// A thin Mach-O with a code directory of `slots` special slots, slot 3 = `seal`.
-    fn program(seal: [u8; 32], slots: usize) -> Vec<u8> {
+    pub(crate) fn program(seal: [u8; 32], slots: usize) -> Vec<u8> {
         let mut m = vec![];
         for v in [0xfeed_facfu32, 0x0100_0007, 3, 2, 1, 16, 0, 0, 0x1d, 16, 48, 0] {
             m.extend(v.to_le_bytes());
         }
         let mut cd = vec![];
-        for v in [0xfade_0c02u32, 0, 0x20400, 2, (44 + 32 * slots) as u32, 0, slots as u32, 0, 0, 0x2002_000c, 0] {
+        for v in [0xfade_0c02u32, 0, 0x20400, 2, (44 + 32 * slots) as u32, (44 + 32 * slots) as u32, slots as u32, 0, 0, 0x2002_000c, 0] {
             cd.extend(v.to_be_bytes());
         }
         for k in (1..=slots).rev() {
             cd.extend(if k == 3 { seal } else { [k as u8; 32] });
         }
+        cd.extend(b"it\0");
+        m[44..48].copy_from_slice(&(20 + cd.len() as u32).to_le_bytes());
         for v in [0xfade_0cc0u32, 20 + cd.len() as u32, 1, 0, 20] {
             m.extend(v.to_be_bytes());
         }

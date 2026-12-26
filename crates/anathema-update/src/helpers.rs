@@ -31,55 +31,28 @@ const NAMING: [(&str, Option<&str>); 5] = [
     ("System/Library/LaunchDaemons/com.anathema.sustub.plist", Some("com.anathema.sustub")),
 ];
 
-/// The jobs that installations up to 0.1.3 have in /Library/LaunchDaemons, where Settings lists each as a login item
-/// of an "Unknown Developer" that the person can switch off: the update helper's own job among them.
-const JOBS: [&str; 8] = [
-    "com.anathema.bootfix",
-    "com.anathema.bootlog",
-    "com.anathema.necp",
-    "com.anathema.netdetect",
-    "net.summyt.anathema.battery-empty",
-    "net.summyt.anathema.driver",
-    "net.summyt.anathema.metalshaders",
-    "net.summyt.anathema.updater",
-];
-
-fn job_file(root: &Path, dir: &str, label: &str) -> std::path::PathBuf {
-    root.join(format!("{dir}LaunchDaemons/{label}.plist"))
-}
-
-/// Moves them to /System/Library/LaunchDaemons. launchd reads a job's file only when it loads it, so nothing that runs
-/// changes. The new file is on the disk before the old one goes: a power cut leaves one of them or both, and of two
-/// with one label launchd loads one. When both are there the one in /System stays: it is whole (renamed into place)
-/// and whoever writes jobs now writes there.
-pub fn move_jobs(root: &Path) -> io::Result<()> {
-    for label in JOBS {
-        let (old, new) = (job_file(root, "Library/", label), job_file(root, "System/Library/", label));
-        if !old.symlink_metadata().is_ok_and(|m| m.is_file()) {
+/// What 0.2.0's new jobs run: the notice for Apple's command line tools and the silent sound output. Their jobs come with
+/// the system update, which reaches no program here; without it nothing starts these.
+const HAL: &str = "Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver/Contents";
+pub fn put_programs(root: &Path) -> io::Result<()> {
+    use anathema_rootapply::{CLTNOTE, NOSOUND, NOSOUNDD, NOSOUND_INFO};
+    let info = NOSOUND_INFO.replace("\r\n", "\n");
+    for (f, data, mode) in [
+        ("Library/Anathema/anathema-cltnote".to_string(), CLTNOTE, 0o755),
+        ("Library/Anathema/anathema-nosoundd".to_string(), NOSOUNDD, 0o755),
+        (format!("{HAL}/Info.plist"), info.as_bytes(), 0o644),
+        (format!("{HAL}/MacOS/AnathemaNoSound"), NOSOUND, 0o755),
+    ] {
+        let to = root.join(f);
+        if fs::symlink_metadata(&to).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o7777 == mode) && fs::read(&to).is_ok_and(|d| d == data) {
             continue;
         }
-        if !new.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            let dir = root.join("System/Library/LaunchDaemons");
-            fs::create_dir_all(&dir)?;
-            put(&new, &fs::read(&old)?, 0o644)?;
-            fs::File::open(&dir)?.sync_all()?;
+        // the folders this makes are root's own, whatever this process was started with
+        for d in to.parent().unwrap().ancestors().take_while(|d| !d.exists()).collect::<Vec<_>>().into_iter().rev() {
+            fs::create_dir(d)?;
+            fs::set_permissions(d, fs::Permissions::from_mode(0o755))?;
         }
-        fs::remove_file(old)?;
-    }
-    Ok(())
-}
-
-/// Before a system update is taken back: the earlier version has its jobs in /Library, and the files an update added
-/// go with it, the ones in /System among them. Copies stay there so that the update helper is never without a job.
-pub fn jobs_back(root: &Path) -> io::Result<()> {
-    for label in JOBS {
-        let (old, new) = (job_file(root, "Library/", label), job_file(root, "System/Library/", label));
-        if new.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            let dir = root.join("Library/LaunchDaemons");
-            fs::create_dir_all(&dir)?;
-            put(&old, &fs::read(&new)?, 0o644)?;
-            fs::File::open(&dir)?.sync_all()?;
-        }
+        put(&to, data, mode)?;
     }
     Ok(())
 }
@@ -161,32 +134,20 @@ mod tests {
     }
 
     #[test]
-    fn moves_the_jobs_where_settings_does_not_list_them() {
+    fn the_new_jobs_programs_are_there_before_their_jobs() {
         let t = tempfile::tempdir().unwrap();
-        let r = t.path();
-        let (old, new) = (|l: &str| job_file(r, "Library/", l), |l: &str| job_file(r, "System/Library/", l));
-        for l in JOBS {
-            put_in(r, &format!("Library/LaunchDaemons/{l}.plist"), l);
-        }
-        put_in(r, "Library/LaunchDaemons/org.example.theirs.plist", "theirs");
-        // a power cut between the two writes, or a system update that brought the new file and could not take the old
-        put_in(r, "System/Library/LaunchDaemons/com.anathema.necp.plist", "newer");
         for _ in 0..2 {
-            move_jobs(r).unwrap();
-            for l in JOBS {
-                assert!(!old(l).exists(), "{l}");
-                assert_eq!(fs::read_to_string(new(l)).unwrap(), if l == "com.anathema.necp" { "newer" } else { l });
-                assert_eq!(fs::metadata(new(l)).unwrap().permissions().mode() & 0o777, 0o644);
+            put_programs(t.path()).unwrap();
+            for job in [anathema_rootapply::CLTNOTE_PLIST, include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.nosound.plist")] {
+                let program = job.split("<string>").find_map(|s| s.strip_prefix('/')).unwrap().split('<').next().unwrap();
+                assert_eq!(fs::metadata(t.path().join(program)).unwrap().permissions().mode() & 0o7777, 0o755, "{program}");
             }
+            let hal = t.path().join(HAL);
+            assert_eq!(fs::metadata(&hal).unwrap().permissions().mode() & 0o7777, 0o755);
+            assert_eq!(fs::read(hal.join("MacOS/AnathemaNoSound")).unwrap(), anathema_rootapply::NOSOUND);
+            // a damaged one is written again
+            fs::write(hal.join("Info.plist"), "x").unwrap();
         }
-        assert!(old("org.example.theirs").exists() && !new("org.example.theirs").exists());
-        // taking a system update back: a copy in the old place, whether or not the new one goes
-        jobs_back(r).unwrap();
-        for l in JOBS {
-            assert!(old(l).exists() && new(l).exists(), "{l}");
-        }
-        move_jobs(r).unwrap();
-        assert!(JOBS.iter().all(|l| !old(l).exists() && new(l).exists()));
     }
 
     #[test]

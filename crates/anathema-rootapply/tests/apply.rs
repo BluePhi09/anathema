@@ -164,6 +164,53 @@ fn dock_pin_needs_the_app_and_the_list() {
     let _ = fs::remove_dir_all(&work);
 }
 
+/// The plain files in the places an update reaches.
+fn files(tree: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let places = ["System", "usr", "bin", "sbin", "Library/LaunchDaemons", "Library/LaunchAgents", "Library/Extensions"];
+    let (mut out, mut dirs) = (std::collections::BTreeMap::new(), places.map(|p| tree.join(p)).to_vec());
+    dirs.retain(|d| d.exists());
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(d).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                dirs.push(e.path());
+            } else if e.file_type().unwrap().is_file() {
+                out.insert(format!("/{}", e.path().strip_prefix(tree).unwrap().to_str().unwrap()), fs::read(e.path()).unwrap_or_default());
+            }
+        }
+    }
+    out
+}
+
+/// tools/release/kit-files.txt says which of our own files an update may bring, and from where: an update has to put each
+/// where the installer does. A file in another place would be there twice on an updated Mac, one that is missing in the
+/// list stops the release.
+fn an_update_can_bring_what_is_ours(tree: &Path, before: &std::collections::BTreeMap<String, Vec<u8>>) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list = fs::read_to_string(repo.join("tools/release/kit-files.txt")).unwrap();
+    let mut brought = std::collections::BTreeSet::new();
+    let bytes = |p: &Path| fs::read(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())).into_iter().filter(|b| *b != b'\r').collect::<Vec<_>>();
+    for l in list.lines().filter_map(|l| l.strip_prefix("files")) {
+        let (path, from) = l.split_once('\t').unwrap();
+        // built with the Metal layer: metal_layer_in_every_build_and_no_coredisplay_setting
+        if path == anathema_rootapply::iconqueue::LIBRARY {
+            // only beside Apple's icon agent, which this tree has not (iconqueue.rs)
+            assert!(fs::read(repo.join(from.strip_prefix("repo ").unwrap())).unwrap() == anathema_rootapply::iconqueue::LIBRARY_BYTES);
+        } else if let Some(from) = from.strip_prefix("repo ") {
+            assert!(bytes(&tree.join(&path[1..])) == bytes(&repo.join(from)), "{path} is another one after an installation");
+        }
+        brought.insert(path.to_string());
+    }
+    // Apple's, which each Mac makes from its own: translated, renamed, or with a line of ours
+    let apples = |f: &str| {
+        f.split('/').any(|n| n.ends_with(".off") || n.ends_with(".disabled-by-anathema"))
+            || ["LaunchDaemons/com.apple.", "LaunchAgents/com.apple."].iter().any(|d| f.starts_with(&format!("/System/Library/{d}")))
+            || [&format!("/{DOCK}"), "/System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist", "/System/Library/dyld/dyld_shared_cache_x86_64", "/usr/libexec/init_featureflags.real", "/usr/local/aot/foo", "/usr/sbin/visudo"].contains(&f)
+    };
+    let missing: Vec<_> = files(tree).into_iter().filter(|(f, data)| !apples(f) && before.get(f) != Some(data) && !brought.contains(f)).map(|x| x.0).collect();
+    assert!(missing.is_empty(), "not in tools/release/kit-files.txt: {missing:#?}");
+}
+
 #[test]
 fn applies_like_apply_sh() {
     let work = tmpdir("t");
@@ -216,6 +263,9 @@ fn applies_like_apply_sh() {
     // the companion app, and the Dock a new account is made with
     put(&pay, "companion/Anathema.app/Contents/Info.plist", b"companion");
     put(&pay, "companion/build", b"0123abcd");
+    for f in ["anathema-update-helper", "anathema-driver"] {
+        put(&pay, &format!("companion/Anathema.app/Contents/MacOS/{f}"), f.as_bytes());
+    }
     put(&tree, DOCK, &xml(&dock(&["/System/Applications/Apps.app", "/System/Applications/Messages.app"])));
 
     put(&ds, "users/_www.plist", &bin(&dict(vec![("name", strs(&["_www"])), ("uid", strs(&["70"]))])));
@@ -237,7 +287,9 @@ fn applies_like_apply_sh() {
         tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf.to_str().unwrap(),
         "--base-manifest", base.to_str().unwrap(), "--dslocal-src", ds.to_str().unwrap(),
     ].iter().map(|s| s.to_string()).collect();
+    let before = files(&tree);
     anathema_rootapply::run(&args).unwrap();
+    an_update_can_bring_what_is_ours(&tree, &before);
 
     let (v, b) = load(&tree.join(DOCK));
     assert!(!b);
