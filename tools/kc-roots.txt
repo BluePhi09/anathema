@@ -67,3 +67,6 @@ com.apple.driver.usb.AppleUSBEHCIPCI
 com.apple.nke.ppp
 com.apple.nke.l2tp
 com.apple.nke.pppoe
+# game controllers: a PlayStation 4 pad in games, Safari and System Settings
+com.apple.iokit.IOGameControllerFamily
+com.apple.driver.AppleGameControllerPersonality
