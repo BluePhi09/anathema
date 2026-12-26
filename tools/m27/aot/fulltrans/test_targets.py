@@ -38,6 +38,18 @@ class Targets(unittest.TestCase):
     def test_every_kind(self):
         self.assertEqual(self.run_it("--log", str(self.d / "log")), (0, ["# programs: 5", *ALL]))
 
+    def test_every_program_inside_an_app(self):
+        rs = self.d / "tree/crates/anathema-core/src/root.rs"
+        new = ["System/Applications/New.app/Contents/Frameworks/N.framework/Versions/A/N"]
+        for p in new + ["Library/Apple/X.app/Contents/MacOS/scanner", "System/Applications/Kept.app/Contents/MacOS/Kept"]:
+            (self.d / "arm" / p).parent.mkdir(parents=True, exist_ok=True)
+            (self.d / "arm" / p).write_bytes(ARM + p.encode())
+        with open(self.d / "tree/tools/m27/aot/standin_keep.tsv", "a") as f:
+            f.write("System/Applications/Kept.app/Contents/MacOS/Kept\twhy\n")
+        self.assertEqual(self.run_it("--count", "5")[1], ["# programs: 5", *ALL])      # a tree from before the rule
+        rs.write_text(rs.read_text() + 'fn in_app(rel: &str) -> bool {\nconst SCANNERS: &str = "Library/Apple/X.app/";\n')
+        self.assertEqual(self.run_it("--count", "6"), (0, ["# programs: 6", *sorted(ALL + new)]))
+
     def test_a_program_that_lacks(self):
         (self.d / "arm/usr/bin/manifest").unlink()
         self.assertEqual(self.run_it("--log", str(self.d / "log")), (1, []))

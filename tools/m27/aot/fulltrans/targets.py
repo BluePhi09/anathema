@@ -4,8 +4,9 @@
   targets.py TREE ARM (--log INSTALL.LOG | --count N) > targets.txt
 
 aot_targets.txt alone is not the list: root.rs adds the stand-in manifests, the other names (hard links) of a listed
-file and the companion app's programs, and takes away standin_keep.tsv and what isn't arm64 only. 72 of an
-installation's 1080 programs were missing in the whole-system runs before 2026-12-25. So nothing is written unless the count, and with
+file, every program inside an app (since 0.2.0) and the companion app's programs, and takes away standin_keep.tsv,
+the malware scanners and what isn't arm64 only. 72 of an installation's 1080 programs were missing in the
+whole-system runs before 2026-12-25, 48 of 1128 on 2026-12-26. So nothing is written unless the count, and with
 --log also every path, is an installation's own ("N binaries to recompile", "installed PATH").
 ARM needs the companion's programs under Applications/Anathema.app/Contents/MacOS."""
 import argparse, hashlib, re, sys
@@ -37,12 +38,26 @@ def listed(tree):
             while p.startswith("./"):
                 p = p[2:]
             out.add(p.removeprefix(template[1]) if template else p)
-    return out - {l.split("\t")[0] for l in lines("aot/standin_keep.tsv")}
+    return out - keep(tree)
+
+
+def keep(tree):
+    return {l.split("\t")[0] for l in open(tree / "tools/m27/aot/standin_keep.tsv") if l.strip() and not l.startswith("#")}
+
+
+def in_apps(tree, have):
+    """root.rs's Targets::wants: with "all" every program inside an app too, but the scanners and standin_keep.tsv"""
+    src = (tree / "crates/anathema-core/src/root.rs").read_text()
+    if "fn in_app(" not in src:      # trees before that rule
+        return set()
+    scanners = re.search(r'const SCANNERS\b[^=]*=\s*"([^"]*)"', src)[1]
+    out = keep(tree)
+    return {r for r in have if any(d.endswith(".app") for d in r.split("/")[:-1]) and not r.startswith(scanners) and r not in out}
 
 
 def programs(tree, arm):
-    want = listed(tree)
     have = {str(p.relative_to(arm)): p for p in arm.rglob("*") if p.is_file() and not p.is_symlink() and arm_only(p)}
+    want = listed(tree) | in_apps(tree, have)
     # a copy of the system has no hard links any more: the other names are the files with the same content
     same = {}
     for r, p in have.items():
