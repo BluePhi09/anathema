@@ -262,6 +262,11 @@ pub trait Platform: Send + Sync {
     }
 
     // ---- the rest
+    /// Is the drive the installer was started from still in? Asked again and again on the last page: the installer
+    /// runs from memory, so it may be pulled out there.
+    fn start_drive(&self) -> crate::model::StartDrive {
+        crate::model::StartDrive::Unknown
+    }
     fn power(&self, off: bool);
     /// Lines of the kernel log after `seq`, with the next `seq`.
     fn kernel_log(&self, after: u64) -> (Vec<String>, u64);

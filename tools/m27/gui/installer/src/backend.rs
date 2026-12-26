@@ -412,6 +412,22 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
     }
 }
 
+/// The last page follows the installer's drive being pulled out (and put back). A thread of its own: commands, the
+/// Restart among them, must not wait behind it.
+fn watch_start_drive(sh: &Arc<Shared>) {
+    let sh = sh.clone();
+    std::thread::spawn(move || {
+        while sh.state.lock().unwrap().install.phase == Phase::Done {
+            std::thread::sleep(Duration::from_millis(500));
+            let now = sh.platform.start_drive();
+            if sh.state.lock().unwrap().start_drive != now {
+                sh.log("info", format!("the installer's drive: {now:?}"));
+                sh.set(|s| s.start_drive = now);
+            }
+        }
+    });
+}
+
 /// Runs `f` unless the same kind of work is already under way.
 fn guarded(flag: &AtomicBool, f: impl FnOnce()) {
     if flag.swap(true, Ordering::SeqCst) {
@@ -1322,7 +1338,10 @@ fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
     });
     match result {
         Ok(()) => {
+            // before the page is there, so that it never says the wrong thing first
+            let drive = sh.platform.start_drive();
             let (secs, ram, scratch) = sh.set(|s| {
+                s.start_drive = drive;
                 s.install.phase = Phase::Done;
                 s.install.fraction = 1.0;
                 s.install.eta = Some(0.0);
@@ -1330,6 +1349,7 @@ fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
             });
             sh.log("info", format!("installation finished in {}; peak RAM in use {ram} MiB, peak build area {:.1} GiB", exact_duration(secs), scratch as f64 / 1024.0));
             save_log(sh, "done");
+            watch_start_drive(sh);
         }
         Err(stage) if sh.stop.load(Ordering::SeqCst) => {
             sh.log("warn", format!("installation stopped by the user during \"{stage}\""));

@@ -114,6 +114,28 @@ fn bus_of(name: &str) -> Bus {
     }
 }
 
+/// Whether the drive the installer came from (`name` under `block`) is still in the PC. What it looks like is kept in
+/// `seen` the first time, because a drive that is pulled out and put back gets another name. Only a drive that can be
+/// pulled out is followed: a virtual machine's disk cannot, and the page must not ask for it.
+pub(super) fn start_drive(block: &Path, name: &str, seen: &std::sync::OnceLock<Option<(String, String)>>) -> StartDrive {
+    let look = |base: &Path| {
+        let size = rd(base.join("size").display().to_string());
+        // a card reader stays when its card is taken out, with a size of 0
+        (size != "0" && !size.is_empty()).then(|| (rd(base.join("device/model").display().to_string()), size))
+    };
+    let seen = seen.get_or_init(|| {
+        let base = block.join(name);
+        let pluggable = !name.is_empty()
+            && (rd(base.join("removable").display().to_string()) == "1"
+                || comes_out(&base)
+                || fs::canonicalize(&base).is_ok_and(|p| p.components().any(|c| c.as_os_str().to_string_lossy().starts_with("usb"))));
+        if pluggable { look(&base) } else { None }
+    });
+    let Some(seen) = seen else { return StartDrive::Unknown };
+    let there = fs::read_dir(block).into_iter().flatten().flatten().any(|e| look(&e.path()).as_ref() == Some(seen));
+    if there { StartDrive::In } else { StartDrive::Out }
+}
+
 /// Can be taken out although the kernel's own `removable` flag says 0: that flag is never set for a card in the PC's own
 /// reader (mmcblk), nor for a drive in a Thunderbolt or USB4 box, which is an NVMe drive like the ones inside.
 fn comes_out(base: &Path) -> bool {
@@ -736,6 +758,32 @@ mod tests {
             std::os::unix::fs::symlink(&dir, root.join("block").join(block)).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn the_installers_drive_is_followed_out_and_back_in() {
+        let dir = std::env::temp_dir().join(format!("anx-startdrive-{}", std::process::id()));
+        let put = |name: &str, removable: &str, size: &str| {
+            let d = dir.join(name);
+            fs::create_dir_all(d.join("device")).unwrap();
+            fs::write(d.join("removable"), removable).unwrap();
+            fs::write(d.join("size"), size).unwrap();
+            fs::write(d.join("device/model"), "Stick").unwrap();
+        };
+        let _ = fs::remove_dir_all(&dir);
+        put("sda", "0", "1000000");
+        put("sdb", "1", "4000");
+        let seen = Default::default();
+        assert_eq!(start_drive(&dir, "sdb", &seen), StartDrive::In);
+        fs::remove_dir_all(dir.join("sdb")).unwrap();
+        assert_eq!(start_drive(&dir, "sdb", &seen), StartDrive::Out);
+        // put back, under another name
+        put("sdc", "1", "4000");
+        assert_eq!(start_drive(&dir, "sdb", &seen), StartDrive::In);
+        // a disk that cannot be pulled out (a virtual machine's) and a start whose drive was not found are not followed
+        assert_eq!(start_drive(&dir, "sda", &Default::default()), StartDrive::Unknown);
+        assert_eq!(start_drive(&dir, "", &Default::default()), StartDrive::Unknown);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -688,6 +688,19 @@ pub enum BootMove {
     Failed(String),
 }
 
+/// The drive the installer was started from, as far as the last page has to care: a PC whose firmware puts it first
+/// starts the installer again instead of macOS.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum StartDrive {
+    /// not known to be a drive that can be pulled out
+    #[default]
+    Unknown,
+    /// started over the network: there is nothing to take out
+    Network,
+    In,
+    Out,
+}
+
 /// Where an installation goes on the chosen drive.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Place {
@@ -1223,6 +1236,8 @@ pub struct State {
     pub versions: Versions,
     /// The installer's USB drive, when it holds a copy of macOS: nothing has to be downloaded.
     pub media: Option<std::path::PathBuf>,
+    /// looked at once an installation is done
+    pub start_drive: StartDrive,
     pub log: Log,
     /// raw events of the core, as the debug port relays them
     pub events: VecDeque<(u64, String)>,
@@ -1231,7 +1246,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0, firmware: vec![] }
+        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, start_drive: StartDrive::Unknown, log: Log::default(), events: VecDeque::new(), next_event: 0, firmware: vec![] }
     }
 }
 

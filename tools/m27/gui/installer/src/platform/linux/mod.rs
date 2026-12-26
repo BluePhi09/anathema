@@ -29,6 +29,8 @@ pub struct Linux {
     /// the cards whose Wake-on-LAN answer was logged already
     wake_told: std::sync::Mutex<std::collections::HashSet<String>>,
     notes: std::sync::Mutex<Vec<String>>,
+    /// what the installer's drive looked like, taken at the first question (disks::start_drive)
+    start_drive: std::sync::OnceLock<Option<(String, String)>>,
 }
 
 /// The value of `name=` on the kernel command line.
@@ -41,7 +43,7 @@ impl Linux {
     pub fn new() -> Linux {
         let _ = std::fs::create_dir_all("/run/anathema/tmp");
         let fake_pci = cmdline("anathema.fake_pci").map(|v| v.split(',').filter_map(|p| p.split_once(':').and_then(|(a, b)| Some((u16::from_str_radix(a, 16).ok()?, u16::from_str_radix(b, 16).ok()?)))).collect()).unwrap_or_default();
-        Linux { net: net::Net::default(), fake_pci, wake_told: Default::default(), notes: Default::default() }
+        Linux { net: net::Net::default(), fake_pci, wake_told: Default::default(), notes: Default::default(), start_drive: Default::default() }
     }
 }
 
@@ -321,6 +323,15 @@ impl Platform for Linux {
     }
     fn boot_move(&self, disk: &Disk, start: Option<Start>, note: Note) -> Result<String, String> {
         target::boot_move(disk, start, note)
+    }
+
+    fn start_drive(&self) -> StartDrive {
+        if cmdline("anathema.boot").as_deref() == Some("net") {
+            return StartDrive::Network;
+        }
+        // nothing of it is mounted by now: the program, its core and the firmware pack are all in memory
+        let name = std::fs::read_to_string("/run/anathema/boot-disk").unwrap_or_default();
+        disks::start_drive(Path::new("/sys/block"), name.trim(), &self.start_drive)
     }
 
     fn power(&self, off: bool) {
