@@ -294,7 +294,11 @@ pub enum Boundary {
 /// registers free. Name -> (such calls, all calls, the first such call).
 pub fn words_of(p: &Program, which: &dyn Fn(usize) -> bool) -> std::collections::BTreeMap<usize, (usize, usize, u64)> {
     let mut out: std::collections::BTreeMap<usize, (usize, usize, u64)> = Default::default();
-    for &a in p.insns.keys() {
+    for (&a, (_, ins)) in &p.insns {
+        // a jump is the import's own stub or a tail call: it leaves nothing on the stack, and would outvote a single call
+        if matches!(ins, Insn::Br { .. } | Insn::B { .. }) {
+            continue;
+        }
         if let Some(i) = callee(p, a).filter(|&i| which(i)) {
             let e = out.entry(i).or_default();
             e.1 += 1;
@@ -1047,6 +1051,10 @@ mod tests {
         assert_eq!(calls(&[VARIADIC, PLAIN, VARIADIC]), [(2, 3)]);
         // the Dock's call writes its words with stp q0, q1, [sp]
         assert_eq!(calls(&[&[0xd280_0000, 0xad00_07e0]]), [(1, 1)]);
+        // one call and the stub it goes through (adrp x9; ldr x9; br x9), as in the Dock
+        let mut code = vec![0xd101_03ff];
+        code.extend(VARIADIC.iter().chain(&[ADRP_X9, LDR_X9, BLR_X9, RET, ADRP_X9, LDR_X9, 0xd61f_0120]));
+        assert_eq!(words_of(&Program::build(&image(&code)), &|_| true).into_values().map(|e| (e.0, e.1)).collect::<Vec<_>>(), [(1, 1)]);
         // locals at [sp] before some of the calls only, and a buffer whose address is passed
         assert_eq!(calls(&[VARIADIC, PLAIN]), []);
         assert_eq!(calls(&[&[0xf900_03e8, 0x9100_03e0]]), []);
