@@ -487,7 +487,7 @@ fn boundary_report(m: &macho::Macho, p: &cfg::Program) -> std::collections::BTre
 }
 
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
-/// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
+/// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table), and the jump tables not followed.
 /// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary, `--dump-fp-calls`
 /// calls that may pass or return a struct of floating-point members, `--dump-variadic-sends` sends of variadic methods (argdump.rs).
 /// Signature inspection accepts thin x86_64 build outputs as well as the ARM input slice.
@@ -652,6 +652,7 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
                 cfg::Resolved::Table(ts) => println!("{a:x}\ttable {}", ts.iter().map(|t| format!("{t:x}")).collect::<Vec<_>>().join(",")),
             }
         }
+        p.unresolved_tables().iter().for_each(|a| println!("{a:x}\tnot followed"));
         return Ok(());
     }
     // Inspection is architecture-independent; do not send a translated x86_64 file
