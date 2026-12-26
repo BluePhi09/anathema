@@ -28,11 +28,19 @@ static const char *const kOnProcessor[] = {
 	"Setup Assistant", // a new user's first login: stops for good after the last page, "Fail to create texture!" in the log
 	0};
 
-// Of these, the ones too heavy for a small PC. Weather's sky lets WindowServer, which composites in software here, use one whole
-// processor for as long as its window is open, untouched and with Weather itself at 0. With four processors or fewer that is worse
-// than the crash everybody has there today.
+// Of these, the ones too heavy for a small PC. Weather was: see kPlainPanels. With that it costs a fifth of a processor on a PC with
+// four; two were never tried.
 static const char *const kNeedsManyProcessors[] = {"Weather", 0};
-enum { kFewProcessors = 4 };
+enum { kFewProcessors = 2 };
+
+// Programs whose see-through panels become plain ones where the processor draws. WindowServer composites in software there and can't
+// blur what is behind a panel (it shows a grey slab), but it goes on capturing it, picture after picture, though nothing changes:
+// with Weather's seven cards on the screen that took 1.3 to 1.9 processors for as long as the window was open. Panels of this group
+// only: a title bar has to cover what scrolls under it.
+static const char *const kPlainPanels[] = {"Weather", 0};
+static const char *const kPlainPanelGroup = "DynamicGridView";
+
+static inline bool anaPlainPanels(bool processor, const char *me) { return processor && anaListed(kPlainPanels, me); }
 
 // hardware: a card draws Metal here, for everybody. never: the desktop's own. byUser: named in the preferences, on any PC.
 // processors: hw.logicalcpu; 0, unknown, counts as few.
