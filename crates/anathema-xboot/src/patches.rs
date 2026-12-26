@@ -962,7 +962,14 @@ const TSC_LEAF15_SITE: &[u8] = &[
     0xf7, 0xf6, 0xeb, 0x05, 0x31, 0xd2, 0x41, 0xf7, 0xf6,
 ];
 
-/// Writes the CPUID Haswell spoof cave and patches the check site to jump through it.
+/// Model and stepping of the Intel processor the kernel is told, for one it does not know. Programs choose their code by
+/// the family that comes of it (hw.cpufamily), some without asking for AVX2: told Haswell, the shell dies of an illegal
+/// instruction on a processor without it (AMD before Excavator and Zen). Those are told Sandy Bridge, which has AVX only.
+pub fn spoof_model(leaf7_ebx: u32) -> (u8, u8) {
+    if leaf7_ebx >> 5 & 1 == 1 { (0x3c, 3) } else { (0x2a, 7) }
+}
+
+/// Writes the CPUID spoof cave (family 6 and `spoof_model`) and patches the check site to jump through it.
 pub fn build_amd_cpuid_spoof_cave(
     site: &mut [u8],
     cave: &mut [u8],
@@ -972,6 +979,7 @@ pub fn build_amd_cpuid_spoof_cave(
     family_pa: u64,
     model_pa: u64,
     stepping_pa: u64,
+    (model, stepping): (u8, u8),
 ) -> bool {
     if site.len() < 7 || cave.len() < 26 || site[0] != 0x80 || site[1] != 0x3d || site[6] != 0x06 {
         return false;
@@ -988,11 +996,11 @@ pub fn build_amd_cpuid_spoof_cave(
     code[7] = 0xc6;
     code[8] = 0x05;
     code[9..13].copy_from_slice(&r2.to_le_bytes());
-    code[13] = 0x3c;
+    code[13] = model;
     code[14] = 0xc6;
     code[15] = 0x05;
     code[16..20].copy_from_slice(&r3.to_le_bytes());
-    code[20] = 0x03;
+    code[20] = stepping;
     code[21] = 0xe9;
     code[22..26].copy_from_slice(&r4.to_le_bytes());
     cave[..26].copy_from_slice(&code);

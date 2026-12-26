@@ -3,7 +3,7 @@ use anathema_xboot::acpi::{
 };
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
-    apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, f16c_patches, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, patches_out_of_place, tsc_leaf15_patch, IntelCpu, IntelTopology, commpage_enter_blob_fits, loadkexts_blob_fits,
+    apply_patch_in_buf, build_amd_cpuid_spoof_cave, spoof_model, cpuid_family_model, f16c_patches, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, patches_out_of_place, tsc_leaf15_patch, IntelCpu, IntelTopology, commpage_enter_blob_fits, loadkexts_blob_fits,
     patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
@@ -385,7 +385,7 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     let mut site = [0x80u8, 0x3d, 0, 0, 0, 0, 0x06];
     let mut cave = [0u8; 26];
     assert!(build_amd_cpuid_spoof_cave(
-        &mut site, &mut cave, 0xc4_dc00, 0x3e_7db5, 0x3e_7dbe, 0x10b_f14c, 0x10b_f14d, 0x10b_f150,
+        &mut site, &mut cave, 0xc4_dc00, 0x3e_7db5, 0x3e_7dbe, 0x10b_f14c, 0x10b_f14d, 0x10b_f150, spoof_model(1 << 5),
     ));
     assert_eq!(site[0], 0xe9);
     assert_eq!(site[5..7], [0x90, 0x90]);
@@ -396,6 +396,9 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     assert_eq!((cave[0], cave[1], cave[6]), (0xc6, 0x05, 0x06));
     assert_eq!((cave[7], cave[8], cave[13]), (0xc6, 0x05, 0x3c));
     assert_eq!((cave[14], cave[15], cave[20]), (0xc6, 0x05, 0x03));
+    // without avx2 not haswell but sandy bridge: the shell died of an illegal instruction on an fx's features
+    assert_eq!(spoof_model(1 << 3), (0x2a, 7));
+    assert!(!intel_needs_cpuid_spoof(0x0002_06a7), "the kernel must know the family it is told");
     assert_eq!(cave[21], 0xe9);
     assert_eq!(
         i32::from_le_bytes(cave[22..26].try_into().unwrap()),

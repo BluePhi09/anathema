@@ -57,7 +57,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, f16c_patches, patches_out_of_place, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, f16c_patches, patches_out_of_place, intel_needs_cpuid_spoof, spoof_model, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, qtn_wait_ms, write_qtn_mailbox, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -179,21 +179,39 @@ mod uefi_app {
     }
 
     #[target_feature(enable = "rdrand")]
-    unsafe fn rdrand64() -> u64 {
+    unsafe fn rdrand64() -> Option<u64> {
         let mut v = 0u64;
-        for _ in 0..16 {
-            if core::arch::x86_64::_rdrand64_step(&mut v) == 1 {
+        (0..16).any(|_| core::arch::x86_64::_rdrand64_step(&mut v) == 1).then_some(v)
+    }
+
+    // AMD before Excavator and Intel before Ivy Bridge have no rdrand, and the instruction itself is a fault there. Then
+    // the firmware's random numbers, if it offers any, over the jitter of the processor's clock
+    fn random64() -> u64 {
+        use core::arch::x86_64::{__cpuid, _rdtsc};
+        if __cpuid(1).ecx >> 30 & 1 == 1 {
+            if let Some(v) = unsafe { rdrand64() } {
                 return v;
             }
         }
-        core::arch::x86_64::_rdtsc()
+        let mut b = [0u8; 8];
+        let firmware = boot::get_handle_for_protocol::<uefi::proto::rng::Rng>()
+            .and_then(boot::open_protocol_exclusive::<uefi::proto::rng::Rng>)
+            .and_then(|mut r| r.get_rng(None, &mut b));
+        if firmware.is_err() {
+            b = [0; 8];
+        }
+        // a port read takes a time of its own each round
+        u64::from_le_bytes(b) ^ anathema_xboot::jitter64(|| unsafe {
+            core::arch::asm!("in al, 0x61", out("al") _, options(nomem, nostack));
+            _rdtsc()
+        })
     }
 
     fn random_seed() -> [u8; 64] {
         let mut out = [0u8; 64];
         let mut x = unsafe { core::arch::x86_64::_rdtsc() } | 1;
         for i in 0..8 {
-            let r = unsafe { rdrand64() };
+            let r = random64();
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
@@ -1278,7 +1296,7 @@ mod uefi_app {
         let name = cstr16!("AnathemaPlatformUUID");
         let mut buf = [0u8; 16];
         let saved = uefi::runtime::get_variable(name, &vendor, &mut buf).ok().map(|(v, _)| &*v);
-        let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
+        let (sa, sb) = (random64(), random64());
         let mut fresh = [0u8; 16];
         fresh[..8].copy_from_slice(&sa.to_le_bytes());
         fresh[8..].copy_from_slice(&sb.to_le_bytes());
@@ -1603,6 +1621,8 @@ mod uefi_app {
     unsafe fn install_amd_cpuid_spoof() {
         let site = core::slice::from_raw_parts_mut(AMD_SITE_PA as *mut u8, 7);
         let cave = core::slice::from_raw_parts_mut(AMD_CAVE_PA as *mut u8, 26);
+        let max = core::arch::x86_64::__cpuid(0).eax;
+        let told = spoof_model(if max >= 7 { core::arch::x86_64::__cpuid_count(7, 0).ebx } else { 0 });
         if build_amd_cpuid_spoof_cave(
             site,
             cave,
@@ -1612,8 +1632,9 @@ mod uefi_app {
             CPUID_FAMILY_PA,
             CPUID_MODEL_PA,
             CPUID_STEPPING_PA,
+            told,
         ) {
-            com1("anathema-xboot: cpuid spoofed to haswell\n");
+            com1(if told.0 == 0x3c { "anathema-xboot: cpuid spoofed to haswell\n" } else { "anathema-xboot: no avx2, cpuid spoofed to sandy bridge\n" });
         } else {
             com1("anathema-xboot: cpuid spoof site bytes differ, not patched\n");
         }
@@ -2514,7 +2535,7 @@ mod uefi_app {
             println!(
                 "cpu: family {:#x} model {:#x} (leaf1 eax {:#x}), amd={}, amd patches={}{}",
                 family, model, leaf1_eax, is_amd, want_amd_patch,
-                if want_intel_spoof { ", unknown to the kernel: spoofing haswell" } else { "" }
+                if want_intel_spoof { ", unknown to the kernel: spoofing a known one" } else { "" }
             );
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
