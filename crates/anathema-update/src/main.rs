@@ -58,6 +58,12 @@ fn main() {
             _ => usage(),
         }
     }
+    let opener: Box<dyn EspOpener> = match esp {
+        Some(p) => Box::new(FileEsp(p)),
+        None => discovered(),
+    };
+    // a test root is not this computer
+    let real = root == std::path::Path::new("/");
     // the driver manager writes to the same partition: one of the two at a time, for as long as this runs
     // root's own file: anybody who can open it can hold it
     #[cfg(unix)]
@@ -68,26 +74,49 @@ fn main() {
         unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
         Some(f)
     });
+    let paths = anathema_update::state::Paths::new(&root);
+    let requests = paths.requests();
+    let mut u = Updater::new(root.clone(), anathema_update::embedded_key(), &*opener);
+    // before anything else that takes time: the login window starts at the same moment as this
+    #[cfg(target_os = "macos")]
+    let held = std::cell::RefCell::new(None);
+    #[cfg(target_os = "macos")]
+    let hold = || {
+        if !real || held.borrow().is_some() {
+            return true;
+        }
+        *held.borrow_mut() = anathema_update::hold::Hold::new(std::sync::Arc::new(anathema_update::hold::ThisMac));
+        let nobody = held.borrow().is_some();
+        anathema_update::state::log_line(&paths, if nobody { "system update: the login window waits" } else { "system update: somebody is logged in" });
+        nobody
+    };
+    #[cfg(target_os = "macos")]
+    {
+        u.hold = &hold;
+        if u.system().will_move() {
+            hold();
+        }
+    }
     // a test root has no accounts of its own
     #[cfg(unix)]
     if root == std::path::Path::new("/") {
         use anathema_update::{home, state::Paths};
         home::repair_all(&Paths::new(&root), home::FIRST_UID, &home::home_of);
     }
-    let opener: Box<dyn EspOpener> = match esp {
-        Some(p) => Box::new(FileEsp(p)),
-        None => discovered(),
-    };
     anathema_update::oldlog::clear_once(&anathema_update::state::Paths::new(&root), &*opener);
-        // a test root is not this computer
-    let real = root == std::path::Path::new("/");
-    let restart = move || {
-        if real {
-            let _ = std::process::Command::new("/sbin/shutdown").args(["-r", "now"]).status();
+    let going_down = std::cell::Cell::new(false);
+    let restart = || {
+        if !real {
+            return;
         }
+        // nobody's work goes with a restart they did not ask for
+        #[cfg(unix)]
+        if let Some(uid) = anathema_update::hold::person() {
+            return anathema_update::hold::ask_to_restart(uid);
+        }
+        let _ = std::process::Command::new("/sbin/shutdown").args(["-r", "now"]).status();
+        going_down.set(true);
     };
-    let requests = anathema_update::state::Paths::new(&root).requests();
-    let mut u = Updater::new(root, anathema_update::embedded_key(), &*opener);
     u.restart = &restart;
     // the name of a request that is still being written begins with a dot
     let asked = || std::fs::read_dir(&requests).is_ok_and(|d| d.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.')));
@@ -118,6 +147,14 @@ fn main() {
         u.apps = anathema_update::system::AppSide { boxed: &boxed, folders: &anathema_update::boxes::folders, running: &running, meet: &meet };
     }
     let outcomes = u.process_queue();
+    #[cfg(target_os = "macos")]
+    {
+        // the login window stands still until macOS goes down; if it doesn't, people must get in again
+        if going_down.get() && held.borrow().is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+        }
+        held.take();
+    }
     if outcomes.contains(&Outcome::Failed) {
         std::process::exit(1);
     }

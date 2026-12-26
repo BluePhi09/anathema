@@ -1,5 +1,5 @@
-//! The update of the whole system (0.1.2 to 0.1.3): over a thousand files change places with prepared ones while macOS
-//! runs, then the Mac restarts once. This is the exchange, its journal and the way back; who makes the files is not
+//! The update of the whole system (0.1.2 to 0.1.3): over a thousand files change places with prepared ones at
+//! the first start with the new kernel, then the Mac restarts once more. This is the exchange, its journal and the way back; who makes the files is not
 //! this file's business: it takes only files with exactly the hash the signed list names.
 //!
 //! * Old and new file change places in one step (`RENAME_SWAP`), so none is ever missing, and the replaced ones lie in
@@ -160,6 +160,9 @@ struct Journal {
     /// the start in which the files went back: the person may still be logged in to the new system
     #[serde(default)]
     back_in: String,
+    /// the start in which the new files came: only its restart is left to do, whatever wakes the helper before that
+    #[serde(default)]
+    moved_in: String,
     files: Vec<Entry>,
     homes: Vec<Home>,
     /// [`OLD_ITEMS`] are still to go
@@ -496,7 +499,7 @@ impl System<'_> {
             files.push(Entry { path: p.path.clone(), old: old.map_or(0, |m| m.ino()), new: laid.map_or(0, |m| m.ino()) });
         }
         let settings = settings::plan(&parts.settings, &|p| self.paths.system(p), &|w| self.note(&parts.version, &w));
-        self.save(&Journal { version: parts.version.clone(), stage: Stage::Ready, begun_in: String::new(), back_in: String::new(), files, homes: Vec::new(), old_items: false, settings, look_again: false, boxes: Boxes::Same, met: Vec::new() })
+        self.save(&Journal { version: parts.version.clone(), stage: Stage::Ready, begun_in: String::new(), back_in: String::new(), moved_in: String::new(), files, homes: Vec::new(), old_items: false, settings, look_again: false, boxes: Boxes::Same, met: Vec::new() })
     }
 
     /// Before the first change to the boot partition: the login keychains are copied, and from now on the next start
@@ -520,14 +523,50 @@ impl System<'_> {
         if j.stage != Stage::Exchanging {
             return Err("no update is ready".into());
         }
-        if let Err(e) = self.move_all(&j, true) {
+        // the start that does this can be days after the click: an undo must not lose what was saved in between
+        let renewed = match self.untouched() {
+            Ok(true) => self.keep_keychains(&j.version).and_then(|h| {
+                j.homes = h;
+                self.save(&j)
+            }),
+            Ok(false) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = renewed.and_then(|()| self.move_all(&j, true)) {
             log_line(&self.paths, &format!("system update {}: {e}, going back", j.version));
             j.back_in = self.session.clone();
             self.go_back(&mut j)?;
             return Err(e);
         }
+        self.already_asked();
         j.stage = Stage::New;
+        j.moved_in = self.session.clone();
         self.save(&j)
+    }
+
+    /// Versions before 0.2.0 kept macOS's Setup Assistant away from everybody; from then on a new account gets it, as on a Mac.
+    /// Whoever has logged in before is no new account: .skipbuddy in the home is Apple's own way to leave one out. The person
+    /// can write there, so it is only ever made new, never through a link. Without it they are asked once, no reason to go back.
+    fn already_asked(&self) {
+        let Ok(users) = File::open(self.paths.users()) else { return };
+        let device = users.metadata().map(|m| m.dev()).ok();
+        for e in fs::read_dir(self.paths.users()).into_iter().flatten().flatten() {
+            let Ok(name) = e.file_name().into_string() else { continue };
+            let Some(home) = home::cstr(&name).ok().and_then(|n| home::open_at(&users, &n, home::dir_flags(), 0).ok()) else { continue };
+            let Ok(m) = home.metadata() else { continue };
+            // the first login makes the login keychain
+            let logged_in = || self.keychain_dir(&name, Some(m.uid())).is_some_and(|(d, uid)| matches!(Self::read_own(&d, KEYCHAIN, uid), Ok(Some(_))));
+            if name.eq_ignore_ascii_case("Shared") || m.uid() < self.first_uid || Some(m.dev()) != device || !logged_in() {
+                continue;
+            }
+            (self.before_write)();
+            let made = home::open_at(&home, c".skipbuddy", libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600)
+                .and_then(|f| std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid())));
+            match made {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => log_line(&self.paths, &format!("Setup Assistant may ask {name} once: {e}")),
+                _ => {}
+            }
+        }
     }
 
     pub fn confirm(&self) -> Result<(), String> {
@@ -584,6 +623,7 @@ impl System<'_> {
                 }
                 Settled::Restart
             }
+            (Stage::New, BootFiles::New) if !self.session.is_empty() && j.moved_in == self.session => Settled::Restart,
             (Stage::GoingBack, _) | (Stage::Exchanging | Stage::New | Stage::Confirmed, BootFiles::Old) => {
                 // what runs now may still store the keychains the new way, so they too wait for the next start
                 j.back_in = self.session.clone();
@@ -688,9 +728,10 @@ impl System<'_> {
     }
 
     fn go_back(&self, j: &mut Journal) -> Result<(), String> {
+        let never_ran = j.stage == Stage::Exchanging && self.untouched().unwrap_or(false) || !self.session.is_empty() && j.begun_in == self.session;
         j.stage = Stage::GoingBack;
         j.look_again = !j.settings.is_empty();
-        if !self.session.is_empty() && j.begun_in == self.session {
+        if never_ran {
             // the new system never ran: the keychains are as the old one left them, with what was saved since the copy
             j.homes.clear();
             j.boxes = Boxes::Same;
@@ -719,6 +760,25 @@ impl System<'_> {
         settings::turn(&j.settings, forward, &|p| self.paths.system(p), self.before_write, &|w| self.note(&j.version, &w))
     }
 
+    /// Every file is still on the old side.
+    pub fn untouched(&self) -> Result<bool, String> {
+        let Some(j) = self.journal()? else { return Ok(true) };
+        let dir = self.prepared(&j.version);
+        for f in &j.files {
+            if (ino(&self.paths.system(&f.path))?, ino(&dir.join(&f.path[1..]))?) != (f.old, f.new) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    /// This start will move files: known from the journal alone, before anything else is looked at.
+    pub fn will_move(&self) -> bool {
+        self.journal().ok().flatten().is_some_and(|j| match j.stage {
+            Stage::Exchanging => j.begun_in != self.session,
+            Stage::GoingBack => j.back_in != self.session,
+            _ => false,
+        })
+    }
     fn move_all(&self, j: &Journal, forward: bool) -> Result<(), String> {
         let dir = self.prepared(&j.version);
         let mut moved = 0;

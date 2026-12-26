@@ -16,6 +16,7 @@ pub mod clean;
 pub mod drivers;
 pub mod esp;
 #[cfg(unix)]
+pub mod hold;
 pub mod home;
 #[cfg(unix)]
 pub mod layer;

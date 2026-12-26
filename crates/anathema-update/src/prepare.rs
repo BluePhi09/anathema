@@ -117,7 +117,7 @@ impl Updater<'_> {
         match self.prepare_inner(Path::new(staged), &mut version) {
             Ok(true) => {
                 self.log(&format!("system update {version}: ready"));
-                self.set("done", "prepare", &version, "check", 1.0, "The update is ready. Your Mac restarts once to finish it.");
+                self.set("done", "prepare", &version, "check", 1.0, "The update is ready. Your Mac restarts twice to finish it.");
                 Outcome::Done
             }
             Ok(false) => {

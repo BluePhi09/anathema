@@ -243,13 +243,17 @@ fn a_cut_at_every_change_of_the_way_back() {
 
 #[test]
 fn any_part_of_the_exchanges_may_be_lost() {
+    let whole = Mac::new();
+    whole.ready();
+    let (done, steps) = whole.run("a", None, |s| s.begin(true).and_then(|_| s.exchange()));
+    done.unwrap().unwrap();
     for mask in (0u32..1 << N).step_by(37) {
         for boot in [BootFiles::New, BootFiles::Old] {
             let m = Mac::new();
             m.ready();
             let mut left = 0;
-            // cut before the journal says that all are in place
-            m.run("a", Some(2 + N + 2 + settings().len()), |s| s.begin(true).and_then(|_| s.exchange()));
+            // cut before the journal says that all are in place: that is the last change
+            m.run("a", Some(steps - 1), |s| s.begin(true).and_then(|_| s.exchange()));
             assert_eq!(m.stage(), Stage::Exchanging);
             assert_eq!(m.version("before"), "new");
             let laid = Paths::new(m.root()).whole_system().join("0.1.3/files/usr/bin");

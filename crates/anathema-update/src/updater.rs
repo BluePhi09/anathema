@@ -61,6 +61,8 @@ pub struct Updater<'a> {
     /// waits until somebody has logged in, or until it's clear that nobody can (trial.rs)
     /// It calls what it's given when nobody came to this PC in this start.
     pub trial: &'a dyn Fn(&dyn Fn()) -> Trial,
+    /// keeps the login window back until this start is over; false when somebody is logged in already
+    pub hold: &'a dyn Fn() -> bool,
     /// see system.rs
     pub forget_items: &'a dyn Fn(u32, &Path),
     pub login_list: &'a dyn Fn(),
@@ -353,7 +355,7 @@ impl Target {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, serials: &crate::clean::system_serials, before_write: &|| {}, restart: &|| {}, trial: &|_| Trial::Passed, forget_items: &|_, _| {}, login_list: &|| {}, #[cfg(unix)] apps: crate::system::NO_BOXES }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, serials: &crate::clean::system_serials, before_write: &|| {}, restart: &|| {}, trial: &|_| Trial::Passed, hold: &|| true, forget_items: &|_, _| {}, login_list: &|| {}, #[cfg(unix)] apps: crate::system::NO_BOXES }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
@@ -652,14 +654,9 @@ impl<'a> Updater<'a> {
 
         write_install(&self.paths, &record)?;
         if parts.is_some() {
-            self.set("working", "apply", &m.version, "swap", 0.95, "Switching to the new version.");
-            if let Err(e) = self.system_moves() {
-                self.log(&format!("system update: {e}"));
-                return Err(match self.rollback() {
-                    Outcome::Failed => "Could not install the update. Restart your Mac to go back to the previous version.".into(),
-                    _ => "Could not install the update, so the previous version was restored.".into(),
-                });
-            }
+            // the system's files change places at the next start (`settle_system`): the kernel that runs now refuses the
+            // new programs, launchd's own helper among them, so nothing could start any more, not even the restart
+            self.log(&format!("system update {}: the next start puts its files in place", m.version));
         }
         Ok(format!("Update {} is installed. Restart to use it.", m.version))
     }
@@ -1048,7 +1045,14 @@ impl<'a> Updater<'a> {
 
     /// The loader counts starts that nobody confirmed, for people who can't get in. This one says nothing about that, and
     /// three quiet nights must not undo an update: the count begins again.
-    fn nobody_came(&self) {
+    pub(crate) fn start_does_not_count(&self, why: &str) {
+        self.starts_anew(why, false);
+    }
+    /// Somebody is logged in and nothing has moved yet: from here on this start is like the one the update was installed in.
+    pub(crate) fn wait_for_the_next_start(&self) {
+        self.starts_anew("somebody is logged in, the files wait for the next start", true);
+    }
+    fn starts_anew(&self, why: &str, this_one: bool) {
         let r = (|| -> Result<bool, String> {
             let fs = open_fs(self.esp)?;
             let root = fs.root_dir();
@@ -1059,9 +1063,22 @@ impl<'a> Updater<'a> {
             let mut text = String::new();
             f.read_to_string(&mut text).map_err(fe)?;
             // one digit in its place: a power cut leaves the old count or the new one
-            let Some(at) = text.find("\ntries=").map(|i| i + 7).filter(|i| text[*i..].lines().next().is_some_and(|n| n.len() == 1 && n != "0")) else { return Ok(false) };
-            f.seek(std::io::SeekFrom::Start(at as u64)).map_err(fe)?;
-            f.write_all(b"0").map_err(fe)?;
+            let find = |k: &str| text.find(k).map(|i| (i + k.len(), text[i + k.len()..].lines().next().unwrap_or("")));
+            let mut edits = Vec::new();
+            if let Some((at, _)) = find("\ntries=").filter(|(_, n)| n.len() == 1 && *n != "0") {
+                edits.push((at, "0"));
+            }
+            // cut in between it names no start at all, which is an earlier one
+            if let Some((at, _)) = find("\nsession=").filter(|(_, s)| this_one && s.len() == self.session.len() && *s != self.session) {
+                edits.push((at, self.session.as_str()));
+            }
+            if edits.is_empty() {
+                return Ok(false);
+            }
+            for (at, new) in edits {
+                f.seek(std::io::SeekFrom::Start(at as u64)).map_err(fe)?;
+                f.write_all(new.as_bytes()).map_err(fe)?;
+            }
             f.flush().map_err(fe)?;
             drop((f, root));
             fs.unmount().map_err(fe)?;
@@ -1069,7 +1086,7 @@ impl<'a> Updater<'a> {
             Ok(true)
         })();
         match r {
-            Ok(true) => self.log("system update: ready for half an hour and nobody came, this start does not count"),
+            Ok(true) => self.log(&format!("system update: {why}, this start does not count")),
             Ok(false) => {}
             Err(e) => self.log(&format!("system update: this start still counts: {e}")),
         }
@@ -1250,7 +1267,7 @@ impl<'a> Updater<'a> {
                 return false;
             }
             if self.system_on_trial() {
-                match (self.trial)(&|| self.nobody_came()) {
+                match (self.trial)(&|| self.start_does_not_count("ready for half an hour and nobody came")) {
                     Trial::Passed => {}
                     Trial::Asked => return true,
                     Trial::Stuck => {

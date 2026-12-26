@@ -12,11 +12,11 @@ use common::image::{start, Image};
 use common::power::*;
 use common::*;
 use serde_json::json;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::SeqCst};
 
@@ -94,8 +94,12 @@ struct Pc {
     env: Env,
     mem: Mem,
     started: Cell<usize>,
+    /// the collection the running kernel came with: the one list of programs it goes by until the next start
+    runs: RefCell<Vec<u8>>,
     /// the update that is tried now is the one from VERSIONS[step] to the next
     step: Cell<usize>,
+    /// somebody is logged in when the files are to be moved
+    person: Cell<bool>,
 }
 
 impl Pc {
@@ -118,7 +122,7 @@ impl Pc {
         put_layer(&env.root(), OLD, true);
         fs::create_dir_all(env.root().join(format!("Library/Anathema/Shaders-{OLD}/card"))).unwrap();
         let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (*p, d.as_slice())).collect();
-        let pc = Pc { env, mem: make_fat(fatfs::FatType::Fat16, 16, &refs), started: Cell::new(0), step: Cell::new(0) };
+        let pc = Pc { env, mem: make_fat(fatfs::FatType::Fat16, 16, &refs), started: Cell::new(0), runs: RefCell::new(old_kc()), step: Cell::new(0), person: Cell::new(false) };
         fs::create_dir_all(pc.laid("")).unwrap();
         for i in 0..N {
             fs::write(pc.at(i), p(i, 0)).unwrap();
@@ -172,8 +176,29 @@ impl Pc {
         let (pw, restarts) = (Power::new(power), Cell::new(0));
         let (disk, step, again) = (Disk(self.mem.clone(), &pw), || pw.write(), || restarts.set(restarts.get() + 1));
         let mut u = Updater::new(self.env.root(), key().verifying_key(), &disk);
-        (u.session, u.before_write, u.restart) = (session.into(), &step, &again);
-        (catch_unwind(AssertUnwindSafe(|| f(&u))).ok(), restarts.get())
+        let (at_first, held) = (self.new_ones(), Cell::new(false));
+        let hold = || {
+            assert_eq!(self.new_ones(), at_first, "files moved while people could log in");
+            held.set(true);
+            !self.person.get()
+        };
+        (u.session, u.before_write, u.restart, u.hold) = (session.into(), &step, &again, &hold);
+        let r = (catch_unwind(AssertUnwindSafe(|| f(&u))).ok(), restarts.get());
+        self.programs_may_run();
+        r
+    }
+    /// macOS starts programs all the time, for a restart too. One the running kernel does not list is refused, and then
+    /// nothing but the power switch helps (seen on 0.1.3).
+    fn programs_may_run(&self) {
+        let kc = self.runs.borrow();
+        if *kc == old_kc() {
+            return; // 0.1.0 asks nobody
+        }
+        let l = listed(&kc);
+        assert!((0..N).all(|i| l.contains(&cdhash(&fs::read(self.at(i)).unwrap()))), "the running kernel refuses a program");
+    }
+    fn new_ones(&self) -> usize {
+        (0..N).filter(|i| fs::read(self.at(*i)).unwrap() == p(*i, self.step.get() as u8 + 1)).count()
     }
     fn apply(&self, power: isize) -> Option<Outcome> {
         let dir = self.env.staged("up");
@@ -197,7 +222,8 @@ impl Pc {
         if listing {
             assert!((0..N).all(|i| listed(&kc).contains(&cdhash(&fs::read(self.at(i)).unwrap()))), "a program is not on the list");
         }
-        self.layers_of(&[kc]);
+        self.layers_of(std::slice::from_ref(&kc));
+        self.runs.replace(kc);
         true
     }
     /// Every mark in these collections has its folders, whole.
@@ -291,14 +317,113 @@ fn writes(pc: &Pc, f: impl FnOnce(&Updater)) -> isize {
     ALL - pw.left.load(SeqCst)
 }
 
+/// The loader's count of starts that nobody confirmed.
+fn tries(pc: &Pc) -> Option<char> {
+    String::from_utf8(snapshot(&pc.mem).get("anathema/update-pending")?.clone()).unwrap().split_once("\ntries=")?.1.chars().next()
+}
+
+/// Automatic login is as fast as the helper: what the person has open must not go with a restart nobody told them of.
 #[test]
-fn an_update_without_a_cut_takes_one_restart() {
+fn with_somebody_logged_in_the_files_wait_for_the_next_start() {
+    for undo in [false, true] {
+        let pc = Pc::new();
+        assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
+        pc.person.set(true);
+        // more often than the loader lets an update try
+        for session in ["two", "3rd", "4th", "5th", "6th"] {
+            assert!(pc.loader(), "{session}: the loader gave the update up");
+            for _ in 0..2 {
+                assert_eq!(pc.helper(session, ALL, |u| u.process_queue()), (Some(vec![Outcome::Nothing]), 0), "{session}");
+            }
+            assert_eq!((pc.stage_now(), pc.new_ones(), tries(&pc)), (Some(Stage::Exchanging), 0, Some('0')), "{session}");
+        }
+        fs::write(pc.env.root().join(KC), "kc with a password saved since").unwrap();
+        if undo {
+            assert_eq!(pc.helper("6th", ALL, |u| u.rollback()).0, Some(Outcome::Done));
+            assert!(pc.loader());
+            pc.helper("7th", ALL, |u| u.process_queue());
+            assert_eq!((pc.stage_now(), pc.new_ones()), (Some(Stage::Old), 0));
+        } else {
+            pc.person.set(false);
+            assert!(pc.loader());
+            assert_eq!(pc.helper("7th", ALL, |u| u.process_queue()).1, 1);
+            assert_eq!((pc.stage_now(), pc.new_ones()), (Some(Stage::New), N));
+        }
+        assert_eq!(pc.keychain(), "kc with a password saved since");
+    }
+}
+
+/// After a cut in the middle there is no waiting: one half of each system is worse than the question to restart.
+#[test]
+fn half_moved_files_do_not_wait_for_anybody() {
     let pc = Pc::new();
     assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
-    assert_eq!(pc.stage_now(), Some(Stage::New));
+    assert!(pc.loader());
+    let mut power = 1;
+    while pc.new_ones() == 0 {
+        pc.helper("two", power, |u| u.process_queue());
+        power += 1;
+    }
+    assert!(pc.new_ones() < N);
+    pc.person.set(true);
+    assert!(pc.loader());
+    assert_eq!(pc.helper("3rd", ALL, |u| u.process_queue()).1, 1);
+    assert_eq!((pc.stage_now(), pc.new_ones()), (Some(Stage::New), N));
+}
+
+/// Setup Assistant must not ask people who have had their account since before the update.
+#[test]
+fn who_has_logged_in_before_is_not_asked_again() {
+    use std::os::unix::fs::symlink;
+    let pc = Pc::new();
+    let r = |s: &str| pc.env.root().join("Users").join(s);
+    let person = |name: &str| {
+        fs::create_dir_all(r(name).join("Library/Keychains")).unwrap();
+        fs::write(r(name).join("Library/Keychains/login.keychain-db"), "kc").unwrap();
+    };
+    for name in ["bea", "carl", "dora", "Shared", "elsewhere"] {
+        person(name);
+    }
+    fs::write(r("carl/.skipbuddy"), "carl's own").unwrap();
+    symlink("target", r("dora/.skipbuddy")).unwrap();
+    fs::create_dir_all(r("neverin/Library")).unwrap();
+    fs::rename(r("elsewhere"), pc.env.root().join("elsewhere")).unwrap();
+    symlink("../elsewhere", r("linked")).unwrap();
+    assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
+    assert!(!r("ada/.skipbuddy").exists(), "the old system needs none");
+    assert!(pc.loader());
+    assert_eq!(pc.helper("two", ALL, |u| u.process_queue()).1, 1);
+    for name in ["ada", "bea"] {
+        let m = fs::symlink_metadata(r(name).join(".skipbuddy")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let home = fs::metadata(r(name)).unwrap();
+        assert!(m.is_file() && m.len() == 0 && m.mode() & 0o777 == 0o600 && (m.uid(), m.gid()) == (home.uid(), home.gid()), "{name}");
+    }
+    assert_eq!(fs::read(r("carl/.skipbuddy")).unwrap(), b"carl's own");
+    assert!(fs::symlink_metadata(r("dora/.skipbuddy")).unwrap().is_symlink() && !r("dora/target").exists());
+    for name in ["neverin", "Shared", "linked"] {
+        assert!(!r(name).join(".skipbuddy").exists(), "{name}");
+    }
+}
+
+#[test]
+fn an_update_without_a_cut_takes_two_restarts() {
+    let pc = Pc::new();
+    assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
+    let nothing_moved = |at: &str| {
+        assert_eq!(pc.stage_now(), Some(Stage::Exchanging), "{at}");
+        assert!((0..N).all(|i| fs::read(pc.at(i)).unwrap() == p(i, 0)), "{at}: a system file changed under the old kernel");
+    };
+    nothing_moved("installed");
     // launchd may start the helper again before the restart
-    assert_eq!(pc.helper("one", ALL, |u| u.process_queue()).1, 0);
-    assert_eq!(pc.stage_now(), Some(Stage::New));
+    assert_eq!(pc.helper("one", ALL, |u| u.process_queue()), (Some(vec![Outcome::Nothing]), 0));
+    nothing_moved("the helper again");
+    // the first start changes the files over, and is no proof of anything
+    assert!(pc.loader());
+    assert_eq!(pc.helper("two", ALL, |u| u.process_queue()).1, 1);
+    assert_eq!((pc.stage_now(), tries(&pc)), (Some(Stage::New), Some('0')));
+    // woken once more before the PC is down: no login counts yet, only the restart is left
+    assert_eq!(pc.helper("two", ALL, |u| u.process_queue()).1, 1);
+    assert_ne!(pc.env.status()["state"], "confirmed");
     assert_eq!(pc.starts(), 0);
     pc.is(true, "updated");
     assert_eq!(pc.keychain(), "kc old");
@@ -318,10 +443,10 @@ fn a_cut_at_every_write_of_the_whole_update() {
         assert_eq!(pc.apply(n), None, "cut {n} of {all}");
         // what the drive holds by then says which way it goes
         let moved = fs::read(pc.at(0)).unwrap() == p(0, 1);
+        assert!(!moved, "cut {n}: moved under the old kernel");
         let restarts = pc.starts();
         assert!(restarts <= 1, "cut {n}: {restarts} restarts");
         let is_new = pc.env.install()["system"] == V;
-        assert!(is_new || !moved, "cut {n}: the exchange had begun and was given up");
         pc.is(is_new, &format!("cut {n} of {all}"));
         assert_eq!(pc.keychain(), "kc old", "cut {n}");
         if is_new {
@@ -332,14 +457,62 @@ fn a_cut_at_every_write_of_the_whole_update() {
             // the person tries again
             if n % 16 == 0 {
                 assert_eq!(pc.helper("again", ALL, |u| u.apply(pc.env.staged("up").to_str().unwrap())).0, Some(Outcome::Done), "after cut {n}: {}", pc.env.status());
-                assert_eq!(pc.starts(), 0);
+                assert_eq!(pc.starts(), 1);
                 pc.is(true, &format!("second try after cut {n}"));
             }
         }
     });
     let [old, new, finished] = [old, new, finished].map(|x| x.into_inner());
     println!("{all} cuts: {old} old, {new} new, {finished} of them with one more restart");
-    assert!(old > 100 && new > N && finished >= N, "{old} {new} {finished}");
+    // the last writes are the record's: all else is done, and the next start goes on
+    assert!(old > 100 && new > 0 && finished == new, "{old} {new} {finished}");
+}
+
+/// The start that changes the files over, cut at every write, once and at every start.
+#[test]
+fn a_cut_at_every_write_of_the_exchange() {
+    let installed = || {
+        let pc = Pc::new();
+        assert_eq!(pc.apply(ALL), Some(Outcome::Done));
+        assert!(pc.loader());
+        pc
+    };
+    let first = installed();
+    let all = writes(&first, |u| drop(u.process_queue()));
+    assert_eq!(first.stage_now(), Some(Stage::New));
+    let [mixed, back] = [0; 2].map(AtomicUsize::new);
+    each(all, |n| {
+        let pc = installed();
+        assert_eq!(pc.helper("two", n, |u| u.process_queue()).0, None, "cut {n} of {all}");
+        let moved = (0..N).filter(|i| fs::read(pc.at(*i)).unwrap() == p(*i, 1)).count();
+        mixed.fetch_add((moved > 0 && moved < N) as usize, SeqCst);
+        assert!(pc.starts() <= 1, "cut {n}");
+        pc.is(true, &format!("cut {n} of {all}"));
+        // the power goes at every start: the loader gives up, and all is as it was
+        let pc = installed();
+        for i in 0..8 {
+            if pc.helper(&format!("again {i}"), n.min(3), |u| u.process_queue()).0.is_some() || !pc.loader() {
+                break;
+            }
+        }
+        pc.starts();
+        let new = pc.env.install()["system"] == V;
+        pc.is(new, &format!("cut {n} of {all} again and again"));
+        back.fetch_add(!new as usize, SeqCst);
+    });
+    let (mixed, back) = (mixed.into_inner(), back.into_inner());
+    println!("{all} cuts: {mixed} with files of both versions, {back} given up by the loader");
+    assert!(mixed >= N - 1 && back > 0, "{mixed} {back}");
+}
+
+/// Without the number of this start the helper could take the old kernel for the new one.
+#[test]
+fn no_exchange_when_starts_cannot_be_told_apart() {
+    let pc = Pc::new();
+    assert_eq!(pc.helper("", ALL, |u| u.apply(pc.env.staged("up").to_str().unwrap())).0, Some(Outcome::Failed));
+    assert!(pc.env.status()["message"].as_str().unwrap().contains("Nothing was changed"), "{}", pc.env.status());
+    assert_eq!(pc.starts(), 0);
+    pc.is(false, "refused");
 }
 
 /// The boot partition takes no more writes from the n-th on, or not that one.
@@ -381,6 +554,10 @@ fn a_boot_partition_that_fails_leaves_the_old_system() {
 fn when_the_loader_goes_back_the_system_follows() {
     let pc = Pc::new();
     assert_eq!(pc.apply(ALL), Some(Outcome::Done));
+    // saved after the click: an undo keeps it
+    fs::write(pc.env.root().join(KC), "kc old, one more").unwrap();
+    assert!(pc.loader());
+    assert_eq!(pc.helper("two", ALL, |u| u.process_queue()).1, 1);
     // a login that nobody confirmed has already changed the keychain
     fs::write(pc.env.root().join(KC), "kc new").unwrap();
     for n in 1..=3 {
@@ -388,7 +565,7 @@ fn when_the_loader_goes_back_the_system_follows() {
     }
     assert_eq!(pc.starts(), 1);
     pc.is(false, "after the loader");
-    assert_eq!(pc.keychain(), "kc old");
+    assert_eq!(pc.keychain(), "kc old, one more");
     assert_eq!(pc.env.status()["state"], "rolled-back");
 }
 
@@ -397,7 +574,7 @@ fn a_cut_at_every_write_of_the_undo() {
     let prepare = || {
         let pc = Pc::new();
         assert_eq!(pc.apply(ALL), Some(Outcome::Done));
-        assert_eq!(pc.starts(), 0);
+        assert_eq!(pc.starts(), 1);
         pc.is(true, "updated");
         fs::write(pc.env.root().join(KC), "kc new").unwrap();
         pc
@@ -439,10 +616,12 @@ fn when_a_file_cannot_be_replaced_the_boot_files_go_back_too() {
         fs::write(pc.at(N - 1), p(N - 1, 0)).unwrap();
     };
     let half = |pc: &Pc| fs::read(pc.at(1)).unwrap() == p(1, 1);
-    // seen while installing
+    // seen at the start that changes the files over
     let pc = Pc::new();
+    assert_eq!(pc.apply(ALL), Some(Outcome::Done));
+    assert!(pc.loader());
     let done = Cell::new(false);
-    let (pw, dir) = (Power::new(ALL), pc.env.staged("up"));
+    let pw = Power::new(ALL);
     let disk = Disk(pc.mem.clone(), &pw);
     let step = || {
         if !done.get() && half(&pc) {
@@ -451,19 +630,25 @@ fn when_a_file_cannot_be_replaced_the_boot_files_go_back_too() {
         }
     };
     let mut u = Updater::new(pc.env.root(), key().verifying_key(), &disk);
-    (u.session, u.before_write) = ("one".into(), &step);
-    assert_eq!(u.apply(dir.to_str().unwrap()), Outcome::Failed);
+    (u.session, u.before_write) = ("two".into(), &step);
+    u.process_queue();
     assert!(done.get());
-    assert!(pc.env.status()["message"].as_str().unwrap().contains("the previous version was restored"), "{}", pc.env.status());
-    pc.is(false, "given up while installing");
-    assert_eq!(pc.starts(), 0);
-    pc.is(false, "and after the next start");
+    assert_eq!(pc.stage_now(), Some(Stage::Old));
+    assert!(pc.starts() <= 1);
+    pc.is(false, "given up at the start");
+    let status = pc.env.status();
+    assert_eq!(status["state"], "rolled-back");
+    assert!(status["message"].as_str().unwrap().contains("could not be put in place, so Anathema went back to 0.1.0"), "{status}");
     // seen at the start after a cut in the middle of the exchange
     let pc = Pc::new();
-    let all = writes(&pc, |u| assert_eq!(u.apply(pc.env.staged("up").to_str().unwrap()), Outcome::Done));
+    assert_eq!(pc.apply(ALL), Some(Outcome::Done));
+    assert!(pc.loader());
+    let all = writes(&pc, |u| drop(u.process_queue()));
     let cut = |n: isize| {
         let pc = Pc::new();
-        assert_eq!(pc.apply(n), None);
+        assert_eq!(pc.apply(ALL), Some(Outcome::Done));
+        assert!(pc.loader());
+        assert_eq!(pc.helper("two", n, |u| u.process_queue()).0, None);
         pc
     };
     let pc = (0..all).rev().map(cut).find(|pc| half(pc) && fs::read(pc.at(N - 1)).unwrap() == p(N - 1, 0)).unwrap();
@@ -472,11 +657,18 @@ fn when_a_file_cannot_be_replaced_the_boot_files_go_back_too() {
     pc.is(false, "given up at the start after a cut");
 }
 
+/// Installed, and started once: the new files are in place, and the next start is the first one people see.
+fn changed_over(pc: &Pc) {
+    assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
+    assert!(pc.loader());
+    assert_eq!(pc.helper("change over", ALL, |u| u.process_queue()).1, 1);
+}
+
 #[test]
 fn only_a_login_confirms() {
     use anathema_update::trial::Trial;
     let pc = Pc::new();
-    assert_eq!(pc.apply(ALL), Some(Outcome::Done));
+    changed_over(&pc);
     let run = |n: usize| {
         let (disk_power, asked, restarts) = (Power::new(ALL), Cell::new(0), Cell::new(0));
         let trial = |_: &dyn Fn()| {
@@ -501,7 +693,7 @@ fn only_a_login_confirms() {
     // and with a login, once
     let pc2 = Pc::new();
     assert_eq!(pc2.apply(ALL), Some(Outcome::Done));
-    assert_eq!(pc2.starts(), 0);
+    assert_eq!(pc2.starts(), 1);
     pc2.is(true, "a login");
 }
 
@@ -510,7 +702,7 @@ fn only_a_login_confirms() {
 fn a_request_during_the_trial() {
     use anathema_update::trial::Trial;
     let pc = Pc::new();
-    assert_eq!(pc.apply(ALL), Some(Outcome::Done));
+    changed_over(&pc);
     assert!(pc.loader());
     let (disk_power, asked) = (Power::new(ALL), Cell::new(0));
     let request = pc.env.root().join("Library/Anathema/Updates/requests/one.json");
@@ -625,7 +817,7 @@ fn who_got_in() {
 fn a_start_without_people_does_not_count() {
     use anathema_update::trial::Trial;
     let pc = Pc::new();
-    assert_eq!(pc.apply(ALL), Some(Outcome::Done));
+    changed_over(&pc);
     let run = |n: usize, somebody: bool| {
         let power = Power::new(ALL);
         let trial = |nobody: &dyn Fn()| {
@@ -658,7 +850,7 @@ fn a_start_without_people_does_not_count() {
 fn a_later_update_of_the_boot_files_keeps_the_system() {
     let pc = Pc::new();
     assert_eq!(pc.apply(ALL), Some(Outcome::Done));
-    assert_eq!(pc.starts(), 0);
+    assert_eq!(pc.starts(), 1);
     pc.stage("0.3.0", vec![UpFile { name: "xkc.bin", target: "esp:anathema/xkc.bin", component: "kexts", data: collection(12, &[]) }]);
     assert_eq!(pc.helper("later", ALL, |u| u.apply(pc.env.staged("up").to_str().unwrap())).0, Some(Outcome::Done), "{}", pc.env.status());
     let new = |at: &str| assert!((0..N).all(|i| fs::read(pc.at(i)).unwrap() == p(i, 1)), "{at}: the system files went back");
@@ -676,7 +868,7 @@ fn a_later_update_of_the_boot_files_keeps_the_system() {
 fn after_an_undo_a_later_update_is_left_alone() {
     let pc = Pc::new();
     assert_eq!(pc.apply(ALL), Some(Outcome::Done));
-    assert_eq!(pc.starts(), 0);
+    assert_eq!(pc.starts(), 1);
     assert_eq!(pc.helper("undo", ALL, |u| u.rollback()).0, Some(Outcome::Done));
     pc.starts();
     pc.is(false, "undone");
@@ -690,7 +882,7 @@ fn after_an_undo_a_later_update_is_left_alone() {
 fn updated() -> Pc {
     let pc = Pc::new();
     assert_eq!(pc.apply(ALL), Some(Outcome::Done));
-    assert_eq!(pc.starts(), 0);
+    assert_eq!(pc.starts(), 1);
     pc.is(true, "the first update");
     pc.next();
     pc
@@ -702,7 +894,7 @@ fn the_next_update_goes_on_an_updated_mac_and_so_does_the_one_after() {
     assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
     let kcs = || { let on = snapshot(&pc.mem); (Pc::builds(&on["anathema/xkc.bin"]), Pc::builds(&on["anathema/xkc.bin.prev"])) };
     assert_eq!(kcs(), (vec![1, 2], vec![1, 2]), "build 0 is gone from the disk");
-    assert_eq!(pc.starts(), 0);
+    assert_eq!(pc.starts(), 1);
     pc.is(true, "the second update");
     // back and forward again
     assert_eq!(pc.helper("undo", ALL, |u| u.rollback()).0, Some(Outcome::Done));
@@ -711,7 +903,7 @@ fn the_next_update_goes_on_an_updated_mac_and_so_does_the_one_after() {
     fs::create_dir_all(pc.laid("")).unwrap();
     pc.hand_over(&hashes(&[2]));
     assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
-    assert_eq!(pc.starts(), 0);
+    assert_eq!(pc.starts(), 1);
     pc.is(true, "the second update again");
     // a program that was replaced here, but has another place too, stays on the list
     fs::write(pc.env.root().join("usr/bin/copy"), p(2, 1)).unwrap();
@@ -721,7 +913,7 @@ fn the_next_update_goes_on_an_updated_mac_and_so_does_the_one_after() {
     assert_eq!(kcs(), (vec![2, 3], vec![2, 3]));
     let l = listed(&snapshot(&pc.mem)["anathema/xkc.bin"]);
     assert!(l.contains(&cdhash(&p(2, 1))) && !l.contains(&cdhash(&p(1, 1))));
-    assert_eq!(pc.starts(), 0);
+    assert_eq!(pc.starts(), 1);
     pc.is(true, "the third update");
 }
 
@@ -738,7 +930,7 @@ fn a_cut_at_every_write_of_the_next_update_and_of_its_undo() {
     let undo = || {
         let pc = updated();
         assert_eq!(pc.apply(ALL), Some(Outcome::Done));
-        assert_eq!(pc.starts(), 0);
+        assert_eq!(pc.starts(), 1);
         pc
     };
     let all = writes(&undo(), |u| assert_eq!(u.rollback(), Outcome::Done));
@@ -926,9 +1118,9 @@ fn the_mac_makes_the_new_files_itself() {
     assert!(snapshot(&pc.mem) == before, "the boot partition is as it was");
     assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", status());
 
-    // now the folder has the old files, which nothing may touch
+    // now the folder belongs to the installed update, and later has the old files: nothing may touch it
     assert_eq!(prepare(), Outcome::Failed);
-    assert_eq!(pc.starts(), 0);
+    assert_eq!(pc.starts(), 1);
     assert_eq!(prepare(), Outcome::Failed);
     assert_eq!(fs::read_to_string(folder.join("keep/runs")).unwrap(), "run\n");
     pc.is(true, "installed");
@@ -947,7 +1139,7 @@ fn folders_of_the_metal_layer_come_whole_and_go_when_nothing_names_them() {
     fs::write(lib.join("libvulkan_evil.dylib"), "not ours").unwrap();
     assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
     assert!(!lib.join("libvulkan_evil.dylib").exists());
-    assert_eq!(pc.starts(), 0);
+    assert_eq!(pc.starts(), 1);
     assert_eq!(pc.marks_here(), [OLD, NEW].map(String::from).into(), "the way back needs the old one");
     // the shader job has worked meanwhile; undone, its folder goes too, and the old one's is as it was
     fs::write(pc.env.root().join(format!("Library/Anathema/Shaders-{NEW}/x")), "x").unwrap();

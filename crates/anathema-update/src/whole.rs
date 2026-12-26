@@ -14,7 +14,7 @@ use std::fs;
 use std::io::Read;
 
 impl Updater<'_> {
-    pub(crate) fn system(&self) -> System<'_> {
+    pub fn system(&self) -> System<'_> {
         System { paths: self.paths.clone(), session: self.session.clone(), first_uid: crate::home::FIRST_UID, before_write: self.before_write, forget_items: self.forget_items, login_list: self.login_list, apps: self.apps }
     }
 
@@ -98,6 +98,9 @@ impl Updater<'_> {
 
     /// Looks at every file once more, then writes down that the exchange begins.
     pub(crate) fn system_begins(&self, parts: &Parts, old_items: bool) -> Result<(), String> {
+        if self.session.is_empty() {
+            return Err("this start can't be told from the next one".into());
+        }
         let (s, said) = (self.system(), std::cell::Cell::new(0));
         s.ready_saying(parts, &|done| {
             // the app takes silence for a helper that hangs
@@ -113,17 +116,15 @@ impl Updater<'_> {
         s.begin(old_items)
     }
 
-    pub(crate) fn system_moves(&self) -> Result<(), String> {
-        self.system().exchange()
-    }
-
-    /// True: restart now.
+    /// The exchange itself is only ever made here, at a start: the kernel that installed the update knows nothing of the new
+    /// programs and refuses them, and then not even the restart works. The one that runs now came with the update and lists
+    /// both sides. True: restart now.
     pub(crate) fn settle_system(&self) -> Result<bool, String> {
         let s = self.system();
         let Some((version, before)) = s.stage()? else { return Ok(false) };
         if let Some([at, ..]) = self.on_esp(PENDING, ["session=", "version=", "previous="])? {
             if !self.session.is_empty() && at == self.session {
-                return Ok(false); // installed in this session: the restart is still to come
+                return Ok(false); // installed in this session, by a kernel that would refuse the new programs
             }
         }
         if s.begun_here()? {
@@ -137,16 +138,28 @@ impl Updater<'_> {
             return Ok(true);
         }
         let boot = self.boot_files(&version)?;
+        let moves = matches!((before, boot), (Stage::Exchanging, BootFiles::New) | (Stage::GoingBack, _) | (Stage::Exchanging | Stage::New | Stage::Confirmed, BootFiles::Old));
+        // on nobody's desktop; but files of both sides must not stay beside each other, and then macOS asks before it restarts
+        if moves && !(self.hold)() && before == Stage::Exchanging && boot == BootFiles::New && s.untouched()? {
+            self.wait_for_the_next_start();
+            return Ok(false);
+        }
         if s.settle(boot)? == Settled::Restart {
+            if before == Stage::Exchanging && s.stage()?.is_some_and(|x| x.1 == Stage::New) {
+                // nobody could log in to the new system yet: it still has all its starts
+                self.start_does_not_count("its files are in place");
+            }
             return Ok(true);
         }
         if boot == BootFiles::New && read_install(&self.paths)?["system"] == version.as_str() && s.stage()?.is_some_and(|x| x.1 == Stage::Old) {
             // the system's files could not all be replaced and went back
             self.log(&format!("system update {version}: its files went back, now the boot files"));
-            return match self.rollback() {
-                Outcome::Failed => Err("the boot files could not go back".into()),
-                _ => Ok(true),
-            };
+            if self.rollback() == Outcome::Failed {
+                return Err("the boot files could not go back".into());
+            }
+            let old = read_install(&self.paths)?["system"].as_str().unwrap_or("").to_string();
+            self.set("rolled-back", "rollback", &version, "check", 1.0, &format!("The new system files of {version} could not be put in place, so Anathema went back to {old}."));
+            return Ok(true);
         }
         Ok(false)
     }

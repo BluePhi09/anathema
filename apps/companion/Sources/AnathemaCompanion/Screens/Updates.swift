@@ -144,7 +144,7 @@ struct UpdatesView: View {
         let time = p?.minutes.map { "Getting it ready takes \(UpdateText.duration($0))." } ?? "Getting it ready takes a while."
         let room = p.map { " It needs \(Safety.formatSize($0.room)) of free space." } ?? ""
         let apple = (p?.download ?? 0) > 0 ? " Most of the download comes from Apple, which can see your IP address." : ""
-        return "\(time) You can keep using your Mac and stop at any time. A laptop should be plugged in, and it pauses while it is closed.\(room) Your Mac restarts once at the end, and only when you say so. The version you have now is kept, so you can undo the update.\(apple)"
+        return "\(time) You can keep using your Mac and stop at any time. A laptop should be plugged in, and it pauses while it is closed.\(room) Your Mac restarts twice at the end, and only when you say so. The version you have now is kept, so you can undo the update.\(apple)"
     }
 
     private var adminOnly: some View {
@@ -282,7 +282,7 @@ struct UpdatesView: View {
             SysButton(title: "Continue", isDefault: true) { Task { await model.installUpdate() } }
         case .ready(let version):
             Text("Anathema \(version) is ready to install.").voice(23).accessibilityAddTraits(.isHeader)
-            Text("Save your work, close your apps and plug in a laptop first. Your Mac restarts by itself after a few minutes.")
+            Text("Save your work, close your apps and plug in a laptop first. Your Mac restarts by itself after a few minutes, and then once more to finish. Wait for the second restart before you log in.")
                 .voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
             SysButton(title: "Restart and install", isDefault: true) { Task { await model.finishWhole() } }
         case .installing(let step, let fraction):
@@ -295,7 +295,7 @@ struct UpdatesView: View {
             Text("\(UpdateText.step(step)). Keep your Mac on until this finishes.").sysText(13, color: Theme.ink2)
         case .installed(let version):
             Text("Anathema \(version) is installed.").voice(23).accessibilityAddTraits(.isHeader)
-            restart(model.manifest?.whole == true ? Self.restarting : "Restart your Mac to start using it.")
+            restart(model.manifest?.whole == true ? Self.twice : "Restart your Mac to start using it.")
         case .rolledBack:
             Text("The previous version is back.").voice(23).accessibilityAddTraits(.isHeader)
             restart(Self.restarting)
@@ -316,6 +316,8 @@ struct UpdatesView: View {
     }
 
     private static let restarting = "Your Mac is restarting. If it does not, close your open apps and press Restart now. Some apps may not open until then."
+
+    private static let twice = "Your Mac is restarting, and it restarts once more by itself to finish. Wait for that before you log in. If nothing happens now, close your open apps and press Restart now."
 
     @ViewBuilder private func restart(_ line: String) -> some View {
         Text(line).voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
