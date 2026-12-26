@@ -58,7 +58,7 @@ done
 [ -f "$bundle" ] || { echo "pack-from-bundle.sh: --bundle names the core bundle (a .tar.gz)" >&2; exit 2; }
 [ -f "$out/images/rootfs.cpio" ] && [ -f "$out/images/bzImage" ] || { echo "pack-from-bundle.sh: --br-out has no images/rootfs.cpio and images/bzImage" >&2; exit 2; }
 # a base system from before sign-ins with a user name would make an image that silently cannot do them
-for s in $(grep -E '^BR2_PACKAGE_(WPA_SUPPLICANT_EAP|CA_CERTIFICATES)=y' "$img/configs/anathema_installer_defconfig"); do
+for s in $(grep -E '^BR2_PACKAGE_(WPA_SUPPLICANT_EAP|CA_CERTIFICATES)=y' "$src/tools/m27/gui/image/configs/anathema_installer_defconfig"); do
 	grep -qx "$s" "$out/.config" || { echo "pack-from-bundle.sh: --br-out was built without $s" >&2; exit 2; }
 done
 [ -z "$extra" ] || [ -d "$extra" ] || { echo "pack-from-bundle.sh: --stick-licenses names a folder" >&2; exit 2; }
