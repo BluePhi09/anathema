@@ -7,7 +7,7 @@
 	<key>ProgramArguments</key>
 	<array>
 		<string>/bin/bash</string>
-		<string>/usr/local/sbin/anathema-battery-empty</string>
+		<string>/Library/Anathema/anathema-battery-empty</string>
 	</array>
 	<key>LaunchEvents</key>
 	<dict>

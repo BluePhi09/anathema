@@ -673,7 +673,8 @@ impl Applier {
         self.t.write_bytes(np, BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
         say("== shut down in order when a laptop battery is empty");
-        let np = "/usr/local/sbin/anathema-battery-empty";
+        self.helper_dir()?;
+        let np = "/Library/Anathema/anathema-battery-empty";
         self.t.write_bytes(np, BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
         let np = "/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist";
@@ -1214,6 +1215,15 @@ impl Applier {
             }
         }
         Ok(n)
+    }
+
+    /// Where our helper lives: /Library/Anathema, a folder only root can write.
+    fn helper_dir(&mut self) -> Result<()> {
+        let d = "/Library/Anathema";
+        self.t.mkdir_p(d)?;
+        self.t.chown(d, 0, 0);
+        self.t.chmod(d, 0o755);
+        Ok(())
     }
 
     /// The bundle (its translated programs are already in from the aot list), install.json, the updater's folders

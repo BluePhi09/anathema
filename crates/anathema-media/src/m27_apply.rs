@@ -775,7 +775,10 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.put("usr/local/sbin/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
     t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
     t.say("== shut down in order when a laptop battery is empty");
-    t.put("usr/local/sbin/anathema-battery-empty", BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    // keep our helper in /Library/Anathema
+    t.mkdir("Library/Anathema")?;
+    t.set("Library/Anathema", Some(0), Some(0), Some(0o755));
+    t.put("Library/Anathema/anathema-battery-empty", BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
     t.put("Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
@@ -1775,9 +1778,11 @@ mod tests {
         let b = pl("Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist");
         assert!(b.get("RunAtLoad").is_none() && b.get("StartInterval").is_none() && b.get("KeepAlive").is_none());
         assert!(BATTERY_PLIST.contains("com.apple.iokit.matching") && BATTERY_PLIST.contains("<string>AnathemaBatteryEmpty</string>"));
-        let sh = fs::read_to_string(r.join("usr/local/sbin/anathema-battery-empty")).unwrap();
+        let sh = fs::read_to_string(r.join("Library/Anathema/anathema-battery-empty")).unwrap();
         assert!(sh.starts_with("#!/bin/bash\n") && sh.contains("ioreg -rc AnathemaBatteryEmpty") && !sh.contains('\r'));
-        assert_eq!(t.mode_of("usr/local/sbin/anathema-battery-empty").unwrap(), 0o755);
+        assert_eq!(t.mode_of("Library/Anathema/anathema-battery-empty").unwrap(), 0o755);
+        assert_eq!(t.mode_of("Library/Anathema").unwrap(), 0o755);
+        assert!(BATTERY_PLIST.contains("<string>/Library/Anathema/anathema-battery-empty</string>"));
     }
 
     #[test]
