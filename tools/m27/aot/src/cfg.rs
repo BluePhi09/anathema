@@ -34,6 +34,8 @@ pub struct Program {
     pub unit_of: HashMap<u64, usize>,
     /// indirect branch/call instruction address -> what it resolves to
     pub resolved: HashMap<u64, Resolved>,
+    /// those of `resolved` that are every table the function has the address of, not one known to be right (`any_base_tables`)
+    pub guessed: BTreeSet<u64>,
     /// function starts too small to patch with a 5-byte jmp
     pub tiny: Vec<u64>,
     /// data inside code sections (jump tables, data-in-code): read at run time, so the
@@ -120,6 +122,7 @@ impl Program {
             entry_of: HashMap::new(),
             unit_of: HashMap::new(),
             resolved: HashMap::new(),
+            guessed: BTreeSet::new(),
             tiny: vec![],
             data: dic.iter().map(|&(a, l)| (a, a + l)).collect(),
             eh: crate::eh::EhInfo::parse(m),
@@ -488,6 +491,7 @@ impl Program {
         joins.extend(self.eh.pads.iter().copied());
         // The cases of a jump table may lie in another range (hand-written code): jumps from another range like `external`,
         // but only the scans find them. A range that got a new one is scanned again.
+        let mut guessed: BTreeSet<u64> = BTreeSet::new();
         let mut ranges: BTreeMap<u64, (HashMap<u64, Resolved>, Vec<(u64, u64)>, Vec<(u64, u64)>)> = BTreeMap::new();
         let mut todo = starts;
         while let Some(s) = todo.pop() {
@@ -563,6 +567,19 @@ impl Program {
                             t.extend(at);
                         }
                     }
+                    #[cfg(test)]
+                    let guess = tests::GUESS.get();
+                    #[cfg(not(test))]
+                    let guess = true;
+                    let left: Vec<u64> = self.insns.range(s..e).map(|(&a, _)| a).filter(|&a| guess && self.table_dispatch(a) && !r.contains_key(&a)).collect();
+                    if !left.is_empty() {
+                        let stops2: BTreeSet<u64> = stops.iter().copied().chain(t.iter().map(|&(tab, _)| tab)).collect();
+                        for (a, ts, at) in self.any_base_tables(m, s, &left, &same, &stops2, &calls, &formed) {
+                            r.insert(a, Resolved::Table(ts));
+                            t.extend(at);
+                            guessed.insert(a);
+                        }
+                    }
                     for (a, v) in &r {
                         let Resolved::Table(ts) = v else { continue };
                         for &c in cases.get(a).unwrap_or(ts).iter().filter(|&&c| c < s || c >= e) {
@@ -586,6 +603,7 @@ impl Program {
             reads.extend(n);
         }
         self.resolved = res;
+        self.guessed = guessed;
         self.data.extend(tabs);
         (reads, joins)
     }
@@ -780,13 +798,18 @@ impl Program {
                             res.insert(a, Resolved::Import(i));
                         }
                         V::Tgt { base, tab, lg, signed, sh } if matches!(ins, Insn::Br { .. }) => {
+                            let near_end = self.table_stop(a, tab, lg, stops, formed);
                             let stop = stops.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
+                            let stop = match self.index_bound(a) {
+                                _ if !m.func_starts.is_empty() => stop,
+                                // `and #63` and the like: a case too many is better than one too few
+                                Some(n) if n < 256 => near_end.max(stop.min(tab + (n << lg))),
+                                _ => near_end,
+                            };
                             let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop, formed);
                             if !ts.is_empty() {
                                 // where it ends at the latest, by the index's bound and the next address the code forms
-                                let n = self.index_bound(a).map_or(u64::MAX, |n| tab.saturating_add(n << lg));
-                                let n = n.min(formed.range(tab + 1..).next().copied().unwrap_or(u64::MAX)).min(stop);
-                                near.push((a, self.read_table(m, base, tab, lg, signed, sh, s, n, formed), ts.clone(), Some((tab, tab + ((ts.len() as u64) << lg)))));
+                                near.push((a, self.read_table(m, base, tab, lg, signed, sh, s, near_end, formed), ts.clone(), Some((tab, tab + ((ts.len() as u64) << lg)))));
                                 tabs.push((tab, tab + ((ts.len() as u64) << lg)));
                                 res.insert(a, Resolved::Table(ts));
                             }
@@ -965,11 +988,7 @@ impl Program {
             let mut now: HashMap<u64, (u64, Vec<u64>, u64)> = HashMap::new();
             for &(a, rn) in &dispatches {
                 let Some(V::Tgt { base, tab, lg, signed, sh }) = st.get(&a).map(|r| if rn == ZR { V::Unk } else { r[rn as usize] }) else { continue };
-                let mut stop = bases.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
-                stop = stop.min(formed.range(tab + 1..).next().copied().unwrap_or(u64::MAX));
-                if let Some(n) = self.index_bound(a) {
-                    stop = stop.min(tab + (n << lg));
-                }
+                let stop = self.table_stop(a, tab, lg, &bases, formed);
                 let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop, formed);
                 if !ts.is_empty() {
                     now.insert(a, (tab, ts.clone(), tab + ((ts.len() as u64) << lg)));
@@ -998,10 +1017,99 @@ impl Program {
         vec![]
     }
 
+    /// Tables of dispatches both passes gave up on: read at every constant the range writes to the register with the
+    /// table's address, wherever that is. The translated `br` looks its real target up among the cases and ends the
+    /// program if it isn't there, so a case too many costs some code and can't lead anywhere wrong, while a table not
+    /// found is certain to end the program. Electron's Object::CreateDataProperty sets x27 to a table and on one path to
+    /// a flag, which leaves it unknown where the paths meet; only the table's path gets to the dispatch.
+    /// Returns (br, cases, the tables).
+    #[allow(clippy::too_many_arguments)]
+    fn any_base_tables(&self, m: &Macho, s: u64, left: &[u64], vals: &DefVals, stops: &BTreeSet<u64>, calls: &Calls, formed: &BTreeSet<u64>) -> Vec<(u64, Vec<u64>, Vec<(u64, u64)>)> {
+        // the constants written to each register, but for the page an `add` right behind it completes
+        let mut written: BTreeSet<(u8, u64)> = BTreeSet::new();
+        for (&(a, k), v) in vals {
+            let page = matches!(self.insns.get(&a), Some((_, Insn::Adrp { .. })))
+                && matches!(self.insns.get(&(a + 4)), Some((_, Insn::AddSubImm { sub: false, rd, rn, .. })) if *rd == k && *rn == k);
+            if let (V::Const(c), false) = (v, page) {
+                written.insert((k, *c));
+            }
+        }
+        let to = |k: u8| written.range((k, 0)..=(k, u64::MAX)).map(|&(_, c)| c).take(64).collect::<Vec<_>>();
+        let mut out = vec![];
+        for &a in left {
+            let Some(tabreg) = self.dispatch_base(a) else { continue };
+            let Some((_, Insn::Br { rn })) = self.insns.get(&a) else { continue };
+            // the straight way to the `br`, as `dispatch_base` looked at it
+            let mut way: Vec<(u64, &Insn)> = vec![];
+            for (&x, (_, i)) in self.insns.range(a.saturating_sub(64)..a).rev() {
+                if matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Blr { .. } | Insn::Ret { .. } | Insn::Eret) {
+                    break;
+                }
+                way.push((x, i));
+            }
+            way.reverse();
+            // the other side of the sum, if it isn't set on that way
+            let sum = way.iter().rev().find_map(|(_, i)| match **i {
+                Insn::AddSubSh { sub: false, set: false, rd, rn: x, rm, .. } | Insn::AddSubExt { sub: false, set: false, rd, rn: x, rm, .. } if rd == *rn => Some([x, rm]),
+                _ => None,
+            });
+            let sides: Vec<(u8, u64)> = sum.iter().flatten().filter(|&&k| k != tabreg).flat_map(|&k| to(k).into_iter().map(move |c| (k, c))).collect();
+            let (mut cases, mut tabs) = (BTreeSet::new(), BTreeSet::new());
+            let mut at = to(tabreg);
+            // a table in the code is kept out of the translation, so there it has to be the right one
+            if at.len() > 1 {
+                at.retain(|&t| !self.in_code(t));
+            }
+            for tab in at {
+                for side in std::iter::once(None).chain(sides.iter().copied().map(Some)) {
+                    let mut r = [V::Unk; 33];
+                    for &(x, i) in &way {
+                        // also after a write of something else on the way: another path may join behind it
+                        for (k, c) in std::iter::once((tabreg, tab)).chain(side) {
+                            if r[k as usize] == V::Unk {
+                                r[k as usize] = V::Const(c);
+                            }
+                        }
+                        self.transfer(m, x, i, &mut r, calls);
+                    }
+                    let V::Tgt { base, tab, lg, signed, sh } = r[*rn as usize] else { continue };
+                    let stop = self.table_stop(a, tab, lg, stops, formed);
+                    let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop, formed);
+                    if !ts.is_empty() {
+                        tabs.insert((tab, tab + ((ts.len() as u64) << lg)));
+                    }
+                    cases.extend(ts);
+                }
+            }
+            if !cases.is_empty() {
+                out.push((a, cases.into_iter().collect(), tabs.into_iter().collect()));
+            }
+        }
+        out
+    }
+
     /// The number of entries the index of the table dispatch `br` at `a` can select, when the code bounds it just before:
     /// `and wI, wX, #(2^k - 1)`, `ubfx`/`uxtb`/`uxth`, a byte or halfword load, or `cmp wI, #n` with a `b.hi` (n + 1) or
     /// `b.hs` (n) shortly before the dispatch.
     fn index_bound(&self, a: u64) -> Option<u64> {
+        self.index_limit(a).map(|(n, _)| n)
+    }
+
+    /// Where the table at `tab` of the dispatch at `a` ends at the latest: at the end the code compares the index with, or
+    /// else at the next table of the range (`stops`), the next address the code forms and the last entry the index can
+    /// select. The compare comes first because an address in the middle of a table can be formed too (one of eleven
+    /// cases of Electron's c-ares was lost).
+    fn table_stop(&self, a: u64, tab: u64, lg: u8, stops: &BTreeSet<u64>, formed: &BTreeSet<u64>) -> u64 {
+        let limit = self.index_limit(a).map(|(n, exact)| (tab.saturating_add(n << lg), exact));
+        if let Some((end, true)) = limit {
+            return end;
+        }
+        let next = |of: &BTreeSet<u64>| of.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
+        next(stops).min(next(formed)).min(limit.map_or(u64::MAX, |l| l.0))
+    }
+
+    /// `index_bound`, and whether the code compares the index with it: then the table has that many entries.
+    fn index_limit(&self, a: u64) -> Option<(u64, bool)> {
         let back: Vec<(u64, &Insn)> = self.insns.range(a.saturating_sub(64)..a).rev().map(|(&x, (_, i))| (x, i)).collect();
         let mut idx = back.iter().find_map(|(_, i)| match **i {
             Insn::Ld { addr: Addr::Reg { rm, .. }, .. } => Some(rm),
@@ -1016,14 +1124,14 @@ impl Program {
                 }
             }
             match *i {
-                Insn::LogImm { op: crate::decode::LogOp::And, rd, imm, .. } if rd == idx && imm != 0 && (imm & (imm + 1)) == 0 => return Some(imm + 1),
-                Insn::Bfm { op: 2, rd, immr: 0, imms, .. } if rd == idx => return Some(1u64 << (imms as u64 + 1).min(32)),
-                Insn::Ld { size, rt, .. } if rt == idx && size <= 1 => return Some(1u64 << (8 << size)),
+                Insn::LogImm { op: crate::decode::LogOp::And, rd, imm, .. } if rd == idx && imm != 0 && (imm & (imm + 1)) == 0 => return Some((imm + 1, false)),
+                Insn::Bfm { op: 2, rd, immr: 0, imms, .. } if rd == idx => return Some((1u64 << (imms as u64 + 1).min(32), false)),
+                Insn::Ld { size, rt, .. } if rt == idx && size <= 1 => return Some((1u64 << (8 << size), false)),
                 Insn::Bcond { cond, .. } if cond == 8 || cond == 2 => {
                     // b.hi / b.hs: the compare before it
                     if let Some((_, Insn::AddSubImm { sub: true, set: true, rd: ZR, rn, imm, .. })) = self.insns.get(&(x - 4)).map(|(w, i)| (w, i)) {
                         if *rn == idx {
-                            return Some(if cond == 8 { *imm as u64 + 1 } else { *imm as u64 });
+                            return Some((if cond == 8 { *imm as u64 + 1 } else { *imm as u64 }, true));
                         }
                     }
                 }
@@ -1312,6 +1420,14 @@ impl Program {
         let own = (fstart, self.range_end(fstart));
         let mut func = listed(fstart, own);
         func = (func.0.min(own.0), func.1.max(own.1));
+        // Without that list (Electron's framework has none) the ranges are all there is, and a call into the middle of a
+        // hand-written function cuts one: dav1d's cases lay outside, and the table wasn't followed or lost its rest. So the
+        // neighbourhood counts too; such a program's tables are read no further than `table_stop` says in both passes.
+        const NEAR: u64 = 0x4000;
+        if m.func_starts.is_empty() {
+            let sect = self.code.iter().find(|c| fstart >= c.0 && fstart < c.1).map_or(own, |c| *c);
+            func = (own.0.saturating_sub(NEAR).max(sect.0), (own.1 + NEAR).min(sect.1));
+        }
         let mut a = tab;
         // A table never spans more than 64k entries; stop at the first entry that does not
         // land on an instruction near this function.
@@ -1779,7 +1895,7 @@ impl Program {
             }
             // any other callee keeps x19..x28, but for a fragment of the machine outliner, which may set one for its caller
             // and end in a call: `ldr x20, [x8, #40]; mov w0, #2; b scratch`
-            let kept = self.sets_kept(t, 0, &mut frag).0;
+            let kept = self.sets_kept(t, 0, &mut frag).set;
             if kept != 0 {
                 c.clobbers.insert(a, 0x7ffff | kept);
             }
@@ -1792,14 +1908,15 @@ impl Program {
     /// branch, for 64 instructions: a function saves what it uses before that. A load is a restore only from the place the
     /// register was saved to: plist's read_xml_event loads a local into x23, which it had saved, writes it again, and
     /// counted as changing it. Its callers lost the table base they keep there, and the update helper stopped at its
-    /// first property list.
-    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, (u32, u32)>) -> (u32, u32) {
+    /// first property list. So the caller of an outlined prologue has to learn how far that moved sp and where it put them:
+    /// OhMyShot's functions load locals into x19 after one, too.
+    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, Kept>) -> Kept {
         const KEPT: u32 = 0x1ff8_0000;
         if let Some(&v) = memo.get(&t) {
             return v;
         }
-        memo.insert(t, (0, 0)); // a cycle
-        let (mut set, mut saved, mut x, mut end) = (0u32, 0u32, t, false);
+        memo.insert(t, Kept { set: 0, saved: 0, sp: Some(0), places: [None; 32] }); // a cycle
+        let (mut set, mut saved, mut x, mut end, mut tail) = (0u32, 0u32, t, false, false);
         let mut defs = vec![];
         // how far sp has moved, and where from there each saved register lies; None: not known, any load may be the restore
         let (mut sp, mut places) = (Some(0i64), [None::<i64>; 32]);
@@ -1819,19 +1936,24 @@ impl Program {
                     end = true;
                     break;
                 }
-                Insn::Br { .. } | Insn::Eret | Insn::Unsup(_) => break,
+                Insn::Br { .. } => {
+                    tail = true;
+                    break;
+                }
+                Insn::Eret | Insn::Unsup(_) => break,
                 Insn::B { off } => {
                     x = (x as i64 + off) as u64;
                     continue;
                 }
                 Insn::Bl { off } if depth < 3 => {
-                    let (w, s) = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
-                    set |= w & !saved;
-                    saved |= s;
-                    if w | s != 0 {
-                        // an outlined prologue moves sp
-                        sp = None;
+                    let k = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
+                    set |= k.set & !saved;
+                    for r in (19..29).filter(|r| k.saved & !saved & 1 << r != 0) {
+                        places[r] = sp.zip(k.places[r]).map(|(s, p)| s + p);
                     }
+                    saved |= k.saved;
+                    // an outlined prologue moves sp
+                    sp = sp.zip(k.sp).map(|(s, d)| s + d);
                 }
                 Insn::St { size: 3, rt, rn: SP, addr: Addr::Imm { off, mode } } => {
                     let at = slot(&mut sp, off, mode);
@@ -1886,7 +2008,8 @@ impl Program {
             }
             x += 4;
         }
-        let v = (set, if end { saved } else { 0 });
+        // no end within reach: a whole function, which gives sp back as it was
+        let v = Kept { set, saved: if end { saved } else { 0 }, sp: if end || tail { sp } else { Some(0) }, places };
         memo.insert(t, v);
         v
     }
@@ -1930,6 +2053,18 @@ impl Program {
         memo.insert(f, v);
         v
     }
+}
+
+/// What a callee does to x19..x28 (`Program::sets_kept`).
+#[derive(Clone, Copy)]
+struct Kept {
+    /// changed for the caller
+    set: u32,
+    /// still stored on the stack at its `ret`
+    saved: u32,
+    /// how far it moved sp, None: not known; and where from the sp it was called with each saved register lies
+    sp: Option<i64>,
+    places: [Option<i64>; 32],
 }
 
 /// General registers an instruction writes (approximate; used only to kill tracked values).
@@ -2292,6 +2427,8 @@ pub(crate) mod tests {
     thread_local! {
         /// Leaves the optimistic pass out: it finds the tables of small tests that the first pass loses (not expat's).
         pub(super) static FIRST_PASS_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Lets `any_base_tables` run: it would hide what the two passes lose.
+        pub(super) static GUESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// The dispatch of the tests below: adrp x8, table page; add x8, x8, #0x100; ldrb w9, [x8, x1]; adr x10, <7 words on>;
@@ -2322,6 +2459,9 @@ pub(crate) mod tests {
         assert!(p.unresolved_tables().is_empty());
         code[4] = 0x1000_008a; // adr x10, 8
         let p = with_table(&code, &[CODE, CODE + 52], &[0, 1, 3, 4]);
+        assert_eq!(cases(&p, 6), Some(vec![8, 9, 11, 12]));
+        // Electron's framework has no LC_FUNCTION_STARTS: what is called is all that says where a function begins
+        let p = with_table(&code, &[], &[0, 1, 3, 4]);
         assert_eq!(cases(&p, 6), Some(vec![8, 9, 11, 12]));
     }
 
@@ -2901,6 +3041,52 @@ pub(crate) mod tests {
         }
         // loaded from where it was saved (ldr x27, [sp, #24]) and written after that: the caller does see it
         assert_eq!(with_table(&code(0xf940_0ffb), &[CODE, CODE + 44], &[0, 1]).unresolved_tables(), vec![CODE + 28]);
+    }
+
+    #[test]
+    fn a_register_an_outlined_prologue_saved_is_still_saved() {
+        // OhMyShot (Swift, -Osize): as above, but a function of its own moves sp and saves the registers.
+        //   0..10: as above, 2: bl 11
+        //   11: mov x2, x30  12: bl 21  13: mov x30, x2  14: cbz x0, 16  15: ldr x27, [sp, #8]  16: mov x27, x0
+        //   17: ldp x28, x27, [sp, #16]  18: add sp, sp, #32  19: ret  20: ret
+        //   21: sub sp, sp, #32  22: stp x28, x27, [sp, #16]  23: ret
+        let code = |local: u32| {
+            [
+                0x9000_003b, 0x9104_037b, 0x9400_0009, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, b(-6), RET, RET, 0xaa1e_03e2, 0x9400_0009, 0xaa02_03fe,
+                cbz_x0(1), local, 0xaa00_03fb, 0xa941_6ffc, 0x9100_83ff, RET, RET, 0xd100_83ff, 0xa901_6ffc, RET,
+            ]
+        };
+        let p = with_table(&code(0xf940_07fb), &[CODE, CODE + 44, CODE + 84], &[0, 1]);
+        assert_eq!(cases(&p, 7), Some(vec![8, 9]));
+        assert_eq!(with_table(&code(0xf940_0ffb), &[CODE, CODE + 44, CODE + 84], &[0, 1]).unresolved_tables(), vec![CODE + 28]);
+    }
+
+    #[test]
+    fn a_base_only_one_path_has_still_gives_the_table() {
+        // Electron's Object::CreateDataProperty: one path has a flag in the base's register, and never gets to the dispatch.
+        //   0: adrp x27, table  1: add x27, x27, #0x100  2: cbz x0, 4  3: ldrb w27, [x1]  4: and x8, x8, #1  5: adr x9, 9
+        //   6: ldrb w10, [x27, x8]  7: add x9, x9, x10, lsl #2  8: br x9  9: ret  10: ret
+        let code = [0x9000_003b, 0x9104_037b, cbz_x0(2), 0x3940_003b, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, RET, RET];
+        assert_eq!(with_table(&code, &[CODE], &[0, 1]).unresolved_tables(), vec![CODE + 32]);
+        GUESS.set(true);
+        let p = with_table(&code, &[CODE], &[0, 1]);
+        GUESS.set(false);
+        assert_eq!(cases(&p, 8), Some(vec![9, 10]));
+        assert!(p.guessed.contains(&(CODE + 32)));
+        assert!(p.unresolved_tables().is_empty());
+    }
+
+    #[test]
+    fn a_table_has_as_many_entries_as_its_index_is_compared_with() {
+        // Electron's c-ares, in a program without LC_FUNCTION_STARTS: some code forms an address in the middle of the table.
+        //   0: cmp x1, #3  1: b.hi 10  2..7: dispatch  8: adrp x11  9: add x11, x11, #0x102  10..15: ret
+        let mut code = vec![0xf100_0c3f, 0x5400_0128];
+        code.extend(FAR);
+        code.extend([0x9000_002b, 0x9104_096b, RET, RET, RET, RET, RET, RET]);
+        let p = with_table(&code, &[], &[0, 1, 2, 3]);
+        assert_eq!(cases(&p, 7), Some(vec![12, 13, 14, 15]));
+        let tab = 0x1_0000_4100;
+        assert_eq!(p.table_stop(CODE + 28, tab, 0, &BTreeSet::new(), &[tab + 2].into()), tab + 4);
     }
 
     #[test]
