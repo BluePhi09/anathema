@@ -89,18 +89,44 @@ fn no_drive_is_chosen_when_it_is_not_known_or_not_macos_own() {
 
 #[test]
 fn only_nvme_is_chosen() {
-    let vmd = vec![1, 4, 20, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
     for nodes in [
         vec![pci(0x14, 0), usb(3)],
         vec![pci(0x14, 0), usb(3), nvme()],
         vec![pci(0x17, 0), sata(0)],
-        // Intel RST/VMD: the drive is not a device on the PCI bus macOS sees
-        vec![pci(0x0e, 0), vmd, pci(0, 0), nvme()],
+        // a vendor's node anywhere but between the VMD and its bus
+        vec![vendor(), pci(0x0e, 0), pci(0, 0), nvme()],
+        vec![pci(0x0e, 0), vendor(), nvme()],
+        vec![pci(0x0e, 0), vendor(), vendor(), pci(0, 0), nvme()],
+        vec![pci(0x0e, 0), pci(6, 0), vendor(), pci(0, 0), nvme()],
+        vec![pci(0x0e, 0), pci(0, 0), nvme(), vendor()],
         vec![nvme()],
     ] {
         let parts = drive(&nodes, true);
         assert!(choose(&parts[1].0, &parts, fixed).unwrap_err().contains("not an NVMe drive"), "{nodes:x?}");
     }
+}
+
+fn vendor() -> Vec<u8> {
+    vec![1, 4, 20, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+}
+
+#[test]
+fn a_drive_behind_the_vmd_is_chosen_with_and_without_a_vendor_node() {
+    for nodes in [vec![pci(0x0e, 0), vendor(), pci(6, 0), pci(0, 0), nvme()], vec![pci(0x0e, 0), pci(6, 0), pci(0, 0), nvme()]] {
+        let parts = drive(&nodes, true);
+        let with = |first, second| choose(&parts[1].0, &parts, |b| if *b == path(&[pci(0x0e, 0)]) { first } else { second });
+        let place = Place { first: path(&[pci(0x0e, 0)]), hops: vec![0x0e, 0, 6, 0, 0, 0] };
+        assert_eq!(with(Some(Port::Vmd), Some(Port::Fixed)).unwrap(), place);
+        // the firmware doesn't show the port behind the VMD: the kext looks
+        assert_eq!(with(Some(Port::Vmd), None).unwrap(), place);
+        for port in [Port::HotPlug, Port::Thunderbolt, Port::Vmd] {
+            assert!(with(Some(Port::Vmd), Some(port)).is_err(), "{port:?}");
+        }
+        assert!(with(None, Some(Port::Fixed)).is_err());
+    }
+    // a vendor's node behind something else
+    let parts = drive(&[pci(0x0e, 0), vendor(), pci(6, 0), pci(0, 0), nvme()], true);
+    assert!(choose(&parts[1].0, &parts, fixed).unwrap_err().contains("no VMD"));
 }
 
 /// Config space of a bridge: a power management capability, then PCI Express with these slot capabilities.
@@ -124,6 +150,11 @@ fn ports_for_plugging_are_told_by_the_bridge() {
     let aer = (0x100, 0x2001_0001);
     assert_eq!(port(bridge(None, &[aer, (0x200, 0x0001_000b), (0x204, 0x1234)])), Some(Port::Thunderbolt));
     assert_eq!(port(bridge(None, &[aer, (0x200, 0x0001_000b), (0x204, 0x1235)])), Some(Port::Fixed));
+    // the VMD by vendor and class; Intel's SATA controller and another vendor's RAID controller are none
+    let id = |vendor: u32, class: u32| move |at| Some(match at { 0 => 0x9a0b_0000 | vendor, 8 => class << 16 | 1, _ => 0 });
+    assert_eq!(port(id(0x8086, 0x0104)), Some(Port::Vmd));
+    assert_eq!(port(id(0x8086, 0x0106)), Some(Port::Fixed));
+    assert_eq!(port(id(0x1000, 0x0104)), Some(Port::Fixed));
     // no capabilities at all
     assert_eq!(port(|_| Some(0)), Some(Port::Fixed));
     // a list that runs in a circle ends
