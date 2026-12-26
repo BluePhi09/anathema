@@ -3,10 +3,12 @@
 //! confirmed (tools/m27/gui/README.md); without the file the system keeps its honest values (no serial, model
 //! Anathema1,1, no MLB or ROM).
 //!
-//! The values are random, made once per installation and kept on the ESP, so they stay the same on every start. They
-//! are never taken from a real machine. They only follow the public field layout of Intel Mac serials and MLBs
-//! (OpenCorePkg's Utilities/macserial/FORMAT.md, and its AppleModels data for the model, board-id and product codes),
-//! so a collision with a real device cannot be ruled out. Nothing here checks a value against any server.
+//! The values are made once per installation and kept on the ESP, so they stay the same on every start. They are
+//! never read from a real machine: the parts that may vary are random, within what OpenCorePkg's macserial would make
+//! for the model (BSD-3-Clause: field layout and encoding in Utilities/macserial, the MLB blocks, and the AppleModels
+//! data for the model, board-id and product codes). The ROM value starts with an Apple address prefix, as GenSMBIOS
+//! (MIT) does it. See THIRD_PARTY.md. A collision with a real device (serial, MLB or network address) cannot be ruled
+//! out. Nothing here checks a value against any server.
 //!
 //! The loader hands them to macOS as an Intel Mac's firmware does: `serial-number`, `model` and `board-id` on the
 //! device tree root (the IOPlatformExpertDevice; AnathemaACPIPlatform turns `serial-number` into
@@ -30,11 +32,38 @@ const YEAR_PAIRS: [&[u8; 2]; 10] = [b"CD", b"FG", b"HJ", b"KL", b"MN", b"PQ", b"
 /// Serial week characters for weeks 1..26 of a half year.
 const WEEKS: &[u8; 26] = b"123456789CDFGHJKLMNPQRTVWX";
 
+/// Production lines a serial's places 6 to 8 can stand for (macserial's SERIAL_LINE_MIN..=MAX), and the largest one
+/// whose first copy starts with "0" (SERIAL_LINE_REPR_MAX).
+const LINES: u32 = 3400;
+const LINE_REPR_MAX: u32 = 1155;
+
+/// The blocks of an MLB around its board code (macserial's MLBBlock1..3; the repeats weigh them). Its "OP" is left
+/// out: O is not in the checksum's alphabet.
+const MLB_BLOCK1: &[&str] = &[
+    "200", "600", "403", "404", "405", "303", "108", "207", "609", "501", "306", "102", "701", "301", "501", "101", "300",
+    "130", "100", "270", "310", "902", "104", "401", "902", "500", "700", "802",
+];
+const MLB_BLOCK2: &[&str] = &["GU", "4N", "J9", "QX", "CD", "GU"];
+const MLB_BLOCK3: &[&str] = &["1H", "1M", "AD", "1F", "A8", "UE", "JA", "JC", "8C", "CB", "FB"];
+
+/// A few of Apple's address prefixes, from GenSMBIOS's Scripts/prefix.json (MIT, Copyright (c) 2018 CorpNewt).
+const ROM_PREFIXES: &[[u8; 3]] = &[
+    [0x00, 0x17, 0xf2],
+    [0x00, 0x1c, 0xb3],
+    [0x3c, 0x07, 0x54],
+    [0xa4, 0x5e, 0x60],
+    [0xac, 0xbc, 0x32],
+    [0xf0, 0xb4, 0x79],
+    [0xf4, 0x5c, 0x89],
+];
+
 /// One model the generator can make an identity for.
 pub struct Model {
     pub id: &'static str,
     pub board_id: &'static str,
-    /// manufacturing locations used in serials and MLBs of this kind of Mac
+    /// the manufacturing location a new serial and MLB get (the one of macserial's example serial for the model)
+    place: &'static str,
+    /// the locations a file may name: identities made earlier picked among these
     locations: &'static [&'static str],
     /// the serial's last four characters (product code)
     products: &'static [&'static str],
@@ -49,6 +78,7 @@ pub struct Model {
 pub const IMAC20_1: Model = Model {
     id: "iMac20,1",
     board_id: "Mac-CFF7D910A743CAAF",
+    place: "C02",
     locations: &["C02", "C07", "D25"],
     products: &["PN5T", "PN5Y", "PN5X", "PN5W", "PN5V", "PN78", "PN7D", "PN77", "PN7C"],
     boards: &["PHC1", "PHCD"],
@@ -105,37 +135,34 @@ pub fn generate(model: &'static Model, next: &mut dyn FnMut() -> u64) -> MacId {
     let half = (week > 26) as usize;
 
     let mut serial = String::new();
-    serial.push_str(pick(next, model.locations));
+    serial.push_str(model.place);
     serial.push(YEAR_PAIRS[(year % 10) as usize][half] as char);
     serial.push(WEEKS[(week - 1 - 26 * half as u32) as usize] as char);
-    for _ in 0..3 {
-        serial.push(*pick(next, BASE34) as char);
+    // the first copy of a production line, as macserial encodes it: the smallest first character that can hold the line
+    let line = (next() % LINES as u64) as u32;
+    let rmin = if line > LINE_REPR_MAX { (line - LINE_REPR_MAX).div_ceil(68) } else { 0 };
+    for v in [rmin, (line - rmin * 68) / 34, (line - rmin * 68) % 34] {
+        serial.push(BASE34[v as usize] as char);
     }
     serial.push_str(pick(next, model.products));
 
-    // the board is made a few weeks before the Mac
-    let mlb_week = week.saturating_sub(1 + (next() % 4) as u32).max(1);
-    let mut mlb = String::new();
-    mlb.push_str(pick(next, model.locations));
-    mlb.push_str(&format!("{}{:02}", year % 10, mlb_week));
-    for _ in 0..3 {
-        mlb.push((b'0' + (next() % 10) as u8) as char);
-    }
-    for _ in 0..2 {
-        mlb.push(*pick(next, BASE34) as char);
-    }
-    mlb.push_str(pick(next, model.boards));
-    let c15 = (next() % 34) as usize;
-    mlb.push(BASE34[c15] as char);
-    // the last place (16, even, counted once in a 17-long MLB) makes the sum a multiple of 34
-    let partial: usize = mlb.bytes().enumerate().map(|(i, c)| if i & 1 == 1 { 3 } else { 1 } * b34(c).unwrap_or(0)).sum();
-    mlb.push(BASE34[(34 - partial % 34) % 34] as char);
+    // the board is made the week before the Mac; before week 1 comes week 53 of the year before, as in macserial
+    let (mlb_year, mlb_week) = if week == 1 { (year - 1, 53) } else { (year, week - 1) };
+    // other blocks until the checksum is right (about one try in 34)
+    let mlb = loop {
+        let (a, b) = (pick(next, MLB_BLOCK1), pick(next, MLB_BLOCK2));
+        let (board, c) = (pick(next, model.boards), pick(next, MLB_BLOCK3));
+        let mlb = format!("{}{}{:02}{a}{b}{board}{c}", model.place, mlb_year % 10, mlb_week);
+        if mlb_sum(mlb.as_bytes()).is_some_and(|s| s % 34 == 0) {
+            break mlb;
+        }
+    };
 
     let mut rom = [0u8; 6];
     let r = next().to_le_bytes();
     rom.copy_from_slice(&r[..6]);
-    // a unicast, globally administered address, as a Mac's ROM value (its first network port's address) is
-    rom[0] &= 0xfc;
+    // a Mac's ROM value is its first network port's address: one of Apple's prefixes, which are all unicast
+    rom[..3].copy_from_slice(pick(next, ROM_PREFIXES));
     MacId { model, serial, mlb, rom }
 }
 
@@ -163,7 +190,7 @@ fn mlb_ok(model: &Model, m: &[u8]) -> bool {
 }
 
 impl MacId {
-    /// Whether every value has the form `generate` gives it.
+    /// Whether every value has a form `generate` gives or gave it (identities of earlier installers stay).
     pub fn valid(&self) -> bool {
         serial_date(self.model, self.serial.as_bytes()).is_some() && mlb_ok(self.model, self.mlb.as_bytes()) && self.rom[0] & 1 == 0
     }

@@ -93,7 +93,8 @@ leave it off):
 > Without it, macOS works and has no serial number.
 
 On: once, at the end of the build, the installer makes random values (`crates/anathema-xboot/src/macid.rs`: a model, its
-board-id, a serial number, a board serial number and a ROM value) and writes them to the boot partition as
+board-id, a serial number, a board serial number and a ROM value, in the form OpenCorePkg's macserial gives them; the
+ROM value starts with one of Apple's network address prefixes) and writes them to the boot partition as
 `anathema/xmacid`, with a checksum in the last line. The loader reads that file on every start, so the values stay the
 same; a damaged file is ignored as a whole. Delete the file to go back. The values are never copied from a real machine
 and nothing checks them against any server. No log or report holds them, only that the tick was used and the model.
