@@ -16,7 +16,7 @@ use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub const FILES: [&str; 9] = ["aot_rt.c.o", "aot_abi.c.o", "aot_eh.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "aot_swlayout.c.o", "aot_swhook.c.o", "aot_spatial.s.o", "rt.stamp"];
+pub const FILES: [&str; 10] = ["aot_rt.c.o", "aot_abi.c.o", "aot_eh.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "aot_swlayout.c.o", "aot_swhook.c.o", "aot_addm.c.o", "aot_spatial.s.o", "rt.stamp"];
 
 /// Checks a clang for m27aot: version 17 or newer, and its own headers (stdint.h, stddef.h) where the generated code
 /// looks for them (`-print-resource-dir`/include). Returns the version.
@@ -129,6 +129,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// An object m27aot links that is in neither list ships without a checksum, or not at all.
+    #[test]
+    fn every_object_m27aot_links_is_pinned() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let main = std::fs::read_to_string(root.join("tools/m27/aot/src/main.rs")).unwrap();
+        let list = main.lines().find(|l| l.starts_with("const RT_FILES")).unwrap().split_once("= [").unwrap().1;
+        let mut want: Vec<String> = list.split('"').skip(1).step_by(2).map(|f| format!("{f}.o")).collect();
+        want.push("rt.stamp".into());
+        want.sort();
+        let sorted = |i: &mut dyn Iterator<Item = &str>| {
+            let mut v: Vec<String> = i.map(String::from).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(&mut FILES.into_iter()), want);
+        let sh = std::fs::read_to_string(root.join("tools/m27/rt-manifest.sh")).unwrap();
+        let files = sh.lines().find_map(|l| l.strip_prefix("files=(")).unwrap().trim_end_matches(')');
+        assert_eq!(sorted(&mut files.split_whitespace()), want);
     }
 
     #[test]

@@ -421,6 +421,29 @@ static const void *symbol(const char *a, const char *b, const char *z) {
     return dlsym(RTLD_DEFAULT, n);
 }
 
+// Is wt a witness table of this door's conformance? The linker gives equal functions one address, so a getter can be a witness too,
+// and who calls it as a getter leaves anything in this register: a word of a string, a freed address (Freeform's Shapes button:
+// SIGSEGV on e800000000000000). So it is read without faulting. Tables outside the image are made at run time and never freed:
+// those seen once are kept, and the kernel is asked only about others.
+static int is_table(const aot_swdoor *d, u64 wt) {
+    static u64 known[1024];
+    u64 size = (u64)aot_stubs_hi - IMG(0), conf;
+    if ((wt & 7) || wt < 0x100000000ull || wt >> 47) return 0;
+    u64 *slot = NULL;
+    int ours = wt - IMG(0) < size;
+    for (u32 i = 0, h = (u32)((wt >> 3) * 0x9e3779b97f4a7c15ull >> 54); !ours && i < 16; i++) {
+        u64 *e = &known[(h + i) & 1023], v = __atomic_load_n(e, __ATOMIC_RELAXED);
+        if (v == wt) ours = 1;
+        else if (!v) { slot = e; break; }
+    }
+    if (ours) conf = *(const u64 *)wt;
+    else if (!aot_peek(wt, &conf, 8)) return 0;
+    if (d->conf ? conf != IMG(d->conf) : conf - IMG(0) >= size) return 0;
+    u64 none = 0;
+    if (slot) __atomic_compare_exchange_n(slot, &none, wt, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); // lost: found next time
+    return 1;
+}
+
 static void witness(cpu_t *c, eframe *f, const aot_swdoor *d) {
     const swsig *s = &sigs[d->op - D_SIG];
     static struct { const void *base, *which; } syms[sizeof sigs / sizeof *sigs];
@@ -428,7 +451,7 @@ static void witness(cpu_t *c, eframe *f, const aot_swdoor *d) {
     const void *self = (const void *)f->gpr[n], *wt = (const void *)f->gpr[n + 1], *assoc = NULL;
     // the table must be the one of the conformance this function is for: then the registers are what we think they are
     // (conf 0: of one of several)
-    if (((u64)wt & 7) || (u64)wt < 0x100000000ull || (d->conf ? *(u64 *)wt != IMG(d->conf) : *(u64 *)wt - IMG(0) >= (u64)aot_stubs_hi - IMG(0))) { count(N_ODD); aot_enter_arm(c, f); return; }
+    if (!is_table(d, (u64)wt)) { count(N_ODD); aot_enter_arm(c, f); return; }
     if (s->assoc[0]) {
         if (!__atomic_load_n(&syms[i].which, __ATOMIC_ACQUIRE)) {
             syms[i].base = symbol("", s->proto, "TL");
@@ -513,18 +536,19 @@ static put_tag_t *nil_put[NIL_TYPES];
 // with values String? writes the second one). A 1 can only be the program's, wherever it is.
 #define NILS 8
 // Reading a 2 is a guess, the program's third or a native second one: an operator of an async sequence gets what Combine wrote.
-static int nil_program(const void *v, const u64 *frame, int tasks) { return IN_ARM_STACK(v) || whose_call_past(frame, tasks) == SWL_ARM; }
+static int nil_program(const void *v, const u64 *frame) { return IN_ARM_STACK(v) || whose_call_past(frame, 0) == SWL_ARM; }
 static void nil_written(u64 *ref, u32 tag, const u64 *frame) {
     // Called by our own runtime, of whichever image: witness_rule wants to see the library's rule. The program comes by aot_xcall.
     if (code_of((const void *)frame[1], 1) == C_PROGRAM) return;
-    // Concurrency's memory can hold a 2 that Combine wrote, x86_64's second nil. So the program's third one, a 2 as well, isn't
-    // written there: next_call makes it from x86_64's.
-    if (*ref == 2 * (u64)(tag - 1) && nil_program(ref, frame, tag == 2)) *ref = tag - 1;
+    // Not by way of Concurrency: nothing there tells whose sequence it is that ends. Such a call starts at the queue, as the task
+    // that waits for the element isn't on the stack, and native code has task groups and streams of its own, whose compiler has
+    // put x86_64's number into the comparison (Finder: DesktopServicesUI retained a 1). The program's get theirs from next_call.
+    if (*ref == 2 * (u64)(tag - 1) && nil_program(ref, frame)) *ref = tag - 1;
 }
 #define NIL_FN(i) static u32 nil_tag_##i(const void *v, u32 empties, const void *md) { \
         u64 ref; \
         memcpy(&ref, (const u8 *)v + nil_types[i].at, 8); \
-        if (ref - 1 < NILS && (ref == 1 || (ref < empties && nil_program(v, __builtin_frame_address(0), 0)))) return (u32)ref + 1; \
+        if (ref - 1 < NILS && (ref == 1 || (ref < empties && nil_program(v, __builtin_frame_address(0))))) return (u32)ref + 1; \
         return nil_was[i](v, empties, md); \
     } \
     static void nil_store_##i(void *v, u32 tag, u32 empties, const void *md) { \

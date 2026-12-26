@@ -26,6 +26,7 @@ mod payload;
 mod report;
 mod root;
 mod rt;
+mod seals;
 mod stick;
 
 use anyhow::{bail, Context, Result};
