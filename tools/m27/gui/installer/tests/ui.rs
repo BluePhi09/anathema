@@ -1216,6 +1216,8 @@ fn an_unfinished_installation_can_be_erased_after_a_confirmation_and_nothing_els
 fn a_size_of_ones_own_can_be_typed() {
     let mut st = tall_stage("speed=900");
     to_disk_screen(&mut st);
+    assert!(st.click("500 GB Samsung drive"));
+    st.settle();
     assert!(st.click("Change"), "{:?}", st.app.screen);
     assert_eq!(st.app.dialog, Dialog::Size);
     assert!(st.click("Another size"));
@@ -1928,16 +1930,13 @@ fn a_drive_with_only_our_unfinished_installation_says_that_it_is_erased() {
     assert!(st.widget("Start over…").is_some());
 }
 
-/// Two half-made installations: which partitions are whose is not sure, so there is no "Start over", and the page does
-/// not offer a way it does not have.
+/// Two installations stopped beside each other are both ours: "Start over" removes both, Debian stays.
 #[test]
-fn two_unfinished_installations_offer_no_start_over() {
+fn two_unfinished_installations_are_started_over_together() {
     let st = cut_page("speed=900,cut=twice", "500 GB Western Digital drive");
-    assert_eq!(st.app.chosen_place(), Place::Whole);
     let said = page(&st);
-    assert!(said.contains("Installing now erases everything on this drive, Debian included."), "{said}");
-    assert!(said.contains("To keep Debian, choose another drive."), "{said}");
-    assert!(st.widget("Start over…").is_none() && !said.contains("Start over"), "{said}");
+    assert!(said.contains("To keep Debian, choose “Start over…” first."), "{said}");
+    assert!(st.widget("Start over…").is_some(), "{said}");
     assert!(said.contains("Anathema macOS, unfinished"), "{said}");
 }
 
