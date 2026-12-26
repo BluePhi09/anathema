@@ -804,15 +804,11 @@ pub fn updates_off(t: &mut Tree) -> Result<()> {
         t.defaults_write(DISABLED, j, Value::Bool(true), 0o644)?;
     }
     t.put("Library/Anathema/anathema-sustub", SUSTUB, 0o755)?;
-    t.put(&format!("{LD}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("
-", "
-").as_bytes(), 0o644)?;
+    t.put(&format!("{LD}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
     // as root-apply: a notice instead of Apple's offer of Command Line Tools that Installer refuses on Intel
     t.off(&format!("{LA}/com.apple.dt.CommandLineTools.installondemand.plist"))?;
     t.put("Library/Anathema/anathema-cltnote", anathema_rootapply::CLTNOTE, 0o755)?;
-    t.put(&format!("{LA}/com.anathema.cltnote.plist"), anathema_rootapply::CLTNOTE_PLIST.replace("
-", "
-").as_bytes(), 0o644)
+    t.put(&format!("{LA}/com.anathema.cltnote.plist"), anathema_rootapply::CLTNOTE_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// launchd's list of switched-off jobs.

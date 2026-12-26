@@ -1211,6 +1211,21 @@ mod tests {
         assert_eq!(got, [pair("System/F/Gone.xpc/Contents/Info.plist", "System/F/Gone.xpc/Contents/MacOS/Gone"), pair("System/Library/LaunchAgents/left.plist", "usr/bin/left")]);
     }
 
+    /// The login window of a public Wi-Fi network needs all four: configd's plugin notices the network, captiveagent
+    /// asks for the test page, CaptiveUserAgent opens the assistant in the user's session.
+    #[test]
+    fn the_login_window_of_a_public_network_is_complete() {
+        let listed = aot_list("converted");
+        for name in [
+            "System/Library/SystemConfiguration/CaptiveNetworkSupport.bundle/Contents/MacOS/CaptiveNetworkSupport",
+            "usr/libexec/captiveagent",
+            "System/Library/UserEventPlugins/CaptiveUserAgent.plugin/Contents/MacOS/CaptiveUserAgent",
+            "System/Library/CoreServices/Captive Network Assistant.app/Contents/MacOS/Captive Network Assistant",
+        ] {
+            assert!(listed.contains(name), "{name} is not in aot_targets.txt");
+        }
+    }
+
     #[test]
     fn every_name_of_a_listed_file_is_translated() {
         let d = std::env::temp_dir().join(format!("anathema-links-{}", std::process::id()));
