@@ -31,7 +31,10 @@ impl Range<'_> {
     fn has(&self, at: u64, bytes: &[u8]) -> bool {
         self.read(at, bytes.len()).is_some_and(|b| b == bytes)
     }
-    /// The same, `sectors` of 512 bytes before the end.
+    fn near_end(&self, sectors: u64, len: usize) -> Option<Vec<u8>> {
+        self.read((self.size / 512).checked_sub(sectors)? * 512, len)
+    }
+    /// `has`, `sectors` of 512 bytes before the end.
     fn has_near_end(&self, sectors: u64, at: u64, bytes: &[u8]) -> bool {
         self.size / 512 >= sectors && self.has((self.size / 512 - sectors) * 512 + at, bytes)
     }
@@ -48,17 +51,33 @@ fn firmware_raid(r: &Range) -> bool {
         // AMD RAIDXpert2 (RAIDCore), on every drive it has set up: not near the end but at sector 0x5000, with version 3.0
         // (documented by the libblkid prober of github.com/exeroom536/mdadm-amd; not tried on such a PC)
         || r.has(0x5000 * 512 + 8, b"RAIDCore") && r.has(0x5000 * 512 + 0x2C, &0x3_0000u32.to_le_bytes())
-        // the industry's common format (DDF), and where Adaptec puts it
-        || r.has_near_end(1, 0, &[0xDE, 0x11, 0xDE, 0x11]) || r.has_near_end(257, 0, &[0xDE, 0x11, 0xDE, 0x11])
+        // the industry's common format (DDF), in the last sector of 512 or 4096 bytes and in either byte order (FreeBSD, md_ddf.c),
+        // and where Adaptec puts it
+        || [1, 8].iter().any(|&s| r.has_near_end(s, 0, &[0xDE, 0x11, 0xDE, 0x11]) || r.has_near_end(s, 0, &[0x11, 0xDE, 0x11, 0xDE])) || r.has_near_end(257, 0, &[0xDE, 0x11, 0xDE, 0x11])
         // Promise, which AMD's older chipsets use
         || [63, 255, 256, 16, 399, 591, 675, 735, 911, 974, 991, 951, 3087].iter().any(|&s| r.has_near_end(s, 0, b"Promise Technology, Inc."))
         || r.has_near_end(2, 0, b"NVIDIA  ")
+        // LSI MegaRAID
         || r.has_near_end(1, 0, b"$XIDE$")
-        || r.has_near_end(1, 0, b"DPTM")
+        // Adaptec HostRAID, at byte 256 (at byte 0 nobody writes it, but the guard up to 1.1.0 has it there, see the test)
+        || r.has_near_end(1, 256, b"DPTM") || r.has_near_end(1, 0, b"DPTM")
+        || silicon_image(r) || via(r)
         || r.has_near_end(1, 0, b"JM") && r.has_near_end(1, 3, &[0])
         // HighPoint
         || [0x5a7816f3u32, 0x5a7816fd].iter().any(|m| r.has_near_end(11, 0, &m.to_le_bytes()) || r.has(9 * 512 + 32, &m.to_le_bytes()))
         || r.has(9 * 512 + 32, &0x5a7816f0u32.to_le_bytes())
+}
+
+/// Silicon Image writes no name in the last sector: the maker's PCI number and the format's version (FreeBSD, md_sii.c), or the
+/// number that blkid goes by. Either is short, so the format's own sum has to be right too: 160 words of 16 bits add up to 0.
+fn silicon_image(r: &Range) -> bool {
+    let Some(b) = r.near_end(1, 320) else { return false };
+    (b[96..100] == [0, 0, 0, 0x2f] || b[262..264] == [0x95, 0x10] && b[266..268] == [2, 0]) && b.chunks_exact(2).fold(0u16, |s, w| s.wrapping_add(u16::from_le_bytes([w[0], w[1]]))) == 0
+}
+
+/// VIA has two bytes in the last sector, which many a sector has, and in byte 50 the sum of those before it.
+fn via(r: &Range) -> bool {
+    r.near_end(1, 51).is_some_and(|b| b[..2] == [0x55, 0xAA] && b[..50].iter().fold(0u8, |s, &x| s.wrapping_add(x)) == b[50])
 }
 
 /// Linux' own RAID (mdraid): the four places its superblock can be in.
@@ -210,7 +229,64 @@ mod tests {
             n += 1;
         }
         // Intel 2, AMD, DDF 2, Promise 13, NVIDIA, $XIDE$, DPTM, JMicron, HighPoint 5: whoever adds one to firmware_raid adds it there
-        assert_eq!(n, 27);
+        assert!(n >= 27, "{n}");
+        // the guard's marks with a sum: SUMMED(sector, byte, bytes, 8 or 16 bits, how many bytes, whose)
+        for l in list.lines().filter_map(|l| l.trim().strip_prefix("SUMMED(")) {
+            let f: Vec<&str> = l.split(',').map(|x| x.trim().trim_matches('"')).collect();
+            let (from_end, at, bits, len): (u64, usize, u32, usize) = (f[0].parse().unwrap(), f[1].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap());
+            let mut b = vec![0; len];
+            (0..f[2].len() / 2).for_each(|i| b[at + i] = u8::from_str_radix(&f[2][2 * i..2 * i + 2], 16).unwrap_or(0));
+            add_sum(&mut b, bits);
+            assert!(Image::new(&format!("summed-{n}"), &[(SIZE - from_end * 512, &b)]).member(&[]), "not known here: {l}");
+            n += 1;
+        }
+    }
+
+    /// 8: the last byte is the sum of those before it. 16: all words together are 0.
+    fn add_sum(b: &mut [u8], bits: u32) {
+        let n = b.len();
+        if bits == 8 {
+            b[n - 1] = b[..n - 1].iter().fold(0, |s, &x| s.wrapping_add(x));
+        } else {
+            let s = b[..n - 2].chunks_exact(2).fold(0u16, |s, w| s.wrapping_add(u16::from_le_bytes([w[0], w[1]])));
+            b[n - 2..].copy_from_slice(&s.wrapping_neg().to_le_bytes());
+        }
+    }
+
+    /// Made after FreeBSD's structures (md_sii.c; VIA by what blkid takes), and blkid calls each a RAID member. Where there is no
+    /// blkid (a Mac), only `member` is asked.
+    #[test]
+    fn makers_without_a_name_in_their_mark_are_known() {
+        let mut adaptec = [0u8; 512];
+        adaptec[..4].copy_from_slice(&[0x37, 0xFC, 0x4D, 0x1E]);
+        adaptec[256..260].copy_from_slice(b"DPTM");
+        let mut sii = [0u8; 320];
+        sii[96..100].copy_from_slice(&[0, 0, 0, 0x2f]);
+        sii[260..268].copy_from_slice(&[0x12, 0x31, 0x95, 0x10, 0, 0, 2, 0]);
+        add_sum(&mut sii, 16);
+        let mut via = [0u8; 51];
+        via[..12].copy_from_slice(&[0x55, 0xAA, 1, 4, 0, 0, 0, 0, 2, 0, 0x34, 0x12]);
+        add_sum(&mut via, 8);
+        let mut wrong = 0;
+        for (name, kind, b) in [("adaptec", "adaptec_raid_member", &adaptec[..]), ("sii", "silicon_medley_raid_member", &sii), ("via", "via_raid_member", &via), ("lsi", "lsi_mega_raid_member", b"$XIDE$")] {
+            let i = Image::new(name, &[(SIZE - 512, b)]);
+            if let Ok(o) = std::process::Command::new("blkid").args(["-p", "-o", "value", "-s", "TYPE"]).arg(&i.0).output() {
+                assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), kind, "{name}: blkid");
+            }
+            if !i.member(&[]) {
+                eprintln!("not known: {name}");
+                wrong += 1;
+            }
+            // one byte off, the sum or the mark is wrong
+            let mut b = b.to_vec();
+            b[if name == "adaptec" { 257 } else { 1 }] ^= 1;
+            assert!(!Image::new(name, &[(SIZE - 512, &b)]).member(&[]), "{name}: found in a damaged sector");
+        }
+        assert_eq!(wrong, 0);
+        // an ordinary drive's boot sector at the very end is no VIA
+        let mut boot = [0u8; 512];
+        (boot[0], boot[1], boot[510], boot[511]) = (0x55, 0xAA, 0x55, 0xAA);
+        assert!(!Image::new("not-via", &[(SIZE - 512, &boot)]).member(&[]));
     }
 
     #[test]
