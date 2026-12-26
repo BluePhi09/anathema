@@ -59,6 +59,8 @@ echo "== AnathemaUSB2/tests/run.sh"
 bash "$K/AnathemaUSB2/tests/run.sh"
 echo "== AnathemaPVSCSI/tests/run.sh"
 bash "$K/AnathemaPVSCSI/tests/run.sh" quick
+echo "== AnathemaBTFirmware/test/run.sh"
+CC=clang bash "$K/AnathemaBTFirmware/test/run.sh"
 echo "== shared/tests/run.sh"
 CC=clang bash "$K/shared/tests/run.sh"
 echo "== tests/lets-go.sh"

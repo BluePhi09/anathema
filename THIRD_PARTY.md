@@ -581,6 +581,18 @@ Schmidt <sos@FreeBSD.org> (md_intel.c). All rights reserved.
 A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the header of `imsm.h`) in
 its documentation. No code from mdadm or Linux's md was used.
 
+## FreeBSD iwmbtfw(8) and rtlbtfw(8) (AnathemaBTFirmware)
+
+`tools/m27/kext/AnathemaBTFirmware/btfw.c`, `btfw_intel.c` and `btfw_rtl.c` follow FreeBSD's
+`usr.sbin/bluetooth/iwmbtfw` and `usr.sbin/bluetooth/rtlbtfw` at revision cf678cafceedbc4029c506edec5c6f793ea26655
+(BSD-2-Clause, Copyright (c) 2013 Adrian Chadd, 2019 Vladimir Kondratyev, 2023 Future Crew LLC). The notices are kept
+at the top of the files. The IOKit side is Anathema's own.
+`btfw_mtk.c` is a port of `drivers/bluetooth/btmtk.c` and `btmtk.h` of Linux 7.4 (both `SPDX-License-Identifier: ISC`,
+Copyright (c) 2021 MediaTek Inc.; sha256 b748e802744cfe79374260fd8422aee86324c7ddf6f13a7bc7e1949273f8fc9a and
+5366c461f575ed88dd2bd8aae317e11134fd1720067e751dd4189b578d6b266b); the notice is at the top of the file. No GPL file of
+that folder was used. MediaTek's USB ids are from usb.ids 2026.12.25 (GPL-2+ or BSD-3-Clause). The firmware files are in no build: the person's PC fetches
+them from linux-firmware after the question about their licence (`crates/anathema-core/data/firmware.json`).
+
 ## Cranelift (m27aot's experimental backend)
 
 `tools/m27/aot` can be built with the cargo feature `cranelift` (off by default). It then links Cranelift 0.138
