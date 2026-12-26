@@ -186,7 +186,7 @@ const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 12;
+const LINK_REV: u32 = 13;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -1181,11 +1181,21 @@ mod tests {
     }
 
     /// Apple's EHCI driver gives the controller only the lower half of an address, so with memory above 4 GB it reads and writes
-    /// somebody else's pages.
+    /// somebody else's pages. It may be in the collection only bound to AnathemaUSB2, which hands out low memory.
     #[test]
-    fn no_ehci_driver_until_it_can_address_all_memory() {
+    fn ehci_driver_only_with_our_low_memory() {
         let roots = super::file_roots();
-        assert!(!roots.iter().any(|r| r.contains("EHCI")), "see the remark in tools/kc-roots.txt");
+        let rule = anathema_kc::rebind::RULES.iter().find(|r| r.kext == "com.apple.driver.usb.AppleUSBEHCI").expect("no rule for it in the linker");
+        for id in ["com.apple.driver.usb.AppleUSBEHCI", "com.apple.driver.usb.AppleUSBEHCIPCI"] {
+            assert!(roots.iter().any(|r| r == id), "{id}: PCs from before 2013 have no USB");
+        }
+        assert!(kexts::linkable().any(|k| k.name == "AnathemaUSB2" && k.id == rule.helper), "the installer's collection never gets {}", rule.helper);
+        let info = include_str!("../../../tools/m27/kext/AnathemaUSB2/Info.plist");
+        assert!(info.contains(&format!("<string>{}</string>", rule.helper)));
+        let source = include_str!("../../../tools/m27/kext/AnathemaUSB2/AnathemaUSB2.cpp");
+        for (_, to) in rule.binds {
+            assert!(source.contains(&format!("\"{to}\"")), "AnathemaUSB2 has no {to}");
+        }
     }
 
     #[test]

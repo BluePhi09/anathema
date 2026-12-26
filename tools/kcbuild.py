@@ -143,6 +143,72 @@ def kpi_check(imports, reach, sets, kexts, ksyms):
     return out
 
 
+# imports of an Apple kext that are bound to one of our kexts, for that kext only; a kext that doesn't fit is left out
+# with everything that depends on it. Mirrors crates/anathema-kc/src/rebind.rs, which says why.
+REBIND = {
+    "com.apple.driver.usb.AppleUSBEHCI": dict(
+        helper="net.summyt.anathema.usb2", version="1.0.0",
+        binds={
+            "__ZN24IOBufferMemoryDescriptor22inTaskWithPhysicalMaskEP4taskjyy": "_AnathemaUSB2_inTaskWithPhysicalMask",
+            "__ZN37AppleUSBHostDMABufferMemoryDescriptor17inTaskWithOptionsEP4taskjmmjP8IOMapper": "_AnathemaUSB2_buffer_inTaskWithOptions",
+            "__ZN12IODMACommand16createCopyBufferEjy": "_AnathemaUSB2_createCopyBuffer",
+            "__ZN22AppleUSBHostDMACommand7prepareEyybb": "_AnathemaUSB2_prepare",
+            "__ZN22AppleUSBHostDMACommand8completeEbb": "_AnathemaUSB2_complete",
+        },
+        unexpected=("__ZN24IOBufferMemoryDescriptor", "__ZN37AppleUSBHostDMABufferMemoryDescriptor", "_IOMallocContiguous",
+                    "_IOKernelAllocateWithPhysicalRestrict"),
+    ),
+}
+
+
+def rebind_check(bundles, add_lib):
+    """adds the helper of each kext that fits to add_lib; takes the others out of bundles and returns [(bid, why)]"""
+    def macho(bid):
+        b = bundles.get(bid)
+        exe = b and b["info"].get("CFBundleExecutable")
+        s = None
+        for cand in (os.path.join(b["path"], "Contents", "MacOS", exe), os.path.join(b["path"], exe)) if exe else ():
+            if os.path.exists(cand):
+                s = macho_slice(open(cand, "rb").read())
+        return Macho(s) if s is not None else None
+
+    def refusal(rule, m, h):
+        if m is None:
+            return "it has no x86_64 code"
+        if h is None:
+            return "%s is not there" % rule["helper"]
+        imports, exports = kext_imports(m), h.exports()
+        for old in rule["binds"]:
+            if old not in imports:
+                return "it does not import %s" % old
+        for new in rule["binds"].values():
+            if new not in exports:
+                return "%s has no %s" % (rule["helper"], new)
+        for i in imports:
+            if i not in rule["binds"] and i.startswith(rule["unexpected"]):
+                return "it imports %s, which %s does not cover" % (i, rule["helper"])
+        return None
+
+    left = []
+    for kext, rule in REBIND.items():
+        if kext not in bundles:
+            continue
+        why = refusal(rule, macho(kext), macho(rule["helper"]))
+        if why is None:
+            add_lib.append("%s:%s:%s" % (kext, rule["helper"], rule["version"]))
+            continue
+        out = [kext]
+        for gone in out:  # grows while it runs
+            for bid, b in bundles.items():
+                libs = b["info"].get("OSBundleLibraries_x86_64")
+                if bid not in out and gone in ((b["info"].get("OSBundleLibraries") if libs is None else libs) or {}):
+                    out.append(bid)
+        for bid in out:
+            del bundles[bid]
+            left.append((bid, why if bid == kext else "%s: %s" % (kext, why)))
+    return left
+
+
 def find_bundles(roots):
     found = {}
     for root in roots:
@@ -247,7 +313,9 @@ def main():
         bid, path = o.split("=", 1)
         ip = os.path.join(path, "Contents", "Info.plist")
         bundles[bid] = dict(path=path, plist=ip, info=plistlib.load(open(ip, "rb")), root=os.path.dirname(path))
-
+    for bid, why in rebind_check(bundles, a.add_lib):
+        if bid in a.roots:
+            print("LEFT OUT %s: %s" % (bid, why))
 
     def libs_of(bid):
         inf = bundles[bid]["info"]
@@ -360,6 +428,10 @@ def main():
         def resolve(i):
             nm, t, de, v = m.sym_at(i)
             if nm in cache:
+                return cache[nm]
+            rule = REBIND.get(e["bid"])
+            if rule and nm in rule["binds"]:
+                cache[nm] = exports_by[rule["helper"]][rule["binds"][nm]]
                 return cache[nm]
             addr = None
             for bid in search:
