@@ -13,12 +13,14 @@
 #import <objc/message.h>
 #include <execinfo.h>
 #include <dlfcn.h>
+#include <mach-o/getsect.h>
 #include <mach/mach_time.h>
 #include <sys/sysctl.h>
 #include <algorithm>
 #include <string>
 #include <mutex>
 #include <set>
+#include <vector>
 
 @interface MTLTargetDeviceArchitecture : NSObject
 @end
@@ -41,6 +43,24 @@ static uint32_t anaCardVendor(io_service_t accel)
 		memcpy(&v, CFDataGetBytePtr((CFDataRef)d), sizeof v);
 	if (d) CFRelease(d);
 	return v;
+}
+
+// an ANGLE inside the program's own files is told to take NVIDIA's cards too (anglecard.h). Each file is looked at once; who comes
+// meanwhile waits, so that no ANGLE goes on before the variable is set
+static void anaTellAngle(const Dl_info &di)
+{
+	static std::mutex lock;
+	static auto &seen = *new std::vector<const void *>; // stays: threads may still ask while the program ends
+	std::lock_guard<std::mutex> g(lock);
+	if (std::find(seen.begin(), seen.end(), di.dli_fbase) != seen.end()) return;
+	seen.push_back(di.dli_fbase);
+	unsigned long size = 0;
+	const char *strings = (const char *)getsectiondata((const struct mach_header_64 *)di.dli_fbase, "__TEXT", "__cstring", &size);
+	if (!strings || !anaCarriesAngle(strings, size)) return;
+	std::string off = anaAngleOff(getenv(ANA_ANGLE_OFF));
+	if (off.empty()) return;
+	setenv(ANA_ANGLE_OFF, off.c_str(), 1);
+	anaLog("%s has an ANGLE that makes no WebGL on NVIDIA's cards: told to", di.dli_fname);
 }
 
 @implementation AnaDevice {
@@ -374,10 +394,13 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 		Dl_info di;
 		static std::atomic<const void *> other{nullptr}; // the usual caller asks again and again: looked up once
 		if (from != other.load(std::memory_order_relaxed)) {
-			if (dladdr(from, &di) && anaAngleAsksForVendor(_cardVendor, di.dli_fname, di.dli_sname)) {
-				static std::once_flag once;
-				std::call_once(once, [] { anaLog("ANGLE asked whose card this is: not answered, it makes no WebGL on NVIDIA's"); });
-				return 0;
+			if (dladdr(from, &di)) {
+				if (anaAngleAsksForVendor(_cardVendor, di.dli_fname, di.dli_sname)) {
+					static std::once_flag once;
+					std::call_once(once, [] { anaLog("ANGLE asked whose card this is: not answered, it makes no WebGL on NVIDIA's"); });
+					return 0;
+				}
+				if (anaMayCarryAngle(_cardVendor, di.dli_fname)) anaTellAngle(di);
 			}
 			other.store(from, std::memory_order_relaxed);
 		}
