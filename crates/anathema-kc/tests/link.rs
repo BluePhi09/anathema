@@ -449,7 +449,10 @@ fn ehci_is_left_out_whole_when_it_does_not_fit_the_helper() {
         ("no-helper", ehci_imports(), None, "net.summyt.anathema.usb2 is not there"),
     ];
     for (tag, imports, helper, why) in cases {
-        let out = link(&ehci_set(&format!("ehci-{tag}"), imports, helper)).unwrap();
+        let mut set = ehci_set(&format!("ehci-{tag}"), imports, helper);
+        let out = link(&set).unwrap();
+        set.roots.push("com.test.typo".into());
+        assert_eq!(link(&set).err().unwrap().to_string(), "no kext for these roots: com.test.typo", "{tag}: a wrong name is still an error, and the only one");
         assert!(!out.map.contains("AppleUSBEHCI"), "{tag}: {}", out.map);
         assert!(!infos(&out.xkc).iter().any(|v| v.get("CFBundleIdentifier").and_then(Value::as_str).is_some_and(|b| b.contains("EHCI"))), "{tag}");
         assert!(out.map.contains("com.test.neighbour "), "{tag}: the rest is linked");

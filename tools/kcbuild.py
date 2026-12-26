@@ -313,7 +313,8 @@ def main():
         bid, path = o.split("=", 1)
         ip = os.path.join(path, "Contents", "Info.plist")
         bundles[bid] = dict(path=path, plist=ip, info=plistlib.load(open(ip, "rb")), root=os.path.dirname(path))
-    for bid, why in rebind_check(bundles, a.add_lib):
+    left = dict(rebind_check(bundles, a.add_lib))
+    for bid, why in left.items():
         if bid in a.roots:
             print("LEFT OUT %s: %s" % (bid, why))
 
@@ -339,7 +340,7 @@ def main():
             want(lib)
         order.append(bid)
 
-    unknown = [r for r in a.roots if r not in bundles]
+    unknown = [r for r in a.roots if r not in bundles and r not in left]
     if unknown:
         sys.exit("no kext for these roots: " + ", ".join(unknown))
     for r in a.roots:

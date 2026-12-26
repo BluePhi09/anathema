@@ -240,8 +240,9 @@ pub fn link(cfg: &Config) -> Result<Output> {
     }
     let mut chosen = HashSet::new();
     let mut order = Vec::new();
-    // a mistyped id used to vanish here: an installation had no USB sound driver, and nothing said so
-    let unknown: Vec<&str> = cfg.roots.iter().map(String::as_str).filter(|r| !index.contains_key(*r)).collect();
+    // a mistyped id used to vanish here: an installation had no USB sound driver, and nothing said so.
+    // What `rebind` left out is known and gets its own line in the report
+    let unknown: Vec<&str> = cfg.roots.iter().map(String::as_str).filter(|r| !index.contains_key(*r) && !left.iter().any(|(k, _)| k == r)).collect();
     if !unknown.is_empty() {
         bail!("no kext for these roots: {}", unknown.join(", "));
     }
