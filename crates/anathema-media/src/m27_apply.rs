@@ -733,6 +733,22 @@ pub fn bluetooth_off(t: &mut Tree) -> Result<()> {
     t.put(&format!("{LD}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
+/// The audio plug-in with the silent output, and the watcher that shows it only while there is no other output: without any,
+/// macOS's own Podcasts crashes at Play and Web Audio stands still. Source and build: tools/m27/r273/nosound.
+pub const NOSOUND: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosound");
+pub const NOSOUND_INFO: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-nosound-Info.plist");
+pub const NOSOUNDD: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosoundd");
+pub const NOSOUNDD_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.nosound.plist");
+
+pub fn silent_output(t: &mut Tree) -> Result<()> {
+    t.say("== a silent sound output for PCs without a sound driver");
+    let d = "Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver/Contents";
+    t.put(&format!("{d}/MacOS/AnathemaNoSound"), NOSOUND, 0o755)?;
+    t.put(&format!("{d}/Info.plist"), NOSOUND_INFO.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    t.put("usr/local/sbin/anathema-nosoundd", NOSOUNDD, 0o755)?;
+    t.put(&format!("{LD}/com.anathema.nosound.plist"), NOSOUNDD_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+}
+
 /// Answers in softwareupdated's place while that is off, so that Safari and System Settings don't ask 10 times a second how
 /// far the scan is. It can't start an update. Source and build: tools/m27/r273/sustub.
 pub const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
@@ -940,6 +956,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     install_caches(t, &cfg.payload)?;
     catalyst_opencl(t)?;
     bluetooth_off(t)?;
+    silent_output(t)?;
     if let Some(d) = &cfg.donor_dslocal {
         t.say("== fix273b: system users and groups from the donor dslocal");
         let n = copy_missing_dslocal(t, d)?;
@@ -1739,6 +1756,23 @@ mod tests {
         assert!(Files::read(&t, LIBRARY).unwrap() == LIBRARY_BYTES && !t.exists(&format!("{LIBRARY}.new")));
         Files::remove(&mut t, LIBRARY).unwrap();
         assert!(!t.exists(LIBRARY) && !t.meta.contains_key(&LIBRARY[1..]));
+    }
+
+    #[test]
+    fn silent_output_is_a_whole_plug_in_with_its_watcher() {
+        let tmp = Tmp::new("nosound");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        silent_output(&mut t).unwrap();
+        let d = "Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver/Contents";
+        let info = t.read_plist(&format!("{d}/Info.plist")).unwrap().0;
+        assert!(matches!(info.get("CFBundleExecutable"), Some(Value::Str(s)) if t.exists(&format!("{d}/MacOS/{s}"))));
+        // the function that coreaudiod calls, and the bundle ID the watcher looks for
+        let has = |b: &[u8], s: &str| b.windows(s.len()).any(|w| w == s.as_bytes());
+        assert!(NOSOUND_INFO.contains("<string>AnathemaNoSoundCreate</string>") && has(NOSOUND, "_AnathemaNoSoundCreate"));
+        assert!(matches!(info.get("CFBundleIdentifier"), Some(Value::Str(s)) if has(NOSOUND, s) && has(NOSOUNDD, s)));
+        assert_eq!(t.mode_of(&format!("{d}/MacOS/AnathemaNoSound")).unwrap(), 0o755);
+        assert_eq!(t.mode_of("usr/local/sbin/anathema-nosoundd").unwrap(), 0o755);
+        assert_eq!(t.mode_of(&format!("{LD}/com.anathema.nosound.plist")).unwrap(), 0o644);
     }
 
     #[test]
