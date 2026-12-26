@@ -10,8 +10,11 @@
   "storage": [
     {"match": {"class": 262, "progif": 1}, "status": "supported", "detail": "AHCI"},
     {"match": {"class": 262}, "status": "supported", "detail": "AHCI"},
-    {"match": {"class": 260, "vendor": 32902, "device": [10274, 10278, 10282, 35844, 35845, 35846, 35847, 35854, 35855, 39940, 39941, 39942, 39943, 39950, 39951, 35972, 35973, 35974, 35975, 35982, 35983, 40069, 40071, 40079, 40197, 40199, 41221, 41222, 41223, 41231, 41606, 41614, 41814, 727, 1750, 1751, 41862, 17364, 17365, 17366, 17367]}, "status": "supported", "detail": "Intel RAID mode, driven as AHCI"},
+    {"match": {"class": 260, "vendor": 32902, "device": 10274}, "status": "supported", "detail": "Intel RAID mode, driven as AHCI"},
+    {"match": {"class": 260, "vendor": 32902, "device": [10274, 10278, 10282, 35844, 35845, 35846, 35847, 35854, 35855, 39940, 39941, 39942, 39943, 39950, 39951, 35972, 35973, 35974, 35975, 35982, 35983, 40069, 40071, 40079, 40197, 40199, 41221, 41222, 41223, 41231, 41606, 41614, 41814, 727, 1750, 1751, 41862, 17364, 17365, 17366, 17367]}, "status": "partial", "detail": "Intel RAID mode, driven as AHCI; only 8086:2822 has run on a PC"},
     {"match": {"class": 260}, "status": "unsupported", "detail": "switch the SATA mode to AHCI in the firmware setup"},
+    {"match": {"class": 257}, "status": "unsupported", "detail": "IDE mode: no driver; switch the SATA mode from IDE to AHCI in the firmware setup"},
+    {"match": {"class": 263}, "status": "unsupported", "detail": "SAS card: no driver"},
     {"match": {"class": 264}, "status": "partial", "detail": "NVMe driver is Apple's; not tried on real hardware"}
   ],
   "network": [
@@ -48,19 +51,24 @@
     {"match": {"vendor": 4098}, "status": "partial", "detail": "framebuffer only, not tried"}
   ],
   "audio": [
-    {"match": {"vendor": 6900}, "status": "supported", "detail": "virtio-sound"},
+    {"match": {"vendor": 6900}, "status": "unknown", "detail": "virtio-sound: not tried"},
+    {"match": {"class": 1027, "vendor": 4098, "device": [17275, 17283]}, "status": "unsupported", "detail": "old AMD chipset sound (SB450 to SB950): AnathemaHDA passes over vendor 1002"},
+    {"match": {"class": 1027, "vendor": 4098}, "status": "unsupported", "detail": "HDMI and DisplayPort sound of AMD graphics: no driver"},
+    {"match": {"class": 1027, "vendor": 4318}, "status": "unsupported", "detail": "HDMI and DisplayPort sound of NVIDIA graphics: no driver"},
+    {"match": {"class": 1025}, "status": "unsupported", "detail": "a sound chip of another kind than HD Audio (class 0401): no driver"},
     {"match": {"class": 1027}, "status": "partial", "detail": "sound on the mainboard (AnathemaHDA): should work, heard on a user's Z390 board, not tried on every board"}
   ],
   "usb": [
     {"match": {"class": 3075, "progif": 48}, "status": "partial", "detail": "xHCI works; at most 15 ports"},
-    {"match": {"class": 3075}, "status": "unknown", "detail": "older USB controller, not tried"}
+    {"match": {"class": 3075, "xhci": true}, "status": "partial", "detail": "USB 2 controller without a driver: use the USB 3 ports"},
+    {"match": {"class": 3075, "xhci": false}, "status": "unsupported", "detail": "no driver for USB 2 and 1.1, and this PC has no USB 3: keyboard and mouse would not work"}
   ],
   "input": [
     {"match": {"laptop": true}, "status": "partial", "detail": "should work, not tried on every laptop: keep a USB keyboard and mouse at hand"}
   ],
   "not_working": [
     "Graphics are slow without a driver for the card: only some NVIDIA RTX 30 and RTX 50 cards have one",
-    "No Wi-Fi or Bluetooth",
+    "Wi-Fi is new and only some cards have a driver; Bluetooth does not work",
     "Some Ethernet controllers have no driver, and most of the drivers have not met a real card yet",
     "Sound works on some boards; programs may record silence",
     "Spotlight has no search window and `say` is silent",
