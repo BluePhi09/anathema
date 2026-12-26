@@ -86,9 +86,8 @@ fn main() {
     match anathema_update::battery::write_job(&root) {
         // a test root has no launchd
         Ok(true) if root == std::path::Path::new("/") => {
-            let run = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).status();
-            let _ = run(&["bootout", &format!("system/{}", anathema_update::battery::LABEL)]);
-            if !run(&["bootstrap", "system", &format!("/{}", anathema_update::battery::PLIST)]).is_ok_and(|s| s.success()) {
+            let run = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).status().is_ok_and(|s| s.success());
+            if !anathema_update::battery::load(run) {
                 eprintln!("{}: not loaded, the next start loads it", anathema_update::battery::LABEL);
             }
         }
