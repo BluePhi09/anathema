@@ -648,9 +648,10 @@ pub fn windowserver_env(t: &mut Tree) -> Result<()> {
 pub fn installer_progress_on_demand(t: &mut Tree) -> Result<()> {
     let rel = format!("{LD}/com.apple.InstallerProgress.plist");
     if t.exists(&rel) {
-        let (mut v, bin) = t.read_plist(&rel)?;
-        if dict_remove(&mut v, "RunAtLoad") {
-            t.write_plist(&rel, &v, bin, 0o644)?;
+        // a Mac updated in place makes its own the same way, and the update knows it by its hash
+        if let Some(b) = anathema_rootapply::progress::on_demand(&fs::read(t.p(&rel))?)? {
+            let mode = t.mode_of(&rel)?;
+            t.put(&rel, &b, mode)?;
         }
     }
     Ok(())
@@ -1620,11 +1621,15 @@ mod tests {
         installer_progress_on_demand(&mut t).unwrap(); // a tree without it is fine
         let rel = format!("{LD}/com.apple.InstallerProgress.plist");
         let v = Value::Dict(vec![("Label".into(), Value::Str("ip".into())), ("RunAtLoad".into(), Value::Bool(true)), ("MachServices".into(), Value::Dict(vec![("com.apple.InstallerProgress".into(), Value::Bool(true))]))]);
-        t.put(&rel, crate::plist_io::to_xml(&v).as_bytes(), 0o644).unwrap();
+        let before = crate::plist_io::to_xml(&v);
+        t.put(&rel, before.as_bytes(), 0o644).unwrap();
         for _ in 0..2 {
             installer_progress_on_demand(&mut t).unwrap();
             let (v, _) = t.read_plist(&rel).unwrap();
             assert!(v.get("RunAtLoad").is_none() && v.get("MachServices").is_some());
+            // an updated Mac makes its own with this one, and it has to come out the same
+            let theirs = anathema_rootapply::progress::on_demand(before.as_bytes()).unwrap().unwrap();
+            assert_eq!(fs::read_to_string(t.p(&rel)).unwrap(), String::from_utf8(theirs).unwrap());
         }
     }
 

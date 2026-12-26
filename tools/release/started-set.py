@@ -40,6 +40,13 @@ LOGIN_PICTURE, LOGIN_HEIC, LOGIN_JPEG = "/System/Library/CoreServices/DefaultDes
 # new collection itself and keeps what it linked. Without them an updated Mac could add no driver any more, and one that a
 # person has added would stay off
 RECORD = "/Library/Anathema/Drivers/parts/parts.json"
+# Apple's Installer Progress job and the start script that has to come with it
+PROGRESS, START = "/System/Library/LaunchDaemons/com.apple.InstallerProgress.plist", "/usr/libexec/init_featureflags"
+# the files in which the helper of 0.2.0 puts the new place of our root programs at its first start, on every system from
+# before it (crates/anathema-update/src/helpers.rs; the tests hold the two against each other)
+NAMING = ("usr/libexec/init_featureflags", "Library/LaunchDaemons/com.anathema.bootfix.plist", "System/Library/LaunchDaemons/com.anathema.bootfix.plist",
+          "System/Library/LaunchDaemons/com.anathema.btstub.plist", "System/Library/LaunchDaemons/com.anathema.sustub.plist")
+OLD_NAME, NEW_NAME = b"/usr/local/sbin/anathema-", b"/Library/Anathema/anathema-"
 PARTS = ("/Library/Anathema/Drivers/parts/parts.tgz", RECORD)
 CACHE = "/System/Library/dyld/dyld_shared_cache_x86_64"
 STRINGS = "/System/Library/ExtensionKit/Extensions/SoftwareUpdateSettingsExtension.appex/Contents/Resources/Localizable.loctable"
@@ -56,6 +63,11 @@ TRACES = ("/private/var/db/uuidtext/", "/private/var/db/diagnostics/Persist/")
 
 def no(why): sys.exit(f"started-set.py: {why}")
 def sha(b, raw=False): return hashlib.sha256(b).digest() if raw else hashlib.sha256(b).hexdigest()
+
+
+def renamed(text):
+    """The hash such a file has after that; None: it names none of them."""
+    return sha(text.replace(OLD_NAME, NEW_NAME)) if OLD_NAME in text else None
 
 
 def by_helper(q, was, n):
@@ -292,6 +304,9 @@ def main():
         if "l" in (n and n[0], *(x and x[0] for x in was)): unknown.append(q + " (a link)"); continue
         if len({x is None for x in was}) > 1: unknown.append(q + " (not in every version before)"); continue
         e = {"path": q, "old": list(dict.fromkeys(x[3] for x in was if x))}
+        # the updater's helper has been there before any update of the system
+        if q[1:] in NAMING:
+            e["old"] += [h for d, x in zip(before_all, was) if x and (h := renamed(open(d.get(q, tmp[0]), "rb").read())) and h not in e["old"]]
         files.append(e)
         mine = n and q in ours and sha(ours[q]) == n[3]
         # our own programs run in the installation without the rights that being on its list gives: here too, old and new
@@ -304,6 +319,10 @@ def main():
         if not o: e["mode"] = n[1] & 0o755
         if q == LAYER_JOB: continue
         if q in PARTS: link.append(q); continue
+        if q == PROGRESS:
+            # each Mac makes it from the one that was switched off, which goes (progress.rs in crates/anathema-rootapply)
+            if o or not all(PROGRESS + ".off" in d.files for d in before_all) or PROGRESS + ".off" in new.files or START not in new.files: unknown.append(q)
+            continue
         if q.startswith(CACHE):
             if not o or o[2] != n[2] or len(e["old"]) > 1: unknown.append(q); continue
             patch[q] = runs(old.get(q, tmp[0]), new.get(q, tmp[1]))

@@ -2,6 +2,7 @@
 //! the next start must end on one whole version, the person's login keychain must be one that version can open, and
 //! nothing the person saved may be gone.
 #![cfg(unix)]
+use anathema_rootapply::progress;
 use anathema_update::settings::Setting;
 use anathema_update::state::Paths;
 use serde_json::json;
@@ -11,7 +12,7 @@ use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const N: usize = 12;
 /// settings the update brings: into a file others write in, one of them instead of what the version before had, and into two new files
@@ -29,6 +30,12 @@ const NEW_DIR: &str = "System/Library/";
 /// the helper wrote it before the update did, the very file the update brings
 const WRITTEN: &str = "System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist";
 
+/// Installer Progress, switched off in the version before; what an update makes of it
+const APPLES: &str = "<plist version=\"1.0\"><dict><key>Label</key><string>ip</string><key>RunAtLoad</key><true/></dict></plist>";
+fn service() -> Vec<u8> {
+    progress::on_demand(APPLES.as_bytes()).unwrap().unwrap()
+}
+
 const PARTS: &str = "Library/Anathema/Drivers/parts/parts.tgz";
 
 fn sha(b: &[u8]) -> String {
@@ -38,6 +45,8 @@ fn sha(b: &[u8]) -> String {
 struct Mac {
     dir: tempfile::TempDir,
     parts: Parts,
+    /// the update leaves Installer Progress alone here
+    no_progress: bool,
 }
 
 fn settings() -> Vec<Setting> {
@@ -96,6 +105,11 @@ impl Mac {
             fs::write(at.join(WRITTEN), "ours").unwrap();
         }
         files.push(Part { was: None, path: format!("/{WRITTEN}"), old: vec![], new: Some(sha(b"ours")), mode: 0o644, own: false });
+        for (p, old, new) in [(progress::JOB, None, Some(service())), (progress::OFF, Some(APPLES), None), (progress::SCRIPT, Some("script old"), Some(b"script new".to_vec()))] {
+            old.iter().for_each(|o| fs::write(r.join(&p[1..]), o).unwrap());
+            new.iter().for_each(|n| fs::write(laid.join(&p[1..]), n).unwrap());
+            files.push(Part { was: None, path: p.into(), old: old.iter().map(|o| sha(o.as_bytes())).collect(), new: new.map(|n| sha(&n)), mode: if old.is_none() { 0o644 } else { 0 }, own: false });
+        }
         // the helper has taken it away already
         fs::create_dir_all(r.join("usr/local/sbin")).unwrap();
         files.push(Part { was: None, path: "/usr/local/sbin/anathema-bootfix".into(), old: vec![sha(b"script")], new: None, mode: 0, own: false });
@@ -103,7 +117,7 @@ impl Mac {
         fs::write(r.join(KC), "kc old").unwrap();
         before_prefs().to_file_xml(r.join(PREFS[0])).unwrap();
         fs::set_permissions(r.join(PREFS[0]), fs::Permissions::from_mode(0o640)).unwrap();
-        Mac { dir, parts: Parts { format: 1, version: v.into(), files, layer: None, boot: Default::default(), settings: settings() } }
+        Mac { dir, parts: Parts { format: 1, version: v.into(), files, layer: None, boot: Default::default(), settings: settings() }, no_progress: false }
     }
     fn pref(&self, i: usize) -> Option<plist::Dictionary> {
         fs::read(self.root().join(PREFS[i])).ok().map(|b| plist::from_bytes(&b).unwrap())
@@ -146,6 +160,14 @@ impl Mac {
         }
         assert_eq!(fs::read_to_string(self.root().join(THEIRS)).unwrap(), "theirs");
     }
+    /// which of Installer Progress's three are the new ones
+    fn progress(&self) -> [bool; 3] {
+        let read = |p: &str| fs::read(self.root().join(&p[1..])).ok();
+        let (job, script) = (read(progress::JOB), read(progress::SCRIPT).unwrap());
+        assert!(job.is_none() || job == Some(service()));
+        assert!(script == b"script old" || script == b"script new");
+        [job.is_some(), read(progress::OFF).is_none(), script == b"script new"]
+    }
     fn ready(&self) {
         self.run("a", None, |s| s.ready(&self.parts)).0.unwrap().unwrap();
     }
@@ -158,6 +180,9 @@ impl Mac {
         all.push(self.root().join("usr/libexec/added").exists());
         all.push(!self.root().join("usr/libexec/gone").exists());
         all.push(self.root().join(PARTS).exists());
+        if !self.no_progress {
+            all.extend(self.progress());
+        }
         for j in JOBS {
             let text = |d| fs::read_to_string(self.root().join(job(d, j))).ok();
             let (o, n) = (text(OLD_DIR), text(NEW_DIR));
@@ -238,6 +263,68 @@ fn exchange_confirm_and_undo() {
 }
 
 /// What this helper does at every start waits until no file is on its way (main.rs).
+/// Without the released file in its place, Installer Progress and its script stay, the rest is updated, and the log says so.
+#[test]
+fn a_job_that_is_not_the_released_one_is_left_out_with_its_script() {
+    let states: [(&str, &dyn Fn(&Path)); 4] = [
+        ("not on this Mac", &|p| fs::remove_file(p).unwrap()),
+        ("not the file of a released version", &|p| fs::write(p, "altered").unwrap()),
+        ("", &|p| {
+            fs::rename(p, p.with_extension("away")).unwrap();
+            symlink(p.with_extension("away"), p).unwrap();
+        }),
+        ("not a plain file of root's own", &|p| fs::hard_link(p, p.with_extension("second")).unwrap()),
+    ];
+    for (why, spoil) in states {
+        let mut m = Mac::new();
+        m.no_progress = true;
+        let off = m.root().join(&progress::OFF[1..]);
+        spoil(&off);
+        let as_it_was = || (fs::symlink_metadata(&off).map(|m| m.len()).ok(), fs::read(&off).ok());
+        let before = as_it_was();
+        // anathema-core makes neither then
+        for p in [progress::JOB, progress::SCRIPT] {
+            fs::remove_file(Paths::new(m.root()).whole_system().join("0.1.3/files").join(&p[1..])).unwrap();
+        }
+        m.ready();
+        let log = fs::read_to_string(Paths::new(m.root()).log()).unwrap();
+        assert!(log.lines().filter(|l| l.contains("Migration Assistant's part is left out") && l.contains(why)).count() == 1, "{log}");
+        m.run("a", None, |s| s.begin(false)).0.unwrap().unwrap();
+        m.run("a", None, |s| s.exchange()).0.unwrap().unwrap();
+        assert_eq!(m.version(why), "new");
+        assert!(m.progress()[0] == false && m.progress()[2] == false && as_it_was() == before, "{why}");
+        m.run("b", None, |s| s.undo()).0.unwrap().unwrap();
+        starts(&m, BootFiles::Old);
+        assert!(m.version(why) == "old" && as_it_was() == before, "{why}");
+    }
+}
+
+/// The same update once more, when its files are in place.
+#[test]
+fn a_second_run_finds_everything_there() {
+    let mut m = Mac::new();
+    let (laid, kept) = (Paths::new(m.root()).whole_system().join("0.1.3/files"), m.root().join("kept"));
+    let copy = |from: &Path, to: &Path| assert!(std::process::Command::new("cp").arg("-R").args([from, to]).status().unwrap().success());
+    copy(&laid, &kept);
+    for session in ["a", "d"] {
+        m.ready();
+        m.run(session, None, |s| s.begin(false).and_then(|_| s.exchange())).0.unwrap().unwrap();
+        assert_eq!((m.version(session), m.progress()), ("new", [true; 3]));
+        starts(&m, BootFiles::New);
+        m.run("c", None, |s| s.confirm()).0.unwrap().unwrap();
+        if laid.exists() {
+            fs::remove_dir_all(&laid).unwrap();
+        }
+        copy(&kept, &laid);
+        // any other file that goes away has to be there for an update, and it is gone by now
+        m.parts.files.retain(|f| f.path != "/usr/libexec/gone");
+    }
+    // the way back from the second goes to what was there before it: the same files
+    m.run("e", None, |s| s.undo()).0.unwrap().unwrap();
+    starts(&m, BootFiles::Old);
+    assert_eq!(m.progress(), [true; 3]);
+}
+
 #[test]
 fn at_rest_only_when_all_files_are_on_one_side() {
     let m = Mac::new();

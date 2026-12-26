@@ -9,6 +9,7 @@
 
 use crate::ev;
 use anathema_media::sysindex::{Files, Index};
+use anathema_rootapply::progress;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -108,6 +109,27 @@ fn wanted(b: &[u8]) -> Result<BTreeMap<String, String>> {
         }
     }
     Ok(out)
+}
+
+/// The hashes the switched off job of Installer Progress may have ([`progress`]).
+fn progress_off(b: &[u8]) -> Result<Vec<String>> {
+    let v: Value = serde_json::from_slice(b)?;
+    let f = v["files"].as_array().and_then(|l| l.iter().find(|f| f["path"] == progress::OFF)).with_context(|| format!("the list has no {}", progress::OFF))?;
+    f["old"].as_array().and_then(|l| l.iter().map(|h| h.as_str().map(String::from)).collect()).with_context(|| progress::OFF.to_string())
+}
+
+/// What to make Installer Progress's job from, when the update has it. Without the right file its three stay as they are and
+/// the rest of the update goes on; the update helper decides the same once more (anathema-update's system.rs) and logs it.
+fn progress_found(parts: &[u8], list: &mut BTreeMap<String, String>, system: &Path) -> Result<Option<progress::Found>> {
+    let Some(new) = list.get(progress::JOB) else { return Ok(None) };
+    match progress::find(system, &progress_off(parts)?, new) {
+        Ok(f) => Ok(Some(f)),
+        Err(why) => {
+            ev::warn(format!("Migration Assistant's part is left out: {why}"));
+            progress::TOGETHER.iter().for_each(|p| drop(list.remove(*p)));
+            Ok(None)
+        }
+    }
 }
 
 fn hash_of(p: &Path) -> Result<Option<String>> {
@@ -307,7 +329,9 @@ fn originals(source: &str, index: &Index, paths: &[&str], dir: &Path, download: 
 pub fn run(a: &crate::Args) -> Result<()> {
     let (kit, out, keep) = (PathBuf::from(a.need("kit")?), PathBuf::from(a.need("out")?), PathBuf::from(a.need("work")?));
     let system = a.path("system").unwrap_or_else(|| "/".into());
-    let list = wanted(&fs::read(a.need("parts")?)?)?;
+    let parts = fs::read(a.need("parts")?)?;
+    let mut list = wanted(&parts)?;
+    let mut progress_job = progress_found(&parts, &mut list, &system)?;
     let recipe = Recipe::parse(&fs::read(kit.join("recipe.json"))?).context("recipe.json")?;
     let index = Index::parse(&fs::read_to_string(kit.join("files.txt"))?)?;
     let source = a.opt("source").unwrap_or(&recipe.source).to_string();
@@ -402,6 +426,8 @@ pub fn run(a: &crate::Args) -> Result<()> {
         } else if let Some(l) = recipe.insert.get(*p) {
             let old = under(&system, p);
             fs::write(&part, inserted(&fs::read(&old).with_context(|| old.display().to_string())?, l)?)?;
+        } else if *p == progress::JOB {
+            fs::write(&part, progress_job.take().context(progress::JOB)?.finished()?)?;
         } else if recipe.strings.contains(*p) {
             let old = under(&system, p);
             let new = anathema_rootapply::software_update_strings(&fs::read(&old).with_context(|| old.display().to_string())?)?;
@@ -505,6 +531,36 @@ mod tests {
         // a version without the library, and every other program, stay as m27aot made them
         assert!(made(AGENT, &plain) == plain);
         assert!(made("/usr/bin/x", &queued) == plain);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn installer_progress_comes_with_its_script_or_not_at_all() {
+        let d = std::env::temp_dir().join(format!("prepare-progress-{}", std::process::id()));
+        let off = d.join(&progress::OFF[1..]);
+        fs::create_dir_all(off.parent().unwrap()).unwrap();
+        let apples = "<plist version=\"1.0\"><dict><key>Label</key><string>ip</string><key>RunAtLoad</key><true/></dict></plist>";
+        let made = progress::on_demand(apples.as_bytes()).unwrap().unwrap();
+        let hex = |b: &[u8]| Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let parts = json!({"files": [{"path": progress::JOB, "new": hex(&made)}, {"path": progress::OFF, "old": [hex(apples.as_bytes())]},
+            {"path": progress::SCRIPT, "old": ["aa"], "new": "bb"}, {"path": "/usr/bin/x", "new": "cc"}]}).to_string().into_bytes();
+        let found = || {
+            let mut list = wanted(&parts).unwrap();
+            let f = progress_found(&parts, &mut list, &d).unwrap();
+            (f.map(|f| f.finished().unwrap()), list.into_keys().collect::<Vec<_>>())
+        };
+        fs::write(&off, apples).unwrap();
+        assert_eq!(found(), (Some(made), vec![progress::JOB.to_string(), "/usr/bin/x".into(), progress::SCRIPT.into()]));
+        fs::write(&off, "altered").unwrap();
+        assert_eq!(found(), (None, vec!["/usr/bin/x".to_string()]));
+        fs::remove_file(&off).unwrap();
+        assert_eq!(found(), (None, vec!["/usr/bin/x".to_string()]));
+        // an update without it, and one whose list is not whole
+        let without = json!({"files": [{"path": progress::SCRIPT, "new": "bb"}]}).to_string().into_bytes();
+        let mut list = wanted(&without).unwrap();
+        assert!(progress_found(&without, &mut list, &d).unwrap().is_none() && list.len() == 1);
+        let half = json!({"files": [{"path": progress::JOB, "new": "bb"}]}).to_string().into_bytes();
+        assert!(progress_found(&half, &mut wanted(&half).unwrap(), &d).is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 

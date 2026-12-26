@@ -3,6 +3,7 @@
 
 mod pl;
 pub mod iconqueue;
+pub mod progress;
 pub mod region;
 pub mod share;
 pub mod tree;

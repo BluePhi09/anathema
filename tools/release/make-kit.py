@@ -101,13 +101,15 @@ def pack(a, out, download):
 def tree(a, old, listing, recipe, to):
     """What `prepare` reads of the Mac it runs on, from the disk of the version before: the shared cache, the files that
     are changed or copied, and of each library the first page, for "is there Intel code at this path"."""
+    # not each version before has it
+    off = "/System/Library/LaunchDaemons/com.apple.InstallerProgress.plist.off"
     named = set(recipe["patch"]) | set(recipe["insert"]) | set(recipe["copy"].values()) | set(recipe["strings"])
     whole, heads = [], []
     for l in open(listing, encoding="utf-8", errors="surrogateescape"):
         p, t, *r = l.rstrip("\n").split("\t")
         if p.startswith("/System/Volumes/") or not p.startswith("/"): continue
         lib = p.startswith(("/usr/lib/", "/System/", "/Library/Apple/")) and (p.endswith(".dylib") or re.search(r"\.framework(/Versions(/[^/]+(/[^/]+)?)?|/[^/]+)?$", p))
-        if t == "f" and (p in named or re.search(r"/Library/dyld/dyld_shared_cache_x86_64[^/]*$", p)): whole.append((p, r[2])); named.discard(p)
+        if t == "f" and (p in named or p == off or re.search(r"/Library/dyld/dyld_shared_cache_x86_64[^/]*$", p)): whole.append((p, r[2])); named.discard(p)
         elif t == "d" and lib: os.makedirs(to + p, exist_ok=True)
         elif t == "l" and (lib or p.startswith(("/usr/lib/", "/System/")) and p.count("/") < 6): os.makedirs(os.path.dirname(to + p), exist_ok=True); os.symlink(r[2], to + p)
         elif t == "f" and lib: heads.append(p)

@@ -97,6 +97,18 @@ class Moved(unittest.TestCase):
         self.assertEqual(re.findall(r'"([^"]+)"', re.search(r"OUR_JOBS: \[&str; \d+\] = \[(.*?)\];", rust, re.S)[1]), list(s.OUR_JOBS))
 
 
+class Helper(unittest.TestCase):
+    """Before the first update of the system our helper has put new paths into five files of 0.1.x."""
+    def test_the_same_files_and_names(self):
+        with open(os.path.join(s.REPO, "crates/anathema-update/src/helpers.rs"), encoding="utf-8") as f: rust = f.read()
+        self.assertEqual(re.findall(r'\("([^"]+)",', re.search(r"NAMING: .*? = \[(.*?)\];", rust, re.S)[1]), list(s.NAMING))
+        for name, have in (("OLD", s.OLD_NAME), ("NEW", s.NEW_NAME)): self.assertEqual(re.search(name + r': &str = "([^"]+)"', rust)[1].encode(), have)
+
+    def test_what_the_helper_makes_of_it(self):
+        self.assertEqual(s.renamed(b"a /usr/local/sbin/anathema-datavol early\n"), hashlib.sha256(b"a /Library/Anathema/anathema-datavol early\n").hexdigest())
+        self.assertIsNone(s.renamed(b"a /Library/Anathema/anathema-datavol early\n"))
+
+
 class LoginPicture(unittest.TestCase):
     """The login window's picture: a link the helper changes, so the list of an update's files leaves it out."""
     link = staticmethod(lambda to: ("l", 0o755, 0, to))

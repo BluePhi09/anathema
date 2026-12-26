@@ -118,7 +118,9 @@ def main(kit, listed, collection, sums, dest, *others):
     if len(t) < 64 or t[:8] != b"ANTC\1\0\0\0" or len(t) != 64 + 22 * struct.unpack_from("<I", t, 24)[0] or t[-32:] != hashlib.sha256(t[:-32]).digest(): no("trustcache.bin of the kit is not a list of programs")
 
     place = r.get("place", {})
-    makes = {"/" + place.get(p, p) for p in r["translate"]} | set(r["patch"]) | set(r.get("insert", {})) | set(r["copy"]) | set(r.get("strings", [])) | set(r.get("link", []))
+    # Apple's, made from the one each Mac has under the second name
+    progress = "/System/Library/LaunchDaemons/com.apple.InstallerProgress.plist"
+    makes = {f["path"] for f in listed["files"] if f["path"] in (progress, progress + ".off")} | {"/" + place.get(p, p) for p in r["translate"]} | set(r["patch"]) | set(r.get("insert", {})) | set(r["copy"]) | set(r.get("strings", [])) | set(r.get("link", []))
     # the second look: whatever its name in the kit, it is not a file of Apple's nor one the Mac is to make
     theirs = {h for _, h in size.values()} | {h for f in listed["files"] if f["path"] in makes for h in [f.get("new"), *f.get("old", [])] if h}
     for n, data in have.items():

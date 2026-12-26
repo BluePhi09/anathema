@@ -21,6 +21,7 @@ use crate::boxes::{self, App, Mover};
 use crate::settings::{self, Setting};
 use crate::state::{log_line, write_atomic, Paths};
 use crate::updater::{fe, private_dir};
+use anathema_rootapply::progress;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::CStr;
@@ -352,6 +353,14 @@ impl Parts {
                 return Err(format!("{} in {}: there twice", s.key, s.file));
             }
         }
+        // the script without the service does no harm, the service without the script does
+        let named = |q: &str| p.files.iter().find(|f| f.path == q);
+        if let Some(j) = named(progress::JOB) {
+            let whole = j.old.is_empty() && j.new.is_some() && named(progress::OFF).is_some_and(|f| f.new.is_none()) && named(progress::SCRIPT).is_some_and(|f| f.new.is_some());
+            if !whole {
+                return Err(format!("{} can't come alone", progress::JOB));
+            }
+        }
         if let Some(l) = &p.layer {
             l.check()?;
             if !p.files.iter().any(|f| f.path == JOB && f.new.is_some()) {
@@ -496,6 +505,14 @@ impl System<'_> {
         self.ready_saying(parts, &|_| ())
     }
 
+    /// Why this Mac can't get Installer Progress's service ([`progress`]). anathema-core has left out the same (prepare.rs); had
+    /// it found another state, a file is missing here and nothing is changed.
+    fn progress_left_out(&self, parts: &Parts) -> Option<String> {
+        let one = |p: &str| parts.files.iter().find(|f| f.path == p);
+        let (new, off) = (one(progress::JOB)?.new.as_ref()?, one(progress::OFF).map_or(&[][..], |f| &f.old));
+        progress::find(&self.paths.system("/"), off, new).err()
+    }
+
     /// `say`: how much is done, 0 to 1. It reads all of both systems, which takes minutes.
     pub fn ready_saying(&self, parts: &Parts, say: &dyn Fn(f64)) -> Result<(), String> {
         if let Some(j) = self.journal()?.filter(|j| !matches!(j.stage, Stage::Ready | Stage::Confirmed | Stage::Old)) {
@@ -513,9 +530,16 @@ impl System<'_> {
                 }
             }
         }
+        let left_out = self.progress_left_out(parts);
+        if let Some(why) = &left_out {
+            self.note(&parts.version, &format!("Migration Assistant's part is left out: {why}"));
+        }
         let mut files = Vec::new();
         for (i, p) in parts.files.iter().enumerate() {
             say(i as f64 / parts.files.len() as f64);
+            if left_out.is_some() && progress::TOGETHER.contains(&p.path.as_str()) {
+                continue;
+            }
             let (at, new) = (self.paths.system(&p.path), dir.join(&p.path[1..]));
             let why = |w: &str| format!("{}: {w}", p.path);
             // a folder on the way that is a link would lead somewhere the list does not name
@@ -541,7 +565,7 @@ impl System<'_> {
             // that comes is as good as an old one, and what should go may be gone
             let known = |h: &String| p.old.contains(h) || p.new.as_ref() == Some(h);
             match &old {
-                None if !p.old.is_empty() && p.new.is_none() && our_leftover(&p.path) => {
+                None if !p.old.is_empty() && p.new.is_none() && (our_leftover(&p.path) || p.path == progress::OFF) => {
                     if plain(&new)?.is_some() {
                         return Err(why("prepared, but it should go away"));
                     }
