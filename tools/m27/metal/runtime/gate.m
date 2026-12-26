@@ -452,8 +452,8 @@ static BOOL optedIn(const char **why, BOOL *processor)
 	return NO;
 }
 
-// Weather's cards without the capture of what is behind them (kPlainPanels says why): switched off, and a light tint instead. Their
-// filters go too, they would work on the tint: dark cards with blurred edges.
+// Weather's cards without the capture of what is behind them (kPlainPanels says why): switched off, and a dark tint instead, on
+// which the white text stays readable under a white sky too. Their filters go as well, they would blur the tint's edges.
 // CABackdropLayer isn't in the SDK's headers, and the gate doesn't link QuartzCore: everybody with a Metal device loads it.
 static void (*oldSetGroup)(id, SEL, NSString *), (*oldSetEnabled)(id, SEL, BOOL), (*oldSetFilters)(id, SEL, NSArray *);
 static BOOL plainPanel(id layer) { return [[layer valueForKey:@"groupName"] isEqual:@(kPlainPanelGroup)]; }
@@ -467,7 +467,7 @@ static void newSetGroup(id layer, SEL sel, NSString *name)
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
 		CFTypeRef (*rgb)(double, double, double, double) = dlsym(RTLD_DEFAULT, "CGColorCreateGenericRGB");
-		if (rgb) tint = rgb(1, 1, 1, 0.14);
+		if (rgb) tint = rgb(0, 0, 0, 0.25);
 		os_log(gateLog(), "%{public}s: its panels are plain, WindowServer draws in software", getprogname());
 	});
 	oldSetEnabled(layer, @selector(setEnabled:), NO);
