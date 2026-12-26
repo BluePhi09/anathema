@@ -199,6 +199,7 @@ fn every_start(root: &std::path::Path) {
         if let Err(e) = anathema_update::wallpaper::write_job(root) {
             eprintln!("writing the wallpaper's login job: {e}");
         }
+        anathema_update::staging::clear_nested(&anathema_update::state::Paths::new(root), root);
         // after home::repair_all, which makes a missing Public folder
         if real {
             anathema_update::share::add_on_start(&anathema_update::state::Paths::new(root), anathema_update::home::FIRST_UID);

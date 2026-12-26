@@ -38,6 +38,8 @@ pub mod revoked;
 pub mod settings;
 #[cfg(unix)]
 pub mod share;
+#[cfg(unix)]
+pub mod staging;
 pub mod state;
 #[cfg(unix)]
 pub mod system;
