@@ -36,6 +36,8 @@ one AnathemaPlatform test.cpp
 one AnathemaUSBConsole test.cpp
 one AnathemaACPIPlatform tests/ranges_test.cpp
 one AnathemaACPIPlatform tests/irq_test.cpp
+one AnathemaACPIPlatform tests/capabilities_test.cpp
+one AnathemaACPIPlatform tests/ports_test.cpp
 
 echo "== AnathemaACPIPlatform/ssealign/tests/run.sh"
 bash "$K/AnathemaACPIPlatform/ssealign/tests/run.sh" 5000 30
@@ -49,6 +51,8 @@ CC=clang bash "$K/AnathemaHDA/test/run.sh" >/dev/null
 echo "ok"
 echo "== AnathemaWiFi/test/run.sh"
 bash "$K/AnathemaWiFi/test/run.sh"
+echo "== AnathemaPVSCSI/tests/run.sh"
+bash "$K/AnathemaPVSCSI/tests/run.sh" quick
 echo "== shared/tests/run.sh"
 CC=clang bash "$K/shared/tests/run.sh"
 echo "== tests/lets-go.sh"
