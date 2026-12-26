@@ -49,3 +49,23 @@ L=/System/Cryptexes/Rosetta/System/Library
 n=0; until diskutil list >/dev/null 2>&1 || [ $n -ge 60 ]; do n=$((n+1)); sleep 1; done
 /usr/local/sbin/anathema-datavol
 : > /var/run/anathema-bootfix.done
+
+# 6. FileVault can't protect this disk: the system and the files of its users lie on one volume, and
+#    FileVault fails on the nearly empty one at /System/Volumes/Data (error 13, probably as it's no volume group). Its switch in System Settings doesn't say so. It goes on after
+#    the password, offers no recovery key and encrypts nothing. macOS has a setting for a Mac that must not turn
+#    FileVault on, dontAllowFDEEnable: the switch is off and dimmed, and fdesetup says why it refuses. A file in
+#    /Library/Managed Preferences lasts until the next login only, so it is kept where macOS makes that folder from: a
+#    record for this computer in the local directory, found by its hardware UUID. That changes when the drive moves to
+#    another PC, so each start looks. It loosens nothing. Once FileVault works here,
+#    replace this step with: dscl . -delete /Computers/anathema
+C=/Computers/anathema
+U=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '$2 == "IOPlatformUUID" { print $4 }')
+if [ -n "$U" ]; then
+	r=$(dscl . -read $C HardwareUUID MCXSettings 2>/dev/null)
+	case $r in *"$U"*dontAllowFDEEnable* | *dontAllowFDEEnable*"$U"*) ;; *)
+		dscl . -create $C HardwareUUID "$U" && dscl . -create $C RealName Anathema &&
+			dscl . -mcxset $C com.apple.MCX dontAllowFDEEnable always -bool true &&
+			say "FileVault's switch is off: it can't encrypt this disk" || say "could not turn FileVault's switch off" ;;
+	esac
+fi
+exit 0
