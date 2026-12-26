@@ -9,7 +9,7 @@ OUT=${1:?usage: arm64-programs.sh OUTDIR}; : "${M27AOT:?set M27AOT to a host bui
 S=$CARGO_TARGET_DIR/arm64-stubs; T=aarch64-apple-darwin; B=$CARGO_TARGET_DIR/$T/release
 mkdir -p "$S" "$OUT"
 export RUSTFLAGS="--remap-path-prefix=$ROOT=/anathema --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup --remap-path-prefix=$HOME=/build"
-export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=$X/ld-arm64.sh ANATHEMA_STUBS=$S
+export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=$X/arm64/ld.sh ANATHEMA_STUBS=$S
 CF=/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
 IOK=/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit
 SEC=/System/Library/Frameworks/Security.framework/Versions/A/Security
@@ -39,7 +39,7 @@ write_stubs() { # file with all names
 	of $SEC | stub Security.framework/Security $SEC 60000
 	of /usr/lib/libcompression.dylib | stub libcompression /usr/lib/libcompression.dylib 1
 	of /usr/lib/libiconv.2.dylib | stub libiconv /usr/lib/libiconv.2.dylib 7
-	{ echo _exit; of /usr/lib/libSystem.B.dylib; } | sort -u | stub libSystem /usr/lib/libSystem.B.dylib 1351
+	{ echo _exit; echo dyld_stub_binder; of /usr/lib/libSystem.B.dylib; } | sort -u | stub libSystem /usr/lib/libSystem.B.dylib 1351
 	for l in c m resolv pthread; do ln -sf libSystem.tbd "$S/lib$l.tbd"; done
 }
 build() { (cd "$ROOT" && cargo build --locked --release -p anathema-update -p anathema-driver --target $T); }
