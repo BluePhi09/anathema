@@ -78,6 +78,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-26
 
+- Sleep is greyed out in the Apple menu where the display cannot bring the picture back from a sleep (a start-up job sets `SleepDisabled` and takes back only its own setting; drivers say it in `AnathemaSystemSleep`). Seen in a warm 26C62 VM on the firmware display (`anfb=0`): greyed with the job's setting, active without it, kept over a restart, gone again with AnathemaFB, a user's own setting left alone. Not tried on a real PC or a laptop; needs the kexts built anew for NVIDIA and AnathemaFB to say it.
 - m27aot no longer makes up a designated requirement for Automator Application Stub (`identifier X and anchor apple`; Apple's has none): Automator copies the stub into every app it saves, and such a copy may be on no trust list. An app that uses the keychain may ask once more after an update that changes the stub (not measured).
 - The loader takes the time stamp counter's speed from the hypervisor's timing leaf where there is one (51a62db8f). In VMware Workstation 26, on a host under load, both starts logged "3599999 kHz by the hypervisor, 3599996/5 measured" and macOS's clock ran at 0.99998 of real time over 150 s. That is no with/without proof: the measured speed was right in this run too, and the fault it is for (13 s lost a minute) did not come back.
 - Known gap: macOS refuses to sleep in VMware ("System sleep prevented by kPMPCIUnsupported"), only the screen goes dark. Which device is behind it is not known.

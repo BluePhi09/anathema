@@ -748,6 +748,9 @@ pub const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/gues
 
 pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
 
+/// Switches sleep off where the display could not come back from it, and on again where it can.
+pub const SLEEP_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-sleep-switch.sh");
+pub const SLEEP_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.sleep-switch.plist");
 /// Shuts the PC down in order when the battery driver says the battery is empty. launchd starts it on that, so a PC without a battery never runs it.
 pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
 
@@ -883,6 +886,9 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.set("Library/Anathema", Some(0), Some(0), Some(0o755));
     t.put("Library/Anathema/anathema-battery-empty", BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
     t.put("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    t.say("== grey Sleep out where the display cannot come back from it");
+    t.put("Library/Anathema/anathema-sleep-switch", SLEEP_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("System/Library/LaunchDaemons/net.summyt.anathema.sleep-switch.plist", SLEEP_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
     t.say("== Wi-Fi joins again when a card comes back");
     t.put("Library/Anathema/anathema-wifi-return", anathema_rootapply::WIFI_RETURN, 0o755)?;
     t.put(&format!("{LD}/net.summyt.anathema.wifi-return.plist"), anathema_rootapply::WIFI_RETURN_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
@@ -1994,6 +2000,9 @@ mod tests {
         assert_eq!(t.mode_of("Library/Anathema/anathema-battery-empty").unwrap(), 0o755);
         assert_eq!(t.mode_of("Library/Anathema").unwrap(), 0o755);
         assert!(BATTERY_PLIST.contains("<string>/Library/Anathema/anathema-battery-empty</string>"));
+        let b = pl("System/Library/LaunchDaemons/net.summyt.anathema.sleep-switch.plist");
+        assert!(b.get("RunAtLoad").is_some() && b.get("KeepAlive").is_none() && b.get("StartInterval").is_none());
+        assert_eq!(t.mode_of("Library/Anathema/anathema-sleep-switch").unwrap(), 0o755);
         // Wi-Fi's return: started by our interface alone, so never on a PC without one
         let f = "System/Library/LaunchDaemons/net.summyt.anathema.wifi-return.plist";
         let b = pl(f);

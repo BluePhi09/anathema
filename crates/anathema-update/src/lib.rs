@@ -11,6 +11,7 @@
 pub mod app;
 #[cfg(unix)]
 pub mod battery;
+pub mod sleep_switch;
 pub mod blockdev;
 #[cfg(unix)]
 pub mod boxes;

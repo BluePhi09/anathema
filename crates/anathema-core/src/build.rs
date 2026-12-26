@@ -516,8 +516,9 @@ pub fn run(a: &Args) -> Result<()> {
     // 16: anathema-bootfix turns FileVault's switch off, the root programs lie in /Library/Anathema; 17: the empty
     // battery's shutdown job; 18: our background jobs in System/Library/LaunchDaemons, which Login Items does not list;
     // 19: the default wallpaper's name and preview; 20: AirPlay's two helpers are on; 21: the login window's picture is
-    // the JPEG; 22: airportd starts anew when a Wi-Fi card comes back, Installer Progress stays as a service and the start script ends a transfer
-    const ROOT_REV: u32 = 22;
+    // the JPEG; 22: airportd starts anew when a Wi-Fi card comes back, Installer Progress stays as a service and the start script ends a transfer;
+    // 23: Sleep greyed out where the display cannot come back from it
+    const ROOT_REV: u32 = 23;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {
