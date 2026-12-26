@@ -84,16 +84,16 @@ fn main() {
     // update in it may bring the driver.
     #[cfg(unix)]
     match anathema_update::battery::write_job(&root) {
-        // a test root has no launchd
-        Ok(true) if root == std::path::Path::new("/") => {
-            let run = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).status();
-            let _ = run(&["bootout", &format!("system/{}", anathema_update::battery::LABEL)]);
-            if !run(&["bootstrap", "system", &format!("/{}", anathema_update::battery::PLIST)]).is_ok_and(|s| s.success()) {
-                eprintln!("{}: not loaded, the next start loads it", anathema_update::battery::LABEL);
-            }
-        }
-        Ok(_) => {}
+        Ok(true) => load_again(&root, anathema_update::battery::LABEL, anathema_update::battery::PLIST),
+        Ok(false) => {}
         Err(e) => eprintln!("writing the empty battery's job: {e}"),
+    }
+    // the job that brings Wi-Fi back after a card has left and returned (wifi_return.rs)
+    #[cfg(unix)]
+    match anathema_update::wifi_return::write_job(&root) {
+        Ok(true) => load_again(&root, anathema_update::wifi_return::LABEL, anathema_update::wifi_return::PLIST),
+        Ok(false) => {}
+        Err(e) => eprintln!("writing the job for a returning Wi-Fi card: {e}"),
     }
     // the login job that gives Settings the wallpaper's name and preview (wallpaper.rs): each account's next login runs it
     #[cfg(unix)]
@@ -117,6 +117,20 @@ fn main() {
     let outcomes = u.process_queue();
     if outcomes.contains(&Outcome::Failed) {
         std::process::exit(1);
+    }
+}
+
+/// Has launchd read a job's file that was written just now.
+#[cfg(unix)]
+fn load_again(root: &std::path::Path, label: &str, plist: &str) {
+    // a test root has no launchd
+    if root != std::path::Path::new("/") {
+        return;
+    }
+    let run = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).status();
+    let _ = run(&["bootout", &format!("system/{label}")]);
+    if !run(&["bootstrap", "system", &format!("/{plist}")]).is_ok_and(|s| s.success()) {
+        eprintln!("{label}: not loaded, the next start loads it");
     }
 }
 

@@ -841,7 +841,10 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.mkdir("Library/Anathema")?;
     t.set("Library/Anathema", Some(0), Some(0), Some(0o755));
     t.put("Library/Anathema/anathema-battery-empty", BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+    t.put("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    t.say("== Wi-Fi joins again when a card comes back");
+    t.put("Library/Anathema/anathema-wifi-return", anathema_rootapply::WIFI_RETURN, 0o755)?;
+    t.put(&format!("{LD}/net.summyt.anathema.wifi-return.plist"), anathema_rootapply::WIFI_RETURN_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// fix273sb, fix273ksa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
@@ -1913,6 +1916,16 @@ mod tests {
         assert_eq!(t.mode_of("Library/Anathema/anathema-battery-empty").unwrap(), 0o755);
         assert_eq!(t.mode_of("Library/Anathema").unwrap(), 0o755);
         assert!(BATTERY_PLIST.contains("<string>/Library/Anathema/anathema-battery-empty</string>"));
+        // Wi-Fi's return: started by our interface alone, so never on a PC without one
+        let f = "System/Library/LaunchDaemons/net.summyt.anathema.wifi-return.plist";
+        let b = pl(f);
+        assert!(b.get("RunAtLoad").is_none() && b.get("StartInterval").is_none() && b.get("KeepAlive").is_none());
+        let text = fs::read_to_string(r.join(f)).unwrap();
+        assert!(text.contains("com.apple.iokit.matching") && text.contains("<string>AnxStaInterface</string>"));
+        assert!(text.contains("<string>/Library/Anathema/anathema-wifi-return</string>"));
+        assert_eq!(fs::read(r.join("Library/Anathema/anathema-wifi-return")).unwrap(), anathema_rootapply::WIFI_RETURN);
+        assert_eq!(t.mode_of("Library/Anathema/anathema-wifi-return").unwrap(), 0o755);
+        assert_eq!(t.mode_of(f).unwrap(), 0o644);
     }
 
     #[test]

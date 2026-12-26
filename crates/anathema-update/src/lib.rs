@@ -28,6 +28,8 @@ pub mod trustlist;
 pub mod updater;
 #[cfg(unix)]
 pub mod wallpaper;
+#[cfg(unix)]
+pub mod wifi_return;
 
 #[cfg(target_os = "macos")]
 pub mod mac;

@@ -144,6 +144,10 @@ say "== shut down in order when a laptop battery is empty"
 /bin/mkdir -p $MP/Library/Anathema && /usr/sbin/chown 0:0 $MP/Library/Anathema && /bin/chmod 755 $MP/Library/Anathema || exit 1
 inst $W/anathema-battery-empty.sh $MP/Library/Anathema/anathema-battery-empty 755 0:0
 inst $W/net.summyt.anathema.battery-empty.plist $LD/net.summyt.anathema.battery-empty.plist 644 0:0
+say "== Wi-Fi joins again when a card comes back"
+# airportd keeps its dead connection to an interface that is gone; ../../wifireturn starts it anew when ours returns
+inst $W/anathema-wifi-return $MP/Library/Anathema/anathema-wifi-return 755 0:0
+inst $W/net.summyt.anathema.wifi-return.plist $LD/net.summyt.anathema.wifi-return.plist 644 0:0
 
 say "== no SMC: PerfPowerServices spins"
 # with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
