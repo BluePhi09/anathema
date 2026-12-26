@@ -76,12 +76,7 @@ pub fn parse(text: &str) -> Option<Settings> {
             }
             "name" => s.name = value.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(80).collect(),
             "part" => {
-                if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return None;
-                }
-                for (i, b) in s.partition.iter_mut().enumerate() {
-                    *b = u8::from_str_radix(&value[2 * i..2 * i + 2], 16).ok()?;
-                }
+                s.partition = id(value)?;
                 part = true;
             }
             "path" => s.path = value.into(),
@@ -99,12 +94,28 @@ pub struct Unread {
     pub old: bool,
     /// count down to macOS, instead of asking
     pub macos: bool,
+    /// partitions of the drives this is about, to see whether any of them is still there. Empty: nothing can tell
+    pub seen: alloc::vec::Vec<[u8; 16]>,
+}
+
+/// A partition's id as the settings write it: 32 hex digits.
+fn id(value: &str) -> Option<[u8; 16]> {
+    if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    for (i, b) in id.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&value[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(id)
 }
 
 pub fn parse_unread(text: &str) -> Option<Unread> {
     let value = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='));
     let on: String = value("unread")?.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(80).collect();
-    (!on.is_empty()).then(|| Unread { on, old: value("why") == Some("old"), macos: value("default") == Some("macos") })
+    // one line that is not an id, and nothing is known for sure about which drives are meant
+    let seen = text.lines().filter_map(|l| l.trim().strip_prefix("seen=")).map(id).collect::<Option<_>>().unwrap_or_default();
+    (!on.is_empty()).then(|| Unread { on, old: value("why") == Some("old"), macos: value("default") == Some("macos"), seen })
 }
 
 /// Whether "without restarting" is offered. It starts the other system another way than its own boot entry does, so
@@ -223,11 +234,12 @@ pub fn not_started(what: &str, macos: bool, refused: bool) -> String {
     alloc::format!("{what} could not be started.\n{next}")
 }
 
-/// Whether the menu counts down: only to what was chosen. `readable`: the settings were understood (of either kind).
-/// `macos`: macOS is the choice, by default or asked for this once. `other_ready`: the other system is there, has its
-/// entry, and nothing is wrong with it. `stopped`: the loop guard.
-pub fn counts_down(readable: bool, macos: bool, other_ready: bool, stopped: bool) -> bool {
-    readable && !stopped && (macos || other_ready)
+/// Whether the menu counts down: to what was chosen, or to macOS when the other drive is not in the PC. `readable`: the
+/// settings were understood (of either kind). `macos`: macOS is the choice, by default or asked for this once.
+/// `other_ready`: the other system is there, has its entry, and nothing is wrong with it. `gone`: no partition of the
+/// other drive is there, so waiting for a key would be for nothing, at every start. `stopped`: the loop guard.
+pub fn counts_down(readable: bool, macos: bool, other_ready: bool, gone: bool, stopped: bool) -> bool {
+    readable && !stopped && (macos || other_ready || gone)
 }
 
 /// Whether a boot entry is switched on (the first bit of its attributes).
@@ -469,26 +481,32 @@ mod tests {
     #[test]
     fn the_menu_counts_down_only_to_what_was_chosen() {
         let ask = parse_unread("unread=500 GB drive\nwhy=old\ndefault=ask\n").unwrap();
-        assert_eq!(ask, Unread { on: "500 GB drive".into(), old: true, macos: false });
+        assert_eq!(ask, Unread { on: "500 GB drive".into(), old: true, macos: false, seen: alloc::vec![] });
+        let ids = |lines: &str| parse_unread(&alloc::format!("unread=a\n{lines}")).unwrap().seen;
+        assert_eq!(ids("seen=09090909090909090909090909090909\nseen=01000000000000000000000000000000\n"), alloc::vec![[9; 16], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]);
+        // a damaged line: what is left could miss the drive that is still there
+        assert!(ids("seen=09090909090909090909090909090909\nseen=0909\n").is_empty());
         let mac = parse_unread("unread=a\nwhy=read\ndefault=macos\n").unwrap();
         assert!(mac.macos);
         assert_eq!(parse("unread=a\ndefault=macos\n"), None);
         assert_eq!(parse_unread("default=other\n"), None);
-        // readable, macOS chosen, other ready, stopped by the guard
-        for (what, readable, macos, other, stopped, down) in [
-            ("other first", true, false, true, false, true),
-            ("macOS first", true, true, true, false, true),
-            ("macOS once, with an entry missing", true, true, false, false, true),
-            ("unread, ask", true, false, false, false, false),
-            ("unread, macOS", true, true, false, false, true),
-            ("unread, asked for once", true, true, false, false, true),
-            ("damaged", false, false, false, false, false),
-            ("damaged, macOS once", false, true, false, false, false),
-            ("entry missing, other first", true, false, false, false, false),
-            ("stopped by the guard", true, false, true, true, false),
-            ("stopped by the guard, macOS first", true, true, true, true, false),
+        // readable, macOS chosen, other ready, other drive gone, stopped by the guard
+        for (what, readable, macos, other, gone, stopped, down) in [
+            ("other first", true, false, true, false, false, true),
+            ("macOS first", true, true, true, false, false, true),
+            ("macOS once, with an entry missing", true, true, false, false, false, true),
+            ("unread, ask", true, false, false, false, false, false),
+            ("unread, macOS", true, true, false, false, false, true),
+            ("unread, asked for once", true, true, false, false, false, true),
+            ("damaged", false, false, false, false, false, false),
+            ("damaged, macOS once", false, true, false, false, false, false),
+            ("entry missing, other first", true, false, false, false, false, false),
+            ("other drive not in the PC", true, false, false, true, false, true),
+            ("damaged, nothing to be gone", false, false, false, true, false, false),
+            ("stopped by the guard", true, false, true, false, true, false),
+            ("stopped by the guard, macOS first", true, true, true, false, true, false),
         ] {
-            assert_eq!(counts_down(readable, macos, other, stopped), down, "{what}");
+            assert_eq!(counts_down(readable, macos, other, gone, stopped), down, "{what}");
         }
     }
 

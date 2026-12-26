@@ -59,7 +59,16 @@ CASES = {
     "everything-forgotten": dict(quirks="cmos+by-drive", plan="ara", want="OOO"),
     "opencore-entry-deleted": dict(quirks="by-drive", system="opencore-named", plan="aa", want="OO", spoil="entry"),
     # files and drives
-    "other-drive-taken-out": dict(quirks="by-drive", plan="aa", want="WW", spoil="drive"),
+    # taken out after the installation (a second stick, say): nobody has to press a key for macOS
+    "other-drive-taken-out": dict(quirks="by-drive", plan="aa", want="AA", spoil="drive"),
+    # there, but without the system's file: the drive is not gone, the menu waits as before
+    "other-drive-without-its-file": dict(quirks="by-drive", plan="a", want="W", spoil="file"),
+    # settings of a drive with nothing that has a name. "seen": as the installer writes them now, "old": before
+    "unnamed-drive-there": dict(quirks="by-drive", plan="a", want="W", unread="seen"),
+    "unnamed-drive-taken-out": dict(quirks="by-drive", plan="aa", want="AA", unread="seen", spoil="drive"),
+    "unnamed-drive-taken-out-old-settings": dict(quirks="by-drive", plan="a", want="W", unread="old", spoil="drive"),
+    # the other system on a USB stick: started as ever while the stick is in (taken out: the case above)
+    "other-system-on-a-usb-stick": dict(quirks=ASUS, plan="aa", want="OO", usb=True),
     "other-drive-taken-out-macos-first": dict(quirks="by-drive", first="macos", plan="aa", want="AA", spoil="drive"),
     "fast-boot": dict(quirks="by-drive+fast-boot", plan="aa2", want="OOA"),
     "settings-gone": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-gone"),
@@ -160,7 +169,7 @@ class Pc:
     def screen(self, text):
         """The menu's last screen as lines, None when it has not come up."""
         text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "\n", text)
-        at = max(text.rfind("Which system should start?"), text.rfind(" in "))
+        at = max([text.rfind("Which system should start?"), *(m.start() for m in re.finditer(r" in \d", text))])
         if at < 0:
             return None
         return [l.strip() for l in text[text.rfind("\n", 0, at) + 1:].splitlines() if l.strip()]
@@ -181,7 +190,9 @@ class Pc:
                "-drive", f"if=pflash,format=raw,readonly=on,file={run.OVMF}/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={self.vars}",
                "-kernel", str(WORK / "layer.efi"), "-append", f"{self.c['quirks']} {inner} cold"]
         for i, image in enumerate(self.images):
-            if image:
+            if image and self.c.get("usb") and str(image).endswith("-other.img"):
+                cmd += ["-device", "qemu-xhci", "-drive", f"if=none,id=d{i},format=raw,snapshot=on,file={image}", "-device", f"usb-storage,drive=d{i},removable=on"]
+            elif image:
                 cmd += ["-drive", f"if=none,id=d{i},format=raw,snapshot=on,file={image}", "-device", f"ide-hd,drive=d{i},bus=ide.{i}"]
         r = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         keys, seen, since, began = None, "", time.time(), time.time()
@@ -275,7 +286,7 @@ def drives(name, c, settings):
         ours.append((run.FALLBACK, loader + b"anathema-xboot: " + "\\anathema\\xkernel".encode("utf-16-le")))
     else:
         ours.append((run.FALLBACK, menu))
-    other = ("other", run.SYSTEMS[system][0])
+    other = ("other", ["EFI/nothing-of-it.txt"] if bad == "file" else run.SYSTEMS[system][0])
     if layout == "one":
         run.drive(name, [other, ("ours", ours)])
         return [WORK / "drives" / f"{name}.img"]
@@ -313,6 +324,9 @@ def play(name):
     if "pick" in c:
         os.environ["FWSIM_PICK"] = str(found.index(c["pick"]))
     settings = run.edit(v, c.get("first", "other"), *run.place("ours", layout), *spec(found)) + "\n"
+    if "unread" in c:
+        seen = f"seen={run.GUID['other'].hex()}\n" if c["unread"] == "seen" else ""
+        settings = f"unread=A drive\nwhy=read\ndefault=ask\n{seen}"
     # with by-drive the PC has seen both drives, ours last: that one goes first
     if c.get("spoil") in ("entry", "unlist", "large"):
         spoil(c["spoil"], v)
