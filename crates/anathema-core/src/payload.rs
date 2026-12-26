@@ -58,8 +58,32 @@ const PATCHES: [Patch; 19] = [
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
 ];
 
+/// The same cache's DriverKit half. /usr/lib/dyld for x86_64 macOS keeps one more function in the table libdyld calls it
+/// through (_dyld_get_main_func, for programs older than LC_MAIN) than DriverKit's libdyld was built with, so every call
+/// behind it goes one function too far to the front: a dext asks to write its security configuration and dyld hands back
+/// its stack range, over the dext's own code (SIGBUS before main). The two agree on arm64, the only place Apple runs
+/// dexts on 27. Apple's published dyld (DyldAPIs.h, Defines.h) gives both slot numbers; each call goes 8 bytes further.
+macro_rules! slot {
+    ($at:expr, $slot:expr, $what:expr) => {
+        Patch { file: "", at: $at, old: &($slot as u32).to_le_bytes(), new: &($slot as u32 + 8).to_le_bytes(), what: concat!("dext dyld slot of ", $what) }
+    };
+}
+const DRIVERKIT_PATCHES: [Patch; 8] = [
+    slot!(150021, 0x418, "_dyld_stack_range"),
+    slot!(150078, 0x420, "_dyld_call_with_writable_tpro_memory"),
+    slot!(148103, 0x428, "_dyld_shared_cache_file_path_containing_address"),
+    slot!(150108, 0x430, "_dyld_lazy_load"),
+    slot!(150132, 0x438, "_dyld_get_dyld_header"),
+    slot!(150153, 0x440, "_dyld_shared_cache_will_check_for_image_overrides"),
+    slot!(149832, 0x448, "_dyld_get_lib_msg_send_offsets"),
+    slot!(149787, 0x450, "_dyld_register_dlsym_notifier_with_handle"),
+];
+
 /// The patches of the cache file `rel`. `gpu` (`--gpu`): fix40 stays out and CoreDisplay's vendor byte goes in.
 fn patches(rel: &str, gpu: bool) -> Vec<&'static Patch> {
+    if rel == DRIVERKIT {
+        return DRIVERKIT_PATCHES.iter().collect();
+    }
     let of = |p: &&Patch| format!("{MAIN}{}", p.file) == rel;
     let mut v: Vec<&'static Patch> = PATCHES.iter().filter(|p| !(gpu && p.at == FIX40_AT && p.file.is_empty())).filter(of).collect();
     v.extend(gpu.then_some(&VENDOR).filter(of));
@@ -581,6 +605,20 @@ mod tests {
         assert_eq!(fs::read(out.join("gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal")).unwrap(), b"gate");
         assert!(!out.join("gpu/iop").exists());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Every call DriverKit's libdyld makes behind the slot it lacks goes exactly one slot further, none is left out.
+    #[test]
+    fn driverkit_calls_move_one_slot() {
+        let p = super::patches(super::DRIVERKIT, false);
+        let n = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+        assert_eq!(p.iter().map(|p| n(p.old)).collect::<Vec<_>>(), (0x418..=0x450).step_by(8).collect::<Vec<u32>>());
+        assert!(p.iter().all(|p| n(p.new) == n(p.old) + 8));
+        assert!(super::patches(&format!("{}.symbols", super::DRIVERKIT), false).is_empty());
+        // gen_cache.py patches the same calls
+        let py = include_str!("../../../tools/m27/r273/pipeline/gen_cache.py").split_once("\nDRIVERKIT_SLOTS = [\n").unwrap().1.split_once("\n]").unwrap().0;
+        let ours: Vec<String> = p.iter().map(|p| format!("    ({}, {:#x}, '{}'),", p.at, n(p.old), p.what.rsplit(' ').next().unwrap())).collect();
+        assert_eq!(py.lines().collect::<Vec<_>>(), ours);
     }
 
     /// `--gpu` leaves CoreDisplay's own code at fix40's site and sets the vendor byte 1 -> 2; every other patch stays,
