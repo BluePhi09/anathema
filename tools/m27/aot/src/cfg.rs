@@ -704,7 +704,8 @@ impl Program {
                                     }
                                 }
                                 let mut seeds = begin.clone();
-                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
+                                let given: std::collections::HashSet<u64> = avoid.iter().copied().collect();
+                                seeds.extend(wrote[k].iter().filter(|w| !given.contains(w)).flat_map(|&w| self.after(w)));
                                 self.reach_avoiding(&seeds, s, e, &avoid, cases, passed, calls)
                             });
                             let ok = !set.contains(a);
@@ -735,7 +736,8 @@ impl Program {
                             let set = bad.entry((k, w0 | 1 << 63)).or_insert_with(|| {
                                 let avoid: Vec<u64> = wrote[k].iter().copied().filter(|&w| same.get(&(w, k as u8)) == Some(&V::Const(c))).collect();
                                 let mut seeds = begin.clone();
-                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
+                                let given: std::collections::HashSet<u64> = avoid.iter().copied().collect();
+                                seeds.extend(wrote[k].iter().filter(|w| !given.contains(w)).flat_map(|&w| self.after(w)));
                                 self.reach_avoiding(&seeds, s, e, &avoid, cases, passed, calls)
                             });
                             // and that value gets there at all (not a place no path reaches, case 0 of the
@@ -1160,10 +1162,15 @@ impl Program {
         passed: &mut std::collections::HashSet<u64>,
         calls: &Calls,
     ) -> Reach {
+        // a set: a big function writes a register thousands of times (Blender)
+        let mut stop = Reach::new(s, e);
+        for &a in avoid.iter().filter(|&&a| a >= s && a < e) {
+            stop.insert(a);
+        }
         let mut seen = Reach::new(s, e);
         let mut todo = from.to_vec();
         while let Some(a) = todo.pop() {
-            if avoid.contains(&a) || a < s || a >= e || !seen.insert(a) {
+            if a < s || a >= e || stop.contains(a) || !seen.insert(a) {
                 continue;
             }
             let Some((_, ins)) = self.insns.get(&a) else { continue };
