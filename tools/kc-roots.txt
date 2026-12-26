@@ -47,3 +47,23 @@ com.apple.driver.usb.IOUSBHostHIDDevice
 com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot
 com.apple.iokit.IOHIDEventDriver
 com.apple.iokit.IOHIDEventDriverSafeBoot
+# shares: SMB, NFS, WebDAV, and the mount points that connect by themselves
+com.apple.kext.triggers
+com.apple.filesystems.smbfs
+com.apple.filesystems.nfs
+com.apple.filesystems.autofs
+com.apple.filesystems.webdav
+# CD, DVD and Blu-ray drives on SATA and USB, their file systems, and burning
+com.apple.iokit.IOSCSIMultimediaCommandsDevice
+com.apple.iokit.IOAHCISerialATAPI
+com.apple.iokit.SCSITaskUserClient
+com.apple.filesystems.cd9660
+com.apple.filesystems.udf
+com.apple.filesystems.cddafs
+# USB 2.0 controllers of PCs from before about 2013
+com.apple.driver.usb.AppleUSBEHCI
+com.apple.driver.usb.AppleUSBEHCIPCI
+# VPN over L2TP, and PPPoE
+com.apple.nke.ppp
+com.apple.nke.l2tp
+com.apple.nke.pppoe
