@@ -109,7 +109,8 @@ pub fn wifi_driver(pci: Option<&[(u16, u16)]>) -> (bool, String) {
     let Some(pci) = pci.filter(|p| !p.is_empty()) else {
         return (true, "Wi-Fi: the cards of the PC this is for are not known here, driver included".into());
     };
-    let cards: Vec<String> = wanted(&List::ours(), Some(pci), &|k| k == "AnxWiFi80211").into_iter().flat_map(|w| w.cards).collect();
+    let pc = Pc { pci: pci.to_vec(), ..Pc::default() };
+    let cards: Vec<String> = wanted(&List::ours(), Some(&pc), &|k| k == "AnxWiFi80211").into_iter().flat_map(|w| w.cards).collect();
     if cards.is_empty() {
         return (false, "Wi-Fi: no supported card, driver left out".into());
     }
