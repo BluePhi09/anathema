@@ -75,9 +75,24 @@ sub changed {
 	1;
 }
 
+# A first sound right after sleep needs audiomxd at full speed: it is left alone for a while after a wake. No wait here
+# is longer than 3 s while nobody is logged in, so a clock that moved on by much more means the machine slept.
+my $HOLD = 30;
+sub now { time }
+my ($seen, $until) = (now(), 0);
+sub woke {
+	my $t = now();
+	my $w = $t - $seen > 5;
+	$seen = $t;
+	$until = $t + $HOLD if $w;
+	$w;
+}
+
 my $told = 0;
 while (1) {
-	if (!nobody()) { $told = 0; changed(undef); next }
+	if (!nobody()) { $told = 0; changed(undef); $seen = now(); next }
+	woke();
+	if (now() < $until) { changed(1); next }
 	my $p = audiomxd();
 	my $before = $p ? used($p) : undef;
 	next if changed(1);
@@ -93,7 +108,7 @@ while (1) {
 		kill 'STOP', $p or last;
 		last if changed($STOP);
 		let_go();
-		last if changed($RUN);
+		last if woke() or changed($RUN);
 	}
 	$held = 0;
 }

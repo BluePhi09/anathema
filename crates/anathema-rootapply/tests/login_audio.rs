@@ -54,8 +54,14 @@ impl Run {
         fs::write(dir.join("user"), user).unwrap();
         let path = "$ENV{PATH} = '/usr/bin:/bin:/usr/sbin:/sbin';";
         assert_eq!(script.matches(path).count(), 1);
+        // the clock moves on by as many seconds as $T/jump has bytes; a shorter wait after it, to see the end of it
+        let mut script = script.replace(path, &format!("$ENV{{PATH}} = '{}';", dir.display()));
+        for (from, to) in [("sub now { time }", "sub now { time + (-s \"$ENV{T}/jump\" || 0) }"), ("my $HOLD = 30;", "my $HOLD = 4;")] {
+            assert_eq!(script.matches(from).count(), 1);
+            script = script.replace(from, to);
+        }
         let copy = dir.join("script");
-        fs::write(&copy, script.replace(path, &format!("$ENV{{PATH}} = '{}';", dir.display()))).unwrap();
+        fs::write(&copy, script).unwrap();
         let helper = Command::new("perl").arg("-T").arg(&copy).env("T", &dir).stdout(Stdio::null()).spawn().unwrap();
         Run { dir, audiomxd, helper }
     }
@@ -127,6 +133,20 @@ fn check(script: &str) -> Result<(), String> {
             return Err(format!("{name}: stopped"));
         }
     }
+    // the machine slept: let go at once, and slowed down again only later
+    let r = Run::new(script, LOGGED_OUT, true);
+    if !r.wait_stopped() {
+        return Err("wake: never slowed down".into());
+    }
+    fs::write(r.dir.join("jump"), [0; 100]).unwrap();
+    sleep(Duration::from_millis(500));
+    if r.looks() > 0 {
+        return Err("wake: not let go".into());
+    }
+    if !r.wait_stopped() {
+        return Err("wake: never slowed down again".into());
+    }
+    drop(r);
     for sig in ["-TERM", "-KILL"] {
         let r = Run::new(script, LOGGED_OUT, true);
         if !r.wait_stopped() {
@@ -163,6 +183,7 @@ fn slows_a_spinning_audiomxd_down_only_while_nobody_is_logged_in() {
 #[test]
 fn a_broken_script_is_noticed() {
     let broken = [
+        ("sleeps unnoticed", "$t - $seen > 5", "0", "wake: not let go"),
         ("does nothing", "kill 'STOP', $p or last;", "last;", "no name: a spinning"),
         ("deaf to the login", "return 0 if $n <= 0;", "return 0;", "no name"),
         ("any answer is nobody", "return 0 if $r !~", "return 1 if $r !~", "no answer"),
