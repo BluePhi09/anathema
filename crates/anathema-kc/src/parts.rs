@@ -165,7 +165,10 @@ pub fn pack(cfg: &Config, dir: &Path) -> Result<(Record, Output)> {
 pub fn pack_with_new(cfg: &Config, new: &[String], dir: &Path) -> Result<(Record, Output)> {
     let linked = link(cfg)?;
     ensure!(matches!(trustcache::embedded(&linked.xkc), Ok(None) | Err(_)), "the parts would carry an installation's own list of system programs");
-    let files = gather(cfg, &linked)?;
+    // what the link left out on purpose (rebind) isn't in the parts, so it's no root of theirs: their link would call it unknown
+    let mut packed = cfg.clone();
+    packed.roots.retain(|r| linked.chosen.iter().any(|c| c.id == *r));
+    let files = gather(&packed, &linked)?;
     fs::create_dir_all(dir)?;
     let path = dir.join(ARCHIVE);
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(fs::File::create(&path)?, flate2::Compression::new(6)));

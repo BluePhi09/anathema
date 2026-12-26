@@ -94,6 +94,22 @@ fn the_parts_make_the_same_collection_again() {
     fs::remove_dir_all(&d).unwrap();
 }
 
+/// Without AnathemaUSB2 the link leaves Apple's EHCI drivers out; the parts then lack them, and an installation links from those
+#[test]
+fn what_the_link_left_out_is_no_root_of_the_parts() {
+    let d = temp_dir("parts-left-out");
+    let mut cfg = system(&d);
+    let ehci = "com.apple.driver.usb.AppleUSBEHCI";
+    bundle(&cfg.ext[1], "AppleUSBEHCI", ehci, Some(&build_kext(&KextSpec { imports: vec!["_kernel_fn"], ext_relocs: vec![(0x4100, 1, 0, 3, false)], data: vec![0; 0x200], kmod_info_at: Some(0x4000), ..Default::default() })), &[], "");
+    cfg.roots.push(ehci.into());
+    let (rec, linked) = parts::pack(&cfg, &d.join("parts")).unwrap();
+    assert!(linked.report.lines.iter().any(|l| l.starts_with(&format!("LEFT OUT {ehci}"))), "{:?}", linked.report.lines);
+    parts::unpack(&d.join("parts"), &d.join("un")).unwrap();
+    let again = parts::complete(link(&parts::config(&d.join("un")).unwrap()).unwrap(), &list(5)).unwrap();
+    assert_eq!(parts::bare(&again).unwrap(), rec.collection);
+    fs::remove_dir_all(&d).unwrap();
+}
+
 fn walk(d: &Path) -> Vec<String> {
     fn go(d: &Path, root: &Path, out: &mut Vec<String>) {
         for e in fs::read_dir(d).unwrap().flatten() {
