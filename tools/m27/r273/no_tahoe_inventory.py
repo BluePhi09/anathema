@@ -32,7 +32,6 @@ DISABLED = {
     'System/Library/Messages/iMessageAgent.app/Contents/MacOS/imagent': 'fix273dd job off',
     'usr/libexec/modelmanagerd': 'job off (12 ModelManagerServices APIs)',
     'System/Library/PrivateFrameworks/TextToSpeechVoiceBankingSupport.framework/sirittsd': 'fix273dd job off',
-    'System/Library/CoreServices/AirPlayUIAgent.app/Contents/MacOS/AirPlayUIAgent': 'fix273dd job off',
 }
 TRAITS = [  # (trait, substring of a linked library path)
     ('metal', '/Metal.framework/'), ('swiftui', '/SwiftUI.framework/'), ('swift-conc', 'libswift_Concurrency'),

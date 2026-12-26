@@ -56,14 +56,16 @@ fn names(v: &Value, key: &str) -> Vec<String> {
     v.as_dictionary().unwrap().get(key).unwrap().as_array().unwrap().iter().map(|x| x.as_string().unwrap().to_string()).collect()
 }
 
+/// AirPlay's two helpers, off until 0.2.0
+const AIRPLAY: [&str; 2] = ["System/Library/LaunchDaemons/com.apple.AirPlayXPCHelper.plist", "System/Library/LaunchAgents/com.apple.AirPlayUIAgent.plist"];
+
 /// user services moved aside for every account, as in guest/apply.sh
-const USER_SERVICES_OFF: [&str; 8] = [
+const USER_SERVICES_OFF: [&str; 7] = [
     "com.apple.identityservicesd",
     "com.apple.imagent",
     "com.apple.findmy.findmylocateagent",
     "com.apple.icloud.searchpartyuseragent",
     "com.apple.SoftwareUpdateNotificationManager",
-    "com.apple.AirPlayUIAgent",
     "com.apple.sirittsd",
     "com.apple.mobilerepaird",
 ];
@@ -194,6 +196,9 @@ fn applies_like_apply_sh() {
     for j in USER_SERVICES_OFF {
         put(&tree, &format!("System/Library/LaunchAgents/{j}.plist"), b"x");
     }
+    for j in AIRPLAY {
+        put(&tree, j, &bin(&dict(vec![("Label", Value::String("airplay".to_string()))])));
+    }
     put(&tree, "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver/Contents/Info.plist", b"x");
 
     put(&pay, "cache/System/Library/dyld/dyld_shared_cache_x86_64", b"patched");
@@ -309,6 +314,11 @@ fn applies_like_apply_sh() {
         let sh = include_str!("../../../tools/m27/r273/pipeline/guest/apply.sh");
         assert!(sh.contains(j), "{j} is not in guest/apply.sh");
     }
+    // without them no AirPlay speaker or screen is listed
+    for j in AIRPLAY {
+        assert!(tree.join(j).exists(), "{j} is off");
+    }
+    assert!(!include_str!("../../../tools/m27/r273/pipeline/guest/apply.sh").lines().any(|l| !l.starts_with('#') && l.contains("com.apple.AirPlay")));
     assert!(!tree.join("private/var/db/com.apple.xpc.launchd/disabled.501.plist").exists());
     assert!(tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver.disabled-by-anathema/Contents/Info.plist").exists());
     assert!(!tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver").exists());

@@ -120,7 +120,7 @@ n=0; for p in $LD/*.plist; do /usr/bin/grep -q _PanicOnCrash "$p" && /usr/bin/pl
 say "removed _PanicOnCrash from $n plists"
 
 say "== fix5/fix68: daemons that crash in QEMU (the crash reporters stay on, as in m27_apply.rs)"
-for j in com.apple.AirPlayXPCHelper com.apple.analyticsd com.apple.audioanalyticsd \
+for j in com.apple.analyticsd com.apple.audioanalyticsd \
 	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd \
 	com.apple.security.cryptexd com.apple.watchdogd com.apple.wifianalyticsd; do off $LD/$j.plist; done
 
@@ -406,12 +406,11 @@ say "KeyboardSetupAssistant: $(/bin/ls -d "$MP"/System/Library/CoreServices/Keyb
 # Find My), or only follow up on software updates, which are blocked. Off for every account (moved, not disabled per user), clients
 # get a failed lookup instead.
 # sirittsd (Siri voices; none are installed, and say doesn't use it) misses 17 Swift imports and 14 XPC handlers.
-# AirPlayUIAgent too: its only missing import (FigVirtualDisplayServerCGVDStart) has no same-signature 27.3 twin we
-# could vouch for, and the AirPlay receiver is off.
+# AirPlayUIAgent and AirPlayXPCHelper stay on: 27.3's own programs, translated. Without them no AirPlay speaker or screen is listed.
 # mobilerepaird checks Apple parts (battery, display, lid sensor through AppleAuthCP) and needs CoreRepairCore and
 # CoreRepairKit, which no x86 cache has: their imports are weak and bound to NULL, and it called one (pc 0) at every login.
 for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
-	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent \
+	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager \
 	com.apple.sirittsd com.apple.mobilerepaird; do
 	off $LA/$j.plist
 done
