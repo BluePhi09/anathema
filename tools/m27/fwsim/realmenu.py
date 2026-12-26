@@ -61,6 +61,15 @@ CASES = {
     # files and drives
     # taken out after the installation (a second stick, say): nobody has to press a key for macOS
     "other-drive-taken-out": dict(quirks="by-drive", plan="aa", want="AA", spoil="drive"),
+    # it is there and has gone bad: macOS never takes the place of the system that was chosen, the menu says so and waits
+    **{f"other-drive-{how}": dict(quirks="by-drive", plan="a", want=want, bad=how) for how, want in {"errors": "W", "slow": "O"}.items()},
+    # macOS is the choice: whatever the other drive does, it starts
+    **{f"other-drive-{how}-macos-first": dict(quirks="by-drive", first="macos", plan="aa", want="AA", bad=how) for how in ["errors", "slow"]},
+    # a drive the installer could not read, which can't be read now either: nothing on it could be started
+    "unread-drive-errors": dict(quirks="by-drive", plan="aa", want="AA", unread="size", bad="errors"),
+    "unread-drive-errors-old-settings": dict(quirks="by-drive", plan="aa", want="AA", unread="old", bad="errors"),
+    # it can be read again: there may be a system on it to ask about
+    "unread-drive-back": dict(quirks="by-drive", plan="a", want="W", unread="size"),
     # there, but without the system's file: the drive is not gone, the menu waits as before
     "other-drive-without-its-file": dict(quirks="by-drive", plan="a", want="W", spoil="file"),
     # settings of a drive with nothing that has a name. "seen": as the installer writes them now, "old": before
@@ -161,10 +170,19 @@ def entry_of(vars_file, who):
     return next(int(n[4:], 16) for (n, v), x in run.read_vars(vars_file).items() if v == run.GLOBAL.bytes_le and re.fullmatch("Boot[0-9A-F]{4}", n) and run.GUID[who] in x[4])
 
 
+# the other drive has gone bad since the installation. errors: it answers, each read fails. slow: 50 reads a second, right in
+# the end. (One that never answers can't be shown: QEMU stands still while the firmware resets it.)
+BAD = {
+    "errors": lambda i, image: ["-blockdev", f"driver=blkdebug,node-name=d{i},image.driver=raw,image.file.driver=file,image.file.filename={image},inject-error.0.event=none,inject-error.0.iotype=read,inject-error.0.errno=5"],
+    "slow": lambda i, image: ["-object", "throttle-group,id=slow,x-iops-total=50", "-blockdev", f"driver=throttle,node-name=d{i},throttle-group=slow,file.driver=raw,file.file.driver=file,file.file.filename={image}"],
+}
+
+
 class Pc:
     """One power-on after another, until the plan is through."""
     def __init__(self, name, c, vars_file, images):
         self.name, self.c, self.vars, self.images, self.out, self.writes = name, c, vars_file, images, [], 0
+        self.menu_after = []
 
     def screen(self, text):
         """The menu's last screen as lines, None when it has not come up."""
@@ -190,7 +208,10 @@ class Pc:
                "-drive", f"if=pflash,format=raw,readonly=on,file={run.OVMF}/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={self.vars}",
                "-kernel", str(WORK / "layer.efi"), "-append", f"{self.c['quirks']} {inner} cold"]
         for i, image in enumerate(self.images):
-            if image and self.c.get("usb") and str(image).endswith("-other.img"):
+            how = self.c.get("bad") if image and str(image).endswith("-other.img") else None
+            if how:
+                cmd += [*BAD[how](i, image), "-device", f"ide-hd,drive=d{i},bus=ide.{i},rerror=report,werror=report"]
+            elif image and self.c.get("usb") and str(image).endswith("-other.img"):
                 cmd += ["-device", "qemu-xhci", "-drive", f"if=none,id=d{i},format=raw,snapshot=on,file={image}", "-device", f"usb-storage,drive=d{i},removable=on"]
             elif image:
                 cmd += ["-drive", f"if=none,id=d{i},format=raw,snapshot=on,file={image}", "-device", f"ide-hd,drive=d{i},bus=ide.{i}"]
@@ -218,6 +239,8 @@ class Pc:
                 if text != seen:
                     seen, since = text, time.time()
                 step = len(self.out)
+                if "bad" in self.c and len(self.menu_after) == step and step < len(plan) and self.screen(parts[-1]):
+                    self.menu_after.append(f"{time.time() - began:.1f} s")
                 if len(parts) > 1 and step < len(plan):
                     now = self.screen(parts[-1].split("@@ RESTART")[-1].split("@@ START")[-1])
                     letter, waits = plan[step], now and now[0].startswith("Which") and time.time() - since > 2
@@ -325,7 +348,7 @@ def play(name):
         os.environ["FWSIM_PICK"] = str(found.index(c["pick"]))
     settings = run.edit(v, c.get("first", "other"), *run.place("ours", layout), *spec(found)) + "\n"
     if "unread" in c:
-        seen = f"seen={run.GUID['other'].hex()}\n" if c["unread"] == "seen" else ""
+        seen = {"seen": f"seen={run.GUID['other'].hex()}\n", "size": f"size={19 * run.MIB * run.SECTOR}\n"}.get(c["unread"], "")
         settings = f"unread=A drive\nwhy=read\ndefault=ask\n{seen}"
     # with by-drive the PC has seen both drives, ours last: that one goes first
     if c.get("spoil") in ("entry", "unlist", "large"):
@@ -336,6 +359,8 @@ def play(name):
     found = run.read_vars(v)
     left = [n for (n, g), x in found.items() if g == run.GLOBAL.bytes_le and re.fullmatch("Boot[0-9A-F]{4}", n) and run.GUID["other"] in x[4]]
     out[-1] = (*out[-1][:2], [*out[-1][2], f"entries for the other system: {len(left)}"])
+    if pc.menu_after:
+        out[-1] = (*out[-1][:2], [*out[-1][2], f"menu seen after {', '.join(pc.menu_after)}"])
     if pc.writes != c.get("writes", pc.writes):
         out[-1] = (*out[-1][:2], [*out[-1][2], f"WROTE its note {pc.writes} times, not {c['writes']}"])
     return out
