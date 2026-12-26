@@ -130,7 +130,7 @@ fn unresolved_symbol_points_at_stub_and_is_reported() {
     bundle(&ext, "B", "com.test.b", Some(&build_kext(&b)), &[], "");
     let out = link(&cfg(&dir, vec![ext], &["com.test.b"])).unwrap();
     let total = rd64(&out.xkc, 16);
-    assert_eq!(rd64(&out.xkc, at(BASE, 0x4008)), BASE + total + 0x80000 + 0x1800);
+    assert_eq!(rd64(&out.xkc, at(BASE, 0x4008)), BASE + total + 0xa0000 + 0x1800);
     let text = out.report.to_string();
     assert!(text.contains("UNRESOLVED symbols (1):\n   _nope ['com.test.b']\n"), "{text}");
 }
@@ -188,6 +188,18 @@ fn kmod_info_gets_each_kexts_own_size() {
     }
 }
 
+/// all our drivers with Apple's everyday ones are close to 504 KB without indentation, and over it with
+#[test]
+fn a_list_of_600_kb_links() {
+    let dir = temp_dir("biglist");
+    let ext = dir.join("ext");
+    let extra = format!("<key>Pad</key><string>{}</string>", "x".repeat(600 << 10));
+    bundle(&ext, "A", "com.test.a", Some(&build_kext(&spec_a())), &[], &extra);
+    let x = link(&cfg(&dir, vec![ext], &["com.test.a"])).unwrap().xkc;
+    let end = rd64(&x, 24) + rd64(&x, 32);
+    assert!(end <= rd64(&x, 56) - 0x4000, "the loader's sandbox tables would overwrite the list");
+}
+
 #[test]
 fn header_layout() {
     let dir = temp_dir("hdr");
@@ -199,7 +211,7 @@ fn header_layout() {
         (rd64(x, 0), rd64(x, 8), rd64(x, 16), rd64(x, 24), rd64(x, 32), rd64(x, 40), rd64(x, 48), rd64(x, 56));
     assert_eq!((magic, base, total, poff), (0x434b_5841_4e41, BASE, 0x8000, 0x8000));
     assert_eq!((cc_start, cc_kmod), (0, 0));
-    assert_eq!(blen, poff + 0x80000 + 0x2000);
+    assert_eq!(blen, poff + 0xa0000 + 0x2000);
     assert_eq!(x.len() as u64, 64 + blen);
     let p = &x[64 + poff as usize..64 + (poff + plen) as usize];
     assert!(p.starts_with(b"<?xml version=\"1.0\""));

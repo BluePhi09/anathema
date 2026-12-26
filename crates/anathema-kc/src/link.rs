@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 pub const MAGIC: u64 = 0x434b_5841_4e41;
 pub const PAGE: u64 = 0x4000;
-pub const PLIST_RESERVE: u64 = 0x80000;
+pub const PLIST_RESERVE: u64 = 0xa0000;
 pub const SPARE: u64 = 0x2000;
 const MH_DYLIB_IN_CACHE: u32 = 0x8000_0000;
 
