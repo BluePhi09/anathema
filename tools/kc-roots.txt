@@ -60,9 +60,10 @@ com.apple.iokit.SCSITaskUserClient
 com.apple.filesystems.cd9660
 com.apple.filesystems.udf
 com.apple.filesystems.cddafs
-# NOT com.apple.driver.usb.AppleUSBEHCI and AppleUSBEHCIPCI (USB 2.0 controllers of PCs from before about 2013): with memory
-# above 4 GB the driver hands the controller 0x77e70000 for a list at 0x177e70000 and leaves the upper register at 0, on 32-bit
-# and 64-bit controllers alike. The controller then works on memory that isn't its own. (QEMU, 2 GB: works, 4 GB: no device.)
+# USB 2.0 controllers (EHCI, PCs from before about 2013). Only with AnathemaUSB2.kext, which gives them memory below 4 GB: the
+# linker leaves both out when it is missing or doesn't fit (crates/anathema-kc/src/rebind.rs)
+com.apple.driver.usb.AppleUSBEHCI
+com.apple.driver.usb.AppleUSBEHCIPCI
 # VPN over L2TP, and PPPoE
 com.apple.nke.ppp
 com.apple.nke.l2tp

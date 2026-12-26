@@ -73,8 +73,9 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 14] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 15] = [
     ("AnathemaDriveGuard.kext", DRIVE_GUARD),
+    ("AnathemaUSB2.kext", USB2_MEMORY),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaEM.kext", "net.summyt.anathema.em"),
@@ -98,6 +99,8 @@ const NET_DRIVERS: [&str; 7] = ["net.summyt.anathema.gbe", "net.summyt.anathema.
 const IO80211_DRIVER: &str = "net.summyt.anathema.io80211";
 /// Keeps the volumes of a firmware RAID's member drives from being mounted: macOS writes on each half of a mirror by itself.
 const DRIVE_GUARD: &str = "net.summyt.anathema.driveguard";
+/// Memory below 4 GB for Apple's EHCI driver. Without it the linker leaves that driver out (anathema-kc's rebind.rs).
+const USB2_MEMORY: &str = "net.summyt.anathema.usb2";
 /// What the native Wi-Fi driver is linked against; without that driver nothing in the collection needs them.
 const IO80211_ROOTS: [&str; 3] = ["com.apple.iokit.IOSkywalkFamily", "com.apple.driver.corecapture", "com.apple.iokit.IO80211Family"];
 /// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125CP, USB adapters, VirtIO.
@@ -123,7 +126,7 @@ const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 7;
+const LINK_REV: u32 = 8;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -873,11 +876,21 @@ mod tests {
     }
 
     /// Apple's EHCI driver gives the controller only the lower half of an address, so with memory above 4 GB it reads and writes
-    /// somebody else's pages.
+    /// somebody else's pages. It may be in the collection only bound to AnathemaUSB2, which hands out low memory.
     #[test]
-    fn no_ehci_driver_until_it_can_address_all_memory() {
+    fn ehci_driver_only_with_our_low_memory() {
         let roots = super::file_roots();
-        assert!(!roots.iter().any(|r| r.contains("EHCI")), "see the remark in tools/kc-roots.txt");
+        let rule = anathema_kc::rebind::RULES.iter().find(|r| r.kext == "com.apple.driver.usb.AppleUSBEHCI").expect("no rule for it in the linker");
+        for id in ["com.apple.driver.usb.AppleUSBEHCI", "com.apple.driver.usb.AppleUSBEHCIPCI"] {
+            assert!(roots.iter().any(|r| r == id), "{id}: PCs from before 2013 have no USB");
+        }
+        assert!(super::OPTIONAL_KEXTS.contains(&("AnathemaUSB2.kext", rule.helper)), "the installer's collection never gets {}", rule.helper);
+        let info = include_str!("../../../tools/m27/kext/AnathemaUSB2/Info.plist");
+        assert!(info.contains(&format!("<string>{}</string>", rule.helper)));
+        let source = include_str!("../../../tools/m27/kext/AnathemaUSB2/AnathemaUSB2.cpp");
+        for (_, to) in rule.binds {
+            assert!(source.contains(&format!("\"{to}\"")), "AnathemaUSB2 has no {to}");
+        }
     }
 
     #[test]

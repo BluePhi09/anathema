@@ -7,5 +7,6 @@ pub mod kpi;
 pub mod link;
 pub mod macho;
 pub mod plistxml;
+pub mod rebind;
 
 pub use link::{link, Config, Output, Report};
