@@ -7,6 +7,7 @@ set -euo pipefail
 export M27AOT_X86_FMA=0
 [ "$(uname -s)" = Darwin ] || { echo "rt-manifest.sh only runs on macOS: the runtime must be built with the real SDK" >&2; exit 1; }
 out=${1:?usage: rt-manifest.sh OUTDIR}
+case $out in /*) ;; *) out=$PWD/$out;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 commit=$(git -C "$root" rev-parse HEAD)
 if [ -n "$(git -C "$root" status --porcelain -- tools/m27/aot)" ]; then
@@ -15,12 +16,16 @@ if [ -n "$(git -C "$root" status --porcelain -- tools/m27/aot)" ]; then
 fi
 (cd "$root/tools/m27/aot" && cargo build --release --locked 2>/dev/null || cargo build --release)
 rm -rf "$out"
-"$root/tools/m27/aot/target/release/m27aot" --build-rt "$out"
+# cargo puts the program where CARGO_TARGET_DIR says: the one in the tree may be an old one that lacks a file of today's runtime
+target=${CARGO_TARGET_DIR:-$root/tools/m27/aot/target}
+(cd "$root/tools/m27/aot" && "$target/release/m27aot" --build-rt "$out")
+files=(aot_rt.c.o aot_abi.c.o aot_eh.c.o aot_x86.s.o aot_cxx.cpp.o aot_swlayout.c.o aot_swhook.c.o aot_spatial.s.o rt.stamp)
+for f in "${files[@]}"; do [ -s "$out/$f" ] || { echo "$out/$f was not built: no manifest" >&2; exit 1; }; done
 {
 	echo "format 1"
 	echo "built macos-sdk"
 	echo "commit $commit"
-	for f in aot_rt.c.o aot_abi.c.o aot_eh.c.o aot_x86.s.o aot_cxx.cpp.o aot_swlayout.c.o aot_swhook.c.o aot_spatial.s.o rt.stamp; do
+	for f in "${files[@]}"; do
 		echo "sha256 $(shasum -a 256 "$out/$f" | cut -d' ' -f1) $f"
 	done
 } >"$out/rt.manifest"
