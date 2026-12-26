@@ -13,8 +13,8 @@ const RESUME: &CStr = c".AppleSetupResume";
 const DB: &str = "private/var/db";
 const JOB: &str = "anathema-migration-";
 const SEEN: &str = "anathema-migration-seen.";
-/// 16 MB the installation puts there. A full APFS refuses renames too, only deleting still works (seen on genuine
-/// 27.3); without this file there would be no way out of a full disk.
+/// 16 MB the installation puts there. A full APFS refuses renames too (seen on genuine 27.3); deleting this file works
+/// and makes room at once (seen in a VM with 27.3's apfs.kext). Without it there would be no way out of a full disk.
 const RESERVE: &CStr = c"anathema-migration.reserve";
 const LOG: &CStr = c"anathema-migration.log";
 const TRIES: u32 = 3;
