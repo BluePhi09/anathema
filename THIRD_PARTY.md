@@ -284,6 +284,15 @@ One hardware fact in `AnathemaHDA.cpp` (`eapdToVerb`) comes from Linux, `sound/h
 (GPL-2.0-or-later): on the Realtek codecs 10ec:0899, 0900, 0b00, 1168 and 1220, coefficient 7 bit 1 has to be clear for
 the EAPD verb to control the amplifier. No Linux code was copied; the code is Anathema's own.
 
+## FreeBSD snd_hda(4) (AnathemaHDA, sound over HDMI and DisplayPort)
+
+`tools/m27/kext/AnathemaHDA/hdmi.cpp` follows FreeBSD's `sys/dev/sound/pci/hda/hdaa.c` and `hda_reg.h` (BSD-2-Clause,
+src `main` of 2026-12-25; sha256 of the two files 53f6c0710dfd8b10..., bf42a38bc10590b6...) in how it reads a screen's
+description (ELD) and sets up the audio infoframe, the slots and the channel count; the file keeps their header. The
+rest of it, and `hdmi.h`, are Anathema's own.
+
+Copyright (c) 2006 Stephane E. Potvin; Copyright (c) 2006 Ariff Abdullah; Copyright (c) 2008-2012 Alexander Motin.
+
 ## OpenBSD dwiic_acpi (I2C controllers in ACPI mode)
 
 `tools/m27/kext/AnathemaI2CHID` follows OpenBSD's `sys/dev/acpi/dwiic_acpi.c` (rev 1.23, ISC; Copyright (c) 2015,
