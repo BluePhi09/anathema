@@ -254,6 +254,10 @@ mod tests {
         }
     }
 
+    /// Intel's BE200 and BE201: the driver has their ids, but leaves them alone without anxwifi7=1 (kext/AnathemaWiFi/test/host/test_bz.cpp),
+    /// so the hardware check may not promise them.
+    const WIFI7: [u16; 4] = [0x272b, 0x4d40, 0x7740, 0xa840];
+
     /// What the hardware check tells people about a wired card is what the installation does.
     #[test]
     fn the_hardware_check_knows_every_shipped_network_card() {
@@ -261,7 +265,9 @@ mod tests {
             for (vendor, device) in pci_ids(&k.name) {
                 let (status, detail) = crate::check::network(vendor, device);
                 let named = detail.contains(&format!("({})", k.name));
-                if k.ship == Ship::Always {
+                if k.ship == Ship::Always && vendor == 0x8086 && WIFI7.contains(&device) {
+                    assert!(named && status == "unsupported", "{vendor:04x}:{device:04x}: {status} {detail}");
+                } else if k.ship == Ship::Always {
                     assert!(named && status != "unsupported", "{vendor:04x}:{device:04x} is {}'s, compat.json says {status}: {detail}", k.name);
                 } else {
                     assert!(!named, "{vendor:04x}:{device:04x}: compat.json names {}, which no installation has", k.name);

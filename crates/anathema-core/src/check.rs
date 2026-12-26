@@ -286,10 +286,10 @@ mod tests {
             let (status, detail) = wifi(sister);
             assert!(status == "unsupported" && detail.contains("only the RTL8852AE and RTL8852CE have one"), "{sister:x}: {detail}");
         }
-        // Atheros: the AR9300 family; an older AR9285 and a QCA9377 have none
+        // Atheros: the AR9300 family, QCA6174 and QCA9377; an older AR9285 has none
         let ath = |d: u32| judge(&rules, "network", &json!({"class": 0x280, "vendor": 0x168c, "device": d})).0;
-        assert!([0x30, 0x32, 0x33, 0x34, 0x36, 0x37].iter().all(|d| ath(*d) == "partial"));
-        assert_eq!((ath(0x2b).as_str(), ath(0x42).as_str()), ("unsupported", "unsupported"));
+        assert!([0x30, 0x32, 0x33, 0x34, 0x36, 0x37, 0x3e, 0x41, 0x42].iter().all(|d| ath(*d) == "partial"));
+        assert_eq!(ath(0x2b), "unsupported");
         // an older table said "no sound" while the driver was in every installation
         let sound = judge(&rules, "audio", &json!({"class": 0x403, "progif": 0, "vendor": 0x8086, "device": 0xa348}));
         assert_eq!(sound.0, "partial");
