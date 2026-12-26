@@ -12,6 +12,7 @@ void aot_err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 enum { K_VOID, K_INT, K_FLOAT, K_DOUBLE, K_STRUCT, K_VEC /* a 16-byte vector; as a leaf 8 bytes too */ };
 
@@ -1825,6 +1826,31 @@ static int jit_entitlement(u64 name) {
                  !strcmp(s, "dynamic-codesigning"));
 }
 
+/* A mapping the system placed starts at a multiple of 16 KB on arm64 and of 4 KB on x86_64. Programs have the 16 KB
+ * compiled in: Chromium's allocator maps size + alignment - 1 rounded down to 16 KB, cuts the ends off to align it, and
+ * traps when that leaves too little. So a mapping (a[0..5] = mmap's arguments) that `got` put in between is made again
+ * inside a reservation with room to align; where that fails, the program keeps the first one. */
+static u64 mmap_16k(u64 got, const u64 *a) {
+    enum { BIG = 0x4000 };
+    if (got == (u64)MAP_FAILED || !(got & (BIG - 1)) || (a[3] & (MAP_FIXED | MAP_JIT))) return got;
+    int err = errno, prot = (int)a[2], flags = (int)a[3], fd = (int)a[4];
+    u64 len = (a[1] + 0xfff) & ~0xfffull, room = len + BIG;
+    u64 r = (u64)mmap((void *)a[0], room, PROT_NONE, MAP_PRIVATE | MAP_ANON, flags & MAP_ANON ? fd : -1, 0); /* fd: the tag */
+    if (r != (u64)MAP_FAILED) {
+        u64 at = (r + BIG - 1) & ~(u64)(BIG - 1);
+        if (mmap((void *)at, a[1], prot, flags | MAP_FIXED, fd, (off_t)a[5]) != MAP_FAILED) {
+            if (at != r) munmap((void *)r, at - r);
+            munmap((void *)(at + len), r + room - at - len);
+            munmap((void *)got, len);
+            got = at;
+        } else {
+            munmap((void *)r, room);
+        }
+    }
+    errno = err;
+    return got;
+}
+
 /* how: 0 mmap (prot x2, flags x3), 1 mprotect (prot x2), 2 vm_protect / mach_vm_protect (new protection x4),
  * 3 pthread_jit_write_protect_supported_np, 4 SecTaskCopyValueForEntitlement (name x1). */
 void aot_jit_call(cpu_t *c, u64 target, u32 how) {
@@ -1836,7 +1862,13 @@ void aot_jit_call(cpu_t *c, u64 target, u32 how) {
                 c->x[0] = ~0ull; /* MAP_FAILED */
                 return;
             }
-            break;
+            {
+                u64 a[6];
+                memcpy(a, c->x, sizeof a);
+                aot_call_generic(c, target);
+                c->x[0] = mmap_16k(c->x[0], a);
+            }
+            return;
         case 1:
             if ((c->x[2] & PROT_EXEC_) && !aot_jit_ok("mprotect PROT_EXEC")) {
                 errno = EACCES;

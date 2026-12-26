@@ -11,6 +11,7 @@ extern "C" {
 #define PROT_EXEC 0x04
 #define MAP_PRIVATE 0x0002
 #define MAP_FIXED 0x0010
+#define MAP_JIT 0x0800
 #define MAP_ANON 0x1000
 #define MAP_FAILED ((void *)-1)
 void *mmap(void *, size_t, int, int, int, off_t);
