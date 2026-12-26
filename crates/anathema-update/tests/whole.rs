@@ -234,7 +234,12 @@ impl Pc {
         kcs.iter().for_each(|b| anathema_update::layer::marks_in(b, &mut marks));
         for m in &marks {
             for (p, d, mode) in layer(m) {
-                let at = self.env.root().join(&p[1..]);
+                let mut at = self.env.root().join(&p[1..]);
+                // a layer from before the drivers were in the bundle, all of it or none
+                let before = self.env.root().join(format!("Library/Anathema/Vulkan-{m}"));
+                if let (true, Some((_, r))) = (before.is_dir(), p.split_once("/Resources/Vulkan/")) {
+                    at = before.join(r);
+                }
                 if mode == 0 {
                     assert_eq!(fs::read_link(&at).unwrap().to_str().unwrap().as_bytes(), d);
                 } else {
@@ -1205,13 +1210,31 @@ fn the_drivers_old_place_still_counts_and_is_cleaned_up() {
     let left = ours.join(format!("Vulkan-{}", MARKS[3]));
     fs::create_dir_all(left.join("lib")).unwrap();
     assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
-    assert_eq!(pc.starts(), 0);
+    assert_eq!(pc.starts(), 1);
     assert!(inside(NEW).join("lib/libvulkan_lvp.dylib").is_file() && !ours.join(format!("Vulkan-{NEW}")).exists());
     assert!(old.is_dir(), "the way back needs it");
     assert!(!left.exists());
-    // without the old drivers there is no way back to that collection
-    fs::rename(&old, ours.join("away")).unwrap();
-    assert_ne!(pc.helper("undo", ALL, |u| u.rollback()).0, Some(Outcome::Done));
+    assert_eq!(pc.helper("undo", ALL, |u| u.rollback()).0, Some(Outcome::Done));
+    pc.starts();
+    pc.is(false, "undone");
+    assert!(old.join("lib/libvulkan_lvp.dylib").is_file());
+    // an update that keeps the layer: its collection finds the drivers in the old place, or it is refused
+    for (there, end) in [(true, Outcome::Done), (false, Outcome::Failed)] {
+        let pc = Pc::new();
+        let bundle = pc.env.root().join(format!("System/Library/Extensions/AnathemaMetal-{OLD}.bundle/Contents/Resources/Vulkan"));
+        fs::rename(bundle, pc.env.root().join(if there { format!("Library/Anathema/Vulkan-{OLD}") } else { "Library/Anathema/away".into() })).unwrap();
+        let mut list: serde_json::Value = serde_json::from_slice(&fs::read(pc.env.staged("up").join("parts.json")).unwrap()).unwrap();
+        list["layer"] = json!(null);
+        pc.stage(V, vec![
+            UpFile { name: "BOOTX64.EFI", target: "esp:EFI/BOOT/BOOTX64.EFI", component: "loader", data: fake_loader(11, 4000) },
+            UpFile { name: "xcp3.bin", target: "esp:anathema/xcp3.bin", component: "other", data: vec![34; 900] },
+            UpFile { name: "parts.json", target: "system:parts.json", component: "system", data: serde_json::to_vec(&list).unwrap() },
+            UpFile { name: "xkc.bin", target: "esp:anathema/xkc.bin", component: "kexts", data: with_mark(collection(12, &hashes(&[0, 1])), OLD) },
+        ]);
+        assert_eq!(pc.apply(ALL), Some(end), "drivers in the old place: {there}: {}", pc.env.status());
+        let m = pc.env.status()["message"].as_str().unwrap().to_string();
+        assert!(there || m.contains("is missing") && m.contains("Nothing was changed"), "{m}");
+    }
 }
 
 /// An update whose kexts would find no Metal layer is refused; so is one whose layer is another build's.
