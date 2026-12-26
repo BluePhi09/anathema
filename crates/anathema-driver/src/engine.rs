@@ -84,7 +84,12 @@ fn boot_fault(e: Fault) -> Bad {
 }
 
 fn no_esp(e: String) -> Bad {
-    Bad("no-boot-partition", json!({"detail": e}))
+    Bad(esp_fault(&e), json!({"detail": e}))
+}
+
+/// EBUSY: macOS has the partition mounted.
+fn esp_fault(e: &str) -> &'static str {
+    if e.contains("(os error 16)") { "boot-partition-open" } else { "no-boot-partition" }
 }
 
 /// The last line of every answer.
@@ -164,7 +169,7 @@ impl<W: World> Engine<W> {
             Err(_) => return Some("parts-other"),
         };
         match self.installed() {
-            Err(_) => Some("no-boot-partition"),
+            Err(b) => Some(b.0),
             Ok(x) => (parts::bare(&x).ok().as_deref() != Some(record.collection.as_str())).then_some("parts-other"),
         }
     }

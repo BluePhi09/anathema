@@ -47,9 +47,15 @@ impl Write for Disk {
     }
 }
 
+/// Set: the partition is mounted.
+static MOUNTED: AtomicBool = AtomicBool::new(false);
+
 struct Image(PathBuf, Arc<AtomicI64>);
 impl EspOpener for Image {
     fn open(&self) -> Result<Box<dyn Dev>, String> {
+        if MOUNTED.load(SeqCst) && self.0.parent().is_some_and(|p| p.to_string_lossy().contains("mounted")) {
+            return Err("Could not open the boot partition: Resource busy (os error 16)".into());
+        }
         let f = fs::OpenOptions::new().read(true).write(true).open(&self.0).map_err(|e| e.to_string())?;
         Ok(Box::new(Aligned::new(Disk(f, self.1.clone()), None).map_err(|e| e.to_string())?))
     }
@@ -410,6 +416,17 @@ fn keep_on_a_drive_that_takes_no_writes() {
     assert!(fs::read(s.img()).unwrap() == before, "the boot partition was written: {r}");
     assert_eq!(s.restart(false), None);
     assert_eq!(s.states(), ["1.0 trial-over false"]);
+}
+
+#[test]
+fn a_mounted_boot_partition() {
+    let s = system("mounted");
+    let k = s.mine("1.0");
+    MOUNTED.store(true, SeqCst);
+    let (c, st) = (s.check(&k), s.state());
+    MOUNTED.store(false, SeqCst);
+    assert_eq!((c["code"].clone(), st["why_not"].clone()), (json!("boot-partition-open"), json!("boot-partition-open")));
+    assert!(anathema_driver::words::fault(&c).contains("drive called EFI"));
 }
 
 #[test]

@@ -47,6 +47,7 @@ pub fn fault(v: &Value) -> String {
         "no-room" => format!("There is not enough room on the boot partition: {} MB needed, {} MB free.", v["needed_mb"], v["free_mb"]),
         "disk-full" => "There is not enough free space on the macOS drive.".into(),
         "update-waiting" => "An update is waiting for a restart. Restart first, then try again.".into(),
+        "boot-partition-open" => "Anathema's boot partition is open. Eject the drive called EFI and try again.".into(),
         "no-boot-partition" => "Anathema's boot partition wasn't found.".into(),
         "not-in-trial" => "\"keep\" works only while the driver is being tried, after the restart.".into(),
         "trial-running" => "Another driver is being tried right now. Keep or remove it first.".into(),

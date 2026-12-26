@@ -95,6 +95,7 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
 | `no-room` | + `needed_mb`, `free_mb` | Not enough room on the boot partition: N MB needed, N MB free. |
 | `disk-full` | macOS volume | Not enough free space on the macOS drive. |
 | `update-waiting` | a system update is not finished | An update is waiting for a restart. Restart first, then try again. |
+| `boot-partition-open` | + `detail`: macOS has the boot partition mounted | Anathema's boot partition is open. Eject the drive called EFI and try again. |
 | `no-boot-partition` | + `detail` | Anathema's boot partition wasn't found. |
 | `not-in-trial` | | "Keep" works only in the start that has the driver. |
 | `unknown-driver` | no such id | There is no added driver with this name. |
@@ -112,7 +113,7 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
 
 ## 3. State (`state.json`, and `state` in answers)
 ```
-{"v":1, "written":"2026-12-24T14:00:00Z", "ready":true, "why_not":null|"no-parts"|"parts-other"|"no-boot-partition",
+{"v":1, "written":"2026-12-24T14:00:00Z", "ready":true, "why_not":null|"no-parts"|"parts-other"|"no-boot-partition"|"boot-partition-open",
  "restart_needed":false,             the next start has other drivers than this one (after keep in the trial start: false)
  "this_start":"normal"|"trial",      "trial" = the added collection of a trial is really running
  "drivers":[{"id":"...","name":"AnathemaRE","version":"1.2","file":"AnathemaRE.zip","sha256":"...",
