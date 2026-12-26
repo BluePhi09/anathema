@@ -6,6 +6,10 @@
 //! LC_LOAD_DYLIB becomes LC_LOAD_WEAK_DYLIB) and the binary is re-signed ad hoc with its own identifier and
 //! entitlements.
 //!
+//! An import the named library lacks may still be there: some umbrella frameworks pass a library's names on for arm64
+//! only (Quartz and SceneKit's _kC3DGeometryKey). When exactly one other library the binary links has the name, the
+//! import is bound to that one instead; weak, it would be NULL and the program would read address 0.
+//!
 //! The shipped cache is the source of truth: its images and export tries, read straight from the cache files, with
 //! re-exports followed. A dylib that is not in the cache counts as present when the root ships a x86_64 file at that
 //! path; the symbols of such an on-disk dylib are not checked.
@@ -74,6 +78,8 @@ pub struct Plan {
     pub dylibs: Vec<String>,
     /// (symbol, library) imports the library's cache image does not export
     pub imports: Vec<(String, String)>,
+    /// imports another linked library has: (symbol, ordinal it names, ordinal of the library that has it)
+    pub rebinds: Vec<(String, i64, i64)>,
     /// missing dylibs that cannot be weak (re-export or upward)
     pub stuck: Vec<String>,
 }
@@ -407,6 +413,45 @@ fn weaken(thin: &[u8], names: &HashSet<&str>) -> Result<Vec<u8>> {
                 }
                 if names.contains(cstr(&buf, stroff + strx)?.as_str()) {
                     buf[p + 6..p + 8].copy_from_slice(&(desc | 0x40).to_le_bytes());
+                }
+            }
+        }
+    }
+    Ok(buf)
+}
+
+/// The last library ordinal the one-byte field of the chained import formats 1 and 2 holds (above: special ordinals)
+const MAX_REBIND_ORDINAL: usize = 0xEF;
+
+/// Bind chained imports to another library: `to` is (symbol, ordinal now) -> new ordinal. The symbol table follows.
+fn rebind(thin: &[u8], to: &HashMap<(&str, i64), i64>) -> Result<Vec<u8>> {
+    let mut buf = thin.to_vec();
+    if to.is_empty() {
+        return Ok(buf);
+    }
+    for (cmd, off, _size) in load_commands(thin)? {
+        if cmd == LC_DYLD_CHAINED_FIXUPS {
+            let dataoff = u32at(thin, off + 8)? as usize;
+            for im in chained_imports(thin, dataoff)?.unwrap_or_default() {
+                if let Some(&o) = to.get(&(cstr(thin, im.name)?.as_str(), im.ordinal)) {
+                    // the ordinal is the lowest byte (formats 1 and 2) or the lowest two (format 3)
+                    let field = im.weak_bit - 1;
+                    let v = im.v & !field | o as u64;
+                    buf[im.at..im.at + im.width].copy_from_slice(&v.to_le_bytes()[..im.width]);
+                }
+            }
+        } else if cmd == LC_SYMTAB {
+            let (symoff, nsyms) = (u32at(thin, off + 8)? as usize, u32at(thin, off + 12)? as usize);
+            let stroff = u32at(thin, off + 16)? as usize;
+            for p in (0..nsyms).map(|i| symoff + i * 16) {
+                let ntype = u8at(thin, p + 4)?;
+                if ntype & 0x0E != 0 || ntype & 0x01 == 0 {
+                    continue;
+                }
+                // an undefined symbol's library ordinal is the high byte of n_desc
+                let name = cstr(thin, stroff + u32at(thin, p)? as usize)?;
+                if let Some(&o) = to.get(&(name.as_str(), i64::from(u8at(thin, p + 7)?))) {
+                    buf[p + 7] = o as u8;
                 }
             }
         }
@@ -832,6 +877,7 @@ impl Checker<'_> {
                 _ => {}
             }
         }
+        let chained = load_commands(thin)?.iter().any(|c| c.0 == LC_DYLD_CHAINED_FIXUPS);
         for (name, ordinal, weak) in bind_imports(thin)? {
             if weak || !(0 < ordinal && ordinal as usize <= deps.len()) {
                 continue;
@@ -842,10 +888,28 @@ impl Checker<'_> {
                     plan.imports.push((name, lib.clone()));
                 }
             } else if self.cache.exports(lib, &name)? == Some(false) {
-                plan.imports.push((name, lib.clone()));
+                match self.elsewhere(&deps, ordinal as usize, &name)? {
+                    Some(o) if chained => plan.rebinds.push((name, ordinal, o as i64)),
+                    _ => plan.imports.push((name, lib.clone())),
+                }
             }
         }
         Ok(plan)
+    }
+
+    /// The ordinal of the one other library in `deps` that exports `name`; None when there is none or more than one
+    /// (then nothing says which is meant).
+    fn elsewhere(&self, deps: &[(u32, String)], not: usize, name: &str) -> Result<Option<usize>> {
+        let mut found = None;
+        for (i, (cmd, lib)) in deps.iter().enumerate().take(MAX_REBIND_ORDINAL) {
+            if i + 1 != not && *cmd == LC_LOAD_DYLIB && self.cache.exports(lib, name)? == Some(true) {
+                if found.is_some() {
+                    return Ok(None);
+                }
+                found = Some(i + 1);
+            }
+        }
+        Ok(found)
     }
 
     /// (changed bytes or None when nothing needed changing, one note per change for the build log)
@@ -855,11 +919,12 @@ impl Checker<'_> {
             Err(e) => return Ok((None, vec![format!("checkfailed {rel} {e}")])),
         };
         let mut notes: Vec<String> = plan.stuck.iter().map(|n| format!("unfixable {rel} {n}")).collect();
-        if plan.dylibs.is_empty() && plan.imports.is_empty() {
+        if plan.dylibs.is_empty() && plan.imports.is_empty() && plan.rebinds.is_empty() {
             return Ok((None, notes));
         }
         let out = match weaken_dylibs(thin, &plan.dylibs.iter().map(String::as_str).collect())
             .and_then(|o| weaken(&o, &plan.imports.iter().map(|(s, _)| s.as_str()).collect()))
+            .and_then(|o| rebind(&o, &plan.rebinds.iter().map(|(s, from, to)| ((s.as_str(), *from), *to)).collect()))
         {
             Ok(o) => o,
             Err(e) => return Ok((None, vec![format!("checkfailed {rel} {e}")])),
@@ -869,6 +934,10 @@ impl Checker<'_> {
         notes.extend(plan.dylibs.iter().map(|n| format!("weakdylib {rel} {n}")));
         let uniq: BTreeSet<&(String, String)> = plan.imports.iter().collect();
         notes.extend(uniq.into_iter().map(|(s, l)| format!("weakimport {rel} {l} {s}")));
+        let deps = dylibs(thin)?;
+        notes.extend(plan.rebinds.iter().map(|(s, from, to)| {
+            format!("rebind {rel} {} {s} -> {}", deps[*from as usize - 1].1, deps[*to as usize - 1].1)
+        }));
         Ok((Some(out), notes))
     }
 }
@@ -1148,6 +1217,31 @@ mod tests {
             // a second pass over the fixed file has nothing left to do except the weak dylib's (weak) imports
             assert!(c.plan(&out).unwrap().dylibs.is_empty());
         });
+    }
+
+    /// Photo Booth: Quartz passes SceneKit's _kC3DGeometryKey on for arm64 only, and the program links both.
+    #[test]
+    fn symbol_of_another_linked_library_is_bound_there() {
+        const QUARTZ: &str = "/usr/lib/libquartz.dylib";
+        const OTHER: &str = "/usr/lib/libother.dylib";
+        let mut m = mock();
+        m.0.insert(QUARTZ.into(), HashSet::new());
+        m.0.insert(OTHER.into(), ["_have".to_string()].into_iter().collect());
+        let aot = HashSet::new();
+        let shipped = Shipped { layers: &[], aot: &aot, cache: &m, memo: RefCell::new(HashMap::new()) };
+        let c = Checker { cache: &m, shipped };
+        let two = [(LC_LOAD_DYLIB, QUARTZ), (LC_LOAD_DYLIB, HERE)];
+        let imps = [("_have", 1, false), ("_nowhere", 1, false)];
+        let (out, notes) = c.fix("usr/bin/t", &macho(MH_EXECUTE, &two, Some(&imps), None), &identity).unwrap();
+        let out = out.expect("changed");
+        assert_eq!(bind_imports(&out).unwrap(), vec![("_have".to_string(), 2, false), ("_nowhere".to_string(), 1, true)]);
+        assert_eq!(notes, vec![format!("weakimport usr/bin/t {QUARTZ} _nowhere"), format!("rebind usr/bin/t {QUARTZ} _have -> {HERE}")]);
+        let (again, _) = c.fix("usr/bin/t", &out, &identity).unwrap();
+        assert!(again.is_none(), "a second pass changes nothing");
+        // two libraries have the name: nothing says which is meant, so it stays a weak import
+        let three = [two[0], two[1], (LC_LOAD_DYLIB, OTHER)];
+        let plan = c.plan(&macho(MH_EXECUTE, &three, Some(&imps[..1]), None)).unwrap();
+        assert_eq!((plan.rebinds.len(), plan.imports), (0, vec![("_have".to_string(), QUARTZ.to_string())]));
     }
 
     #[test]

@@ -297,6 +297,18 @@ class Plan(unittest.TestCase):
         self.assertIs(out, t)
         self.assertEqual((notes, self.signed), ([], []))
 
+    def test_a_name_of_another_linked_library_is_bound_there(self):
+        """Photo Booth: Quartz passes SceneKit's _kC3DGeometryKey on for arm64 only, and the program links both"""
+        cache = type('C', (), {'exports': lambda _s, lib, n: n == '_k' and lib != '/q'})()
+        chk = ic.Checker(cache, FakeShipped({'/q': True, '/s': True, '/t': True}), lambda _o, new, _n: new)
+        deps = [(mx.LC_LOAD_DYLIB, '/q'), (mx.LC_LOAD_DYLIB, '/s'), (mx.LC_LOAD_DYLIB, '/t')]
+        out, notes = chk.fix('x', macho(mx.MH_EXECUTE, deps[:2], [('_k', 1, False), ('_no', 1, False)]))
+        self.assertEqual(mx.bind_imports(out), [('_k', 2, False), ('_no', 1, True)])
+        self.assertIn('rebind x /q _k -> /s', notes)
+        self.assertEqual(chk.fix('x', out)[1], [])
+        out, _ = chk.fix('x', macho(mx.MH_EXECUTE, deps, [('_k', 1, False)]))
+        self.assertEqual(mx.bind_imports(out), [('_k', 1, True)], 'two libraries have it: nothing says which is meant')
+
     def test_a_second_pass_changes_nothing(self):
         out, _ = self.chk.fix('x', self.t)
         again, notes = self.chk.fix('x', out[:-6])
