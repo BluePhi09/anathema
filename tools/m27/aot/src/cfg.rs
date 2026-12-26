@@ -544,7 +544,11 @@ impl Program {
                     // copied back, which the walk above never sees as one value)
                     let mut r = r;
                     let mut t = t;
-                    if self.insns.range(s..e).any(|(&a, _)| self.table_dispatch(a) && !r.contains_key(&a)) {
+                    #[cfg(test)]
+                    let second = !tests::FIRST_PASS_ONLY.get();
+                    #[cfg(not(test))]
+                    let second = true;
+                    if second && self.insns.range(s..e).any(|(&a, _)| self.table_dispatch(a) && !r.contains_key(&a)) {
                         let mut tables: HashMap<u64, Vec<u64>> = r.iter().filter_map(|(&a, v)| if let Resolved::Table(ts) = v { Some((a, ts.clone())) } else { None }).collect();
                         let stops2: BTreeSet<u64> = stops.iter().copied().chain(t.iter().map(|&(tab, _)| tab)).collect();
                         for (a, ts, tab, end) in self.optimistic_tables(m, s, e, &mut tables, &stops2, &calls, &external, &formed) {
@@ -2251,6 +2255,11 @@ pub(crate) mod tests {
         assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 32)]);
     }
 
+    thread_local! {
+        /// Leaves the optimistic pass out: it finds the tables of small tests that the first pass loses (not expat's).
+        pub(super) static FIRST_PASS_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// The dispatch of the tests below: adrp x8, table page; add x8, x8, #0x100; ldrb w9, [x8, x1]; adr x10, <7 words on>;
     /// add x10, x10, x9, lsl #2; br x10
     const FAR: [u32; 6] = [0x9000_0028, 0x9104_0108, 0x3861_6909, 0x1000_00ea, 0x8b09_094a, 0xd61f_0140];
@@ -2315,9 +2324,28 @@ pub(crate) mod tests {
         let mut code = FAR.to_vec();
         code[3] = 0x10ff_ffaa;
         code.extend([0x9000_002b, 0x9104_096b, RET]);
+        FIRST_PASS_ONLY.set(true);
         let p = with_table(&code, &[CODE], &[6, 8, 2, 4]);
+        FIRST_PASS_ONLY.set(false);
         let got = cases(&p, 5).expect("the table is lost");
         assert!(got.contains(&6) && got.contains(&8));
+    }
+
+    #[test]
+    fn a_case_behind_the_end_of_a_table_is_no_path() {
+        // expat's 150ec and QtSvg: a second table read on past its end had a case at the loop head of the first, a path that
+        // brings another base.
+        //   0: cbz x0, 12  1: adrp x8  2: add x8, x8, #0x100 (table A)  3: nop (loop head)  4..7: dispatch A (adr x10, 3)
+        //   8: b 3  9: ret  10: nop  11: ret  12: adrp x8  13: add x8, x8, #0x102 (table B)  14..17: dispatch B (adr x10, 3)
+        //   18: adrp x11, table page  19: add x11, x11, #0x104 (what follows table B)  20: ret
+        let mut code = vec![0xb400_0180, FAR[0], FAR[1], 0xd503_201f, FAR[2], 0x10ff_ffca, FAR[4], FAR[5], b(-5), RET, 0xd503_201f, RET];
+        code.extend([FAR[0], 0x9104_0908, FAR[2], 0x10ff_fe8a, FAR[4], FAR[5], 0x9000_002b, 0x9104_116b, RET]);
+        FIRST_PASS_ONLY.set(true);
+        let p = with_table(&code, &[CODE], &[5, 6, 15, 17, 0, 0]);
+        FIRST_PASS_ONLY.set(false);
+        assert_eq!(cases(&p, 7), Some(vec![8, 9]));
+        let b = cases(&p, 17).expect("table B is lost");
+        assert!(b.contains(&18) && b.contains(&20));
     }
 
     #[test]
