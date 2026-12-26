@@ -373,7 +373,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
     })?;
     shot("21d-region-not-chosen", "speed=4", &|st| {
         start_install(st, false)?;
-        st.app.screen = Screen::Region;
+        st.app.go(Screen::Region);
         st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
     })?;
     shot("21e-region-list-by-clock", "speed=4,rtc=-420", &|st| {
@@ -389,6 +389,17 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.settle();
         st.click("Choose the time zone");
         Ok(())
+    })?;
+    shot("21f-region-city-chosen", "speed=4", &|st| {
+        start_install(st, false)?;
+        st.app.go(Screen::Region);
+        st.settle();
+        st.click("Choose the time zone");
+        st.settle();
+        st.type_text("seattle");
+        st.key(egui::Key::Enter, 0.05);
+        st.settle();
+        st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
     })?;
     shot("22-account", "speed=4", &|st| {
         start_install(st, false)?;

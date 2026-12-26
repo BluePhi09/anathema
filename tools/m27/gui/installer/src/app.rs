@@ -214,6 +214,8 @@ pub struct App {
     pub(crate) kb_test: String,
     // region: what was chosen by hand; anything not chosen follows the guess
     pub zone_chosen: Option<&'static str>,
+    /// the city it was picked by, where that is not the zone's own name
+    pub(crate) city_chosen: Option<&'static str>,
     pub country_chosen: Option<&'static str>,
     pub language_chosen: Option<&'static str>,
     pub(crate) pick_filter: String,
@@ -307,6 +309,7 @@ impl App {
             kb_filter: String::new(),
             kb_test: String::new(),
             zone_chosen: None,
+            city_chosen: None,
             country_chosen: None,
             language_chosen: None,
             pick_filter: String::new(),
@@ -370,6 +373,8 @@ impl App {
             Screen::Licence if matches!(self.snap.licence, Licence::Idle) => self.backend.send(Cmd::LicenceFetch),
             Screen::Disk => self.backend.send(Cmd::Disks),
             Screen::Account => self.focus_request = Some("Full name"),
+            // Next is off until a time zone is chosen: a keyboard alone starts on that choice
+            Screen::Region if self.region().zone.is_empty() => self.focus_request = Some("Choose the time zone"),
             _ => {}
         }
     }

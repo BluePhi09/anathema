@@ -1199,6 +1199,18 @@ impl App {
         RegionChoice { zone, country, language }
     }
 
+    /// The time it is there now; for a city picked by name, also whose time zone it keeps.
+    fn zone_note(&self, r: &RegionChoice) -> Option<String> {
+        let time = region::time_in(&r.zone, &r.country, jiff::Timestamp::now()).filter(|_| self.snap.clock_synced);
+        let own = region::city_of(&r.zone);
+        match (self.city_chosen, time) {
+            (Some(city), Some(t)) => Some(format!("It's {t} in {city}, the same time as in {own}.")),
+            (Some(city), None) => Some(format!("{city} keeps the same time as {own}.")),
+            (None, Some(t)) => Some(format!("It's {t} in {own}.")),
+            (None, None) => None,
+        }
+    }
+
     fn region_page(&mut self, ui: &mut Ui) {
         self.download_line(ui);
         w::para(ui, Type::Title, INK, "Set the clock, units and language of the installed Mac.");
@@ -1216,7 +1228,7 @@ impl App {
                 if open { "Not chosen yet".to_string() } else { region::zone_name(&r.zone) },
                 if open { "Choose the time zone" } else { "Change the time zone" },
                 // seen at once when the zone is the wrong one
-                region::time_in(&r.zone, &r.country, jiff::Timestamp::now()).filter(|_| self.snap.clock_synced).map(|t| format!("It's {t} in {}.", region::city_of(&r.zone))),
+                self.zone_note(&r),
             ),
             (Pick::Country, "Region", region::country_name(&r.country).to_string(), "Change the region", Some(region::units_line(&r.country))),
             (Pick::Language, "Language", region::language_name(&r.language).to_string(), "Change the language", (r.language != "en").then(|| "This installer stays in English.".to_string())),
@@ -1230,7 +1242,12 @@ impl App {
                 let said = w::text_nowrap(ui, Type::SysBodyBold, INK, &value);
                 w::status(ui, &format!("{label}: {value}"), said.rect);
                 ui.add_space(S8);
-                if w::link(ui, change).clicked() {
+                let link = w::link(ui, change);
+                // Next is off until this is chosen: a keyboard alone starts here
+                if self.take_focus(change) {
+                    link.request_focus();
+                }
+                if link.clicked() {
                     self.pick_filter.clear();
                     self.pick_at = None;
                     self.dialog = Dialog::Pick(what);
@@ -1267,16 +1284,17 @@ impl App {
             // places where it is as late as this PC's clock says come first
             if let (Pick::Zone, Some(clock)) = (what, self.snap.clock) {
                 let now_t = jiff::Timestamp::now();
-                let first = region::matching(clock, region::of_keyboard(&self.layout_id).1, now_t);
-                found.sort_by_key(|e| first.iter().position(|z| *z == e.id).unwrap_or(usize::MAX));
-                if let (Some(z), true) = (first.first(), self.pick_filter.is_empty()) {
-                    let time = region::time_in(z, region::of_keyboard(&self.layout_id).1, now_t).unwrap_or_default();
+                let country = region::of_keyboard(&self.layout_id).1;
+                if region::by_clock(&mut found, clock, country, now_t) > 0 && self.pick_filter.is_empty() {
+                    let time = region::time_in(found[0].id, country, now_t).unwrap_or_default();
                     w::para(ui, Type::Small, INK2, &format!("This PC's clock says {time}. Places with that time are listed first."));
                 }
             }
             // the arrows walk the list from what is chosen, Return takes the row they are on (else the first that
             // fits what was typed)
-            let start = if self.pick_filter.is_empty() { found.iter().position(|e| e.id == current).unwrap_or(0) } else { 0 };
+            let picked = if matches!(what, Pick::Zone) { self.city_chosen } else { None };
+            let is_current = |e: &region::Entry| e.id == current && e.city == picked;
+            let start = if self.pick_filter.is_empty() { found.iter().position(|e| is_current(e)).unwrap_or(0) } else { 0 };
             let (down, up, enter) = ui.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter)));
             let moved = down || up;
             if moved && !found.is_empty() {
@@ -1284,7 +1302,7 @@ impl App {
                 self.pick_at = Some((from + down as isize - up as isize).clamp(0, found.len() as isize - 1) as usize);
             }
             let asked = self.pick_at.is_some() || !self.pick_filter.trim().is_empty();
-            let mut chosen = found.get(self.pick_at.unwrap_or(0)).filter(|_| enter && r.lost_focus() && asked).map(|e| e.id);
+            let mut chosen = found.get(self.pick_at.unwrap_or(0)).filter(|_| enter && r.lost_focus() && asked).map(|e| (e.id, e.city));
             let (list, _) = ui.allocate_exact_size(vec2(ui.available_width(), 272.0), Sense::hover());
             let list = w::snap_rect(ui, list);
             ui.painter().rect_stroke(list, 0, Stroke::new(w::px(ui, 1.0), INK), StrokeKind::Inside);
@@ -1302,12 +1320,12 @@ impl App {
             scroll.show_rows(&mut lui, 34.0, found.len(), |ui, shown| {
                 for i in shown {
                     let e = found[i];
-                    let row = w::row(ui, &e.name, e.id == current);
+                    let row = w::row(ui, &e.name, is_current(e));
                     if self.pick_at == Some(i) {
                         ui.painter().rect_stroke(row.rect, 0, Stroke::new(w::px(ui, 2.0), INK), StrokeKind::Inside);
                     }
                     if row.clicked() {
-                        chosen = Some(e.id);
+                        chosen = Some((e.id, e.city));
                     }
                 }
             });
@@ -1315,9 +1333,9 @@ impl App {
                 lui.add_space(S24);
                 lui.vertical_centered(|ui| w::text(ui, Type::Small, INK2, none));
             }
-            if let Some(c) = chosen {
+            if let Some((c, city)) = chosen {
                 match what {
-                    Pick::Zone => self.zone_chosen = Some(c),
+                    Pick::Zone => (self.zone_chosen, self.city_chosen) = (Some(c), city),
                     Pick::Country => self.country_chosen = Some(c),
                     Pick::Language => self.language_chosen = Some(c),
                 }

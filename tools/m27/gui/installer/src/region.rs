@@ -2,6 +2,7 @@
 //! when the page opens. The guess uses only what is on this PC (another system's time zone, its own clock against the
 //! time it already asked the network for, the keyboard layout): no server is asked where the PC is. The engine writes the choice (anathema-rootapply, region.rs; the tables are shared).
 
+const CITIES: &str = include_str!("cities.tsv");
 const ZONES: &str = include_str!("../../../../../crates/anathema-rootapply/data/zones.tsv");
 const COUNTRIES: &str = include_str!("../../../../../crates/anathema-rootapply/data/countries.tsv");
 const LANGUAGES: &str = include_str!("../../../../../crates/anathema-rootapply/data/languages.tsv");
@@ -25,6 +26,8 @@ pub struct RegionChoice {
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub id: &'static str,
+    /// a city that keeps the zone's time without being its name ("Seattle")
+    pub city: Option<&'static str>,
     pub name: String,
     /// what typing searches besides the name
     pub also: String,
@@ -63,20 +66,36 @@ pub fn zone_name(zone: &str) -> String {
     }
 }
 
-/// Every time zone, by city.
+/// "Seattle, United States"
+fn place_name(place: &str, zone: &str) -> String {
+    match country_name(country_of(zone).unwrap_or("")) {
+        "" => place.to_string(),
+        country => format!("{place}, {country}"),
+    }
+}
+
+/// How well known an entry is: the smaller, the earlier; a place that is not on the list of cities last.
+fn fame(e: &Entry) -> usize {
+    let own = city(e.id);
+    let place = e.city.unwrap_or(&own);
+    rows(CITIES).position(|r| r[0] == place && r[1] == e.id).unwrap_or(usize::MAX)
+}
+
+/// Every time zone, by city, and the big cities that have none of their own.
 pub fn zones() -> Vec<Entry> {
-    let mut all: Vec<Entry> = rows(ZONES).map(|r| Entry { id: r[0], name: zone_name(r[0]), also: r[0].replace('_', " ") }).collect();
-    all.push(Entry { id: "UTC", name: "UTC".into(), also: "GMT universal".into() });
+    let mut all: Vec<Entry> = rows(ZONES).map(|r| Entry { id: r[0], city: None, name: zone_name(r[0]), also: r[0].replace('_', " ") }).collect();
+    all.extend(rows(CITIES).filter(|r| city(r[1]) != r[0]).map(|r| Entry { id: r[1], city: Some(r[0]), name: place_name(r[0], r[1]), also: String::new() }));
+    all.push(Entry { id: "UTC", city: None, name: "UTC".into(), also: "GMT universal".into() });
     all.sort_by(|a, b| a.name.cmp(&b.name));
     all
 }
 
 pub fn countries() -> Vec<Entry> {
-    rows(COUNTRIES).map(|r| Entry { id: r[0], name: r[1].into(), also: r[0].into() }).collect()
+    rows(COUNTRIES).map(|r| Entry { id: r[0], city: None, name: r[1].into(), also: r[0].into() }).collect()
 }
 
 pub fn languages() -> Vec<Entry> {
-    rows(LANGUAGES).map(|r| Entry { id: r[0], name: r[1].into(), also: r[2].into() }).collect()
+    rows(LANGUAGES).map(|r| Entry { id: r[0], city: None, name: r[1].into(), also: r[2].into() }).collect()
 }
 
 /// Whether what was typed starts a word of the entry ("new york", "york", "germ").
@@ -139,6 +158,20 @@ pub fn time_in(zone: &str, country: &str, at: jiff::Timestamp) -> Option<String>
 
 pub fn city_of(zone: &str) -> String {
     city(zone)
+}
+
+/// Puts the places where it is as late as the PC's clock says first: known cities before the rest, and among each the
+/// keyboard's country first. Returns how many of those there are.
+pub fn by_clock(list: &mut [&Entry], clock: i32, keyboard_country: &str, at: jiff::Timestamp) -> usize {
+    let there = matching(clock, keyboard_country, at);
+    list.sort_by_cached_key(|e| {
+        if !there.contains(&e.id) {
+            return (2, false, 0);
+        }
+        let fame = fame(e);
+        (u8::from(fame == usize::MAX), country_of(e.id) != Some(keyboard_country), fame)
+    });
+    list.iter().filter(|e| there.contains(&e.id)).count()
 }
 
 /// The zones where it is as late as the PC's clock says, the keyboard's country first.
@@ -234,6 +267,21 @@ mod tests {
     }
 
     #[test]
+    fn what_a_pc_can_say() {
+        // clock in UTC (Linux keeps it so) with its own setting: the setting is taken
+        assert_eq!(g("us", Some("America/Denver"), None).0, "America/Denver");
+        // Windows' setting and its clock, Arizona and India
+        assert_eq!(g("us", Some("US Mountain Standard Time"), Some(-420)).0, "America/Phoenix");
+        assert_eq!(g("us", Some("India Standard Time"), Some(330)).0, "Asia/Kolkata");
+        // Linux's setting with a clock on local time that agrees
+        assert_eq!(g("us", Some("America/Phoenix"), Some(-420)).0, "America/Phoenix");
+        // a clock that is wrong by some minutes or days says nothing, and nor does a PC with no network
+        assert_eq!(clock_offset(1_798_000_000 - 7 * 3600 + 420, 1_798_000_000), None);
+        assert_eq!(g("us", None, None).0, "");
+        assert_eq!(g("us", Some("America/Denver"), None).0, "America/Denver");
+    }
+
+    #[test]
     fn the_clock_with_a_national_keyboard() {
         assert_eq!(g("de", None, Some(60)), s("Europe/Berlin", "DE", "de"));
         assert_eq!(g("br", None, Some(-180)), s("America/Sao_Paulo", "BR", "pt-BR"));
@@ -254,6 +302,53 @@ mod tests {
         assert_eq!(clock_offset(real + 3600 + 420, real), None, "a clock that is wrong");
         assert_eq!(clock_offset(real - 400 * 86400, real), None, "an empty battery");
         assert!(matching(330, "IN", winter()).starts_with(&["Asia/Kolkata"]));
+    }
+
+    /// Names of the list's entries, the places with `clock`'s time first.
+    fn listed(keyboard_country: &str, clock: i32, at: jiff::Timestamp) -> (Vec<String>, usize) {
+        let all = zones();
+        let mut list: Vec<_> = all.iter().collect();
+        let n = by_clock(&mut list, clock, keyboard_country, at);
+        (list.iter().map(|e| e.name.clone()).collect(), n)
+    }
+
+    #[test]
+    fn known_cities_come_first_among_the_places_with_the_clocks_time() {
+        let (names, n) = listed("US", -420, winter());
+        assert_eq!(names[..3], ["Denver, United States", "Phoenix, United States", "Salt Lake City, United States"], "{:?}", &names[..n]);
+        let at = |name: &str| names.iter().position(|x| x.starts_with(name)).unwrap();
+        assert!(at("Albuquerque") < at("Boise") && at("Boise") < at("Cambridge Bay") && at("Cambridge Bay") < n, "{:?}", &names[..n]);
+        assert!(at("New York") >= n);
+        // Arizona keeps winter time: in summer it is as late there as in Los Angeles, and Denver is an hour ahead
+        let (names, n) = listed("US", -420, summer());
+        assert!(names[..n].contains(&"Phoenix, United States".to_string()) && names[..n].contains(&"Seattle, United States".to_string()));
+        assert!(!names[..n].contains(&"Denver, United States".to_string()), "{:?}", &names[..n]);
+        // half and three quarter hours
+        for (clock, first) in [(330, "Delhi, India"), (345, "Kathmandu, Nepal"), (570, "Adelaide, Australia"), (-210, "St Johns, Canada")] {
+            let at = if clock == 570 { summer() } else { winter() };
+            assert_eq!(listed("US", clock, at).0[0], first, "{clock}");
+        }
+        // a clock that says nothing orders nothing
+        assert_eq!(listed("US", 17, winter()).1, 0);
+    }
+
+    #[test]
+    fn big_cities_lead_to_their_zone() {
+        let all = zones();
+        for (typed, zone) in [("Seattle", "America/Los_Angeles"), ("Boston", "America/New_York"), ("San Francisco", "America/Los_Angeles"), ("Munich", "Europe/Berlin")] {
+            let found: Vec<_> = all.iter().filter(|e| matches(e, typed)).collect();
+            assert_eq!(found.len(), 1, "{typed}");
+            assert_eq!((found[0].id, found[0].city), (zone, Some(typed)));
+        }
+        // every city's zone exists, and none is listed twice
+        let mut seen = std::collections::HashSet::new();
+        for r in rows(CITIES) {
+            assert!(country_of(r[1]).is_some(), "{}", r[0]);
+            assert!(seen.insert(r[0]), "{}", r[0]);
+        }
+        for e in &all {
+            assert!(all.iter().filter(|o| o.name == e.name).count() == 1, "{}", e.name);
+        }
     }
 
     #[test]

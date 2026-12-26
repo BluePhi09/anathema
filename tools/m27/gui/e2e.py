@@ -273,12 +273,23 @@ def qemu(args, name, out, disk_args, visible, mem, smp, cpu, card=None):
            "-drive", f"if=pflash,format=raw,readonly=on,file={code}", "-drive", f"if=pflash,format=raw,file={nvram}",
            "-qmp", f"unix:{out / (name + '-qmp.sock')},server,nowait", "-serial", f"file:{out / name / 'serial.log'}",
            "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-tablet,bus=xhci.0", "-no-reboot"] + disk_args
+    if getattr(args, "rtc", None):
+        cmd += ["-rtc", args.rtc]
     (out / name).mkdir(parents=True, exist_ok=True)
     sock = out / (name + "-qmp.sock")
     if sock.exists():
         sock.unlink()
     with open(out / name / "qemu.err", "wb") as err:
         return subprocess.Popen(cmd, stderr=err)
+
+
+def region_page(d, city):
+    """The region page: the time zone is filled in only when the PC gave a sure one; else choose it by a city."""
+    d.wait(test=lambda s: s["ui"]["screen"] == "Region")
+    if not d.find("Next")["enabled"]:
+        d.click("Choose the time zone"); d.wait(test=lambda s: s["ui"].get("dialog") != "None")
+        d.type(city); d.key("Enter")
+    d.click("Next")
 
 
 def make_bystander(path, gib):
@@ -463,8 +474,7 @@ def install(a, out):
         if asked.get("serial") != "ANATHEMAE2E01":
             raise SystemExit(f"the erase question is not about the target: {asked}")
         d.click("Erase and install")
-        d.wait(test=lambda s: s["ui"]["screen"] == "Region")
-        d.click("Next")
+        region_page(d, a.zone)
         d.wait(test=lambda s: s["ui"]["screen"] == "Account")
         d.click("Full name"); d.type("Ada Lovelace")
         d.click("Password"); d.type(password)
@@ -639,6 +649,8 @@ def main():
     ap.add_argument("--user", default="ada", help="the installed account's short name, for asking the started system over ssh")
     ap.add_argument("--visible", action="store_true", help="show the guest in a window (it takes no keyboard or mouse unless clicked)")
     ap.add_argument("--skip-boot", action="store_true")
+    ap.add_argument("--zone", default="New York", help="city to pick when the installer has no sure time zone")
+    ap.add_argument("--rtc", help="QEMU -rtc, e.g. base=localtime; QEMU gives UTC without it")
     ap.add_argument("--card", choices=["venus"], help="a third start with a graphics card; it fails when the processor drew the desktop there")
     ap.add_argument("--card-only", action="store_true", help="with --boot-only: only the start with the card")
     ap.add_argument("--render-node", help="the host's card for --card, such as /dev/dri/renderD128 (default: the first AMD or Intel one)")
