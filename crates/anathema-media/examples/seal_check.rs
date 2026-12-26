@@ -1,6 +1,6 @@
 //! Checks every bundle of an installed disk against its own seal, without a Mac: what `codesign --verify` would say of
 //! the resources. Reads only. `seal_check DISK [VOLUME-NAME] > out.tsv`, one line per bundle and one per file that differs:
-//!   B bundle  slot3: ok|absent|other|unsigned|noexe  sealed files  differing
+//!   B bundle  slot3: ok|absent|other|unsigned|noexe  sealed files  differing  sha256 of CodeResources  program
 //!   F bundle  file  changed|missing|link|nested-missing|nested-cdhash|nested-ok|nested-req-ok|no-hash|extra
 //! extra = in the bundle, not in its seal, and none of the names Apple's rules leave out. Not looked at: certificates, whether requirements hold.
 use anathema_media::{apfs, plist::Value, plist_io};
@@ -78,7 +78,7 @@ fn main() -> Result<()> {
     eprintln!("{} paths", paths.len());
     let read = |p: &str| -> Option<Vec<u8>> { paths.get(p).filter(|e| e.0 == '-').and_then(|e| v.read_file(&v.inode(e.1).ok()?).ok()) };
     // the program of a bundle whose seal lies under `base`
-    let program = |base: &str| -> Option<Vec<u8>> {
+    let program_path = |base: &str| -> Option<String> {
         let (info, dir, bundle) = match base.strip_suffix("/Contents") {
             Some(b) => (format!("{base}/Info.plist"), format!("{base}/MacOS"), b),
             None if base.contains(".framework/Versions/") => (format!("{base}/Resources/Info.plist"), base.to_string(), base.split("/Versions/").next()?),
@@ -86,8 +86,9 @@ fn main() -> Result<()> {
         };
         let name = read(&info).and_then(|b| plist_io::parse_any(&b).ok()).and_then(|(p, _)| p.get("CFBundleExecutable").and_then(Value::as_str).map(str::to_string));
         let name = name.unwrap_or_else(|| bundle.rsplit('/').next().unwrap_or("").rsplit_once('.').map_or(String::new(), |x| x.0.to_string()));
-        read(&format!("{dir}/{name}"))
+        Some(format!("{dir}/{name}"))
     };
+    let program = |base: &str| read(&program_path(base)?);
     // the seal's folder for nested code named by its path
     let nested = |p: &str| -> Option<Vec<u8>> {
         if paths.get(p)?.0 == '-' {
@@ -174,7 +175,8 @@ fn main() -> Result<()> {
                 }
             }
         }
-        println!("B\t{base}\t{slot}\t{n}\t{bad}");
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        println!("B\t{base}\t{slot}\t{n}\t{bad}\t{hex}\t{}", program_path(base).unwrap_or_default());
     }
     Ok(())
 }
