@@ -75,7 +75,7 @@ pub fn named_for_va_list(name: &str) -> bool {
 }
 
 /// Call instruction (or tail jump) to an import -> what its caller shows. `takes_x8`: imports that read x8 as an ordinary
-/// argument (`objc_release_x8`).
+/// argument (`objc_release_x8`) or never get a result address in it (libSystem's).
 pub fn scan(p: &Program, takes_x8: &dyn Fn(usize) -> bool) -> HashMap<u64, Hint> {
     let mut out: HashMap<u64, Hint> = HashMap::new();
     let sites = sret_sites(p, takes_x8);
@@ -1013,6 +1013,27 @@ mod tests {
         // kept in the frame over another call
         let calls = [ADD_X3_X29_16, STR_X3_SP8, 0xd280_0003, ADRP_X9, LDR_X9, BLR_X9, LDR_X2_SP8, ADRP_X9, LDR_X9, BLR_X9, RET];
         assert_eq!(hints(&[&PROLOGUE, &calls]), vec![(12, va(2))]);
+    }
+
+    #[test]
+    fn libsystem_returns_nothing_in_memory() {
+        // Chromium: x8 = a frame address that nothing reads any more, then malloc; every other malloc got the hint with it
+        let mut m = image(&[&PROLOGUE[..], &[ADD_X8_SP8, ADRP_X9, LDR_X9, BLR_X9, ADRP_X9, LDR_X9, BLR_X9, RET]].concat());
+        m.imports = vec![crate::macho::Import { name: "_malloc".into(), lib_ordinal: 2, weak: false }];
+        let lib = |path: &str| {
+            let mut raw = vec![0u8; 24];
+            raw[8] = 24;
+            raw.extend(path.bytes().chain([0]));
+            crate::macho::LoadCmd { cmd: crate::macho::LC_LOAD_DYLIB, raw }
+        };
+        m.cmds = vec![lib("/usr/lib/libobjc.A.dylib"), lib("/usr/lib/libSystem.B.dylib")];
+        let p = Program::build(&m);
+        assert!(m.is_libsystem_c(0));
+        assert!(scan(&p, &|i| m.is_libsystem_c(i)).is_empty());
+        // the same function of another library
+        m.imports[0].lib_ordinal = 1;
+        assert!(!m.is_libsystem_c(0));
+        assert_eq!(scan(&p, &|i| m.is_libsystem_c(i)).len(), 2);
     }
 
     #[test]

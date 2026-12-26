@@ -163,8 +163,8 @@ fn resolve_inc_dir(rt_objs_dir: Option<&Path>, baked: &Path) -> Result<PathBuf, 
 }
 
 const RT_HEADERS: [&str; 5] = ["aot.h", "aot_pop.h", "aot_swlayout.h", "aot_swsigs.h", "aot_swtypes.h"];
-// aot_swhook.c first: it defines what aot_rt.c only has weakly, and the first definition counts (Obj::merge)
-const RT_FILES: [&str; 8] = ["aot_swhook.c", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_swlayout.c", "aot_spatial.s"];
+// aot_swhook.c and aot_addm.c first: they define what the others only have weakly, and the first definition counts (Obj::merge)
+const RT_FILES: [&str; 9] = ["aot_swhook.c", "aot_addm.c", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_swlayout.c", "aot_spatial.s"];
 
 /// The compiler command for one source file. `portable_inc` is the compiler's own header
 /// directory when no SDK may be used (the generated code only needs stdint.h and stddef.h).
@@ -541,7 +541,7 @@ fn boundary_report(m: &macho::Macho, p: &cfg::Program) -> std::collections::BTre
 }
 
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
-/// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
+/// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table), and the jump tables not followed.
 /// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary, `--dump-fp-calls`
 /// calls that may pass or return a struct of floating-point members, `--dump-variadic-sends` sends of variadic methods (argdump.rs).
 /// Signature inspection accepts thin x86_64 build outputs as well as the ARM input slice.
@@ -728,6 +728,9 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
                 cfg::Resolved::Table(ts) => println!("{a:x}\ttable {}", ts.iter().map(|t| format!("{t:x}")).collect::<Vec<_>>().join(",")),
             }
         }
+        p.called.iter().for_each(|(a, ts)| println!("{a:x}\tcalls {}", ts.iter().map(|t| format!("{t:x}")).collect::<Vec<_>>().join(",")));
+        p.guessed.iter().for_each(|a| println!("{a:x}\tguessed"));
+        p.unresolved_tables().iter().for_each(|a| println!("{a:x}\tnot followed"));
         return Ok(());
     }
     // Inspection is architecture-independent; do not send a translated x86_64 file
@@ -1111,20 +1114,25 @@ fn real_main() -> Result<(), String> {
 
     // Lift.
     let mut lf = lift::Lifter::new(&m, &p);
-    lf.hints = callsites::scan(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some());
+    let no_sret = |i: usize| bridge::reg_arg(&m.imports[i].name).is_some() || m.is_libsystem_c(i);
+    lf.hints = callsites::scan(&p, &no_sret);
     lf.wide = callsites::wide_calls(&p, bridge::STACK_WORDS, &|i| bridge::may_be_wide(&m.imports[i].name), &|i| swift_sig::stack_words(&m.imports[i].name).1);
     let cut = callsites::cut_calls(&p, &|i, a| bridge::words_given(i.map(|i| m.imports[i].name.as_str()), lf.wide.get(&a).copied()), &|i| swift_sig::stack_words(&m.imports[i].name));
     for (a, i, n, g) in &cut {
         let to = i.map_or("a function pointer", |i| m.imports[i].name.as_str());
         eprintln!("m27aot: warning: the call at {a:#x} to {to} has {n} words of stack arguments, but an x86_64 callee gets {g}");
     }
-    // M27AOT_SRET_LOG=1: which rule gave each call its struct-return hint
+    // M27AOT_SRET_LOG=1 (or only): which rule gave each call its struct-return hint
     if std::env::var_os("M27AOT_SRET_LOG").is_some() {
-        for (a, i, why) in callsites::sret_reasons(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some()) {
+        for (a, i, why) in callsites::sret_reasons(&p, &no_sret) {
             let n = &m.imports[i].name;
             // bridge::may_sret drops the hint for Swift (x8 goes on in rax), objc_ and the runtime calls that take no result address
             let used = if bridge::may_sret(n) { "" } else { " [not used for this import]" };
-            eprintln!("m27aot-sret: {a:#x} {n}: {why}{used}");
+            eprintln!("m27aot-sret: {a:#x} {n} [{}]: {why}{used}", m.library_of(i).unwrap_or("?"));
+        }
+        // "only": a survey of many programs needs no translation
+        if std::env::var("M27AOT_SRET_LOG").as_deref() == Ok("only") {
+            return Ok(());
         }
     }
     let mut decls = String::from("#include \"aot.h\"\n");
@@ -1374,6 +1382,11 @@ fn real_main() -> Result<(), String> {
     if need_spatial && !portable {
         files.push(rtdir.join("aot_spatial.s"));
     }
+    // methods with a struct or many arguments, added at run time: typed entries for native code
+    let need_addm = m.imports.iter().any(|i| matches!(bridge::classify(&i.name), bridge::Kind::GetImp(2..)));
+    if need_addm && !portable {
+        files.push(rtdir.join("aot_addm.c"));
+    }
     let mut inc_dir = rtdir.clone();
     // a missing compiler only matters if something is left to compile (the Cranelift backend needs none)
     let mut cc_missing = None;
@@ -1403,7 +1416,7 @@ fn real_main() -> Result<(), String> {
         report_set(|r| r.rt_stamp = stamp_txt.trim().to_string());
         inc_dir = resolve_inc_dir(Some(&dir), &rtdir)?;
         for f in RT_FILES {
-            if (f == "aot_cxx.cpp" && !need_cxx) || (f == "aot_spatial.s" && !need_spatial) || (matches!(f, "aot_swlayout.c" | "aot_swhook.c") && !need_layouts) {
+            if (f == "aot_cxx.cpp" && !need_cxx) || (f == "aot_spatial.s" && !need_spatial) || (f == "aot_addm.c" && !need_addm) || (matches!(f, "aot_swlayout.c" | "aot_swhook.c") && !need_layouts) {
                 continue;
             }
             let o = dir.join(format!("{f}.o"));
