@@ -19,9 +19,11 @@ struct Patch {
     /// where `old` is, or [`FIND`]
     at: u64,
     old: &'static [u8],
-    /// instead of `old`: the SHA-256 of all the bytes that `new` replaces. Only for a patch macOS runs without (it makes
-    /// something faster): over other bytes it is left out and the log says so, where a patch with `old` is an error
+    /// instead of `old`: the SHA-256 of all the bytes that `new` replaces
     old_sha256: Option<&'static str>,
+    /// other bytes there are an error. false only for a patch with a hash that macOS runs without (it makes something
+    /// faster): over other bytes that one is left out and the log says so
+    must_fit: bool,
     new: &'static [u8],
     what: &'static str,
 }
@@ -34,6 +36,7 @@ impl Patch {
         }
         if let Some(hash) = self.old_sha256 {
             let same = format!("{:x}", Sha256::digest(have)) == hash;
+            ensure!(same || !self.must_fit, "{rel}+{at}: other code than expected ({}); this is not the 27.3 {} cache", self.what, crate::fetch::BUILD);
             if !same {
                 crate::ev::warn(self.left_out(rel, at));
             }
@@ -53,16 +56,19 @@ const FIND: u64 = u64::MAX;
 
 macro_rules! patch {
     ($file:expr, $at:expr, $old:expr, $new:expr, $what:expr) => {
-        Patch { file: $file, at: $at, old: &$old, old_sha256: None, new: &$new, what: $what }
+        Patch { file: $file, at: $at, old: &$old, old_sha256: None, must_fit: true, new: &$new, what: $what }
     };
     (sha256 $file:expr, $at:expr, $old:expr, $new:expr, $what:expr) => {
-        Patch { file: $file, at: $at, old: &[], old_sha256: Some($old), new: &$new, what: $what }
+        Patch { file: $file, at: $at, old: &[], old_sha256: Some($old), must_fit: false, new: &$new, what: $what }
+    };
+    (must sha256 $file:expr, $at:expr, $old:expr, $new:expr, $what:expr) => {
+        Patch { file: $file, at: $at, old: &[], old_sha256: Some($old), must_fit: true, new: &$new, what: $what }
     };
 }
 
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
-const PATCHES: [Patch; 19] = [
+const PATCHES: [Patch; 20] = [
     // CoreDisplay keeps IOPresentment off when no framebuffer's class name is Intel's, AMD's, NVIDIA's or Apple's paravirtual
     // one. The byte is what its classifier answers for "none of them" (1, unknown); 2 is the integrated GPU's answer, without
     // naming our classes after a GPU maker. It only lets CoreDisplay look for display pipes: at every start it goes back to
@@ -88,6 +94,10 @@ const PATCHES: [Patch; 19] = [
     // isn't linearized at its first try. Without this call 10000 refusals pass and leak nothing.
     patch!("", 84627536, [0x4c, 0x89, 0xf7, 0xe8, 0xb6, 0x1d, 0x97, 0x00], [0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00], "fix273pdf CoreGraphics: a refused PDF no longer ends the program"),
     patch!(".02", 8369072, [0x41, 0xff, 0xd7, 0x48, 0x89, 0x83, 0x70, 0x01, 0x00, 0x00], [0x31, 0xc0, 0x90, 0x48, 0x89, 0x83, 0x70, 0x01, 0x00, 0x00], "fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil"),
+    // An OpenGL surface without any area (0x0, 480x0) ended its program at the first frame: Telegram, seconds after its
+    // start. It gets the bits of one pixel now, so the software renderer has something to lock, to draw into and to give
+    // back when the surface gets a size. No check is relaxed. gen_cache.py explains the code.
+    patch!(must sha256 "", 95102949, "2fb06c8821cdf07d93a643e4b0016b37ec6f18476d2e2696b29296e2e31b9e65", [0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f, 0x66, 0x48, 0x0f, 0x6e, 0xd0, 0xf2, 0x0f, 0x10, 0x45, 0x80, 0xf2, 0x0f, 0x5f, 0xc2, 0xf2, 0x0f, 0x10, 0x4d, 0x90, 0xf2, 0x0f, 0x5f, 0xca, 0xf2, 0x0f, 0x11, 0x4d, 0x90, 0x75, 0x4c, 0xf2, 0x48, 0x0f, 0x2c, 0xf0, 0xf2, 0x48, 0x0f, 0x2c, 0xd1, 0xeb, 0x1e, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc], "fix273gl SkyLight: an empty window lends OpenGL one pixel to draw into"),
     // SECURITY, an accepted relaxed check (PROGRESS.md 2026-12-16): nothing is sandboxed here (fix273m), so no app extension
     // has a container and all of them died with "plugin has invalid sandbox or container: error 22". A missing container is
     // accepted only when the extension's own program is under /System (not /System/Volumes), where only root can put one.
@@ -100,7 +110,7 @@ const PATCHES: [Patch; 19] = [
     patch!(sha256 "", 441285948, "5436c29c99cb5228b272595f7f2bfe99a04c32a9c64aa731e66cfc43c26b393b", [0x49, 0x8b, 0x37, 0x48, 0x8d, 0xbd, 0xb0, 0xfa, 0xff, 0xff, 0xe8, 0xcd, 0x37, 0x12, 0x00, 0x66, 0x0f, 0x5a, 0x00, 0x0f, 0x59, 0xc0, 0xf2, 0x0f, 0x7c, 0xc0, 0xb9, 0x00, 0x00, 0x80, 0x3d, 0xf3, 0x0f, 0x5f, 0x05, 0xf4, 0xff, 0xff, 0xff, 0xf3, 0x0f, 0x51, 0xc0, 0x0f, 0x5a, 0xc0, 0x0f, 0x11, 0x00, 0x66, 0x0f, 0xc6, 0xc0, 0x01, 0x0f, 0x11, 0x40, 0x10, 0x90], "fix273im RenderBox makes the line masks of icons at the size they are drawn"),
     // the processor's own name where AppleSystemInfo's table of Apple's chips says "Unknown": the whole of CopyCPUKind
     // is replaced by tools/m27/r273/pipeline/cpuname.c. The expected bytes are only the beginning of what it replaces.
-    Patch { file: ".01", at: 381049128, old: &[0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18, 0x41, 0x89, 0xfd, 0x48, 0x8b, 0x05, 0x9d], old_sha256: None, new: include_bytes!("../../../tools/m27/r273/pipeline/cpuname.26C62.bin"), what: "fix273cn AppleSystemInfo processor name from the processor" },
+    Patch { file: ".01", at: 381049128, old: &[0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18, 0x41, 0x89, 0xfd, 0x48, 0x8b, 0x05, 0x9d], old_sha256: None, must_fit: true, new: include_bytes!("../../../tools/m27/r273/pipeline/cpuname.26C62.bin"), what: "fix273cn AppleSystemInfo processor name from the processor" },
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
     // no CPU device in OpenCL, as on an arm64 Mac: without Metal, Core Image then draws with its own software renderer
     // instead of libraries that dyld refuses (Preview's pictures were blank). gen_cache.py's opencl_site says it all.
@@ -741,7 +751,7 @@ mod tests {
         assert!(theirs.len() >= 14 && py.contains("what = 'unwind273 "), "gen_cache.py is written differently now");
         let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
         // gen_cache.py works unwind273's bytes out from the cache, and has opencl273's text outside the list
-        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| !["unwind273", "opencl273"].contains(&&*name(p.what))).map(|p| (name(p.what), p.old_sha256.map_or(hex(p.old), |h| format!("sha256:{h}")), hex(p.new))).collect();
+        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| !["unwind273", "opencl273"].contains(&&*name(p.what))).map(|p| (name(p.what), p.old_sha256.map_or(hex(p.old), |h| format!("sha256{}:{h}", if p.must_fit { "!" } else { "" })), hex(p.new))).collect();
         assert_eq!(ours.len() + 2, PATCHES.len());
         let cl = PATCHES.iter().find(|p| name(p.what) == "opencl273").unwrap();
         let text = |b: &[u8]| std::str::from_utf8(b).unwrap().trim_matches('\0').to_string();
@@ -776,6 +786,22 @@ mod tests {
         let max = p.new.windows(4).position(|w| w == [0xf3, 0x0f, 0x5f, 0x05]).unwrap() + 4;
         let number = (max as i32 + 4 + int(max)) as usize;
         assert_eq!((p.new[number - 1], f32::from_le_bytes(p.new[number..number + 4].try_into().unwrap())), (0xb9, 0.0625));
+    }
+
+    /// The empty OpenGL surface patch: one page, never left out silently, and both its ways on
+    /// go where Apple's code goes on. test_empty_gl.py runs the bytes.
+    #[test]
+    fn the_empty_gl_surface_patch_must_fit() {
+        const SKYLIGHT: u64 = 95102949 - 0x897e5; // where the library lies in the file
+        assert_eq!(super::patches(super::MAIN).iter().filter(|p| p.what.starts_with("fix273gl ")).count(), 1);
+        let p = super::PATCHES.iter().find(|p| p.what.starts_with("fix273gl ")).unwrap();
+        assert_eq!((p.file, p.new.len(), p.must_fit), ("", 82, true));
+        assert_eq!(p.at / 4096, (p.at + 81) / 4096, "one page");
+        assert!(!p.wanted(p.new, "", 0).unwrap(), "in place already");
+        assert!(p.wanted(&[0; 82], "cache", 7).unwrap_err().to_string().starts_with("cache+7: other code than expected (fix273gl "));
+        let goes_to = |jump: usize| p.at - SKYLIGHT + jump as u64 + 2 + u64::from(p.new[jump + 1]);
+        assert_eq!((p.new[38], goes_to(38)), (0x75, 0x89859), "an update is running");
+        assert_eq!((p.new[50], goes_to(50)), (0xeb, 0x89837), "one has to begin");
     }
 
     #[test]
@@ -1066,7 +1092,7 @@ mod tests {
         fake_cache(&stock);
         let rel = super::DRIVERKIT;
         // fake_cache's byte i is i * 7 % 251
-        let patch = super::Patch { old_sha256: None, file: "", at: 5000, old: &[111, 118], new: &[1, 2], what: "test" };
+        let patch = super::Patch { old_sha256: None, must_fit: true, file: "", at: 5000, old: &[111, 118], new: &[1, 2], what: "test" };
         let src = crate::inputs::Loc::whole(stock.clone());
         super::cache(&src, &d.join("copied"), rel, &[&patch]).unwrap();
         super::cache_described(&src, &d.join("described"), rel, &[&patch]).unwrap();
@@ -1079,7 +1105,7 @@ mod tests {
         assert_eq!(made, copied);
         assert_eq!(copied[4999..5003], [104, 1, 2, 125]);
         // a text looked for ends up in the same place both ways
-        let found = super::Patch { old_sha256: None, file: "", at: super::FIND, old: &[111, 118, 125, 132, 139, 146], new: &[1, 118, 125, 132, 139, 146], what: "test" };
+        let found = super::Patch { old_sha256: None, must_fit: true, file: "", at: super::FIND, old: &[111, 118, 125, 132, 139, 146], new: &[1, 118, 125, 132, 139, 146], what: "test" };
         let once = super::Patch { at: super::FIND, old: b"ANATHEMA-DCACHE", new: b"XNATHEMA-DCACHE", ..found };
         let mut bytes = std::fs::read(&stock).unwrap();
         bytes[7000..7015].copy_from_slice(once.old);
@@ -1097,11 +1123,11 @@ mod tests {
         assert!(super::cache(&src, &d.join("wrong"), rel, &[&found]).is_err());
         assert!(super::cache_described(&src, &d.join("wrong"), rel, &[&found]).is_err());
         // bytes that are not the expected ones are refused either way
-        let wrong = super::Patch { old_sha256: None, file: "", at: 5000, old: &[0, 0], new: &[1, 2], what: "test" };
+        let wrong = super::Patch { old_sha256: None, must_fit: true, file: "", at: 5000, old: &[0, 0], new: &[1, 2], what: "test" };
         assert!(super::cache(&src, &d.join("wrong"), rel, &[&wrong]).is_err());
         assert!(super::cache_described(&src, &d.join("wrong"), rel, &[&wrong]).is_err());
         // expected bytes known by their hash only: the same result
-        let hashed = super::Patch { old: &[], old_sha256: Some("5e1c26b2f7c5b8ae6e0b3da7fcc99b841697e85d65febbb57f24b2b7a199b037"), ..patch };
+        let hashed = super::Patch { old: &[], old_sha256: Some("5e1c26b2f7c5b8ae6e0b3da7fcc99b841697e85d65febbb57f24b2b7a199b037"), must_fit: false, ..patch };
         super::cache(&src, &d.join("hashed"), rel, &[&hashed]).unwrap();
         assert_eq!(std::fs::read(d.join("hashed")).unwrap(), copied);
         super::cache_described(&src, &d.join("hashed"), rel, &[&hashed]).unwrap();
@@ -1115,9 +1141,16 @@ mod tests {
         assert_eq!(std::fs::read(d.join("left")).unwrap(), copied);
         assert_eq!(std::fs::read(d.join(format!("left{}", anathema_rootapply::tree::Patched::SUFFIX))).unwrap(), desc);
         assert_eq!(std::fs::read_to_string(&log).unwrap().matches(&elsewhere.left_out(rel, 5001)).count(), 2);
+        // unless it must fit: then other bytes are an error either way, and over its own it goes in as before
+        let strict = super::Patch { must_fit: true, ..hashed };
+        super::cache(&src, &d.join("strict"), rel, &[&strict]).unwrap();
+        assert_eq!(std::fs::read(d.join("strict")).unwrap(), copied);
+        let strict = super::Patch { must_fit: true, ..elsewhere };
+        let refused = [super::cache(&src, &d.join("wrong"), rel, &[&strict]), super::cache_described(&src, &d.join("wrong"), rel, &[&strict])];
+        assert!(refused.iter().all(|r| r.as_ref().is_err_and(|e| format!("{e:#}").contains("other code than expected"))));
         // a patch longer than the bytes it expects (a whole function): refused when they differ, left alone when in place
-        let long = super::Patch { old_sha256: None, file: "", at: 5000, old: &[111, 118], new: &[9, 8, 7, 6, 5], what: "test" };
-        let other = super::Patch { old_sha256: None, file: "", at: 5001, old: &[111, 118], new: &[9, 8, 7, 6, 5], what: "test" };
+        let long = super::Patch { old_sha256: None, must_fit: true, file: "", at: 5000, old: &[111, 118], new: &[9, 8, 7, 6, 5], what: "test" };
+        let other = super::Patch { old_sha256: None, must_fit: true, file: "", at: 5001, old: &[111, 118], new: &[9, 8, 7, 6, 5], what: "test" };
         super::cache(&src, &d.join("long"), rel, &[&long]).unwrap();
         assert_eq!(std::fs::read(d.join("long")).unwrap()[4999..5006], [104, 9, 8, 7, 6, 5, 146]);
         super::cache(&crate::inputs::Loc::whole(d.join("long")), &d.join("again"), rel, &[&long]).unwrap();

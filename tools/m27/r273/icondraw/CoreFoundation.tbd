@@ -1,0 +1,11 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation'
+current-version: 1
+exports:
+  - targets:     [ x86_64-macos ]
+    symbols:       [ _CFDataGetBytePtr, _CFDataGetLength, _CFGetTypeID, _CFRelease, ___CFConstantStringClassReference ]
+    objc-classes:  [ NSConstantArray, NSData, NSMutableArray, NSMutableData ]
+    objc-eh-types: [ NSException ]
+...

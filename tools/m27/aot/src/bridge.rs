@@ -803,6 +803,7 @@ const SSL_CIPHER: &[(&str, u8)] = &[
 
 /// Imports whose arguments or results differ between the two in a way of their own, and the runtime function for each
 const RT_FN: &[(&str, &str)] = &[
+    ("_dyld_lazy_load", "aot_lazy_load_call"),
     ("ffi_call", "aot_ffi_call"),
     ("ffi_closure_alloc", "aot_ffi_closure_alloc"),
     ("ffi_prep_cif", "aot_ffi_prep_cif"),
@@ -2043,6 +2044,12 @@ mod va_tests {
         assert!(TAKES_VA_LIST.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(crate::variadic_db::C_TAKES_VA_LIST.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(crate::variadic_db::C_VARIADIC.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+    #[test]
+    fn lazy_loader_keeps_the_callers_arguments() {
+        assert!(matches!(classify("__dyld_lazy_load"), Kind::Rt("aot_lazy_load_call")));
+        let c = emit(&[(0, "__dyld_lazy_load".into())]).1;
+        assert!(c.contains("__asm__(\"_aot_dyld_lazy_load\"); aot_lazy_load_call(c, (u64)t_0)"), "{c}");
     }
     #[test]
     fn private_variadics() {

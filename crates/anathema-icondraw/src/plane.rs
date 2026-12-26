@@ -37,7 +37,7 @@ macro_rules! wide {
 }
 pub(crate) use wide;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Plane {
     pub side: usize,
     v: Vec<f32>,
@@ -80,7 +80,12 @@ impl Area {
         self.x1 <= self.x0 || self.y1 <= self.y0
     }
     pub fn grow(&self, by: usize, side: usize) -> Self {
-        Area { x0: self.x0.saturating_sub(by), y0: self.y0.saturating_sub(by), x1: (self.x1 + by).min(side), y1: (self.y1 + by).min(side) }
+        Area {
+            x0: self.x0.saturating_sub(by),
+            y0: self.y0.saturating_sub(by),
+            x1: self.x1.saturating_add(by).min(side),
+            y1: self.y1.saturating_add(by).min(side),
+        }
     }
     pub fn join(&self, o: &Area) -> Self {
         Area { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
@@ -106,7 +111,11 @@ fn gauss(sigma: f32) -> Vec<f32> {
 
 /// Blurs what lies in `b`, taking everything outside as empty.
 pub fn blur(p: &mut Plane, tmp: &mut Plane, b: Area, sigma: f32) {
-    let k = gauss(sigma);
+    blur_with(p, tmp, b, &gauss(sigma));
+}
+
+/// The same with weights of one's own, an odd number of them.
+pub fn blur_with(p: &mut Plane, tmp: &mut Plane, b: Area, k: &[f32]) {
     let (r, n) = (k.len() / 2, b.x1 - b.x0);
     let mut line = vec![0.0; n + 2 * r];
     for y in b.y0..b.y1 {
@@ -186,11 +195,52 @@ impl Up {
         if self.f == 1 {
             return between(o, &a[x0..], &b[x0..], t);
         }
-        for (o, &(i, w)) in o.iter_mut().zip(&self.at[x0..]) {
-            let i = i as usize;
-            let (g, h) = (a[i] + t * (b[i] - a[i]), a[i + 1] + t * (b[i + 1] - a[i + 1]));
-            *o = g + w * (h - g);
+        let at = &self.at[x0..][..o.len()];
+        let (Some(first), Some(last)) = (at.first(), at.last()) else { return };
+        let (first, last) = (first.0 as usize, last.0 as usize + 2);
+        // the canvas has 1024 rows at the most
+        let mut row = [0.0; 512];
+        let row = &mut row[..last - first];
+        between(row, &a[first..last], &b[first..last], t);
+        across(o, at, row, self.f);
+    }
+}
+
+wide! {
+    /// Between the pixels of `row`, `f` for each. `at` says where the first and the last few lie.
+    fn across(o: &mut [f32], at: &[(u32, f32)], row: &[f32], f: usize) {
+        #[inline(always)]
+        fn blocks<const F: usize>(o: &mut [f32], row: &[f32]) -> usize {
+            let weights: [f32; F] = std::array::from_fn(|i| (i as f32 + 0.5) / F as f32);
+            let (blocks, _) = o.as_chunks_mut::<F>();
+            for (o, g) in blocks.iter_mut().zip(row.windows(2)) {
+                for (o, w) in o.iter_mut().zip(weights) {
+                    *o = g[0] + w * (g[1] - g[0]);
+                }
+            }
+            blocks.len().min(row.len() - 1) * F
         }
+        let first = at[0].0;
+        let one = |o: &mut [f32], at: &[(u32, f32)]| {
+            for (o, (i, w)) in o.iter_mut().zip(at) {
+                let i = (i - first) as usize;
+                *o = row[i] + w * (row[i + 1] - row[i]);
+            }
+        };
+        // a block begins where the weight is the smallest there is
+        let begin = at.iter().position(|a| a.1 == 0.5 / f as f32).unwrap_or(o.len());
+        one(&mut o[..begin], &at[..begin]);
+        if begin == o.len() {
+            return;
+        }
+        let from = &row[(at[begin].0 - first) as usize..];
+        let done = begin
+            + match f {
+                2 => blocks::<2>(&mut o[begin..], from),
+                4 => blocks::<4>(&mut o[begin..], from),
+                _ => 0,
+            };
+        one(&mut o[done..], &at[done..]);
     }
 }
 

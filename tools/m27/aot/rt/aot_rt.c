@@ -1801,6 +1801,21 @@ void aot_dyld_lazy_load(u32 *loaded, const void *mh) {
     pthread_mutex_unlock(&lock);
 }
 
+/* A call of it. The program's helper (ld's `f$lazyLoadStub`) runs with the arguments of the call it helps in their
+ * registers and saves x0, x1 and lr only: on arm64 dyld keeps all the others. An ordinary call leaves its results, or what
+ * is in their registers, in x0-x3 and v0-v3, so the first call into every library got a wrong third and fourth argument
+ * and wrong floating-point ones (xpcproxy: xpc_support_copy_bundle_path, "bundle_path_out != NULL"; no SMLoginItem
+ * helper and nothing else that takes that way started). */
+void aot_lazy_load_call(cpu_t *c, u64 target) {
+    u64 x[9];
+    __typeof__(c->v[0]) v[8];
+    memcpy(x, c->x, sizeof x);
+    memcpy(v, c->v, sizeof v);
+    aot_call_generic(c, target);
+    memcpy(c->x, x, sizeof x);
+    memcpy(c->v, v, sizeof v);
+}
+
 /* aot_icall for a call site that set x8 to a stack buffer just before (see Lifter::sret_indirect).
  * Arm callees, of this image or of another translated one (KeePassXC: QtGui calling a QtWidgets virtual that returns a
  * QStringList), read x8 themselves. An x86 C/C++ callee returning a struct in memory

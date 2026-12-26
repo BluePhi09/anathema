@@ -149,6 +149,15 @@ name = "anathema-icondraw"
 version = "0.1.0"
 
 [[package]]
+name = "anathema-iconservice"
+version = "0.1.0"
+dependencies = [
+ "anathema-icondraw",
+ "anyhow",
+ "lzfse_rust",
+]
+
+[[package]]
 name = "anathema-kc"
 version = "0.1.0"
 dependencies = [

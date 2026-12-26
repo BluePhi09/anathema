@@ -261,6 +261,7 @@ fn lazy_load_for_x86(m: &Macho, blob: &mut [u8], out: &mut [u8]) -> Result<(), S
     }
     let fmt = rd16(blob, 10);
     let mask = match fmt {
+        2 | 6 => return Ok(()), // a plain arm64 program: x86_64's own format
         9 => 0xffff,
         12 => 0xff_ffff,
         f => return Err(format!("lazy load dylib info: pointer format {f}")),
@@ -1251,6 +1252,14 @@ mod lazy_load_tests {
             assert_eq!(get(&out, 0x8020), (1 << 63) | (2 << 51));
             assert_eq!(get(&out, 0x8028), (1 << 63) | 1);
         }
+    }
+
+    #[test]
+    fn a_plain_arm64_chain_stays() {
+        let (m, mut out) = image();
+        let (mut b, before) = (blob(6), out.clone());
+        lazy_load_for_x86(&m, &mut b, &mut out).unwrap();
+        assert!(b == blob(6) && out == before);
     }
 
     #[test]

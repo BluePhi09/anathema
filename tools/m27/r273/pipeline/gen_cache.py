@@ -76,6 +76,16 @@ PATCHES = [
     # x86_64 only: a program often ended after CoreGraphics had refused a PDF (see payload.rs). One call -> one long nop
     (CG, '_CGPDFDocumentCreateWithProvider', 0xf4e, '4c89f7e8b61d9700', '0f1f840000000000',
      'fix273pdf CoreGraphics: a refused PDF no longer ends the program'),
+    # An OpenGL surface without any area (0x0, 480x0) ended its program at the first frame (Telegram, seconds after its
+    # start): a window without pixels has no backing store that could be put into an update, so there was nothing to
+    # draw into and no update to end. A width or height below 1 is 1 here, so there is always one pixel:
+    #   w = max(w, 1); h = max(h, 1), kept in its slot, where the length of the bits is worked out from it;
+    #   on to the running update if there is one (the zero flag on entry), else begin one with (int)w, (int)h
+    # Sizes of 1 and more give the numbers they gave before. The rest of the 82 bytes is int3. test_empty_gl.py runs them.
+    (SL, '_SLSGetWindowBackingStoreInformation', 0x111,
+     'sha256!:2fb06c8821cdf07d93a643e4b0016b37ec6f18476d2e2696b29296e2e31b9e65',
+     '48b8000000000000f03f66480f6ed0f20f104580f20f5fc2f20f104d90f20f5fcaf20f114d90754cf2480f2cf0f2480f2cd1eb1ecccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+     'fix273gl SkyLight: an empty window lends OpenGL one pixel to draw into'),
     # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
     (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
      '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),
@@ -221,7 +231,11 @@ def opencl_site(cache):
 
 def wanted(have, old, where, what):
     """Whether the patch goes over the bytes have (hex). An old that is a hash (of all the bytes new replaces) belongs to a
-    patch macOS runs without: over other code it is left out."""
+    patch macOS runs without: over other code it is left out. With sha256! the patch must fit, and other code stops the build."""
+    if old.startswith('sha256!:'):
+        if hashlib.sha256(bytes.fromhex(have)).hexdigest() != old[8:]:
+            sys.exit(f'{where}: other code than expected ({what}); not the code this patch was made for')
+        return True
     if old.startswith('sha256:'):
         same = hashlib.sha256(bytes.fromhex(have)).hexdigest() == old[7:]
         if not same:
