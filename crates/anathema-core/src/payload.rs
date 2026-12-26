@@ -68,7 +68,7 @@ macro_rules! patch {
 
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
-const PATCHES: [Patch; 22] = [
+const PATCHES: [Patch; 23] = [
     // CoreDisplay keeps IOPresentment off when no framebuffer's class name is Intel's, AMD's, NVIDIA's or Apple's paravirtual
     // one. The byte is what its classifier answers for "none of them" (1, unknown); 2 is the integrated GPU's answer, without
     // naming our classes after a GPU maker. It only lets CoreDisplay look for display pipes: at every start it goes back to
@@ -85,6 +85,12 @@ const PATCHES: [Patch; 22] = [
     patch!("", 96377426, [0x83, 0xbd, 0xf0, 0xfc, 0xff, 0xff, 0x05], [0x83, 0xbd, 0xf0, 0xfc, 0xff, 0xff, 0x7f], "fix45 mode gate"),
     patch!("", 96378826, [0x83, 0xbd, 0xd0, 0xfd, 0xff, 0xff, 0x04], [0x83, 0xbd, 0xd0, 0xfd, 0xff, 0xff, 0x7f], "fix45 record gate"),
     patch!("", 287489933, [0x0f, 0x84, 0x7b, 0x0f, 0x00, 0x00], [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00], "fix63 ogl prepare_layers_roi assert"),
+    // With Metal on, anything that lights the microphone, camera or screen indicator ended the session, and so did the window
+    // share picker: the indicator's colour filter asks for the real display behind the one it is drawn on, and for the
+    // stand-in that SkyLight draws through, QuartzCore hands out SkyLight's private data as if it were a display. The
+    // stand-in never has a real display behind it: it answers "none" now, which every caller accepts (colours not inverted).
+    // The whole function is compared, only the load of the answer changes. Real displays have a function of their own.
+    patch!("", 288381938, [0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x47, 0x10, 0x5d, 0xc3], [0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x66, 0x90, 0x5d, 0xc3], "fix273nd QuartzCore: the stand-in display SkyLight draws through has no real display behind it"),
     patch!("", 239422004, [0x55, 0x48, 0x89, 0xe5], [0xc3, 0x48, 0x89, 0xe5], "fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret"),
     patch!("", 133768188, [0x85, 0xc0, 0x75, 0x10], [0x85, 0xc0, 0xeb, 0x10], "fix273y libxpc _xpc_objc_main sandbox_check trap skipped"),
     patch!("", 99429317, [0x84, 0xc0, 0x74, 0x2e], [0x84, 0xc0, 0xeb, 0x2e], "fix273cs SkyLight XSecureCursorPositionTakeAssertion refused"),
@@ -867,6 +873,29 @@ mod tests {
         let max = p.new.windows(4).position(|w| w == [0xf3, 0x0f, 0x5f, 0x05]).unwrap() + 4;
         let number = (max as i32 + 4 + int(max)) as usize;
         assert_eq!((p.new[number - 1], f32::from_le_bytes(p.new[number..number + 4].try_into().unwrap())), (0xb9, 0.0625));
+    }
+
+    /// The stand-in display's patch: Apple's ten bytes are changed, changed ones are left alone, anything else stops the
+    /// build. Only the four bytes that load the answer differ, and they lie in one page.
+    #[test]
+    fn the_stand_in_display_has_none_behind_it() {
+        let main = super::patches(super::MAIN);
+        let found: Vec<_> = main.iter().filter(|p| p.what.starts_with("fix273nd ")).collect();
+        let [p] = found[..] else { panic!("{} patches", found.len()) };
+        assert_eq!((p.at, p.old.len(), p.new.len(), p.must_fit), (0x1130_5bf2, 10, 10, true));
+        assert_eq!(p.at / 4096, (p.at + 9) / 4096, "one page");
+        assert!(p.wanted(p.old, "cache", p.at).unwrap(), "Apple's bytes");
+        assert!(!p.wanted(p.new, "cache", p.at).unwrap(), "in place already");
+        for i in 0..10 {
+            for b in [p.old, p.new] {
+                let mut other = b.to_vec();
+                other[i] ^= 0x40;
+                let e = p.wanted(&other, "cache", p.at).unwrap_err().to_string();
+                assert!(e.starts_with("cache+288381938: unexpected bytes (fix273nd "), "byte {i}: {e}");
+            }
+        }
+        // xor eax, eax and a two-byte nop where the answer was loaded; frame set-up and return stay
+        assert_eq!((&p.new[..4], &p.new[4..8], &p.new[8..]), (&p.old[..4], &[0x31, 0xc0, 0x66, 0x90][..], &p.old[8..]));
     }
 
     /// The empty OpenGL surface patch: one page, never left out silently, and both its ways on
