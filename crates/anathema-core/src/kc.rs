@@ -20,6 +20,10 @@ const XCP2: &[u8] = include_bytes!("../../anathema-setup/assets/xcp2.bin");
 const XCP3: &[u8] = include_bytes!("../../anathema-setup/assets/xcp3.bin");
 const XMARK: &[u8] = include_bytes!("../../../tools/m27/debian/xmark-273.bin");
 const KC_ROOTS: &str = include_str!("../../../tools/kc-roots.txt");
+/// One id a line; a line that starts with # is a remark.
+fn file_roots() -> Vec<String> {
+    KC_ROOTS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect()
+}
 const EXTRA_ROOTS: [&str; 10] = [
     "com.apple.iokit.IOSurface",
     "com.apple.iokit.IOAcceleratorFamily2",
@@ -152,10 +156,11 @@ const IO80211_ROOTS: [&str; 3] = ["com.apple.iokit.IOSkywalkFamily", "com.apple.
 /// AppleEthernetRL matches every RTL8125/8126 but refuses all revisions except the CP, so a common RTL8125B board has no
 /// en0 without AnathemaRGE. Both can be in one collection: AnathemaRGE's probe reads the chip's revision and wins only
 /// for those it drives.
-const NET_ROOTS: [&str; 5] = [
+const NET_ROOTS: [&str; 6] = [
     "com.apple.iokit.IONetworkingFamily",
     "com.apple.driver.AppleEthernetRL",
     "com.apple.driver.usb.cdc.ecm",
+    "com.apple.driver.usb.cdc.ncm",
     "com.apple.driver.usb.ethernet.asix",
     "com.apple.driver.AppleVirtIO",
 ];
@@ -573,7 +578,7 @@ pub fn parts(ctx: &Ctx, out: &Path) -> Result<()> {
     }
     let ov = overrides(&ext27, &work.join("overrides"), &shim, guarded)?;
 
-    let mut roots: Vec<String> = KC_ROOTS.split_whitespace().filter(|l| !l.starts_with('#')).map(str::to_string).collect();
+    let mut roots: Vec<String> = file_roots();
     roots.extend(EXTRA_ROOTS.map(str::to_string));
     if ctx.test_vm {
         roots.extend(TEST_VM_ROOTS.map(str::to_string));
@@ -1095,6 +1100,29 @@ mod tests {
     fn iohidfamily_is_not_overridden() {
         assert!(!OVERRIDES.contains(&"com.apple.iokit.IOHIDFamily"));
         assert!(OVERRIDES.contains(&"com.apple.iokit.IOGraphicsFamily"), "the other overrides stay");
+    }
+
+    #[test]
+    fn kc_roots_are_bundle_ids_and_carry_the_everyday_kexts() {
+        let roots = super::file_roots();
+        for r in &roots {
+            assert!(r.starts_with("com.apple.") && !r.contains(char::is_whitespace), "a remark was read as a root: {r}");
+        }
+        for want in ["smbfs", "nfs", "autofs", "webdav", "cd9660", "udf"] {
+            assert!(roots.contains(&format!("com.apple.filesystems.{want}")), "{want}");
+        }
+        for want in ["com.apple.iokit.IOGameControllerFamily", "com.apple.driver.AppleGameControllerPersonality"] {
+            assert!(roots.contains(&want.to_string()), "{want}");
+        }
+        assert!(super::NET_ROOTS.contains(&"com.apple.driver.usb.cdc.ncm"));
+    }
+
+    /// Apple's EHCI driver gives the controller only the lower half of an address, so with memory above 4 GB it reads and writes
+    /// somebody else's pages.
+    #[test]
+    fn no_ehci_driver_until_it_can_address_all_memory() {
+        let roots = super::file_roots();
+        assert!(!roots.iter().any(|r| r.contains("EHCI")), "see the remark in tools/kc-roots.txt");
     }
 
     #[test]

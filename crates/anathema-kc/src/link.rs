@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 pub const MAGIC: u64 = 0x434b_5841_4e41;
 pub const PAGE: u64 = 0x4000;
-pub const PLIST_RESERVE: u64 = 0x80000;
+pub const PLIST_RESERVE: u64 = 0xa0000;
 pub const SPARE: u64 = 0x2000;
 /// How the error starts when the descriptions of all kexts have no room.
 pub const PLIST_FULL: &str = "plist larger than the reserved";
