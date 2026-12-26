@@ -82,6 +82,7 @@ Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolli
 | Other graphics cards: AMD, Intel, other NVIDIA | none | Not supported | The desktop is drawn by the processor. |
 | Drives in a firmware RAID (Intel RST and others) | AnathemaDriveGuard | Tried on a model only | It keeps macOS off them, so that nothing on them changes. |
 | USB ports | AnathemaUSBMap | Works on a real PC | |
+| USB 2.0 controllers (EHCI, PCs from before about 2013) | AnathemaUSB2 | Tried on a model only | Lets Apple's own driver work with more than 2 GB of memory. No USB 1.1 devices plugged straight into a port yet, only through a USB 2.0 hub. |
 
 ## Real PCs, December 20 to 23, 2026
 

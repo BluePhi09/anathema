@@ -16,6 +16,7 @@
     {"kext": "AnathemaACPIPlatform", "id": "net.summyt.anathema.acpi", "ship": "required", "for": "the platform: interrupts, clock, power", "tested": "pc"},
     {"kext": "AnathemaAccel", "id": "net.summyt.anathema.accel", "ship": "required", "for": "the display pipe without a graphics driver", "tested": "pc"},
     {"kext": "AnathemaDriveGuard", "id": "net.summyt.anathema.driveguard", "ship": "always", "for": "keeps macOS off the drives of a firmware RAID", "tested": "model"},
+    {"kext": "AnathemaUSB2", "id": "net.summyt.anathema.usb2", "ship": "always", "for": "USB 2.0 controllers of PCs from before about 2013 (memory for Apple's own driver)", "tested": "model", "new": true},
     {"kext": "AnathemaUSBMap", "id": "net.summyt.anathema.usbmap", "ship": "always", "for": "USB ports", "tested": "pc"},
     {"kext": "AnathemaEM", "id": "net.summyt.anathema.em", "ship": "always", "net": true, "for": "Intel gigabit Ethernet: 82540EM to I219, I210, I350", "tested": "pc"},
     {"kext": "AnathemaIGC", "id": "net.summyt.anathema.igc", "ship": "always", "net": true, "for": "Intel 2.5 gigabit Ethernet: I225, I226", "tested": "model"},
