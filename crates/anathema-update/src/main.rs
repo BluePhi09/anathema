@@ -62,6 +62,11 @@ fn main() {
         unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
         Some(f)
     });
+    // our jobs out of Login Items (helpers.rs): first, so that the steps below find them in their place
+    #[cfg(unix)]
+    if let Err(e) = anathema_update::helpers::move_jobs(&root) {
+        eprintln!("moving Anathema's jobs to /System/Library/LaunchDaemons: {e}");
+    }
     // root's own programs out of /usr/local (helpers.rs)
     #[cfg(unix)]
     {

@@ -314,7 +314,7 @@ fn applies_like_apply_sh() {
     assert!(!tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver").exists());
     let sh = fs::read_to_string(tree.join("Library/Anathema/anathema-bootfix")).unwrap();
     assert!(sh.starts_with("#!/bin/sh\n") && !sh.contains('\r'));
-    assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.bootfix.plist")).unwrap().contains("com.anathema.bootfix"));
+    assert!(fs::read_to_string(tree.join("System/Library/LaunchDaemons/com.anathema.bootfix.plist")).unwrap().contains("com.anathema.bootfix"));
     assert!(fs::read_to_string(tree.join("Library/Anathema/anathema-battery-empty")).unwrap().contains("ioreg -rc AnathemaBatteryEmpty"));
 
     // _PanicOnCrash gone, still binary, order kept
@@ -374,7 +374,7 @@ fn applies_like_apply_sh() {
     assert_eq!(v.as_dictionary().unwrap().get("loginWindowIdleTime").unwrap().as_signed_integer(), Some(0));
     assert!(!v.as_dictionary().unwrap().contains_key("idleTime"));
     assert!(!tree.join("Users/alice/Library/Preferences/ByHost").exists());
-    assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.necp.plist")).unwrap().contains("net.necp.drop_management_level=0"));
+    assert!(fs::read_to_string(tree.join("System/Library/LaunchDaemons/com.anathema.necp.plist")).unwrap().contains("net.necp.drop_management_level=0"));
     let da = Value::from_file(tree.join("Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist")).unwrap();
     assert_eq!(da.as_dictionary().unwrap().get("DADisableUnreadableNotification").unwrap().as_boolean(), Some(true));
     // the answer dasd would store itself after Apple's Sandbox refused its question (else dasd and cloudd wait for good)
@@ -443,11 +443,11 @@ fn applies_like_apply_sh() {
     assert_eq!(m["/usr/libexec/init_featureflags"], (0, 0, 0o755));
     assert_eq!(m["/Library/Anathema/anathema-bootfix"], (0, 0, 0o755));
     assert_eq!(m["/Library/Anathema/anathema-datavol"], (0, 0, 0o755));
-    assert_eq!(m["/Library/LaunchDaemons/com.anathema.bootfix.plist"], (0, 0, 0o644));
+    assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.bootfix.plist"], (0, 0, 0o644));
     assert_eq!(m["/Library/Anathema"], (0, 0, 0o755));
     assert_eq!(m["/Library/Anathema/anathema-battery-empty"], (0, 0, 0o755));
     assert!(!tree.join("usr/local/sbin/anathema-battery-empty").exists());
-    assert_eq!(m["/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist"], (0, 0, 0o644));
+    assert_eq!(m["/System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist"], (0, 0, 0o644));
     assert_eq!(m["/private/etc/kcpassword"], (0, 0, 0o600));
     assert_eq!(m["/Library/Preferences/com.apple.screensaver.plist"], (0, 0, 0o644));
     assert_eq!(m["/System/Library/dyld/dyld_shared_cache_x86_64"], (0, 0, 0o755));
@@ -627,7 +627,7 @@ fn metal_layer_in_every_build_and_no_coredisplay_setting() {
         assert_eq!(e("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/MacOS/AnathemaMetalGate")["mode"].as_u64().map(|m| m & 0o7777), Some(0o755));
         // root's job for the shaders: program, list and launchd's file in their places and no second time in the bundle, its folder empty
         for (p, mode) in [("/Library/Anathema/Metal-0123456789abcdef", 0o755), ("/Library/Anathema/Metal-0123456789abcdef/metalshaders", 0o755), ("/Library/Anathema/Metal-0123456789abcdef/pipelines.txt", 0o644),
-            ("/Library/LaunchDaemons/net.summyt.anathema.metalshaders.plist", 0o644), ("/Library/Anathema/Shaders-0123456789abcdef", 0o755)] {
+            ("/System/Library/LaunchDaemons/net.summyt.anathema.metalshaders.plist", 0o644), ("/Library/Anathema/Shaders-0123456789abcdef", 0o755)] {
             assert_eq!((e(p)["uid"].as_u64(), e(p)["gid"].as_u64(), e(p)["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(0), Some(mode)), "{p}");
         }
         assert_eq!(fs::read_dir(tree.join("Library/Anathema/Shaders-0123456789abcdef")).unwrap().count(), 0);

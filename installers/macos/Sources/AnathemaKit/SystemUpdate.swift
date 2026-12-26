@@ -533,7 +533,7 @@ public struct HelperPaths: Sendable {
         requests: URL(fileURLWithPath: "/Library/Anathema/Updates/requests", isDirectory: true),
         status: URL(fileURLWithPath: "/Library/Anathema/Updates/status.json"),
         installJSON: URL(fileURLWithPath: "/Library/Anathema/install.json"),
-        preinstalledDaemon: URL(fileURLWithPath: "/Library/LaunchDaemons/net.summyt.anathema.updater.plist"))
+        preinstalledDaemon: URL(fileURLWithPath: "/System/Library/LaunchDaemons/net.summyt.anathema.updater.plist"))
 }
 
 public enum HelperError: Error, Equatable, Sendable {

@@ -9,7 +9,7 @@ fn the_helper_brings_the_battery_job() {
     let t = tempfile::tempdir().unwrap();
     // the exit status is the queue's: off a Mac there is no boot partition to look at
     Command::new(env!("CARGO_BIN_EXE_anathema-update-helper")).arg("--root").arg(t.path()).output().unwrap();
-    let plist = fs::read_to_string(t.path().join("Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist")).unwrap();
+    let plist = fs::read_to_string(t.path().join("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist")).unwrap();
     assert!(plist.contains("<string>/Library/Anathema/anathema-battery-empty</string>"));
     assert!(t.path().join("Library/Anathema/anathema-battery-empty").is_file());
 }

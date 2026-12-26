@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(back["/Library/Anathema/anathema-update-helper"], "f x86 anathema-update-helper n1 0:0 755");
         assert_eq!(back["/Library/Anathema/anathema-driver"], "f x86 anathema-driver n1 0:0 755");
         assert!(back["/usr/local/bin/anathema-driver"].contains("/Library/Anathema/anathema-driver"));
-        assert!(back["/Library/LaunchDaemons/net.summyt.anathema.driver.plist"].ends_with(" 0:0 644"));
+        assert!(back["/System/Library/LaunchDaemons/net.summyt.anathema.driver.plist"].ends_with(" 0:0 644"));
         assert_eq!(back["/Applications/Anathema.app/Contents/Info.plist"], "f companion info n1 0:0 644");
         assert_eq!(back["/Applications/Anathema.app/Contents/Resources/bundle.json"], "f bundle n1 0:0 644");
         let info = "{\n  \"format\": 1,\n  \"system\": \"VERSION\",\n  \"build\": \"0123abcd\",\n  \"built\": \"2026-12-06\",\n  \"components\": {\n    \"loader\": \"0.1.0\",\n    \"kexts\": \"VERSION\",\n    \"kernel\": \"27.3\"\n  },\n  \"previous\": null,\n  \"updated\": null\n}\n".replace("VERSION", anathema_rootapply::SYSTEM_VERSION);
@@ -777,7 +777,7 @@ mod tests {
         // what the driver manager joins drivers from
         assert_eq!(back["/Library/Anathema/Drivers/parts/parts.tgz"], "f parts of the collection n1 0:0 644");
         assert_eq!(back["/Library/Anathema/Drivers/parts/parts.json"], "f their record n1 0:0 644");
-        let daemon = &back["/Library/LaunchDaemons/net.summyt.anathema.updater.plist"];
+        let daemon = &back["/System/Library/LaunchDaemons/net.summyt.anathema.updater.plist"];
         assert!(daemon.contains("<string>/Library/Anathema/anathema-update-helper</string>") && daemon.ends_with(" 0:0 644"), "{daemon}");
         // nothing named by Apple was written on the host: only the blobs and our own files
         let mut stack = vec![inp.clone()];

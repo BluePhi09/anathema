@@ -708,7 +708,7 @@ impl Applier {
         let np = "/Library/Anathema/anathema-datavol";
         self.t.write_bytes(np, DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
-        let np = "/Library/LaunchDaemons/com.anathema.bootfix.plist";
+        let np = "/System/Library/LaunchDaemons/com.anathema.bootfix.plist";
         self.t.write_bytes(np, BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
         say("== shut down in order when a laptop battery is empty");
@@ -716,7 +716,7 @@ impl Applier {
         let np = "/Library/Anathema/anathema-battery-empty";
         self.t.write_bytes(np, BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
-        let np = "/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist";
+        let np = "/System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist";
         self.t.write_bytes(np, BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
 
@@ -985,13 +985,13 @@ impl Applier {
         say("updates blocked");
 
         say("== networking: NECP management drop off");
-        self.t.mkdir_p("/Library/LaunchDaemons")?;
-        let np = "/Library/LaunchDaemons/com.anathema.necp.plist";
+        self.t.mkdir_p("/System/Library/LaunchDaemons")?;
+        let np = "/System/Library/LaunchDaemons/com.anathema.necp.plist";
         self.t.write_bytes(np, NECP, 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
 
         say("== networking: network services for new Ethernet ports");
-        let np = "/Library/LaunchDaemons/com.anathema.netdetect.plist";
+        let np = "/System/Library/LaunchDaemons/com.anathema.netdetect.plist";
         self.t.write_bytes(np, NETDETECT, 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
 
@@ -1132,8 +1132,8 @@ impl Applier {
             self.t.chown_r(dir, 0, 0);
             let job = b.join(METAL_JOB_DIR);
             let to = format!("/Library/Anathema/Metal-{mark}");
-            self.t.mkdir_p("/Library/LaunchDaemons")?;
-            for (f, to, mode) in [(METAL_JOB, format!("{to}/{METAL_JOB}"), 0o755), (METAL_LIST, format!("{to}/{METAL_LIST}"), 0o644), (METAL_PLIST, format!("/Library/LaunchDaemons/{METAL_PLIST}"), 0o644)] {
+            self.t.mkdir_p("/System/Library/LaunchDaemons")?;
+            for (f, to, mode) in [(METAL_JOB, format!("{to}/{METAL_JOB}"), 0o755), (METAL_LIST, format!("{to}/{METAL_LIST}"), 0o644), (METAL_PLIST, format!("/System/Library/LaunchDaemons/{METAL_PLIST}"), 0o644)] {
                 ensure!(job.join(f).is_file(), "the Metal layer is not whole: {METAL_JOB_DIR}/{f} is missing");
                 self.t.place(&to, mode, 0, Some(0), Content::Copy(job.join(f)))?;
             }
@@ -1187,7 +1187,7 @@ impl Applier {
         files.extend(self.t.list(&lib).into_iter().filter(|n| n.starts_with("libvulkan_") && n.ends_with(".dylib")).map(|n| format!("{lib}/{n}")));
         let shaders = format!("/Library/Anathema/Shaders-{mark}");
         ensure!(self.t.is_dir(&shaders) && self.t.list(&shaders).is_empty(), "{shaders} is not an empty folder");
-        files.extend([format!("/Library/Anathema/Metal-{mark}/{METAL_JOB}"), format!("/Library/Anathema/Metal-{mark}/{METAL_LIST}"), format!("/Library/LaunchDaemons/{METAL_PLIST}"), shaders.clone()]);
+        files.extend([format!("/Library/Anathema/Metal-{mark}/{METAL_JOB}"), format!("/Library/Anathema/Metal-{mark}/{METAL_LIST}"), format!("/System/Library/LaunchDaemons/{METAL_PLIST}"), shaders.clone()]);
         for f in &files {
             ensure!(self.t.is_file(f) || *f == shaders, "the Metal layer is not whole: {f} is missing");
             let mut p = f.as_str();
@@ -1340,7 +1340,7 @@ impl Applier {
         if self.t.key_exists(&key) {
             let bytes = self.t.read(&driver)?;
             self.t.write_bytes("/Library/Anathema/anathema-driver", &bytes, 0o755, 0, Some(0))?;
-            self.t.write_bytes("/Library/LaunchDaemons/net.summyt.anathema.driver.plist", DRIVER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+            self.t.write_bytes("/System/Library/LaunchDaemons/net.summyt.anathema.driver.plist", DRIVER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
             for d in ["/usr/local", "/usr/local/bin"] {
                 self.t.mkdir_p(d)?;
                 self.t.chown(d, 0, 0);
@@ -1361,7 +1361,7 @@ impl Applier {
             }
         }
         self.t.write_bytes("/Library/Anathema/install.json", info.as_bytes(), 0o644, 0, Some(0))?;
-        self.t.write_bytes("/Library/LaunchDaemons/net.summyt.anathema.updater.plist", UPDATER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+        self.t.write_bytes("/System/Library/LaunchDaemons/net.summyt.anathema.updater.plist", UPDATER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say("installed Applications/Anathema.app, install.json and the updater daemon");
         Ok(())
     }

@@ -809,13 +809,13 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     // a Windows checkout of this repository may hold both files with CRLF line ends, and /bin/sh would not run that
     t.put("Library/Anathema/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
     t.put("Library/Anathema/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    t.put("System/Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
     t.say("== shut down in order when a laptop battery is empty");
     // keep our helper in /Library/Anathema
     t.mkdir("Library/Anathema")?;
     t.set("Library/Anathema", Some(0), Some(0), Some(0o755));
     t.put("Library/Anathema/anathema-battery-empty", BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+    t.put("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// fix273sb, fix273ksa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
@@ -1090,14 +1090,14 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     // launchd respawns it on demand, 20+ crash reports per boot
     t.defaults_write(DISABLED, "com.apple.modelmanagerd", Value::Bool(true), 0o644)?;
     t.say("== networking");
-    t.put("Library/LaunchDaemons/com.anathema.necp.plist", NECP.as_bytes(), 0o644)?;
-    t.put("Library/LaunchDaemons/com.anathema.netdetect.plist", NETDETECT.as_bytes(), 0o644)?;
+    t.put("System/Library/LaunchDaemons/com.anathema.necp.plist", NECP.as_bytes(), 0o644)?;
+    t.put("System/Library/LaunchDaemons/com.anathema.netdetect.plist", NETDETECT.as_bytes(), 0o644)?;
     menu_bar(t)?;
     // Anathema.app is unpacked before this program runs (81-install-host.sh)
     dock_pin(t)?;
     if pay("anathema-bootlog").is_file() {
         t.install(&pay("anathema-bootlog"), "Library/Anathema/anathema-bootlog", 0o755)?;
-        t.install(&pay("com.anathema.bootlog.plist"), "Library/LaunchDaemons/com.anathema.bootlog.plist", 0o644)?;
+        t.install(&pay("com.anathema.bootlog.plist"), "System/Library/LaunchDaemons/com.anathema.bootlog.plist", 0o644)?;
     }
     lock_dslocal(t)?;
     t.say("apply done");
@@ -1832,7 +1832,7 @@ mod tests {
             assert!(!r.join(VM_MACAUDIO).exists() && r.join(format!("{VM_MACAUDIO}.disabled-by-anathema")).is_dir());
         }
         assert!(matches!(pl("Library/Preferences/com.apple.loginwindow.plist").get("autoLoginUserScreenLocked"), Some(Value::Bool(false))));
-        let w = pl("Library/LaunchDaemons/com.anathema.bootfix.plist");
+        let w = pl("System/Library/LaunchDaemons/com.anathema.bootfix.plist");
         assert!(matches!(w.get("RunAtLoad"), Some(Value::Bool(true))));
         assert!(w.get("StartInterval").is_some(), "WebKit's switch follows a driver that gives up after the login");
         let Some(Value::Array(wp)) = w.get("WatchPaths") else { panic!("no WatchPaths") };
@@ -1845,7 +1845,7 @@ mod tests {
         assert!(!sh.contains('\r'));
         assert_eq!(t.mode_of("Library/Anathema/anathema-bootfix").unwrap(), 0o755);
         // the empty battery: started only by the driver's announcement, never at boot or by the clock
-        let b = pl("Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist");
+        let b = pl("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist");
         assert!(b.get("RunAtLoad").is_none() && b.get("StartInterval").is_none() && b.get("KeepAlive").is_none());
         assert!(BATTERY_PLIST.contains("com.apple.iokit.matching") && BATTERY_PLIST.contains("<string>AnathemaBatteryEmpty</string>"));
         let sh = fs::read_to_string(r.join("Library/Anathema/anathema-battery-empty")).unwrap();
@@ -1862,7 +1862,7 @@ mod tests {
         system_fixes(&mut t, false).unwrap();
         // no loginwindow preference is written, so nothing changes what happens at the login window or after a lock
         assert!(!t.exists(LOGINWINDOW));
-        assert!(t.exists("Library/Anathema/anathema-bootfix") && t.exists("Library/LaunchDaemons/com.anathema.bootfix.plist"));
+        assert!(t.exists("Library/Anathema/anathema-bootfix") && t.exists("System/Library/LaunchDaemons/com.anathema.bootfix.plist"));
         // and the boot-time script only clears the lock flag of a machine that has an auto-login user
         let sh = fs::read_to_string(t.p("Library/Anathema/anathema-bootfix")).unwrap();
         assert!(sh.contains("read $P autoLoginUser "), "bootfix must check autoLoginUser before it touches the lock flag");
