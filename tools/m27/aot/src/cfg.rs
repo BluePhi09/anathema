@@ -509,9 +509,12 @@ impl Program {
             let mut stops: BTreeSet<u64> = BTreeSet::new();
             let mut same: DefVals = HashMap::new();
             let mut now = vec![]; // what the scan's loads read from the code
+            // The cases that are joins, by `br`: a table read on past its end has cases that do not exist, and one of them
+            // between the write of a table's base and its dispatch lost that table (expat's little2_contentTok).
+            let mut cases: HashMap<u64, Vec<u64>> = HashMap::new();
             for round in 0.. {
                 let mut passed = std::collections::HashSet::new();
-                let (r, t, vals, retry) = self.scan_range(m, s, e, &joins, &external, &formed, &known, &stops, &mut passed, &same, &calls, &mut now);
+                let (r, t, vals, retry, near) = self.scan_range(m, s, e, &joins, &external, &formed, &cases, &stops, &mut passed, &same, &calls, &mut now);
                 same = vals;
                 let n = stops.len();
                 stops.extend(t.iter().map(|&(tab, _)| tab));
@@ -520,10 +523,16 @@ impl Program {
                 for (&a, v) in &r {
                     if let Resolved::Table(ts) = v {
                         if known.get(&a) != Some(ts) {
-                            // (also when no path into a join went through it: the case before a case may run into it)
-                            again = true;
+                            again |= passed.contains(&a);
                             known.insert(a, ts.clone());
                         }
+                    }
+                }
+                // (also when no path into a join went through it: the case before a case may run into it)
+                for (a, ts) in near {
+                    if cases.get(&a) != Some(&ts) {
+                        again = true;
+                        cases.insert(a, ts);
                     }
                 }
                 // a dispatch still unresolved: once more with this scan's values, which joins may recover
@@ -543,9 +552,9 @@ impl Program {
                             t.push((tab, end));
                         }
                     }
-                    for v in r.values() {
+                    for (a, v) in &r {
                         let Resolved::Table(ts) = v else { continue };
-                        for &c in ts.iter().filter(|&&c| c < s || c >= e) {
+                        for &c in cases.get(a).unwrap_or(ts).iter().filter(|&&c| c < s || c >= e) {
                             if external.insert(c) {
                                 let to = self.starts.range(..=c).next_back().copied().unwrap_or(c);
                                 if ranges.remove(&to).is_some() {
@@ -610,7 +619,7 @@ impl Program {
         self.data.extend(found);
     }
 
-    /// One scan of [s, e) for resolve_indirect. `known`: jump tables of the range (br address -> targets) whose cases
+    /// One scan of [s, e) for resolve_indirect. `cases`: jump tables of the range (br address -> targets) whose cases
     /// the paths into a join follow; `external`: where other ranges jump into this one; `stops`: where tables of the range begin (no table reads past one). `passed` gets
     /// the `br`s a path into a join went through. `same`: the values the writes left in the previous scan. Returns
     /// the resolved branches, the tables, the values the writes left in this scan, and whether to scan again.
@@ -622,16 +631,17 @@ impl Program {
         joins: &BTreeSet<u64>,
         external: &BTreeSet<u64>,
         formed: &BTreeSet<u64>,
-        known: &HashMap<u64, Vec<u64>>,
+        cases: &HashMap<u64, Vec<u64>>,
         stops: &BTreeSet<u64>,
         passed: &mut std::collections::HashSet<u64>,
         same: &DefVals,
         calls: &Calls,
         reads: &mut Vec<(u64, u64)>,
-    ) -> (HashMap<u64, Resolved>, Vec<(u64, u64)>, DefVals, bool) {
+    ) -> (HashMap<u64, Resolved>, Vec<(u64, u64)>, DefVals, bool, Vec<(u64, Vec<u64>)>) {
         reads.clear();
         let mut res: HashMap<u64, Resolved> = HashMap::new();
         let mut tabs: Vec<(u64, u64)> = vec![];
+        let mut near = vec![];
         // At a join a register keeps its value if the write that gave it (D) reaches the join on every path: no path
         // from the start or from another write of the register gets there without passing D. A table base loaded
         // before a loop and used in it (Maccy's Sauce: `adrp/add x19, table` before the loop, `ldrb w9, [x19, x23];
@@ -649,7 +659,7 @@ impl Program {
         let mut lastdef: [Option<u64>; 33] = [None; 33];
         // where paths begin: nothing is known there. A case is a join like the target of a branch.
         let begin: Vec<u64> = std::iter::once(s).chain(external.range(s..e).copied()).collect();
-        let cases: std::collections::HashSet<u64> = known.values().flatten().copied().collect();
+        let joined: std::collections::HashSet<u64> = cases.values().flatten().copied().collect();
         let mut bad: HashMap<(usize, u64), Reach> = HashMap::new();
         // the table bases of the range's dispatches (`ldrb/ldrh/ldrsw ..., [base, index]` just before a `br`): the only
         // registers a join tries to recover (trying every register at every join tripled the scan's time)
@@ -669,7 +679,7 @@ impl Program {
         let get = |r: &[V; 33], n: u8| if n == ZR { V::Const(0) } else { r[n as usize] };
         let mut prev: Option<(u64, bool)> = None; // previous instruction: address, falls through
         for (&a, (_, ins)) in self.insns.range(s..e) {
-            if joins.contains(&a) || cases.contains(&a) || external.contains(&a) || prev.map_or(false, |(p, falls)| !falls || p + 4 != a) {
+            if joins.contains(&a) || joined.contains(&a) || external.contains(&a) || prev.map_or(false, |(p, falls)| !falls || p + 4 != a) {
                 for k in 0..33 {
                     let v = r[k];
                     let keep = v != V::Unk
@@ -684,7 +694,7 @@ impl Program {
                                 }
                                 let mut seeds = begin.clone();
                                 seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
-                                self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
+                                self.reach_avoiding(&seeds, s, e, &avoid, cases, passed, calls)
                             });
                             let ok = !set.contains(a);
                             if !ok {
@@ -715,7 +725,7 @@ impl Program {
                                 let avoid: Vec<u64> = wrote[k].iter().copied().filter(|&w| same.get(&(w, k as u8)) == Some(&V::Const(c))).collect();
                                 let mut seeds = begin.clone();
                                 seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
-                                self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
+                                self.reach_avoiding(&seeds, s, e, &avoid, cases, passed, calls)
                             });
                             // and that value gets there at all (not a place no path reaches, case 0 of the
                             // dispatch itself, or what a later write to the same register changes)
@@ -725,7 +735,7 @@ impl Program {
                                     .or_insert_with(|| {
                                         let (giving, others): (Vec<u64>, Vec<u64>) = wrote[k].iter().partition(|&&w| same.get(&(w, k as u8)) == Some(&V::Const(c)));
                                         let from: Vec<u64> = giving.iter().flat_map(|&w| self.after(w)).collect();
-                                        self.reach_avoiding(&from, s, e, &others, known, passed, calls)
+                                        self.reach_avoiding(&from, s, e, &others, cases, passed, calls)
                                     })
                                     .contains(a);
                             if flows {
@@ -757,6 +767,10 @@ impl Program {
                             let stop = stops.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
                             let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop, formed);
                             if !ts.is_empty() {
+                                // where it ends at the latest, by the index's bound and the next address the code forms
+                                let n = self.index_bound(a).map_or(u64::MAX, |n| tab.saturating_add(n << lg));
+                                let n = n.min(formed.range(tab + 1..).next().copied().unwrap_or(u64::MAX)).min(stop);
+                                near.push((a, self.read_table(m, base, tab, lg, signed, sh, s, n, formed)));
                                 tabs.push((tab, tab + ((ts.len() as u64) << lg)));
                                 res.insert(a, Resolved::Table(ts));
                             }
@@ -764,6 +778,7 @@ impl Program {
                         V::Row { base } if matches!(ins, Insn::Br { .. }) => {
                             let ts = self.branch_row(base);
                             if ts.len() > 1 {
+                                near.push((a, ts.clone()));
                                 res.insert(a, Resolved::Table(ts));
                             }
                         }
@@ -799,7 +814,7 @@ impl Program {
             || lost.iter().any(|&(k, d, v)| {
                 wrote[k].iter().any(|&w| w != d && vals.get(&(w, k as u8)) == Some(&v) && same.get(&(w, k as u8)) != Some(&v))
             });
-        (res, tabs, vals, retry)
+        (res, tabs, vals, retry, near)
     }
 
     /// Tables the scan above left unresolved in [s, e), found by optimistic constant propagation over the range's
@@ -2290,6 +2305,19 @@ pub(crate) mod tests {
         let p = with_table(&code, &[CODE], &[0, 2]);
         assert_eq!(cases(&p, 6), Some(vec![7, 9]));
         assert!(!p.resolved.contains_key(&(CODE + 36)), "blr x21 taken for a call of the import");
+    }
+
+    #[test]
+    fn a_case_behind_the_end_of_a_table_is_no_join() {
+        // expat's little2_contentTok: read on past its end, the table has "cases" between the write of its base and the
+        // dispatch (2 and 4), and as joins they lost the base, and with it the table.
+        //   0..5: dispatch (adr x10, 0)  6: adrp x11, table page  7: add x11, x11, #0x102 (what follows the table)  8: ret
+        let mut code = FAR.to_vec();
+        code[3] = 0x10ff_ffaa;
+        code.extend([0x9000_002b, 0x9104_096b, RET]);
+        let p = with_table(&code, &[CODE], &[6, 8, 2, 4]);
+        let got = cases(&p, 5).expect("the table is lost");
+        assert!(got.contains(&6) && got.contains(&8));
     }
 
     #[test]
