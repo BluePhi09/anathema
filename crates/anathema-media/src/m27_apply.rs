@@ -466,6 +466,23 @@ pub fn admin_group(t: &mut Tree, user: &str) -> Result<()> {
     t.write_plist(&rel, &v, bin, 0o600)
 }
 
+/// The account's "Public Folder" share, which macOS makes with every account it creates (anathema_rootapply::share). A
+/// share that is there is kept.
+fn public_folder_share(t: &mut Tree, c: &Creds, uuid: &str) -> Result<()> {
+    let [group, record] = anathema_rootapply::share::first_account(&c.user, &c.full_name, uuid)?;
+    if t.exists(&format!("{DSLOCAL}/{}", record.0)) {
+        return Ok(());
+    }
+    let folder = format!("{DSLOCAL}/sharepoints");
+    t.mkdir(&folder)?;
+    t.set(&folder, Some(0), Some(0), Some(0o700));
+    for (rel, data) in [group, record] {
+        t.put(&format!("{DSLOCAL}/{rel}"), &data, 0o600)?;
+    }
+    t.say(format!("public folder of {} shared", c.user));
+    Ok(())
+}
+
 /// The system loginwindow preferences (autoLoginUser lives here).
 pub const LOGINWINDOW: &str = "Library/Preferences/com.apple.loginwindow.plist";
 
@@ -477,6 +494,7 @@ pub fn login_user(t: &mut Tree, c: &Creds, cfg: &Cfg, now: f64) -> Result<String
     let rec = user_record(c, cfg.uid, cfg.gid, &uuid, cfg.creation_time.unwrap_or(now));
     t.put(&format!("{DSLOCAL}/users/{}.plist", c.user), &crate::plist_io::to_binary(&rec)?, 0o600)?;
     admin_group(t, &c.user)?;
+    public_folder_share(t, c, &uuid)?;
     let home = format!("Users/{}", c.user);
     t.mkdir(&home)?;
     t.set(&home, Some(cfg.uid), Some(cfg.gid), Some(HOME_MODE as u16));
@@ -1313,6 +1331,22 @@ mod tests {
         assert_eq!(normalize(a.get("groupmembers").unwrap()), "[]");
         assert_eq!(t.meta["Users/anathema"]["uid"], 501);
         assert_eq!(t.mode_of("Users/anathema").unwrap(), 0o750);
+    }
+
+    #[test]
+    fn the_account_has_its_public_folder_share() {
+        let (_tmp, mut t) = user_tree("share");
+        let c = Creds { user: "ada".into(), full_name: "J\u{fc}rgen O'Neil \u{1f388} A/B".into(), shd: vec![1], kcpassword: vec![] };
+        login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
+        let rel = format!("{DSLOCAL}/sharepoints/J\u{fc}rgen O'Neil \u{1f388} A%2FB\u{2019}s Public Folder.plist");
+        let (s, bin) = t.read_plist(&rel).unwrap();
+        assert!(bin);
+        assert_eq!(normalize(s.get("directory_path").unwrap()), normalize(&arr("/Users/ada/Public")));
+        assert_eq!(normalize(s.get("smb_name").unwrap()), normalize(&arr("J\u{fc}rgen O'Neil \u{1f388} A/B\u{2019}s Public Folder")));
+        let (g, _) = t.read_plist(&format!("{DSLOCAL}/groups/com.apple.sharepoint.group.1.plist")).unwrap();
+        assert_eq!(normalize(g.get("generateduid").unwrap()), normalize(s.get("sharepoint_group_id").unwrap()));
+        assert_eq!(t.mode_of(&rel).unwrap(), 0o600);
+        assert_eq!(t.mode_of(&format!("{DSLOCAL}/sharepoints")).unwrap(), 0o700);
     }
 
     /// Modes read off a new account on macOS 27.3: other accounts reach Public and nothing else.
