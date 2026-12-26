@@ -104,6 +104,18 @@ impl Store {
         states.iter().find_map(|s| self.drivers.iter().position(|d| d.state == *s && is(d)))
     }
 
+    /// The ids `name` could mean. An id means only itself.
+    pub fn named(&self, name: &str) -> Vec<String> {
+        if self.drivers.iter().any(|d| d.id.eq_ignore_ascii_case(name)) {
+            return vec![name.into()];
+        }
+        let name = name.strip_suffix(".kext").unwrap_or(name);
+        let mut ids: Vec<String> = self.drivers.iter().filter(|d| d.name.eq_ignore_ascii_case(name)).map(|d| d.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     pub fn folders(&self) -> Vec<String> {
         self.drivers.iter().map(|d| d.sha256.clone()).collect()
     }

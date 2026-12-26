@@ -10,6 +10,13 @@ fn names(v: &Value) -> String {
     if more > 0 { format!("{} and {more} more", n.join(", ")) } else { n.join(", ") }
 }
 
+/// Said at the check: `other` is a driver that is already there under this name, with another id.
+pub fn same_name(other: &Value) -> String {
+    let name = other["name"].as_str().unwrap_or("?");
+    let whose = if other["builtin"] == true { "Anathema has its own driver" } else { "You have already added a driver" };
+    format!("Note:     {whose} called {name} ({}). This is a different one.", other["id"].as_str().unwrap_or("?"))
+}
+
 /// Why a file can't be added.
 pub fn refused(v: &Value) -> String {
     let n = names(v);
@@ -53,6 +60,7 @@ pub fn fault(v: &Value) -> String {
         "not-in-trial" => "\"keep\" works only while the driver is being tried, after the restart.".into(),
         "trial-running" => "Another driver is being tried right now. Keep or remove it first.".into(),
         "unknown-driver" => "There is no added driver with this name. This shows them all: anathema-driver list".into(),
+        "several-named" => format!("More than one driver has this name. Say which one by its id: {}", v["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
         "busy" => "Another change is being made right now. Try again in a minute.".into(),
         "too-big" => refused(v),
         c => format!("Something went wrong ({c} {}). Nothing was changed.", v["detail"].as_str().unwrap_or("")),

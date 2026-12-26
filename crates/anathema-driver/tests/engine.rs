@@ -450,6 +450,23 @@ fn a_second_try_names_the_one_it_replaces() {
 }
 
 #[test]
+fn two_drivers_of_one_name() {
+    let s = system("names");
+    let named = |name: &str, id: &str, at: &str| kext(&s.d.join(at), name, id, "1.0", "", vec![3; 0x200], "_kernel_fn");
+    let c = s.check(&named("AnathemaRE", "org.example.other-re", "a"));
+    assert_eq!((c["warnings"].clone(), c["same_name"][0]["id"].clone()), (json!(["not-from-anathema", "private-functions", "same-name"]), json!("net.summyt.anathema.re")), "{c}");
+    for (id, at) in [("org.example.one", "b"), ("org.example.two", "c")] {
+        s.try_it(&named("Twin", id, at));
+        s.restart(false);
+        s.restart(false);
+    }
+    let r = line(s.e.remove(&ADMIN, "Twin", &pw(), &mut |_| {}));
+    assert_eq!((r["code"].clone(), r["ids"].clone()), (json!("several-named"), json!(["org.example.one", "org.example.two"])), "{r}");
+    assert_eq!(line(s.e.remove(&ADMIN, "org.example.two", &pw(), &mut |_| {}))["ok"], true);
+    assert_eq!(line(s.e.remove(&ADMIN, "Twin", &pw(), &mut |_| {}))["ok"], true);
+}
+
+#[test]
 fn in_place_of_the_built_in_one() {
     let s = system("builtin");
     let k = kext(&s.d.join("t"), "AnathemaRE", "net.summyt.anathema.re", "1.1", "__ZN4Ours10gMetaClassE", vec![1; 0x200], "_kernel_fn");

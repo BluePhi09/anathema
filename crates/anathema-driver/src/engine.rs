@@ -341,6 +341,16 @@ impl<W: World> Engine<W> {
                 let mut warn = vec!["not-from-anathema"];
                 let has = [(f.replaces.iter().any(|r| r.older), "older-than-builtin"), (!f.replaces.is_empty(), "replaces-builtin"), (!f.private.is_empty(), "private-functions"), (!f.versions.is_empty(), "other-version")];
                 warn.extend(has.iter().filter(|(h, _)| *h).map(|(_, w)| w));
+                // a name is what people type and read: the same one with another id is another driver
+                let namesakes: Vec<Value> = Self::ours(&p.dir).iter().map(|(k, _)| (&k.id, &k.name, true))
+                    .chain(s.drivers.iter().map(|d| (&d.id, &d.name, false)))
+                    .filter(|(id, name, _)| kexts.first().is_some_and(|(mine, b)| mine != *id && add::describe(mine, b).name.eq_ignore_ascii_case(name)))
+                    .map(|(id, name, builtin)| json!({"id": id, "name": name, "builtin": builtin}))
+                    .collect();
+                if !namesakes.is_empty() {
+                    warn.push("same-name");
+                }
+                out["same_name"] = json!(namesakes);
                 out["warnings"] = json!(warn);
                 out["replaces"] = f.replaces.iter().map(|r| json!({"id": r.kext.id, "name": r.kext.name, "version": r.kext.version, "builtin": true})).collect();
                 out["trial_uses_mb"] = (f.linked.xkc.len().div_ceil(1 << 20)).into();
@@ -540,6 +550,10 @@ impl<W: World> Engine<W> {
     pub fn remove(&self, peer: &Peer, name: &str, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {
         self.admin(peer)?;
         self.new_start()?;
+        let ids = self.load().named(name);
+        if ids.len() > 1 {
+            return Err(Bad("several-named", json!({"ids": ids})));
+        }
         if self.load().find(name, &[store::WAITING]).is_some() {
             return self.cancel(peer);
         }

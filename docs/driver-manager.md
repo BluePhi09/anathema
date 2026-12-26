@@ -39,7 +39,7 @@ Answer:
  "refused":null | {"code":CODE,"count":N,"names":[...]},
  "replaces":[{"id":"...","name":"AnathemaRE","version":"1.1","builtin":true}],
  "fits_this_pc":"yes"|"no"|"unknown", "device":"Realtek 10ec:8168"|null,
- "warnings":["not-from-anathema"|"older-than-builtin"|"replaces-builtin"|"private-functions"|"other-version", ...],
+ "warnings":["not-from-anathema"|"older-than-builtin"|"replaces-builtin"|"private-functions"|"other-version"|"same-name", ...],
  "trial_uses_mb":34}
 ```
 `ok:true` with `refused` set = the file was read, but can't be added (don't show an Add button). `anathema` is always false in 0.1.3 (no signed list yet), `signer`
@@ -95,6 +95,7 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
 | `no-room` | + `needed_mb`, `free_mb` | Not enough room on the boot partition: N MB needed, N MB free. |
 | `disk-full` | macOS volume | The macOS drive is full. Free some space and try again. Nothing was changed. |
 | `update-waiting` | a system update is not finished | An update is waiting for a restart. Restart first, then try again. |
+| `several-named` | + `ids`: `remove` with a name that more than one added driver has | More than one driver has this name. Say which one by its id. |
 | `boot-partition-open` | + `detail`: macOS has the boot partition mounted | Anathema's boot partition is open. Eject the drive called EFI and try again. |
 | `no-boot-partition` | + `detail` | Anathema's boot partition wasn't found. |
 | `not-in-trial` | | "Keep" works only in the start that has the driver. |
