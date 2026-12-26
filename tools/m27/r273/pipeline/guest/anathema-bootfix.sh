@@ -50,14 +50,14 @@ n=0; until diskutil list >/dev/null 2>&1 || [ $n -ge 60 ]; do n=$((n+1)); sleep 
 /usr/local/sbin/anathema-datavol
 : > /var/run/anathema-bootfix.done
 
-# 6. FileVault can't protect this disk: the system and the files of its users lie on one volume without a volume group,
-#    and FileVault asks for a Data volume of such a group. Its switch in System Settings doesn't say so. It goes on after
+# 6. FileVault can't protect this disk: the system and the files of its users lie on one volume, and
+#    FileVault fails on the nearly empty one at /System/Volumes/Data (error 13, probably as it's no volume group). Its switch in System Settings doesn't say so. It goes on after
 #    the password, offers no recovery key and encrypts nothing. macOS has a setting for a Mac that must not turn
 #    FileVault on, dontAllowFDEEnable: the switch is off and dimmed, and fdesetup says why it refuses. A file in
 #    /Library/Managed Preferences lasts until the next login only, so it is kept where macOS makes that folder from: a
 #    record for this computer in the local directory, found by its hardware UUID. That changes when the drive moves to
-#    another PC, so each start looks. It loosens nothing. Goes away once FileVault works here:
-#    dscl . -delete /Computers/anathema
+#    another PC, so each start looks. It loosens nothing. Once FileVault works here,
+#    replace this step with: dscl . -delete /Computers/anathema
 C=/Computers/anathema
 U=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '$2 == "IOPlatformUUID" { print $4 }')
 if [ -n "$U" ]; then
