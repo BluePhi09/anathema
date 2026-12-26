@@ -1544,6 +1544,17 @@ impl App {
         let i = self.snap.install.clone();
         let user = if i.user.is_empty() { self.user.clone() } else { i.user.clone() };
         w::text(ui, Type::State, INK, format!("{MACOS} is installed."));
+        // right under the heading, so that it is on the screen at 640 by 480 too: a PC that puts the installer's drive
+        // ahead of its own starts the installer again with it in.
+        // Not before the log is on the drive (or cannot be): that is the last thing the installer wants from it
+        let drive = self.snap.start_drive;
+        match drive {
+            StartDrive::In if i.log_copy.is_none() => told(ui, Tone::Note, "", "Saving the log to the installer’s USB drive. Leave it in for a moment."),
+            StartDrive::In => told(ui, Tone::Warn, "Take out the installer’s USB drive now.", "Then choose Restart. With the drive still in, this PC may start the installer again."),
+            StartDrive::Out => told(ui, Tone::Note, "The installer’s USB drive is out.", "Choose Restart."),
+            StartDrive::Unknown => told(ui, Tone::Warn, "If you started from a USB drive, take it out now.", "With it still in, this PC may start the installer again."),
+            StartDrive::Network => {}
+        }
         let on = i.disk.as_ref().map(|d| format!(" It is on your {}.", drive_name(&self.snap.disks, d))).unwrap_or_default();
         w::para(ui, Type::Title, INK2, format!("It took {}.{on} Your login on the new system is “{user}”.", spoken_duration(i.elapsed)));
         w::text(ui, Type::SysLabel, MUTED, self.snap.versions.plain_line());
@@ -1555,9 +1566,9 @@ impl App {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
             if i.disk.as_ref().is_some_and(|d| d.bus == Bus::Usb) {
-                w::numbered(ui, 1, "Restart, and start from your new USB drive.", "Take out the installer’s USB drive when the screen goes dark. Then press the PC’s boot-menu key as it starts (F12 on most PCs) and choose the drive you installed to.");
+                w::numbered(ui, 1, "Restart, and start from your new USB drive.", "Press the PC’s boot-menu key as it starts (F12 on most PCs) and choose the drive you installed to.");
             } else {
-                w::numbered(ui, 1, "Restart, and take out the installer’s USB drive.", "Pull it out when the screen goes dark, so the PC starts from its own drive. If you started over the network, there is nothing to remove.");
+                w::numbered(ui, 1, "Restart the PC.", if drive == StartDrive::Network { "It starts from its own drive." } else { "If the installer comes up again, switch the PC off, take out its USB drive and switch the PC on." });
             }
             // with another system still starting first, how to reach macOS comes before what its first start is like
             if let Some(t) = i.outcome.as_ref().and_then(|o| installed_other_first(o, &self.snap.vendor)) {

@@ -68,6 +68,8 @@ pub struct Scenario {
     pub no_pack: bool,
     /// the Wi-Fi scan takes several seconds, as a real one does (tests: what the installer does meanwhile)
     pub slow_scan: bool,
+    /// the installer was started over the network, so no drive of its own is in the PC
+    pub net_start: bool,
     /// the Windows drive has 220 GiB of free space after its Windows partition (installing beside it is offered)
     pub room: bool,
     /// the second drive holds an unfinished installation of ours, and a blank USB drive is plugged in
@@ -99,7 +101,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, private_ca: false, no_pack: false, slow_scan: false, room: false, unfinished: false, tight: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false, firmware: false }
+        Scenario { net_start: false, boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, private_ca: false, no_pack: false, slow_scan: false, room: false, unfinished: false, tight: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false, firmware: false }
     }
 }
 
@@ -154,6 +156,7 @@ impl Scenario {
                 "blankusb" => sc.blank_usb = true,
                 "nostick" => sc.no_stick = true,
                 "media" => sc.media = true,
+                "netstart" => sc.net_start = true,
                 "twins" => sc.twins = true,
                 "rebar" => sc.rebar = true,
                 "laptop" => sc.laptop = true,
@@ -172,6 +175,8 @@ pub struct Sim {
     pub no_answer: AtomicBool,
     /// tests: a laptop without its power adapter
     pub unplugged: AtomicBool,
+    /// tests: the installer's USB drive has been taken out
+    pub drive_out: AtomicBool,
     /// tests: nothing beyond the router answers, so the core's downloads fail
     no_internet: PathBuf,
     /// the interfaces that are asked for an address and have none
@@ -234,7 +239,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::default(), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { drive_out: AtomicBool::new(false), unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::default(), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -664,6 +669,13 @@ impl Platform for Sim {
     }
     fn temp_dir(&self) -> PathBuf {
         self.dir.clone()
+    }
+    fn start_drive(&self) -> StartDrive {
+        match (self.sc.net_start, self.drive_out.load(Ordering::SeqCst)) {
+            (true, _) => StartDrive::Network,
+            (false, false) => StartDrive::In,
+            (false, true) => StartDrive::Out,
+        }
     }
     fn media(&self) -> Option<PathBuf> {
         self.sc.media.then(|| "/dev/sim-usb".into())

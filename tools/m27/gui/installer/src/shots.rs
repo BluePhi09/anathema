@@ -468,6 +468,14 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.wait("the hardware check", |s| s.hw.done)?;
         st.wait("the end", |s| s.install.phase == Phase::Done)
     })?;
+    shot("30a-done-drive-out", "speed=400", &|st| {
+        start_install(st, true)?;
+        st.app.screen = Screen::Install;
+        st.wait("the hardware check", |s| s.hw.done)?;
+        st.wait("the end", |s| s.install.phase == Phase::Done)?;
+        st.sim.drive_out.store(true, std::sync::atomic::Ordering::SeqCst);
+        st.wait("the drive to be gone", |s| s.start_drive == StartDrive::Out)
+    })?;
     // installing beside other systems, starting over, a blank USB drive
     let pick = |st: &mut Stage, id: &str| -> Result<Disk, String> {
         online(st)?;

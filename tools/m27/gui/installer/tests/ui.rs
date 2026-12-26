@@ -2252,3 +2252,30 @@ fn a_private_authority_is_joined_with_its_certificate_file() {
     assert!(st.click("Join"));
     st.wait("the network", |s| s.net.ready()).unwrap();
 }
+
+/// A PC that puts the installer's USB drive ahead of its own starts the installer again after "Restart": the last page
+/// asks for the drive to be taken out, and notices that it was.
+#[test]
+fn the_last_page_asks_for_the_installers_drive_and_sees_it_go() {
+    let done = |scenario: &str| {
+        let mut st = stage(scenario);
+        to_disk_screen(&mut st);
+        confirm_and_fill_account(&mut st);
+        st.wait("the end", |s| s.install.phase == Phase::Done).unwrap();
+        st.wait("the copy of the log", |s| s.install.log_copy.is_some()).unwrap();
+        st.settle();
+        st
+    };
+    let says = |st: &Stage, part: &str| st.app.last_widgets.iter().any(|w| w.label.contains(part));
+    let mut st = done("speed=900");
+    assert!(says(&st, "Take out the installer’s USB drive now."));
+    st.sim.drive_out.store(true, Ordering::SeqCst);
+    st.wait("the drive to be gone", |s| s.start_drive == StartDrive::Out).unwrap();
+    st.settle();
+    assert!(says(&st, "The installer’s USB drive is out. Choose Restart.") && !says(&st, "Take out the installer"));
+    // never in the way: Restart is taken whether the drive is in or not
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Restart"));
+    let st = done("speed=900,netstart");
+    assert!(!says(&st, "USB drive now") && !says(&st, "take out its USB drive"));
+}
