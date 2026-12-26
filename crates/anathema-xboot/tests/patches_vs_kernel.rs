@@ -18,7 +18,7 @@ use anathema_xboot::patches::{
     EARLY_NMI_PATCHES, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPRINTF_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
     LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
     WORK_INTERVAL_PATCHES, AMD_BACK_PA, AMD_SITE_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA,
-    PLATFORM_UUID_DONE_PA, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
+    PLATFORM_UUID_DONE_PA, tsc_leaf15_patch, AmdTopology, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
 };
 
 use anathema_xboot::zerodiv::GUARDED_DIVS;
@@ -77,6 +77,7 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0x403b19, "_tsc_init", 0x1f9),
     (0x403b55, "_tsc_init", 0x235),
     (0x403b5e, "_tsc_init", 0x23e),
+    (0x403c60, "_tsc_init", 0x340),
     (0x403d8d, "_tsc_init", 0x46d),
     (0x4043fc, "_commpage_post_ucode_update", 0x38c),
     (0x404440, "_commpage_populate", 0x0),
@@ -168,6 +169,7 @@ fn addresses_in_use() -> Vec<u64> {
     .filter(|p| p.expect.iter().any(|&b| b != 0))
     .map(|p| p.va)
     .chain(amd_topology_patches(&amd_topology(12, 2, 12)).iter().map(|p| p.va))
+    .chain(tsc_leaf15_patch(0xa0655, 0, 0, 0, 1).iter().map(|p| p.va))
     .collect();
     va.extend(
         [
@@ -402,6 +404,34 @@ fn amd_topology_patches_apply_after_the_static_ones() {
         let r = apply_dyn_patch_in_buf(&mut img[..], KBASE, &pt);
         assert_eq!(r, PatchOutcome::Applied, "{:#x} {}", pt.va, pt.why);
     }
+}
+
+#[test]
+fn hybrid_intel_patches_apply_with_the_msr_set() {
+    let Some(mut img) = kernel_image() else { return };
+    let msr: Vec<Patch> = AMD_PATCHES.iter().filter(|p| p.why.contains("msr") || p.why.contains("xcpm")).map(|p| Patch { va: p.va, expect: p.expect, replace: p.replace, why: p.why }).collect();
+    // the loader writes the made patches first
+    for pt in amd_topology_patches(&AmdTopology::FLAT) {
+        assert_eq!(apply_dyn_patch_in_buf(&mut img[..], KBASE, &pt), PatchOutcome::Applied, "{:#x} {}", pt.va, pt.why);
+    }
+    assert!(apply_lists(&mut img, &[&msr]).is_empty());
+}
+
+#[test]
+fn leaf15_patch_applies_and_keeps_the_rest_of_the_site() {
+    let Some(mut img) = kernel_image() else { return };
+    let hz = 3_600_000_000u64;
+    let pt = tsc_leaf15_patch(0xa0655, 0x16, 0, 0, hz).unwrap();
+    let at = (pt.va - KBASE) as usize;
+    let before = img[at..at + 64].to_vec();
+    assert_eq!(apply_dyn_patch_in_buf(&mut img[..], KBASE, &pt), PatchOutcome::Applied);
+    let now = &img[at..at + 64];
+    assert_eq!(now[..2], [0x48, 0xb8]);
+    assert_eq!(now[2..10], hz.to_le_bytes());
+    // the jump lands behind the second division, on the first byte the patch does not own
+    assert_eq!(now[10], 0xeb);
+    assert_eq!(12 + now[11] as usize, pt.expect.len());
+    assert_eq!(now[12..], before[12..]);
 }
 
 /// The AMFI stand-in and AnathemaAMFI's MAC policy fill interface slots by offset, so the offsets must be the ones

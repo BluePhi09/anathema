@@ -854,6 +854,75 @@ pub fn intel_needs_cpuid_spoof(leaf1_eax: u32) -> bool {
     family != 6 || !KERNEL_INTEL_MODELS.contains(&(model as u8))
 }
 
+/// Whether an Intel processor takes the "msr" and "xcpm" patches of the AMD set. `asked`: \\anathema\\xpatch-amd, which
+/// every install carries. A processor the kernel does not know takes them always: spoofed to Haswell it runs the code
+/// that reads MSRs 0x198, 0x194 and 0xce in tsc_init and sets up Haswell's power management.
+pub fn intel_takes_msr_patches(leaf1_eax: u32, asked: bool) -> bool {
+    asked || intel_needs_cpuid_spoof(leaf1_eax)
+}
+
+/// What the loader reads from an Intel processor to decide on its topology.
+#[derive(Debug, Clone, Copy)]
+pub struct IntelCpu {
+    pub leaf1_eax: u32,
+    /// leaf 7 EDX bit 15: performance and efficiency cores in one package
+    pub hybrid: bool,
+    /// leaf 0xb: threads of the core the loader runs on, and logical processors in the package
+    pub per_core: u32,
+    pub threads: u32,
+    /// processors the MADT lists as enabled, None if it could not be read
+    pub listed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntelTopology {
+    /// the kernel reads it by itself
+    Kernel,
+    /// every logical processor its own package (`AmdTopology::FLAT`)
+    Flat,
+}
+
+/// The kernel takes every core for equal: packages x threads per package has to give the number of processors the MADT
+/// lists, else x86_validate_topology panics. Performance cores with two threads beside efficiency cores with one never
+/// fit that. Processors the kernel knows are left alone.
+pub fn intel_topology(c: &IntelCpu) -> IntelTopology {
+    let per_core = c.per_core.max(1);
+    if !intel_needs_cpuid_spoof(c.leaf1_eax) {
+        IntelTopology::Kernel
+    } else if c.hybrid || c.threads % per_core != 0 || c.listed.is_some_and(|n| n != c.threads) {
+        IntelTopology::Flat
+    } else {
+        IntelTopology::Kernel
+    }
+}
+
+/// From Skylake on tsc_init takes the TSC speed from cpuid leaf 0x15 (EBX/EAX x crystal) and divides by EAX. Firmware
+/// and hypervisors may leave the leaf empty, which is a divide error before the kernel can print. Then its quotient is
+/// replaced by the speed the loader measured. None where the leaf is filled or the kernel does not read it.
+pub fn tsc_leaf15_patch(leaf1_eax: u32, max_leaf: u32, eax: u32, ebx: u32, tsc_hz: u64) -> Option<DynPatch> {
+    let (family, model) = cpuid_family_model(leaf1_eax);
+    let reads_it = family == 6 && [0x4e, 0x5e, 0x55, 0x8e, 0x9e, 0x7d, 0x7e, 0x9f, 0xa5].contains(&model);
+    if !reads_it || (max_leaf >= 0x15 && eax != 0 && ebx != 0) || tsc_hz == 0 {
+        return None;
+    }
+    // mov $hz,%rax; jmp past both divisions
+    let mut replace = alloc::vec![0x48, 0xb8];
+    replace.extend_from_slice(&tsc_hz.to_le_bytes());
+    replace.extend_from_slice(&[0xeb, 0x10]);
+    replace.extend_from_slice(&TSC_LEAF15_SITE[replace.len()..]);
+    Some(DynPatch {
+        va: 0xffff_ff80_0040_3c60,
+        expect: TSC_LEAF15_SITE,
+        replace,
+        why: "tsc_init: cpuid leaf 0x15 is empty, use the measured tsc speed instead of dividing by zero",
+    })
+}
+
+const TSC_LEAF15_SITE: &[u8] = &[
+    0x4c, 0x89, 0xf8, 0x48, 0x0f, 0xaf, 0xc3, 0x48, 0x89, 0xc1, 0x48, 0xc1, 0xe9, 0x20, 0x74, 0x07, 0x31, 0xd2, 0x49,
+    0xf7, 0xf6, 0xeb, 0x05, 0x31, 0xd2, 0x41, 0xf7, 0xf6,
+];
+
 /// Writes the CPUID Haswell spoof cave and patches the check site to jump through it.
 pub fn build_amd_cpuid_spoof_cave(
     site: &mut [u8],
