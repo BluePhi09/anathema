@@ -1617,8 +1617,26 @@ extern const char *const aot_icsig_names[];
 extern csig_cache aot_icsig_cc[];
 extern const unsigned aot_nicsig;
 
-/* The csig_cache for the C function at target (NULL if none), and in *swift whether its symbol is a
- * Swift one. One dladdr per target, remembered in a direct-mapped cache of single words (target in
+/* Does the library loaded at mh have Swift code (its __swift5_* sections)? */
+static int has_swift(const u8 *mh) {
+    if (!mh || *(const u32 *)mh != 0xfeedfacf) return 0;
+    const u8 *p = mh + 32;
+    for (u32 n = *(const u32 *)(mh + 16); n; n--, p += *(const u32 *)(p + 4)) {
+        if (*(const u32 *)p != 0x19) continue; /* LC_SEGMENT_64: 72 bytes, then 80 for each section */
+        for (u32 i = 0; i < *(const u32 *)(p + 64); i++)
+            if (!strncmp((const char *)p + 72 + 80 * i, "__swift5_", 9)) return 1;
+    }
+    return 0;
+}
+
+/* The csig_cache for the C function at target (NULL if none), and in *swift whether it is a Swift one.
+ * The symbol at target tells, if there is one. Apple's libraries keep their C and C++ exports in the symbol table but
+ * not the Swift ones (strip -T; 1706 of the 1931 libraries with Swift in 26C62's x86_64 cache have no Swift name in
+ * it), and dladdr answers with whatever comes before: RemindersUICore's
+ * NSViewController.ttrm_childSupplementalTarget(forAction:sender:) -> Any? was "__swift_closure_destructor.16", taken
+ * for a C function, and got the selector as its sender (Reminders crashed at every Command-Q). So a function without a
+ * symbol of its own is a Swift one if its library has Swift.
+ * One dladdr per target, remembered in a direct-mapped cache of single words (target in
  * bits 0..47, swift in bit 48, table index + 1 in bits 49..63) so a racing thread never sees a
  * mismatched pair. */
 static csig_cache *icsig_for(u64 target, int *swift) {
@@ -1635,6 +1653,7 @@ static csig_cache *icsig_for(u64 target, int *swift) {
     Dl_info di = { 0 };
     const char *n = dladdr((void *)target, &di) && di.dli_sname ? di.dli_sname : "";
     int sw = n[0] == '$' || (n[0] == '_' && n[1] == '$') || !strncmp(n, "swift_", 6);
+    if (!sw && (!n[0] || (u64)di.dli_saddr != target)) sw = has_swift(di.dli_fbase);
     u64 k = 0;
     if ((u64)di.dli_saddr == target && n[0]) {
         unsigned lo = 0, hi = aot_nicsig;

@@ -104,6 +104,7 @@ pointer to a struct the caller filled in looks the same, and most hits are that.
 
 | What | Where | Test |
 |---|---|---|
+| A Swift function with a result in memory, called through a pointer in one of Apple's libraries, got every argument one place late: those libraries have no Swift names in their symbol table, `dladdr` named the C symbol before it, and the call was made as a C one (Reminders crashed at every Command-Q; 1,737 of the 1,931 libraries with Swift are like that). A function without a symbol of its own is now a Swift one if its library has Swift | `rt/aot_rt.c` `icsig_for`, branch `local/reminders-quit` | difftest `swift_nameless`; `--dump-calls-near` names the calls around a crash line's `arm-lr` |
 | A String (or other 16 bytes) that a Swift callee loads in one vector move filled only one stack slot in `gen_swiftpk.py`: the second word was copied from the wrong arm64 word. 19 functions in 16 programs (Reminders' window stayed blank) | branch `agent/reminders-phone` | `tests/gen_swiftpk_test.py`, `bridge::tests::swift_pk`, `tests/swift_pk_test.swift` |
 | C++ and Objective-C exceptions ended the process | #119 | `eh_test.mm` |
 | `va_list` for all 119 SDK functions that take one | #119 | `valist_test.c`, `simple_valist_test.c` |
