@@ -800,12 +800,14 @@ pub struct Layout {
 /// 512 MiB: continuing an interrupted installation needs a temporary loader and installer on it, and with the Wi-Fi
 /// pack 200 MiB left about 36 MB (destinal's review of the shared layout). The text installer follows after beta1.
 pub const ESP_SIZE: u64 = 512 * MIB;
-pub const MACOS_MIN: u64 = 40 * GIB;
+/// The least macOS is given. An installation of 0.1.3 writes 26.8 GB (25.0 GiB), so this leaves 7 GiB; where macOS got
+/// all there is room for, it also takes over the build area at its first start (`Layout::grows_to`).
+pub const MACOS_MIN: u64 = 32 * GIB;
 pub const MACOS_MAX: u64 = 512 * GIB;
-/// The build area. With the core writing the volume straight onto its partition, main's engine peaked at 52.4 GiB
-/// (the e2e of #351, 2026-12-19); 64 GiB leaves 18 % for the file system's own needs and room to be wrong, and a
-/// drive sold as 120 GB still fits. (An engine with the later fast-install commits peaked at 39.6 GiB.)
-pub const SCRATCH_SIZE: u64 = 64 * GIB;
+/// The build area (Apple's download, the translated files, the image). A full installation of 0.1.3, download and
+/// translation included, peaked at 39.3 GiB (the installer's own "peak build area", 2026-12-25; 39.2 to 39.3 in every run
+/// of that release). 48 GiB leaves 22 % for the file system's own needs and room to be wrong.
+pub const SCRATCH_SIZE: u64 = 48 * GIB;
 pub const DISK_MIN: u64 = ESP_SIZE + MACOS_MIN + SCRATCH_SIZE + 2 * GIB;
 
 impl Layout {
@@ -830,11 +832,14 @@ pub fn macos_room(disk_size: u64) -> Option<u64> {
     Some(((disk_size - ESP_SIZE - SCRATCH_SIZE - 4 * MIB) / GIB * GIB).min(MACOS_MAX))
 }
 
-/// What macOS gets when the user does not say: about half of what fits, never under 64 GiB (when that fits) and
+/// Drives up to about 140 GB give macOS everything (it then grows into the build area too).
+const DEFAULT_FLOOR: u64 = 80 * GIB;
+
+/// What macOS gets when the user does not say: about half of what fits, never under 80 GiB (when that fits) and
 /// never over 256 GiB, so a second system has room on a large drive and macOS has room on a small one.
 pub fn macos_default(disk_size: u64) -> Option<u64> {
     let room = macos_room(disk_size)?;
-    Some((room / 2 / GIB * GIB).clamp((64 * GIB).min(room), (256 * GIB).min(room)))
+    Some((room / 2 / GIB * GIB).clamp(DEFAULT_FLOOR.min(room), (256 * GIB).min(room)))
 }
 
 /// The layout with macOS at `macos` bytes (the default when None). The build area is whatever is left behind it.
@@ -854,7 +859,7 @@ pub fn layout_beside(size: u64, macos: Option<u64>) -> Option<Layout> {
         return None;
     }
     let room = ((size - ESP_SIZE - SCRATCH_SIZE) / GIB * GIB).min(MACOS_MAX);
-    let default = (room / 2 / GIB * GIB).clamp((64 * GIB).min(room), (256 * GIB).min(room));
+    let default = (room / 2 / GIB * GIB).clamp(DEFAULT_FLOOR.min(room), (256 * GIB).min(room));
     let macos = macos.unwrap_or(default) / GIB * GIB;
     if !(MACOS_MIN..=room).contains(&macos) {
         return None;
@@ -1199,15 +1204,21 @@ pub fn exact_duration(secs: f64) -> String {
 mod size_tests {
     use super::*;
 
-    /// The numbers the user is told: a drive sold as 120 GB (120,034,123,776 bytes is the usual one) is enough, and
-    /// the build area holds main's measured peak with room to spare.
+    /// The limit itself: what an installation was measured to need, with the reserve, and nothing hidden on top.
     #[test]
-    fn a_120_gb_drive_is_enough_and_the_build_area_has_a_margin() {
-        assert_eq!(smallest_drive_gb(), 120);
-        assert!(macos_room(120_034_123_776).is_some_and(|m| m >= MACOS_MIN));
-        assert!(macos_room(100 * 1_000_000_000).is_none());
-        let peak = 524 * GIB / 10; // 52.4 GiB
+    fn the_least_room_is_the_measured_need_and_a_reserve() {
+        let peak = 393 * GIB / 10; // 39.3 GiB of build area
+        let written = 25 * GIB; // the macOS volume as it is written
         assert!(SCRATCH_SIZE * 85 / 100 >= peak, "the build area keeps 15 % above the measured peak");
+        assert!(MACOS_MIN >= written + 6 * GIB, "macOS has room left as written");
+        assert_eq!(REGION_MIN, ESP_SIZE + MACOS_MIN + SCRATCH_SIZE + GIB);
+        assert_eq!(DISK_MIN, REGION_MIN + GIB);
+        assert!(layout_beside(REGION_MIN - MIB, None).is_none());
+        assert!(layout_beside(REGION_MIN, None).is_some_and(|l| l.macos == MACOS_MIN + GIB && l.grows_to().is_some()));
+        // a tester's 75 GB partition: too small for what is measured (41.8 + 26.8 GB + the boot partition, no reserve)
+        assert!(layout_beside(75 * 1_000_000_000, None).is_none());
+        assert_eq!(smallest_drive_gb(), 120);
+        assert!(macos_room(100 * 1_000_000_000).is_some_and(|m| m >= MACOS_MIN));
     }
 }
 
@@ -1254,11 +1265,11 @@ pub(crate) mod place_tests {
 
     #[test]
     fn too_little_free_space_offers_nothing() {
-        // 100 GiB of space left is not enough for 200 MiB + 40 + 64 + 1 GiB
-        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 500 * GIB + MIB * 2);
+        // 80 GiB of space left is not enough for 512 MiB + 32 + 48 + 1 GiB
+        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 480 * GIB + MIB * 2);
         assert!(d.regions().is_empty());
-        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 506 * GIB);
-        assert_eq!(d.regions().len(), 1, "106 GiB free is enough");
+        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 483 * GIB);
+        assert_eq!(d.regions().len(), 1, "83 GiB free is enough");
     }
 
     #[test]
@@ -1340,7 +1351,7 @@ pub(crate) mod place_tests {
         assert!(layout_beside(REGION_MIN - MIB, None).is_none());
         assert_eq!(layout_beside(REGION_MIN, Some(MACOS_MIN)).map(|l| l.macos), Some(MACOS_MIN));
         assert!(layout_beside(REGION_MIN, Some(MACOS_MIN + 5 * GIB)).is_none(), "more than fits");
-        assert_eq!(macos_room_beside(REGION_MIN), Some(41 * GIB));
+        assert_eq!(macos_room_beside(REGION_MIN), Some(33 * GIB));
     }
 
     #[test]

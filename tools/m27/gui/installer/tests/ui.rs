@@ -1987,7 +1987,7 @@ fn the_welcome_page_gives_advice_and_no_list_of_what_does_not_work() {
     for old in ["Wi-Fi and sound are limited", "Animations and games", "won’t start"] {
         assert!(!says(&st, old), "{old}");
     }
-    assert!(says(&st, "which is erased, or 113 GB of free space beside another system"));
+    assert!(says(&st, "which is erased, or 88 GB of free space beside another system"));
 }
 
 /// The erase question. The look for other systems leaves the drive being erased out, and the simulator's plain scenario
