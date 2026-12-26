@@ -69,7 +69,7 @@ Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolli
 | Keyboard and touchpad over PS/2 | AnathemaPS2 | Works on a real PC | One HP laptop, with an earlier version. Two laptops reported dead keyboards with 0.1.2. |
 | Touchpad over HID on I2C (Intel and AMD) | AnathemaI2CHID | Works on a real PC | One HP laptop, with an earlier version. |
 | Interrupts of AMD laptops' touchpads | AnathemaAMDGPIO | Tried on a model only | AMD laptops have not been seen with it. |
-| Battery, lid and brightness | AnathemaPlatform | Not supported | |
+| Battery, lid and brightness | AnathemaPlatform | Tried on a model only | QEMU models of the battery, the charger and the lid. |
 | Faster AMD clocks | AnathemaCPPC | Not supported | |
 
 ### Graphics and other
@@ -207,7 +207,9 @@ The [reported tests](../PROGRESS.md#2026-12-15) used emulated cards. Physical ra
 
 A laptop's own keyboard and touchpad have drivers, but have not been tried on every laptop: keep a USB keyboard and mouse at hand. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
 
-Portable step 70 offers `M27_LAPTOP=1` for battery, lid and backlight. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. In S3 tests, opening the lid woke the guest. Closing it did not trigger sleep. Record the display driver and wake source.
+Portable step 70 offers `M27_LAPTOP=1` for battery, lid and backlight. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. Record the display driver and wake source.
+
+**Closing the lid does not put a laptop that shows a picture to sleep yet.** The screen goes dark and is locked, and the PC stays on until the battery reaches 3 %, then it shuts down. Shut it down before you put it in a bag. On some laptops the panel only gets dim, or stays lit. None of this has been tried on a real laptop.
 
 ### CPU
 

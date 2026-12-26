@@ -315,6 +315,7 @@ fn applies_like_apply_sh() {
     let sh = fs::read_to_string(tree.join("Library/Anathema/anathema-bootfix")).unwrap();
     assert!(sh.starts_with("#!/bin/sh\n") && !sh.contains('\r'));
     assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.bootfix.plist")).unwrap().contains("com.anathema.bootfix"));
+    assert!(fs::read_to_string(tree.join("Library/Anathema/anathema-battery-empty")).unwrap().contains("ioreg -rc AnathemaBatteryEmpty"));
 
     // _PanicOnCrash gone, still binary, order kept
     let (v, b) = load(&tree.join(format!("{ld}/com.apple.foo.plist")));
@@ -443,6 +444,10 @@ fn applies_like_apply_sh() {
     assert_eq!(m["/Library/Anathema/anathema-bootfix"], (0, 0, 0o755));
     assert_eq!(m["/Library/Anathema/anathema-datavol"], (0, 0, 0o755));
     assert_eq!(m["/Library/LaunchDaemons/com.anathema.bootfix.plist"], (0, 0, 0o644));
+    assert_eq!(m["/Library/Anathema"], (0, 0, 0o755));
+    assert_eq!(m["/Library/Anathema/anathema-battery-empty"], (0, 0, 0o755));
+    assert!(!tree.join("usr/local/sbin/anathema-battery-empty").exists());
+    assert_eq!(m["/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist"], (0, 0, 0o644));
     assert_eq!(m["/private/etc/kcpassword"], (0, 0, 0o600));
     assert_eq!(m["/Library/Preferences/com.apple.screensaver.plist"], (0, 0, 0o644));
     assert_eq!(m["/System/Library/dyld/dyld_shared_cache_x86_64"], (0, 0, 0o755));

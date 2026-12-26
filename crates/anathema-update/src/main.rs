@@ -75,6 +75,21 @@ fn main() {
             eprintln!("moving root's programs out of /usr/local: {e}");
         }
     }
+    // the job for an empty laptop battery, on systems installed before it (battery.rs). Before the queue: a system
+    // update in it may bring the driver.
+    #[cfg(unix)]
+    match anathema_update::battery::write_job(&root) {
+        // a test root has no launchd
+        Ok(true) if root == std::path::Path::new("/") => {
+            let run = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).status();
+            let _ = run(&["bootout", &format!("system/{}", anathema_update::battery::LABEL)]);
+            if !run(&["bootstrap", "system", &format!("/{}", anathema_update::battery::PLIST)]).is_ok_and(|s| s.success()) {
+                eprintln!("{}: not loaded, the next start loads it", anathema_update::battery::LABEL);
+            }
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("writing the empty battery's job: {e}"),
+    }
     // a test root has no accounts of its own
     #[cfg(unix)]
     if root == std::path::Path::new("/") {

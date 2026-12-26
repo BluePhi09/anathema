@@ -305,9 +305,9 @@ mod tests {
         put("AnathemaNew.kext");
         assert!(check(&d).unwrap_err().to_string().contains("AnathemaNew.kext is not in"));
         fs::remove_dir_all(d.join("AnathemaNew.kext")).unwrap();
-        put("AnathemaPlatform.kext");
-        assert!(check(&d).unwrap_err().to_string().contains("AnathemaPlatform.kext is not linked"));
-        fs::remove_dir_all(d.join("AnathemaPlatform.kext")).unwrap();
+        put("AnathemaAXEN.kext");
+        assert!(check(&d).unwrap_err().to_string().contains("AnathemaAXEN.kext is not linked"));
+        fs::remove_dir_all(d.join("AnathemaAXEN.kext")).unwrap();
         fs::remove_dir_all(d.join("AnathemaIGC.kext")).unwrap();
         assert!(check(&d).unwrap_err().to_string().contains("AnathemaIGC.kext is missing"));
         fs::remove_dir_all(&d).unwrap();
@@ -352,7 +352,7 @@ mod tests {
     fn what_this_version_ships() {
         let of = |s: Ship| all().iter().filter(|k| k.ship == s).map(|k| k.name.trim_start_matches("Anathema")).collect::<Vec<_>>();
         assert_eq!(of(Ship::Required), ["AMFI", "Sandbox", "ACPIPlatform", "Accel"]);
-        assert_eq!(of(Ship::Always), ["DriveGuard", "VMD", "USBMap", "EM", "IGC", "RE", "RGE", "ALC", "BGE", "AQ", "IX", "MSK", "HDA", "FB", "PS2", "I2CHID", "AMDGPIO", "AnxWiFi80211", "NVClean"]);
+        assert_eq!(of(Ship::Always), ["DriveGuard", "VMD", "USBMap", "EM", "IGC", "RE", "RGE", "ALC", "BGE", "AQ", "IX", "MSK", "HDA", "FB", "PS2", "I2CHID", "AMDGPIO", "AnxWiFi80211", "NVClean", "Platform"]);
         assert_eq!(of(Ship::Carried), ["GbE", "WiFi"]);
     }
 
