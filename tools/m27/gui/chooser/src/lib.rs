@@ -122,6 +122,8 @@ pub enum Item {
     /// the other system started right away, for a PC that does not restart into it
     Direct,
     Restart,
+    /// choosing how big the picture of macOS is
+    Size,
 }
 
 /// The system without its drive: "Windows" for "Windows on 500 GB Samsung drive". For the lines that have to fit a
@@ -138,6 +140,7 @@ pub fn label(item: Item, name: &str) -> String {
         // the drive is named on the other line of the same system: without it this one fits a small screen
         Item::Direct => alloc::format!("{} without restarting", short(name)),
         Item::Restart => "Restart this PC".into(),
+        Item::Size => "Screen size for macOS".into(),
     };
     let mut c = text.chars();
     c.next().map(|f| f.to_ascii_uppercase()).into_iter().chain(c).collect()
@@ -149,7 +152,7 @@ pub fn help(item: Item, windows: bool) -> [&'static str; 2] {
         Item::Other => ["Restarts the PC, then it starts as usual.", ""],
         // the recovery key is BitLocker's: nothing to do with any other system
         Item::Direct => ["Use if restarting brings you back here.", if windows { "Windows may ask for its recovery key." } else { "" }],
-        Item::MacOs | Item::Restart => ["", ""],
+        Item::MacOs | Item::Restart | Item::Size => ["", ""],
     }
 }
 
@@ -440,10 +443,93 @@ impl Attempt {
     }
 }
 
+/// The sizes to offer, of those the screen's firmware can draw: largest first, none smaller than 1024x768 unless
+/// there is nothing else, and no more than fit a small screen with the other lines.
+pub fn sizes(modes: &[(usize, usize)]) -> alloc::vec::Vec<(usize, usize)> {
+    let mut all: alloc::vec::Vec<_> = modes.iter().copied().filter(|m| m.0 >= 1024 && m.1 >= 768).collect();
+    if all.is_empty() {
+        all = modes.to_vec();
+    }
+    all.sort_by_key(|m| core::cmp::Reverse((m.0 * m.1, m.0)));
+    all.dedup();
+    all.truncate(7);
+    all
+}
+
+/// `\anathema\xgop`, as the loader reads it.
+pub fn parse_size(text: &str) -> Option<(usize, usize)> {
+    let (w, h) = text.trim().split_once(['x', 'X'])?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
+
+/// The menu is back sooner than this after it started macOS with a size not yet proven: macOS did not get far.
+pub const SIZE_FAILED_WITHIN: u64 = 300;
+
+/// A size somebody chose, until a start of macOS has lasted with it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trial {
+    /// when macOS was started with it, by the clock; 0 while it has not been
+    pub started: u64,
+    /// what `xgop` held before, empty for no file
+    pub before: alloc::vec::Vec<u8>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Verdict {
+    NotStartedYet,
+    /// go back to what was there before
+    Failed,
+    Good,
+}
+
+impl Trial {
+    pub fn bytes(&self) -> alloc::vec::Vec<u8> {
+        let mut b = self.started.to_le_bytes().to_vec();
+        b.extend(&self.before);
+        b
+    }
+    pub fn read(b: &[u8]) -> Option<Trial> {
+        Some(Trial { started: u64::from_le_bytes(b.get(..8)?.try_into().ok()?), before: b[8..].to_vec() })
+    }
+    pub fn judge(&self, now: Option<u64>) -> Verdict {
+        match now {
+            _ if self.started == 0 => Verdict::NotStartedYet,
+            Some(now) if now >= self.started && now - self.started < SIZE_FAILED_WITHIN => Verdict::Failed,
+            _ => Verdict::Good,
+        }
+    }
+}
+
 /// The number for a new boot entry: in no entry, and not listed by the boot order or BootNext, which can still name one
 /// that is gone (a new entry with that number would take over its place).
 pub fn new_number(taken: &[u16]) -> Option<u16> {
     (0..=u16::MAX).find(|n| !taken.contains(n))
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_offered_largest_first_without_tiny_ones() {
+        assert_eq!(sizes(&[(800, 600), (1024, 768), (1920, 1080), (1024, 768)]), [(1920, 1080), (1024, 768)]);
+        assert_eq!(sizes(&[(640, 480), (800, 600)]), [(800, 600), (640, 480)]);
+        assert_eq!(sizes(&(0..20).map(|i| (1024 + i, 768)).collect::<alloc::vec::Vec<_>>()).len(), 7);
+    }
+
+    #[test]
+    fn a_size_goes_back_only_after_a_start_that_did_not_get_far() {
+        let t = |started| Trial { started, before: b"1024x768".to_vec() };
+        assert_eq!(t(0).judge(Some(1000)), Verdict::NotStartedYet);
+        assert_eq!(t(1000).judge(Some(1100)), Verdict::Failed);
+        assert_eq!(t(1000).judge(Some(1000 + SIZE_FAILED_WITHIN)), Verdict::Good);
+        // no clock, or one that went back: nothing is taken away
+        assert_eq!(t(1000).judge(None), Verdict::Good);
+        assert_eq!(t(1000).judge(Some(5)), Verdict::Good);
+        assert_eq!(Trial::read(&t(7).bytes()), Some(t(7)));
+        assert_eq!(Trial::read(&[1, 2]), None);
+        assert_eq!(parse_size(" 1440X900\n"), Some((1440, 900)));
+    }
 }
 
 #[cfg(test)]

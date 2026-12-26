@@ -467,3 +467,130 @@ pub fn parse_gop_mode(s: &str) -> Option<(usize, usize)> {
     let (w, h) = s.trim().split_once(['x', 'X'])?;
     Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
+
+const EDID_HEADER: [u8; 8] = [0, 255, 255, 255, 255, 255, 255, 0];
+
+/// The size of one 18 byte detailed timing; None for a monitor name or the like, and for an interlaced timing.
+fn detailed(d: &[u8]) -> Option<(usize, usize)> {
+    if (d[0] == 0 && d[1] == 0) || d[17] & 0x80 != 0 {
+        return None;
+    }
+    let w = d[2] as usize | ((d[4] as usize & 0xf0) << 4);
+    let h = d[5] as usize | ((d[7] as usize & 0xf0) << 4);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// The screen's own size by its EDID: the preferred timing, which is the first detailed one.
+pub fn edid_native(edid: &[u8]) -> Option<(usize, usize)> {
+    (edid.len() >= 128 && edid[..8] == EDID_HEADER).then(|| detailed(&edid[54..72])).flatten()
+}
+
+/// The sizes the screen says it can show: detailed, standard and established timings, and the detailed ones of the
+/// extension blocks television screens have.
+pub fn edid_sizes(edid: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if edid.len() < 128 || edid[..8] != EDID_HEADER {
+        return out;
+    }
+    out.extend((0..4).filter_map(|i| detailed(&edid[54 + 18 * i..72 + 18 * i])));
+    for (byte, bit, size) in [(35, 5, (640, 480)), (35, 0, (800, 600)), (36, 3, (1024, 768)), (36, 2, (1024, 768)), (36, 1, (1024, 768)), (36, 0, (1280, 1024)), (37, 7, (1152, 870))] {
+        if edid[byte] >> bit & 1 != 0 {
+            out.push(size);
+        }
+    }
+    for t in edid[38..54].chunks_exact(2).filter(|t| t[0] > 1) {
+        let w = (t[0] as usize + 31) * 8;
+        let h = match t[1] >> 6 {
+            0 => w * 10 / 16,
+            1 => w * 3 / 4,
+            2 => w * 4 / 5,
+            _ => w * 9 / 16,
+        };
+        out.push((w, h));
+    }
+    for block in edid[128..].chunks_exact(128).filter(|b| b[0] == 2 && b[2] >= 4) {
+        out.extend(block[block[2] as usize..127].chunks_exact(18).filter_map(detailed));
+    }
+    out
+}
+
+/// Which mode to switch to when nobody named one (`\anathema\xgop` absent); None: leave the firmware's mode. `modes`
+/// are the sizes the firmware offers in the current pixel format. The screen's own size first; else the current mode if
+/// it is big enough for macOS's windows (1024x768); else the largest, and with an EDID only one the screen names.
+pub fn choose_gop_mode(modes: &[(usize, usize)], current: (usize, usize), edid: Option<&[u8]>) -> Option<usize> {
+    let at = |size| modes.iter().position(|m| *m == size);
+    let native = edid.and_then(edid_native);
+    if let Some(i) = native.and_then(at) {
+        return (modes[i] != current).then_some(i);
+    }
+    if current.0 >= 1024 && current.1 >= 768 {
+        return None;
+    }
+    let named = edid.map(edid_sizes).filter(|s| !s.is_empty());
+    let best = (0..modes.len())
+        .filter(|&i| named.as_ref().is_none_or(|n| n.contains(&modes[i])))
+        .max_by_key(|&i| modes[i].0 * modes[i].1)?;
+    (modes[best].0 * modes[best].1 > current.0 * current.1).then_some(best)
+}
+
+#[cfg(test)]
+mod gop_choice_tests {
+    use super::*;
+
+    /// A base block with this preferred timing.
+    fn edid(w: usize, h: usize) -> Vec<u8> {
+        let mut e = vec![0u8; 128];
+        e[..8].copy_from_slice(&EDID_HEADER);
+        e[38..54].copy_from_slice(&[1; 16]);
+        e[54] = 1;
+        e[56] = w as u8;
+        e[58] = ((w >> 8) << 4) as u8;
+        e[59] = h as u8;
+        e[61] = ((h >> 8) << 4) as u8;
+        e
+    }
+
+    const OFFERED: [(usize, usize); 5] = [(640, 480), (800, 600), (1024, 768), (1920, 1080), (2560, 1600)];
+
+    #[test]
+    fn the_screens_own_size_is_taken() {
+        let e = edid(1920, 1080);
+        assert_eq!(edid_native(&e), Some((1920, 1080)));
+        assert_eq!(choose_gop_mode(&OFFERED, (800, 600), Some(&e)), Some(3));
+        // also where the firmware chose a bigger one
+        assert_eq!(choose_gop_mode(&OFFERED, (2560, 1600), Some(&e)), Some(3));
+        assert_eq!(choose_gop_mode(&OFFERED, (1920, 1080), Some(&e)), None);
+    }
+
+    #[test]
+    fn without_the_screens_size_a_good_enough_mode_stays() {
+        let e = edid(1680, 1050);
+        assert_eq!(choose_gop_mode(&OFFERED, (1024, 768), Some(&e)), None);
+        assert_eq!(choose_gop_mode(&OFFERED, (1920, 1080), None), None);
+        assert_eq!(choose_gop_mode(&OFFERED, (800, 600), None), Some(4));
+    }
+
+    #[test]
+    fn a_small_picture_grows_only_to_a_size_the_screen_names() {
+        let mut e = edid(1680, 1050);
+        e[36] = 1 << 3;
+        assert_eq!(choose_gop_mode(&OFFERED, (800, 600), Some(&e)), Some(2));
+        // standard timing 1920x1080
+        e[38] = (1920 / 8 - 31) as u8;
+        e[39] = 0xc0;
+        assert_eq!(choose_gop_mode(&OFFERED, (800, 600), Some(&e)), Some(3));
+        // nothing on offer that it names: unchanged
+        assert_eq!(choose_gop_mode(&[(800, 600), (2560, 1600)], (800, 600), Some(&e)), None);
+    }
+
+    #[test]
+    fn a_broken_or_interlaced_edid_names_no_size() {
+        assert_eq!(edid_native(&[0; 128]), None);
+        assert_eq!(edid_native(&edid(1920, 1080)[..100]), None);
+        let mut i = edid(1920, 540);
+        i[71] = 0x80;
+        assert_eq!(edid_native(&i), None);
+        assert_eq!(choose_gop_mode(&OFFERED, (800, 600), Some(&[0; 128])), Some(4));
+        assert_eq!(choose_gop_mode(&[], (800, 600), None), None);
+    }
+}
