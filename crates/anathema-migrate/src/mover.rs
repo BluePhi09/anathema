@@ -13,6 +13,9 @@ const RESUME: &CStr = c".AppleSetupResume";
 const DB: &str = "private/var/db";
 const JOB: &str = "anathema-migration-";
 const SEEN: &str = "anathema-migration-seen.";
+/// 16 MB the installation puts there. A full APFS refuses renames too, only deleting still works (seen on genuine
+/// 27.3); without this file there would be no way out of a full disk.
+const RESERVE: &CStr = c"anathema-migration.reserve";
 const LOG: &CStr = c"anathema-migration.log";
 const TRIES: u32 = 3;
 const DEEPEST: usize = 200;
@@ -54,7 +57,7 @@ pub struct Options {
     pub cut: Option<usize>,
     /// tests: called before each change, with its number
     pub before: Option<Box<dyn FnMut(usize)>>,
-    /// tests: nothing new can be written, as on a disk without a free byte
+    /// tests: a disk without a free byte, on which only deleting works
     pub full: bool,
 }
 
@@ -116,6 +119,12 @@ fn text(n: &CStr) -> String {
     n.to_string_lossy().into_owned()
 }
 
+/// Root's id but in tests.
+fn me() -> u32 {
+    // SAFETY: only asks
+    unsafe { libc::geteuid() }
+}
+
 fn full() -> io::Error {
     io::Error::from_raw_os_error(libc::ENOSPC)
 }
@@ -161,18 +170,30 @@ impl Mover {
     }
 
     fn mv(&mut self, from: &Dir, name: &CStr, to: &Dir, new: &CStr) -> R<io::Result<()>> {
-        self.change()?;
-        Ok(from.rename(name, to, new))
+        self.roomy(|| from.rename(name, to, new))
     }
 
     fn make(&mut self, d: &Dir, name: &CStr, mode: u32, uid: u32, gid: u32) -> R<io::Result<Dir>> {
-        self.change()?;
-        Ok(if self.o.full { Err(full()) } else { d.make(name, mode, uid, gid) })
+        self.roomy(|| d.make(name, mode, uid, gid))
     }
 
     fn write(&mut self, d: &Dir, name: &CStr, b: &[u8], mode: u32) -> R<io::Result<()>> {
+        self.roomy(|| d.write(name, b, mode))
+    }
+
+    /// A change that needs room on the disk; the reserve goes if there is none.
+    fn roomy<T>(&mut self, f: impl Fn() -> io::Result<T>) -> R<io::Result<T>> {
         self.change()?;
-        Ok(if self.o.full { Err(full()) } else { d.write(name, b, mode) })
+        let r = if self.o.full { Err(full()) } else { f() };
+        if !matches!(&r, Err(e) if e.raw_os_error() == Some(libc::ENOSPC)) || self.db.unlink(RESERVE).is_err() {
+            return Ok(r);
+        }
+        self.o.full = false;
+        self.db.sync();
+        self.log = self.log.take().or_else(|| self.db.append(LOG).ok());
+        self.say("the disk is full, the reserve is used");
+        self.change()?;
+        Ok(f())
     }
 
     fn fail(&mut self, what: &str, e: &io::Error) {
@@ -190,15 +211,18 @@ impl Mover {
         };
         for n in self.db.list().unwrap_or_default() {
             let n = text(&n);
-            let Some((id, n)) = n.strip_prefix(JOB).and_then(|n| n.split_once(".try")).and_then(|(id, n)| Some((id.to_string(), n.parse::<u32>().ok()?))) else { continue };
-            out = self.job(&id, n)?;
+            let Some((id, n)) = n.strip_prefix(JOB).and_then(|n| n.split_once(".try")) else { continue };
+            let (n, taken) = n.strip_suffix('s').map_or((n, false), |n| (n, true));
+            if let Ok(n) = n.parse() {
+                out = self.job(id, n, taken)?;
+            }
         }
         self.db.sync();
         Ok(Ok(out))
     }
 
-    /// Takes the staging folder and the request out of macOS's hands: it restarts for ever while the request waits,
-    /// and empties the folder in every normal start.
+    /// Takes the request out of macOS's hands: it restarts for ever while that waits. This comes before the staging
+    /// folder: if it can't be done (a full disk), nothing has changed, macOS empties the folder, and that ends it too.
     fn claim(&mut self) -> R<io::Result<Outcome>> {
         let Ok(queue) = self.root.walk(QUEUE) else { return Ok(Ok(Outcome::Nothing)) };
         match queue.stat(REQUEST) {
@@ -211,62 +235,52 @@ impl Mover {
             Err(e) => return Ok(Err(e)),
             Ok(Some(_)) => {}
         }
-        // SAFETY: asks for our own id, root's but in tests
-        let me = unsafe { libc::geteuid() };
-        let req = match queue.read_small(REQUEST, 16 << 20, me).map(|b| request::parse(&b)) {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) => return Ok(Err(io::Error::other(e))),
+        let looked = queue.read_small(REQUEST, 16 << 20, me()).and_then(|b| request::parse(&b).map_err(io::Error::other)).and_then(|r| self.staged(&r).map(|_| r));
+        let (req, db) = match looked.and_then(|r| Ok((r, self.db.dir(c".")?))) {
+            Ok(r) => r,
             Err(e) => return Ok(Err(e)),
         };
-        let stage = c(&format!("{JOB}{}.stage", req.id));
-        let seen = match self.db.stat(&stage) {
-            Ok(Some(s)) => Some(s),
-            _ => {
-                let from = self.root.walk(request::CLEANUP);
-                let leaf = c(&req.leaf);
-                match from.as_ref().map(|d| d.stat(&leaf)) {
-                    Ok(Ok(Some(s))) => {
-                        let one = self.db.own().map(|d| d.dev).unwrap_or(0);
-                        if !s.is_dir() || s.uid != me {
-                            return Ok(Err(io::Error::other("the staging folder isn't a folder of root")));
-                        }
-                        // a rename never copies, but half of it done and half refused is no good either
-                        for p in ["Users", "Applications", "Library"] {
-                            if s.dev != one || self.root.walk(p).and_then(|d| d.own()).map(|d| d.dev).ok() != Some(one) {
-                                return Ok(Err(io::Error::other("the staging folder and its target aren't one volume")));
-                            }
-                        }
-                        let (Ok(from), db) = (from, self.db.dir(c".")) else { unreachable!() };
-                        let Ok(db) = db else { return Ok(Err(io::Error::other("no place"))) };
-                        if let Err(e) = self.mv(&from, &leaf, &db, &stage)? {
-                            return Ok(Err(e));
-                        }
-                        // what was looked at must be what was moved; from here on only root can reach it
-                        if db.stat(&stage).ok().flatten().is_none_or(|t| !t.is(&s)) {
-                            let _ = self.mv(&db, &stage, &from, &leaf)?;
-                            return Ok(Err(io::Error::other("the staging folder changed while it was looked at")));
-                        }
-                        db.sync();
-                        Some(s)
-                    }
-                    _ => None,
-                }
-            }
-        };
-        if seen.is_none() {
-            self.say("nothing is left of what was copied");
-            return self.set_aside().map(|_| Ok(Outcome::NotDone));
+        if let Err(e) = self.mv(&queue, REQUEST, &db, &c(&format!("{JOB}{}.try0", req.id)))? {
+            return Ok(Err(e));
         }
-        let db = match self.db.dir(c".") {
-            Ok(d) => d,
-            Err(e) => return Ok(Err(e)),
-        };
-        if let Ok(Some(_)) = db.stat(RESUME) {
-            let _ = self.mv(&db, RESUME, &db, &c(&format!("{JOB}{}.resume", req.id)))?;
-        }
-        let r = self.mv(&queue, REQUEST, &db, &c(&format!("{JOB}{}.try0", req.id)))?;
         db.sync();
-        Ok(r.map(|_| Outcome::Again))
+        Ok(Ok(Outcome::Again))
+    }
+
+    /// The staging folder where Migration Assistant left it, if it is there and what it should be.
+    fn staged(&self, req: &request::Request) -> io::Result<Option<(Dir, Stat)>> {
+        let Ok(from) = self.root.walk(request::CLEANUP) else { return Ok(None) };
+        let Some(s) = from.stat(&c(&req.leaf))? else { return Ok(None) };
+        if !s.is_dir() || s.uid != me() {
+            return Err(io::Error::other("the staging folder isn't a folder of root"));
+        }
+        // a rename never copies, but half of it done and half refused is no good either
+        for p in [DB, "Users", "Applications", "Library"] {
+            if self.root.walk(p)?.own()?.dev != s.dev {
+                return Err(io::Error::other("the staging folder and its target aren't one volume"));
+            }
+        }
+        Ok(Some((from, s)))
+    }
+
+    /// Out of the folder that macOS empties in every normal start.
+    fn take(&mut self, db: &Dir, req: &request::Request, stage: &CStr) -> R<io::Result<bool>> {
+        let (from, s) = match self.staged(req) {
+            Ok(Some(f)) => f,
+            Ok(None) => return Ok(Ok(false)),
+            Err(e) => return Ok(Err(e)),
+        };
+        let leaf = c(&req.leaf);
+        if let Err(e) = self.mv(&from, &leaf, db, stage)? {
+            return Ok(Err(e));
+        }
+        // what was looked at must be what was moved; from here on only root can reach it
+        if db.stat(stage).ok().flatten().is_none_or(|t| !t.is(&s)) {
+            let _ = self.mv(db, stage, &from, &leaf)?;
+            return Ok(Err(io::Error::other("the staging folder changed while it was looked at")));
+        }
+        db.sync();
+        Ok(Ok(true))
     }
 
     /// Not understood, so not touched: maybe macOS itself still does something with it. But not for ever.
@@ -274,11 +288,10 @@ impl Mover {
         let last = (1..=TRIES).rev().find(|i| matches!(self.db.stat(&c(&format!("{SEEN}{i}"))), Ok(Some(_)))).unwrap_or(0);
         if last + 1 < TRIES {
             let next = c(&format!("{SEEN}{}", last + 1));
-            self.change()?;
+            let Ok(db) = self.db.dir(c".") else { return Ok(Outcome::Waiting) };
             let r = match last {
-                0 if self.o.full => Err(full()),
-                0 => self.db.make(&next, 0o700, unsafe { libc::geteuid() }, 0).map(drop),
-                n => self.db.rename(&c(&format!("{SEEN}{n}")), &self.db, &next),
+                0 => self.make(&db, &next, 0o700, me(), 0)?.map(drop),
+                n => self.mv(&db, &c(&format!("{SEEN}{n}")), &db, &next)?,
             };
             if r.is_ok() {
                 return Ok(Outcome::Waiting);
@@ -304,11 +317,13 @@ impl Mover {
         Ok(())
     }
 
-    fn job(&mut self, id: &str, n: u32) -> R<Outcome> {
+    /// `taken`: the staging folder was already ours at an earlier try, so without one the work is done.
+    fn job(&mut self, id: &str, n: u32, mut taken: bool) -> R<Outcome> {
         let Ok(db) = self.db.dir(c".") else { return Ok(Outcome::Again) };
-        let mark = c(&format!("{JOB}{id}.try{}", n + 1));
+        let name = |n: u32, taken: bool| c(&format!("{JOB}{id}.try{n}{}", if taken { "s" } else { "" }));
+        let mut mark = name(n + 1, taken);
         // counted before the work, so a start that dies in it counts too
-        if let Err(e) = self.mv(&db, &c(&format!("{JOB}{id}.try{n}")), &db, &mark)? {
+        if let Err(e) = self.mv(&db, &name(n, taken), &db, &mark)? {
             // then nothing else can be moved either
             self.say(&format!("the try can't be counted: {e}"));
             return Ok(Outcome::Again);
@@ -321,9 +336,34 @@ impl Mover {
         } else {
             self.say(&format!("try {} of {TRIES}, looking through files ends after {} s", n + 1, self.o.limit.as_secs()));
         }
-        // SAFETY: asks for our own id
-        let me = unsafe { libc::geteuid() };
-        let req = db.read_small(&mark, 16 << 20, me).ok().and_then(|b| request::parse(&b).ok());
+        // or Setup Assistant waits for ever for a transfer that is over
+        let resume = c(&format!("{JOB}{id}.resume"));
+        if let Ok(Some(_)) = db.stat(RESUME) {
+            let _ = self.mv(&db, RESUME, &db, &resume)?;
+        }
+        let req = db.read_small(&mark, 16 << 20, me()).ok().and_then(|b| request::parse(&b).ok());
+        if !taken {
+            let there = match (db.stat(&stage), &req) {
+                (Ok(Some(_)), _) => Ok(true),
+                (_, Some(r)) => self.take(&db, r, &stage)?,
+                _ => Ok(false),
+            };
+            match there {
+                Ok(true) => {
+                    if self.mv(&db, &mark, &db, &name(n + 1, true))?.is_ok() {
+                        mark = name(n + 1, true);
+                    }
+                    taken = true;
+                }
+                Ok(false) => self.say("nothing is left of what was copied"),
+                Err(e) => self.say(&format!("what was copied can't be taken over: {e}")),
+            }
+        }
+        if !taken {
+            self.tell(Outcome::NotDone, id, false)?;
+            self.over(&db, &mark, &resume)?;
+            return Ok(Outcome::NotDone);
+        }
         if let (false, Some(req), Ok(s)) = (given_up, &req, db.dir(&stage)) {
             let _ = s.mode(0o700);
             self.place_all(&s, req)?;
@@ -349,11 +389,16 @@ impl Mover {
         self.say(&format!("{}: {} put in place, {} left out, {} not moved", if out == Outcome::Done { "done" } else { "ended" }, self.placed, self.left, self.failed));
         db.sync();
         self.tell(out, id, some)?;
-        self.change()?;
-        let _ = db.unlink(&c(&format!("{JOB}{id}.resume")));
-        self.change()?;
-        let _ = db.unlink(&mark);
+        self.over(&db, &mark, &resume)?;
         Ok(out)
+    }
+
+    fn over(&mut self, db: &Dir, mark: &CStr, resume: &CStr) -> R {
+        for n in [resume, mark] {
+            self.change()?;
+            let _ = db.unlink(n);
+        }
+        Ok(())
     }
 
     fn place_all(&mut self, stage: &Dir, req: &request::Request) -> R {
@@ -407,9 +452,7 @@ impl Mover {
 
     /// The user ID of an account here.
     fn account(&self, name: &str) -> Option<u32> {
-        // SAFETY: asks for our own id
-        let me = unsafe { libc::geteuid() };
-        let b = self.root.walk("private/var/db/dslocal/nodes/Default/users").ok()?.read_small(&c(&format!("{name}.plist")), 16 << 20, me).ok()?;
+        let b = self.root.walk("private/var/db/dslocal/nodes/Default/users").ok()?.read_small(&c(&format!("{name}.plist")), 16 << 20, me()).ok()?;
         jobs::read(&b)?.get("uid")?.as_array()?.first()?.as_string()?.parse().ok()
     }
 
@@ -473,9 +516,7 @@ impl Mover {
     }
 
     fn leftovers(&mut self, users: &Dir) -> R<io::Result<Dir>> {
-        // SAFETY: asks for our own id
-        let me = unsafe { libc::geteuid() };
-        numbered("Migration Leftovers", |n| self.make(users, n, 0o755, me, 0))
+        numbered("Migration Leftovers", |n| self.make(users, n, 0o755, me(), 0))
     }
 
     /// The staging folder itself becomes the leftovers: what is still in it was not put in place.
@@ -556,13 +597,11 @@ impl Mover {
     }
 
     fn start_jobs(&mut self, from: &Dir, to: &Dir, at: &str, known: &[String]) -> R {
-        // SAFETY: asks for our own id
-        let me = unsafe { libc::geteuid() };
         for n in from.list().unwrap_or_default() {
             let path = format!("{at}/{}", text(&n));
             // launchd itself refuses files others can write
             let open = from.stat(&n).ok().flatten().is_none_or(|s| s.mode & 0o022 != 0);
-            let why = match from.read_small(&n, 1 << 20, me).ok().filter(|_| !open).and_then(|b| jobs::read(&b)) {
+            let why = match from.read_small(&n, 1 << 20, me()).ok().filter(|_| !open).and_then(|b| jobs::read(&b)) {
                 None => Some("not a start job of root".to_string()),
                 Some(d) => jobs::refused(&d, &self.o.root, known),
             };

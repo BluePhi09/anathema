@@ -363,29 +363,33 @@ fn odd_names() {
     assert!(m.read("private/var/db/anathema-migration.log").lines().all(|l| l.split(' ').next().unwrap().parse::<u64>().is_ok()));
 }
 
-/// Renames still work on a full disk, new files and folders don't.
+/// Only deleting works on a full disk; the reserve makes the room for everything else.
 #[test]
 fn not_a_byte_free() {
-    for (replace, old) in [(false, false), (true, true), (false, true)] {
-        let m = mac(&[("pia", replace)]);
-        if old {
-            m.put("Users/pia/old", "old");
+    for cut in [None, Some(1), Some(2), Some(3), Some(9)] {
+        let m = mac(&[("pia", false)]);
+        m.put("private/var/db/anathema-migration.reserve", "16 MB");
+        let full = || Options { full: m.p("private/var/db/anathema-migration.reserve").exists(), ..m.options() };
+        if cut.is_some() {
+            assert!(run(Options { cut, ..full() }).is_err());
         }
-        let mut last = Outcome::Again;
-        for _ in 0..3 {
-            last = run(Options { full: true, ..m.options() }).unwrap();
-            assert!(!m.waiting());
-            if last != Outcome::Again {
-                break;
-            }
-        }
-        assert!([Outcome::Done, Outcome::GaveUp].contains(&last));
-        let kept = format!("private/var/db/anathema-migration-{ID}.kept");
-        assert_eq!(m.read(&format!("{kept}/Applications/Both.app/Contents/v")), "from there");
-        let home = if old && !replace { format!("{kept}/Users/pia") } else { "Users/pia".into() };
-        assert_eq!(m.read(&format!("{home}/Documents/letter")), "pia's");
-        assert_eq!(run(Options { full: true, ..m.options() }).unwrap(), Outcome::Nothing);
+        assert_eq!(run(full()).unwrap(), Outcome::Done);
+        is_done(&m);
     }
+}
+
+/// No reserve: nothing can be done, but macOS empties its folder in that start, and the next one ends it.
+#[test]
+fn not_a_byte_free_and_no_reserve() {
+    let m = mac(&[("pia", false)]);
+    let before = m.tree();
+    assert_eq!(run(Options { full: true, ..m.options() }).unwrap(), Outcome::NotDone);
+    assert_eq!(m.tree(), before);
+    fs::remove_dir_all(m.p(STAGE)).unwrap();
+    assert_eq!(m.go(), Outcome::NotDone);
+    assert!(!m.waiting() && !m.p("private/var/db/.AppleSetupResume").exists() && !m.p("Users/pia").exists());
+    assert!(m.read("Library/Anathema/migration.json").contains("not"));
+    assert_eq!(m.go(), Outcome::Nothing);
 }
 
 #[test]
@@ -397,19 +401,23 @@ fn what_it_does_not_know_it_leaves_alone_but_not_for_ever() {
         ("way out", request_file(2, &format!("{}/../../x", url()), &[("pia", false)])),
         ("bad name", request_file(2, &url(), &[("../ada", true)])),
     ];
-    for full in [false, true] {
+    for reserve in [false, true] {
         for (what, bytes) in &cases {
             let m = mac(&[]);
+            if reserve {
+                m.put("private/var/db/anathema-migration.reserve", "16 MB");
+            }
             fs::write(m.p(FLIGHT), bytes).unwrap();
             let mut starts = 0;
             while m.waiting() {
                 starts += 1;
                 assert!(starts < 4, "{what}: for ever");
+                let full = m.p("private/var/db/anathema-migration.reserve").exists();
                 let out = run(Options { full, ..m.options() }).unwrap();
                 assert_eq!(out, if m.waiting() { Outcome::Waiting } else { Outcome::NotDone }, "{what}");
                 assert_eq!(m.read(&format!("{STAGE}/Users/pia/Documents/letter")), "pia's");
             }
-            assert_eq!(starts, if full { 1 } else { 3 }, "{what}");
+            assert_eq!(starts, 3, "{what}");
             assert!(!m.p("private/var/db/.AppleSetupResume").exists() && !m.p("Users/pia").exists());
         }
     }
