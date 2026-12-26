@@ -135,6 +135,16 @@ fn unresolved_symbol_points_at_stub_and_is_reported() {
     assert!(text.contains("UNRESOLVED symbols (1):\n   _nope ['com.test.b']\n"), "{text}");
 }
 
+/// `com.apple.driver.usb.AppleUSBAudio` stood in tools/kc-roots.txt; the kext is called com.apple.driver.AppleUSBAudio.
+#[test]
+fn a_root_without_a_kext_is_an_error() {
+    let dir = temp_dir("noroot");
+    let ext = dir.join("ext");
+    bundle(&ext, "B", "com.test.b", Some(&build_kext(&spec_b(vec![]))), &[], "");
+    let e = link(&cfg(&dir, vec![ext], &["com.test.b", "com.test.usb.b"])).err().expect("linked without a word");
+    assert_eq!(e.to_string(), "no kext for these roots: com.test.usb.b");
+}
+
 /// The checks that search this list must see the last symbol and the last kext too
 #[test]
 fn every_unresolved_symbol_and_kext_is_reported() {

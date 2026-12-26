@@ -21,7 +21,7 @@ com.apple.driver.AppleUSBHostMergeProperties
 com.apple.iokit.IOUSBHostFamily
 com.apple.driver.usb.AppleUSBXHCI
 com.apple.driver.usb.AppleUSBXHCIPCI
-com.apple.driver.usb.AppleUSBAudio
+com.apple.driver.AppleUSBAudio
 com.apple.driver.usb.AppleUSBHub
 com.apple.iokit.IOUSBMassStorageDriver
 com.apple.iokit.IOReportFamily

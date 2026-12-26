@@ -271,6 +271,9 @@ def main():
             want(lib)
         order.append(bid)
 
+    unknown = [r for r in a.roots if r not in bundles]
+    if unknown:
+        sys.exit("no kext for these roots: " + ", ".join(unknown))
     for r in a.roots:
         want(r)
     for bid, b in list(bundles.items()):
