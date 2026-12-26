@@ -37,7 +37,7 @@ mod uefi_app {
     use anathema_xboot::usbmap;
     use anathema_xboot::tco;
     use anathema_xboot::trustlist;
-    use anathema_xboot::tsc;
+    use anathema_xboot::{commpage, tsc};
     use anathema_xboot::twin;
     use anathema_xboot::pci64;
     use anathema_xboot::rebar::{self, Config as _};
@@ -2718,6 +2718,26 @@ mod uefi_app {
                 _ => tsc_note.push_str("tsc: no hooks (symbol, first instructions or room)\n"),
             }
         }
+        // the shared page stays writable while its address becomes public (commpage.rs). anxcommpage=0 leaves the hook out.
+        let mut commpage_site: Option<(u64, Vec<u8>, Vec<u8>)> = None;
+        let mut commpage_note = "commpage: no hook (symbol, first instructions or room)\n";
+        if args.split_whitespace().any(|a| a == "anxcommpage=0") {
+            commpage_note = "commpage: no hook (anxcommpage=0)\n";
+        } else {
+            let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
+            let at: Option<Vec<u64>> =
+                find_symbols(&kernel_file, &commpage::SYMBOLS).into_iter().map(|va| va.and_then(|v| v.checked_sub(KBASE))).collect();
+            if let Some(pa) = at.and_then(|v| <[u64; 6]>::try_from(v).ok()) {
+                let made = file_bytes(pa[0], 16).and_then(|first| Some((first, commpage::build(tramp_pa, first, pa)?)));
+                if let Some((first, (code, site))) = made {
+                    if HDR_TRAMPS + (tramps.len() + code.len()) as u64 <= HDR_TSC {
+                        tramps.extend(code);
+                        commpage_site = Some((pa[0], first[..site.len()].to_vec(), site));
+                        commpage_note = "commpage: stays writable while its address becomes public\n";
+                    }
+                }
+            }
+        }
         let probe = |stage: u8| {
             if stage == stop_stage {
                 loop {
@@ -3347,6 +3367,10 @@ mod uefi_app {
                 "tsc: no hooks (no log area)\n"
             });
         }
+        if commpage_site.is_some() && !log_area {
+            commpage_note = "commpage: no hook (no log area)\n";
+        }
+        tsc_note.push_str(commpage_note);
         print!("{}", tsc_note);
         com1(&tsc_note);
         hw.push_str(&tsc_note);
@@ -3637,6 +3661,13 @@ mod uefi_app {
                     }
                 } else {
                     com1("anathema-xboot: tsc hooks skipped (bytes differ)\n");
+                }
+                if let Some(s) = &commpage_site {
+                    if same(s) {
+                        core::ptr::copy_nonoverlapping(s.2.as_ptr(), s.0 as *mut u8, s.2.len());
+                    } else {
+                        com1("anathema-xboot: commpage hook skipped (bytes differ)\n");
+                    }
                 }
                 for (pa, site) in r_sites.iter() {
                     core::ptr::copy_nonoverlapping(site.as_ptr(), *pa as *mut u8, site.len());
