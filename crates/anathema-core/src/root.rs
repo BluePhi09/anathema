@@ -725,10 +725,10 @@ pub(crate) fn translate_part(t: &Tools, part: &[(String, Loc)], all: &HashSet<St
     };
     crate::seals::check(out, volume, |p, f| crate::seals::unseal_with(&t.m27aot, p, f))?;
     // the caches and folders check_inputs names
-    let cache = crate::importcheck::cache_files(&t.system.join("System/Library/dyld"));
-    ensure!(cache.iter().any(|c| c.0 == "dyld_shared_cache_x86_64"), "{} has no shared cache", t.system.display());
+    let caches = installed_caches(&t.system);
+    ensure!(caches[0].iter().any(|c| c.0 == "dyld_shared_cache_x86_64"), "{} has no shared cache", t.system.display());
     let layer = crate::importcheck::Layer::Dir(t.libraries.clone());
-    let inp = crate::importcheck::Inputs { caches: vec![cache], layers: vec![layer], aot_paths: all.clone(), absent: t.absent.clone(), m27aot: t.m27aot.clone() };
+    let inp = crate::importcheck::Inputs { caches, layers: vec![layer], aot_paths: all.clone(), absent: t.absent.clone(), m27aot: t.m27aot.clone() };
     crate::importcheck::run(out, &inp)?;
     Ok(failed)
 }
@@ -790,7 +790,15 @@ fn translate_all(tool: &Path, rt: &Path, how: How, queue: &[(String, Loc)], jobs
     })
 }
 
-/// What importcheck looks at: the Rosetta cryptex's dyld cache and the system volume. A tree store is asked on the
+/// A dext links DriverKit's own libraries: without this cache each of them counts as missing and is made weak
+const DRIVERKIT: &str = "System/DriverKit/System/Library/dyld";
+
+/// The caches `check_inputs` names, where an installed system has them: an update must judge programs as the installer did.
+fn installed_caches(system: &Path) -> Vec<Vec<(String, Loc)>> {
+    ["System/Library/dyld", DRIVERKIT].iter().map(|d| crate::importcheck::cache_files(&system.join(d))).collect()
+}
+
+/// What importcheck looks at: the Rosetta cryptex's dyld caches (macOS's and DriverKit's) and the system volume. A tree store is asked on the
 /// host as before; a blob store through its entry list.
 pub(crate) fn check_inputs(inputs: &Path, store: anathema_media::m27::Store) -> Result<(Vec<Vec<(String, Loc)>>, Vec<crate::importcheck::Layer>)> {
     use crate::importcheck::{cache_files, Layer};
@@ -802,13 +810,13 @@ pub(crate) fn check_inputs(inputs: &Path, store: anathema_media::m27::Store) -> 
         anathema_media::m27::Store::Tree => {
             let sets: Vec<_> = CACHE_DIRS.iter().map(|d| cache_files(&inputs.join("cryptex-rosetta").join(d))).collect();
             let set = sets.into_iter().find(|v| has_main(v)).unwrap_or_default();
-            (vec![set], vec![Layer::Dir(inputs.join("system"))])
+            (vec![set, cache_files(&inputs.join("cryptex-rosetta").join(DRIVERKIT))], vec![Layer::Dir(inputs.join("system"))])
         }
         anathema_media::m27::Store::Blobs | anathema_media::m27::Store::Packs => {
             let rosetta = Part::load(inputs, "cryptex-rosetta")?;
             let system = Part::load(inputs, "system")?;
             let set = CACHE_DIRS.iter().map(|d| rosetta.files_in(d)).find(|v| has_main(v)).unwrap_or_default();
-            (vec![set], vec![Layer::Part(std::sync::Arc::new(system))])
+            (vec![set, rosetta.files_in(DRIVERKIT)], vec![Layer::Part(std::sync::Arc::new(system))])
         }
     })
 }
@@ -1469,6 +1477,31 @@ mod tests {
         let got: Vec<String> = layers(&d).unwrap().into_keys().filter(|p| !CRYPTEX_OS_PROGRAMS.contains(&p.as_str())).collect();
         fs::remove_dir_all(&d).unwrap();
         assert_eq!(got, ["System/Library/Rosetta", "System/Library/dyld/dyld_shared_cache_x86_64"]);
+    }
+
+    /// Dexts are judged against DriverKit's own cache, in either kind of store.
+    #[test]
+    fn importcheck_gets_both_caches() {
+        use anathema_media::m27::Store;
+        let d = std::env::temp_dir().join(format!("anathema-two-caches-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("system")).unwrap();
+        fs::write(d.join("system.tsv"), "header\n").unwrap();
+        let mut rows = String::new();
+        for dir in ["System/Library/dyld", "System/DriverKit/System/Library/dyld"] {
+            let f = format!("{dir}/dyld_shared_cache_x86_64");
+            fs::create_dir_all(d.join("cryptex-rosetta").join(dir)).unwrap();
+            fs::write(d.join("cryptex-rosetta").join(&f), dir).unwrap();
+            rows += &format!("/{f}\tf\t644\t0\t0\t1\t0\t0\t\n");
+        }
+        fs::write(d.join("cryptex-rosetta.tsv"), format!("header\n{rows}")).unwrap();
+        let sets = check_inputs(&d, Store::Tree).unwrap().0;
+        let read: Vec<String> = sets.iter().map(|s| fs::read_to_string(&s[0].1.path).unwrap()).collect();
+        assert_eq!(read, ["System/Library/dyld", "System/DriverKit/System/Library/dyld"]);
+        assert_eq!(check_inputs(&d, Store::Blobs).unwrap().0.len(), 2);
+        let installed: Vec<String> = installed_caches(&d.join("cryptex-rosetta")).iter().map(|s| fs::read_to_string(&s[0].1.path).unwrap()).collect();
+        assert_eq!(installed, read, "an update judges by the same two");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

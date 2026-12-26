@@ -30,6 +30,7 @@ mod bridge;
 mod callsites;
 #[cfg(feature = "cranelift")]
 mod clif;
+mod dkit;
 #[cfg(feature = "cranelift")]
 mod glue;
 mod csig_db;
@@ -1130,6 +1131,15 @@ fn real_main() -> Result<(), String> {
             mtypes.entry(inv).or_insert(enc);
         }
     }
+    // DriverKit's libraries call the program's own Dispatch(IORPC), which takes a struct by value (dkit.rs)
+    if m.is_driverkit() {
+        let rpc = dkit::iorpc_entries(&m.syms, |a| p.entry_of.contains_key(&a));
+        eprintln!("m27aot: {} DriverKit methods take an IORPC by value from native code", rpc.len());
+        if rpc.is_empty() && m.imports.iter().any(|i| i.name == "__ZN15OSMetaClassBase8DispatchE5IORPC") {
+            eprintln!("m27aot: warning: the program has classes that DriverKit calls, but no symbols that name their Dispatch(IORPC): they will get a wrong message");
+        }
+        mtypes.extend(rpc);
+    }
     let typed = |s: &u64| mtypes.get(s).is_some_and(|enc| objc::needs_typed(enc));
 
     // Lift.
@@ -1407,6 +1417,12 @@ fn real_main() -> Result<(), String> {
     if need_addm && !portable {
         files.push(rtdir.join("aot_addm.c"));
     }
+    // DriverKit's libraries lack some of what the runtime imports: dyld would refuse the program before main (dkit.rs)
+    let dkit: Vec<_> = if m.is_driverkit() { dkit::missing(|n| m.imports.iter().any(|i| i.name == n)) } else { vec![] };
+    if !dkit.is_empty() {
+        std::fs::write(work.join("dkit.c"), dkit::c_source(&dkit, &name)).map_err(|e| e.to_string())?;
+        files.push(work.join("dkit.c"));
+    }
     let mut inc_dir = rtdir.clone();
     // a missing compiler only matters if something is left to compile (the Cranelift backend needs none)
     let mut cc_missing = None;
@@ -1498,6 +1514,11 @@ fn real_main() -> Result<(), String> {
             let Some(b) = b else { continue };
             let f = work.join(f);
             std::fs::write(&f, b).map_err(|e| e.to_string())?;
+            extra_objs.push(f);
+        }
+        if !dkit.is_empty() {
+            let f = work.join("dkit.o");
+            std::fs::write(&f, glue::dkit_object(&dkit, &name)?).map_err(|e| e.to_string())?;
             extra_objs.push(f);
         }
         files.retain(|f| {

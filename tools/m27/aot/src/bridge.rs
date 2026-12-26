@@ -519,8 +519,15 @@ fn csig(name: &str) -> Option<String> {
 /// DriverKit's functions that take an `IORPC` by value (IORPC.h, 24 bytes): `OSMetaClassBase::Dispatch` and `Invoke`, and
 /// what iig generates, `X::_Dispatch(X *, IORPC)` and `X::Method_Invoke(IORPC, OSMetaClassBase *, handler, ...)`, both
 /// static. The other parameters are pointers and integers, read from the mangled name; anything else gives None.
-fn iorpc_sig(name: &str) -> Option<String> {
-    let (scope, params) = name.strip_prefix("_ZN").or(name.strip_prefix("__ZN"))?.split_once('E')?;
+pub(crate) fn iorpc_sig(name: &str) -> Option<String> {
+    let nested = name.strip_prefix("_ZN").or(name.strip_prefix("__ZN"))?;
+    // the E that ends the name comes after its parts, each with its length: a class may have one too (IOUserNetworkEthernet)
+    let mut at = 0;
+    while nested.as_bytes().get(at)?.is_ascii_digit() {
+        let d = nested[at..].bytes().take_while(u8::is_ascii_digit).count();
+        at += d + nested[at..at + d].parse::<usize>().ok().filter(|&n| n <= nested.len())?;
+    }
+    let (scope, params) = (nested.get(..at)?, nested.get(at..)?.strip_prefix('E')?);
     let method = ["8Dispatch", "6Invoke"].iter().any(|m| scope.ends_with(m));
     if !method && !["_Dispatch", "_Invoke"].iter().any(|m| scope.ends_with(m)) {
         return None;
@@ -2442,6 +2449,8 @@ mod bundle_csig_tests {
         for (n, e) in [
             ("__ZN15OSMetaClassBase8DispatchE5IORPC", format!("i^v{RPC}")),
             ("__ZN9IOService9_DispatchEPS_5IORPC", format!("i^v{RPC}")),
+            ("__ZN21IOUserNetworkEthernet9_DispatchEPS_5IORPC", format!("i^v{RPC}")),
+            ("__ZN21IOUserNetworkEthernet25SetInterfaceEnable_InvokeE5IORPCP15OSMetaClassBasePFiS2_bE", format!("i{RPC}^v^v")),
             ("__ZN9IOService22ConfigureReport_InvokeE5IORPCP15OSMetaClassBasePFiS2_P6OSDatajPjE", format!("i{RPC}^v^v")),
             ("__ZN21IOTimerDispatchSource20TimerOccurred_InvokeE5IORPCP15OSMetaClassBasePFvS2_P8OSActionyEPK11OSMetaClass", format!("i{RPC}^v^v^v")),
             ("_AVCFPlayerItemSeekToTime", "^v^v{CMTime=qiIq}".into()),

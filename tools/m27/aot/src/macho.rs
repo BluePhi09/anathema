@@ -124,7 +124,15 @@ pub struct Macho {
     pub base: u64,
 }
 
+/// LC_BUILD_VERSION's platform of DriverKit programs (PLATFORM_DRIVERKIT, <mach-o/loader.h>)
+const PLATFORM_DRIVERKIT: u32 = 10;
+
 impl Macho {
+    /// Whether this is a DriverKit program (a dext). dyld gives it DriverKit's own small set of libraries, not macOS's.
+    pub fn is_driverkit(&self) -> bool {
+        self.cmds.iter().any(|c| c.cmd == 0x32 && c.raw.len() >= 12 && rd32(&c.raw, 8) == PLATFORM_DRIVERKIT)
+    }
+
     /// The path of the library that import `i` is bound to, where the program names one (two-level namespace).
     pub fn library_of(&self, i: usize) -> Option<&str> {
         let n = usize::try_from(self.imports[i].lib_ordinal).ok()?.checked_sub(1)?;
