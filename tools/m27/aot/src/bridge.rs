@@ -71,6 +71,8 @@ const SZ: &str = "{CGSize=dd}";
 /// carry no runtime type info, so their signatures are listed; from anxrun). R/P/S stand for
 /// CGRect/CGPoint/CGSize and K for audit_token_t.
 const CSIGS: &[(&str, &str)] = &[
+    // two 64-byte structs by value (Journal): addresses in x0 and x1 on arm64, 128 bytes of stack on x86_64
+    ("CACornerRadiiEqualToRadii", "B{?=SSSS}{?=SSSS}"),
     // float _Complex: two s registers on arm64, both halves in one xmm on x86_64
     ("cacosf", "{c=ff}{c=ff}"), ("cacoshf", "{c=ff}{c=ff}"), ("casinf", "{c=ff}{c=ff}"), ("casinhf", "{c=ff}{c=ff}"),
     ("catanf", "{c=ff}{c=ff}"), ("catanhf", "{c=ff}{c=ff}"), ("ccosf", "{c=ff}{c=ff}"), ("ccoshf", "{c=ff}{c=ff}"),
@@ -1018,7 +1020,6 @@ const NARROW_RET: &[(&str, char)] = &[
     ("AnalyticsRolloverEvents", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("AnalyticsSendEventLazy", 'B'), // 135 calls: 3 cbz, 2 cmp/tbz, 20 saved; x86 setcc or and 1 to al; read only
     ("BUIsRunningTests", 'B'), // 17 calls: 4 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
-    ("CACornerRadiiEqualToRadii", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
     ("CGColorSpaceEqualToColorSpace", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("CGColorTransformConvertRequired", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("CGContextGetAllowsAntialiasing", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
@@ -2029,6 +2030,8 @@ mod csig_db_tests {
                 || super::VA_LIST.iter().any(|e| e.0 == n)
                 || crate::variadic_db::C_VARIADIC.binary_search_by(|e| e.0.cmp(n)).is_ok();
             assert!(!variadic || !matches!(super::classify(&format!("_{n}")), super::Kind::RetExt(_)), "{n}: variadic, called as if it were not");
+            // a typed signature widens the bool itself; a second entry here would only hide that the two disagree
+            assert!(super::csig(n).is_none() && !super::CSIG_VA.iter().any(|e| e.0 == n), "{n}: has a signature, a bool entry says nothing about its arguments");
         }
         // every entry takes effect: no other table answers for its name first
         for e in super::NARROW_RET {
@@ -2039,6 +2042,10 @@ mod csig_db_tests {
         assert_eq!(super::pointer_enc("_MGIsDeviceOneOfType").as_deref(), Some("!i1,66"));
         let c = super::emit(&[(0, "_MGIsDeviceOneOfType".into())]).1;
         assert!(c.contains("aot_call_vaint(c, (u64)tgt_0, 1); c->x[0] = (u64)(u8)c->x[0];"), "{c}");
+        // structs over 16 bytes by value and a bool: a plain call hands over their two addresses
+        let c = super::emit(&[(0, "_CACornerRadiiEqualToRadii".into())]).1;
+        let radii = "{?={CGSize=dd}{CGSize=dd}{CGSize=dd}{CGSize=dd}}";
+        assert!(matches!(super::classify("_CACornerRadiiEqualToRadii"), super::Kind::Csig(e) if e == format!("B{radii}{radii}")), "{c}");
         // an unlisted private function with a similar name stays a plain call
         assert!(matches!(super::classify("__ISProcessIsRootX"), super::Kind::Generic));
     }
