@@ -590,7 +590,7 @@ at the top of the files. The IOKit side is Anathema's own.
 `btfw_mtk.c` is a port of `drivers/bluetooth/btmtk.c` and `btmtk.h` of Linux 7.4 (both `SPDX-License-Identifier: ISC`,
 Copyright (c) 2021 MediaTek Inc.; sha256 b748e802744cfe79374260fd8422aee86324c7ddf6f13a7bc7e1949273f8fc9a and
 5366c461f575ed88dd2bd8aae317e11134fd1720067e751dd4189b578d6b266b); the notice is at the top of the file. No GPL file of
-that folder was used. MediaTek's USB ids are from usb.ids 2026.12.25 (GPL-2+ or BSD-3-Clause). The firmware files are in no build: the person's PC fetches
+that folder was used. MediaTek's USB ids are from usb.ids 2026.12.25 (GPL-2+ or BSD-3-Clause) and FreeBSD's `ng_ubt.c` (BSD-2-Clause, Copyright (c) 2001-2009 Maksim Yevmenkin). The firmware files are in no build: the person's PC fetches
 them from linux-firmware after the question about their licence (`crates/anathema-core/data/firmware.json`).
 
 ## Cranelift (m27aot's experimental backend)
