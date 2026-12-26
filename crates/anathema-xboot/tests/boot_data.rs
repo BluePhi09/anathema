@@ -1,6 +1,6 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
+    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, cr4_without_cet, x2apic_msr, write_amfi_standin,
     write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, sandbox_pairing, AMFI_TAKE_OVER_TEXT, SANDBOX_POLICY_TEXT, QUARANTINE_POLICY_TEXT,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
@@ -35,6 +35,28 @@ fn aligns_pages_computes_crc32_and_clamps_tsc_ratio() {
     // qemu/kvm: apic timer at 1 GHz, faster than half the tsc
     assert_eq!(bus_for_lapic(1_996_251_000, 1_000_000_000), (998_125_500, 2));
     assert_eq!(bus_for_lapic(500_000_000, 1_000_000_000), (500_000_000, 1));
+}
+
+/// Core Ultra: the APIC timer runs at the 38.4 MHz crystal. With the speed known the kernel's clock is right to the
+/// ppm, with the 100 MHz bus and a rounded ratio it is not.
+#[test]
+fn core_ultra_clock_with_the_apic_timer_known() {
+    let (bus, ratio) = bus_for_lapic(2_995_200_000, 38_400_000);
+    assert_eq!((bus, ratio), (38_400_000, 78));
+    let rounded = tsc_ratio_from_delta(299_520_000) as u64 * 100_000_000;
+    assert!(rounded.abs_diff(2_995_200_000) > 4_000_000, "{rounded}");
+}
+
+/// Intel's manual, table of the x2APIC register addresses.
+#[test]
+fn x2apic_registers_are_msrs() {
+    assert_eq!([0x320, 0x380, 0x390, 0x3e0].map(x2apic_msr), [0x832, 0x838, 0x839, 0x83e]);
+}
+
+#[test]
+fn cet_goes_before_write_protection() {
+    assert_eq!(cr4_without_cet(0x80_0668), Some(0x668));
+    assert_eq!(cr4_without_cet(0x668), None);
 }
 
 #[test]
