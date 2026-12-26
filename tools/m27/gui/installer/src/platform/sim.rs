@@ -525,8 +525,8 @@ impl Platform for Sim {
             d[0].parts[2].size = 250_000 * MIB;
         }
         if self.sc.tight {
-            // the same, with 105 GiB between: a little under what an installation needs
-            d[0].parts[2].size = 367_760 * MIB;
+            // the same, with 4 MiB less between than an installation needs
+            d[0].parts[2].size = 392_048 * MIB;
         }
         if self.sc.unfinished {
             let ours = |n, start_mib, size_mib, kind: &str, name: &str, fs: &str| part(n, start_mib, size_mib, kind, name, fs, "");

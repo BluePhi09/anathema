@@ -1203,9 +1203,9 @@ fn a_free_space_just_too_small_is_said_with_both_sizes() {
     st.settle();
     let d = st.app.chosen_disk().unwrap();
     assert!(d.regions().is_empty(), "{:?}", d.regions());
-    assert!(d.short_of_room().is_some_and(|f| f > 104 * GIB && f < REGION_MIN), "{:?}", d.short_of_room());
+    assert!(d.short_of_room().is_some_and(|f| f > REGION_MIN - GIB && f < REGION_MIN), "{:?}", d.short_of_room());
     let said = page(&st);
-    assert!(said.contains("The free space on this drive is 112 GB, but installing next to Windows needs 113 GB."), "{said}");
+    assert!(said.contains("The free space on this drive is 87 GB, but installing next to Windows needs 88 GB."), "{said}");
     // a drive with no free space worth naming says nothing of it
     let mut st = tall_stage("speed=900");
     to_disk_screen(&mut st);
@@ -1885,7 +1885,18 @@ fn nothing_erased(st: &Stage) {
 
 #[test]
 fn after_a_cut_beside_another_system_no_key_and_no_default_button_erases() {
-    let mut st = cut_page("speed=900,cut=full", CUT);
+    no_key_erases("speed=900,cut=full", CUT);
+}
+
+/// The same with two installations that stopped beside Debian: both are ours, "Start over" takes both off, and
+/// nothing but the ticked choice erases Debian.
+#[test]
+fn after_two_cuts_beside_another_system_no_key_and_no_default_button_erases() {
+    no_key_erases("speed=900,cut=twice", "500 GB Western Digital drive");
+}
+
+fn no_key_erases(scenario: &str, drive: &str) {
+    let mut st = cut_page(scenario, drive);
     assert!(!st.widget("Install…").unwrap().enabled, "erasing has not been chosen");
     st.click("Install…");
     assert_eq!(st.app.dialog, Dialog::None);
@@ -1939,7 +1950,7 @@ fn after_a_cut_with_free_space_left_return_keeps_everything_and_erasing_is_a_sec
 /// The rule is for this kind of drive alone: everywhere else "Install…" is the default as before.
 #[test]
 fn on_every_other_kind_of_drive_install_stays_the_default() {
-    for (scenario, drive) in [("speed=900", "500 GB Samsung drive"), ("speed=900,room", "500 GB Samsung drive"), ("speed=900,tight", "500 GB Samsung drive"), ("speed=900,unfinished", "2 TB Western Digital drive"), ("speed=900,cut=twice", "500 GB Western Digital drive")] {
+    for (scenario, drive) in [("speed=900", "500 GB Samsung drive"), ("speed=900,room", "500 GB Samsung drive"), ("speed=900,tight", "500 GB Samsung drive"), ("speed=900,unfinished", "2 TB Western Digital drive")] {
         let mut st = cut_page(scenario, drive);
         assert!(st.app.erase_is_a_trap().is_none(), "{scenario}");
         assert!(st.widget("Install…").unwrap().enabled, "{scenario}");

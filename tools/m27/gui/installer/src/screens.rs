@@ -1879,7 +1879,7 @@ fn erase_warning(d: &Disk) -> (String, String) {
     // why there is no way to keep it: the free space is there and too small. Not after a stopped installation, whose
     // room "Start over" gives back
     if let Some(free) = d.short_of_room().filter(|_| !d.stopped_beside()) {
-        // never the same figure twice: 105 GiB and the 105.5 needed both round to 113 GB
+        // never the same figure twice: a few MB less than needed round to the same GB
         let free = if human_size(free) == human_size(REGION_MIN) { free.min(REGION_MIN - 1_000_000_000) } else { free };
         let keep = if others.is_empty() { "what is on it".to_string() } else { join_and(&others) };
         let why = format!("The free space on this drive is {}, but installing next to {keep} needs {}.", human_size(free), human_size(REGION_MIN));
