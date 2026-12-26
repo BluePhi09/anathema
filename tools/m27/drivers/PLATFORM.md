@@ -177,13 +177,17 @@ are not handled.
   `BatteryInstalled = No` there, while powerd, `pmset` and the menu bar go on showing its last state.
 - `AnathemaLid` notifies the root domain of the lid (`kIOPMClamshellClosed`, `kIOPMClamshellOpened`), reads it again
   right after a wake, and publishes `AppleClamshellState` as a resource, which IOGraphics waits for. Opening the lid
-  wakes a sleeping machine. **Closing it does not sleep the machine yet**, not even in QEMU: the root domain keeps
-  `AppleClamshellCausesSleep` = No, on AC and on battery, on a desktop with AnathemaFB's built-in panel and headless.
-  On x86 it starts with lid sleep disabled until IOGraphics enables it (`kIOPMEnableClamshell`, in the published
-  `IOFramebuffer.cpp`), and that never happens here; sending that message from the lid driver as well changed nothing,
-  so something else (the root domain's disable mask, set by the kernel or powerd) holds it too. Not found yet.
-  Boot-arg `anlid_sleep=0` keeps the root domain out of it altogether. `kIOPMDisableClamshell` is no way to do that:
-  IOGraphics turns it off again for a built-in display.
+  wakes a sleeping machine.
+- **What a closed lid does** (since 1.2.0, `laptop_policy.h`): the driver turns the display off and leaves the machine running. Waking was
+  never tried on a real laptop, and one that doesn't come back takes unsaved work with it. The screen locks if the password setting asks for
+  it when the display goes off. Nothing happens with a second display, or when the lid is already closed at the start. Opening it lights the display again.
+- Boot-arg `anlid_sleep=1` hands the lid to the root domain, as on a Mac: closing it then sleeps the machine, but only once a desktop
+  runs (IOGraphics enables lid sleep, `kIOPMEnableClamshell` in the published `IOFramebuffer.cpp`), and without a second display on power.
+  In QEMU the desktop with AnathemaFB went to S3 32 s after the lid closed. The firmware's screen refuses S3.
+  `kIOPMDisableClamshell` is no way to keep the root domain from it: IOGraphics turns it off again for a built-in display.
+- **Empty battery**: macOS only warns, it never shuts a PC down. The driver publishes `AnathemaBatteryEmpty` when the machine runs on battery
+  at 3 % or less for 20 s, or when the firmware calls the charge critical at 7 % or less. launchd then starts
+  `anathema-battery-empty` (`r273/pipeline/guest`): one minute's warning, then `shutdown -h now`; the charger calls it off.
 - A lid or button with a `_PRW` shares its GPE with waking. ACPICA's `AcpiSetupGpeForWake` turns such a GPE off for
   the time the machine runs, so `sleep.cpp` turns it on again.
 - Firmware that takes the ACPI global lock around EC access (`_GLK`) is not handled.
@@ -210,7 +214,7 @@ framebuffer than AnathemaFB there is no built-in display, only `AnathemaBrightne
 
 ACPI S3 (suspend to RAM) works in QEMU: see `PROGRESS.md` for what was run. Nothing was tried on a real machine yet.
 Machines made by the pipeline do not sleep by themselves (`anathema-bootfix` runs `pmset -a sleep 0`): only when asked
-(`pmset sleepnow`, the Apple menu). Closing the lid does not sleep them yet (see Battery, AC, lid).
+(`pmset sleepnow`, the Apple menu), or by closing the lid with `anlid_sleep=1` (see Battery, AC, lid).
 
 How it goes, from the published xnu source (`iokit/Kernel/IOCPU.cpp`, `osfmk/i386/acpi.c`):
 

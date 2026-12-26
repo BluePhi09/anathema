@@ -686,6 +686,11 @@ pub const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/gues
 
 pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
 
+/// Shuts the PC down in order when the battery driver says the battery is empty. launchd starts it on that, so a PC without a battery never runs it.
+pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
+
+pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
+
 /// OpenCL's CPU engine for Mac Catalyst programs alone, under the name that opencl273 gave it in the shared cache. Core Image
 /// has no other renderer in them without Metal, and Maps ended within a minute. Source and build: tools/m27/r273/clcat.
 pub const CLCAT: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/libxldcpuengine.dylib");
@@ -768,7 +773,10 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     // a Windows checkout of this repository may hold both files with CRLF line ends, and /bin/sh would not run that
     t.put("usr/local/sbin/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
     t.put("usr/local/sbin/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+    t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    t.say("== shut down in order when a laptop battery is empty");
+    t.put("usr/local/sbin/anathema-battery-empty", BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// fix273sb, fix273ksa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
@@ -1763,6 +1771,13 @@ mod tests {
         assert_eq!(t.mode_of("usr/local/sbin/anathema-datavol").unwrap(), 0o755);
         assert!(!sh.contains('\r'));
         assert_eq!(t.mode_of("usr/local/sbin/anathema-bootfix").unwrap(), 0o755);
+        // the empty battery: started only by the driver's announcement, never at boot or by the clock
+        let b = pl("Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist");
+        assert!(b.get("RunAtLoad").is_none() && b.get("StartInterval").is_none() && b.get("KeepAlive").is_none());
+        assert!(BATTERY_PLIST.contains("com.apple.iokit.matching") && BATTERY_PLIST.contains("<string>AnathemaBatteryEmpty</string>"));
+        let sh = fs::read_to_string(r.join("usr/local/sbin/anathema-battery-empty")).unwrap();
+        assert!(sh.starts_with("#!/bin/bash\n") && sh.contains("ioreg -rc AnathemaBatteryEmpty") && !sh.contains('\r'));
+        assert_eq!(t.mode_of("usr/local/sbin/anathema-battery-empty").unwrap(), 0o755);
     }
 
     #[test]
