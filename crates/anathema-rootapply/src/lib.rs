@@ -43,6 +43,9 @@ const NOSOUNDD_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/gues
 // Answers in softwareupdated's place while that is off (tools/m27/r273/sustub has the source and the build).
 const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
 const SUSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.sustub.plist");
+// Says that Apple's Command Line Tools are for Apple silicon only, instead of offering them (tools/m27/r273/cltnote).
+pub const CLTNOTE: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-cltnote");
+pub const CLTNOTE_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.cltnote.plist");
 // a boot task is done before the first daemon starts, so it also mounts the Data volume: mds aborts without it
 const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early\nexit 0\n";
 
@@ -995,6 +998,17 @@ impl Applier {
             say(&format!("installed {}", rel(&p)));
         }
         say("updates blocked");
+
+        // Apple's window leads through a licence to a package that Installer refuses on Intel: see cltnote.c
+        say("== Command Line Tools: a notice, not an offer");
+        self.off(&format!("{la}/com.apple.dt.CommandLineTools.installondemand.plist"))?;
+        for (p, b, mode) in [
+            ("/Library/Anathema/anathema-cltnote".to_string(), CLTNOTE, 0o755),
+            (format!("{la}/com.anathema.cltnote.plist"), CLTNOTE_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
+        ] {
+            self.t.write_bytes(&p, b, mode, 0, Some(0))?;
+            say(&format!("installed {}", rel(&p)));
+        }
 
         say("== networking: NECP management drop off");
         self.t.mkdir_p("/System/Library/LaunchDaemons")?;

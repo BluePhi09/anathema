@@ -273,6 +273,13 @@ inst $W/anathema-sustub $MP/Library/Anathema/anathema-sustub 755 0:0
 inst $W/com.anathema.sustub.plist $LD/com.anathema.sustub.plist 644 0:0
 say "updates blocked"
 
+say "== Command Line Tools: a notice, not an offer"
+# Apple's window leads through a licence to a package for arm64 only, which Installer refuses on Intel. ../../cltnote
+# answers under its name (xcode-select --install; git, clang ... without developer tools) and says so.
+off "$MP/System/Library/LaunchAgents/com.apple.dt.CommandLineTools.installondemand.plist"
+inst $W/anathema-cltnote $MP/Library/Anathema/anathema-cltnote 755 0:0
+inst $W/com.anathema.cltnote.plist $MP/System/Library/LaunchAgents/com.anathema.cltnote.plist 644 0:0
+
 say "== networking: NECP management drop off"
 # With net.necp.drop_management_level at its default (3) every socket send is refused with EHOSTUNREACH
 # (tcp drop reason NECP), loopback included, even with no NECP policies loaded. Level 0 lets traffic through.

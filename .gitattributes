@@ -12,6 +12,7 @@ tools/m27/r273/pipeline/guest/anathema-sustub -text
 tools/m27/r273/pipeline/guest/libxldcpuengine.dylib -text
 tools/m27/r273/pipeline/guest/libIconQueue.dylib -text
 tools/m27/r273/icondraw/icondraw.o -text
+tools/m27/r273/pipeline/guest/anathema-cltnote -text
 # embedded in anathema-core (`anathema-core licenses`)
 THIRD_PARTY.md text eol=lf
 THIRD_PARTY_CRATES.txt text eol=lf

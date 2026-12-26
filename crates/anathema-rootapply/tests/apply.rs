@@ -194,6 +194,7 @@ fn applies_like_apply_sh() {
     }
     put(&tree, "System/Library/LaunchAgents/com.apple.ReportCrash.plist", b"x");
     put(&tree, "System/Library/LaunchAgents/com.apple.cmfsyncagent.plist", b"x");
+    put(&tree, "System/Library/LaunchAgents/com.apple.dt.CommandLineTools.installondemand.plist", b"x");
     for j in USER_SERVICES_OFF {
         put(&tree, &format!("System/Library/LaunchAgents/{j}.plist"), b"x");
     }
@@ -287,6 +288,17 @@ fn applies_like_apply_sh() {
         let c = [b"\0", s.as_bytes(), b"\0"].concat();
         assert!(stub.windows(c.len()).any(|w| w == c), "{s}");
     }
+    // Apple's window for the Command Line Tools is off; the notice has its name and can do nothing but show itself
+    let la = "System/Library/LaunchAgents";
+    assert!(tree.join(format!("{la}/com.apple.dt.CommandLineTools.installondemand.plist.off")).exists());
+    assert!(!tree.join(format!("{la}/com.apple.dt.CommandLineTools.installondemand.plist")).exists());
+    let note = fs::read(tree.join("Library/Anathema/anathema-cltnote")).unwrap();
+    assert_eq!(dylibs(&note), ["/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation", "/usr/lib/libSystem.B.dylib"]);
+    let job = Value::from_file(tree.join(format!("{la}/com.anathema.cltnote.plist"))).unwrap();
+    let job = job.as_dictionary().unwrap();
+    assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/Library/Anathema/anathema-cltnote"));
+    let services: Vec<&String> = job["MachServices"].as_dictionary().unwrap().keys().collect();
+    assert_eq!(services, ["com.apple.dt.CommandLineTools.installondemand"]);
     let switched_off = Value::from_file(tree.join("private/var/db/com.apple.xpc.launchd/disabled.plist")).unwrap();
     for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated"] {
         assert_eq!(switched_off.as_dictionary().unwrap()[j].as_boolean(), Some(true), "{j}");
@@ -486,6 +498,8 @@ fn applies_like_apply_sh() {
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.nosound.plist"], (0, 0, 0o644));
     assert_eq!(m["/Library/Anathema/anathema-sustub"], (0, 0, 0o755));
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.sustub.plist"], (0, 0, 0o644));
+    assert_eq!(m["/Library/Anathema/anathema-cltnote"], (0, 0, 0o755));
+    assert_eq!(m["/System/Library/LaunchAgents/com.anathema.cltnote.plist"], (0, 0, 0o644));
     assert!(!m.contains_key("/private/var/db/.AppleSetupDone"));
     assert_eq!(m["/System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist"].0, 0);
     let _ = uuid;
