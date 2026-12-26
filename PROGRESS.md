@@ -66,6 +66,7 @@ These were in the status table before. They have been tried in QEMU and on the m
 | Wi-Fi (Intel AX200, AX201, AX101, AX203, AX210, AX211, 9260, 9560, 9462) | 🟡 a real AX201 passed through to the VM: joins, about 15 Mbit/s; the others emulated only | ➖ | untested | untested |
 | Wi-Fi (Qualcomm WCN6855, QCA6390) | 🟡 emulated cards | ➖ | untested | untested |
 | Wi-Fi (MediaTek MT7921, MT7922) | 🟡 emulated cards | ➖ | untested | untested |
+| Wi-Fi (Realtek RTL8852CE) | 🟡 an emulated card | ➖ | untested | untested |
 | A laptop's own keyboard and touchpad (PS/2, HID over I2C, AMD GPIO) | 🟡 emulated Vivobook and HP models | ➖ | ➖ | ➖ |
 | Same hardware UUID on every boot | ❌ | ❌ | ❌ | untested |
 | Zero Tahoe (macOS 26) kexts | ✅ | ✅ | ❌ | untested |

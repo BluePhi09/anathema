@@ -16,7 +16,12 @@
   ],
   "network": [
     {"match": {"vendor": 6900, "device": [4096, 4161]}, "status": "supported", "detail": "virtio-net"},
-    {"match": {"class": 640}, "status": "unsupported", "detail": "no Wi-Fi"},
+    {"match": {"vendor": 32902, "device": [752, 1776, 9510, 10011, 10012, 10019, 10021, 10025, 12508, 12764, 13552, 15856, 17392, 19952, 20976, 20977, 21744, 31344, 31472, 32320, 32624, 40432, 41200, 41840]}, "status": "partial", "detail": "Intel Wi-Fi 5, 6 and 6E (AnxWiFi80211): new, no real PC has run it yet, please report"},
+    {"match": {"vendor": 5315, "device": [1544, 1558, 31010, 31073]}, "status": "partial", "detail": "MediaTek MT7921 and MT7922 Wi-Fi (AnxWiFi80211): new, only tried on an emulated card, please report"},
+    {"match": {"vendor": 6091, "device": [4353, 4355]}, "status": "partial", "detail": "Qualcomm WCN6855 and QCA6390 Wi-Fi (AnxWiFi80211): new, only tried on an emulated card, please report"},
+    {"match": {"vendor": 4332, "device": [51282]}, "status": "partial", "detail": "Realtek RTL8852CE Wi-Fi (AnxWiFi80211): new, only tried on an emulated card, please report"},
+    {"match": {"vendor": 4332, "device": [34861, 34898, 35106, 35115, 35117, 35165, 43610, 46368, 47185, 47186, 47195]}, "status": "unsupported", "detail": "no driver yet for this Realtek Wi-Fi card (RTL8851BE, 8852AE, 8852BE or 8922AE); of its family only the RTL8852CE has one"},
+    {"match": {"class": 640}, "status": "unsupported", "detail": "no driver for this Wi-Fi card"},
     {"match": {"vendor": 4697, "device": [49415]}, "status": "partial", "detail": "Realtek RTL8111/8168 family (AnathemaRE): driver is in the build, not tried on every board"},
     {"match": {"vendor": 4486, "device": [17152, 17154]}, "status": "partial", "detail": "Realtek RTL8111/8168 family (AnathemaRE): driver is in the build, not tried on every board"},
     {"match": {"vendor": 4332, "device": [9474, 9728, 33078, 33121, 33127, 33128, 33129]}, "status": "partial", "detail": "Realtek RTL8111/8168 family (AnathemaRE): driver is in the build, not tried on every board"},
@@ -45,7 +50,7 @@
   ],
   "not_working": [
     "No GPU acceleration",
-    "No Wi-Fi or Bluetooth",
+    "Wi-Fi is new and slow, works with some Intel, MediaTek, Qualcomm and Realtek cards, and no real PC has run it yet; no Bluetooth",
     "No driver for most Ethernet controllers",
     "No sound on real hardware",
     "Spotlight has no search window and `say` is silent",

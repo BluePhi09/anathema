@@ -56,6 +56,11 @@ fn judge(rules: &Value, kind: &str, facts: &Value) -> (String, String) {
     ("unknown".into(), "not tried yet".into())
 }
 
+/// (vendor, device) of every PCI function of the PC this runs on, None where this system can't be asked.
+pub fn pci() -> Option<Vec<(u16, u16)>> {
+    Some(probe().ok()?.pci.iter().map(|p| (p.vendor, p.device)).collect())
+}
+
 pub fn run() -> Result<()> {
     let hw = probe()?;
     let rules: Value = serde_json::from_str(COMPAT).context("compat.json")?;
@@ -202,6 +207,14 @@ mod tests {
         assert_eq!(re.0, "partial");
         let other = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x14e4, "device": 0x1682}));
         assert_eq!(other.0, "unsupported");
+        // Realtek Wi-Fi: only the RTL8852CE has a driver; a sister of it and an RTL8822CE are named as not there yet
+        let wifi = |d: u32| judge(&rules, "network", &json!({"class": 0x280, "vendor": 0x10ec, "device": d}));
+        assert_eq!(wifi(0xc852).0, "partial");
+        for sister in [0x8852, 0xb852, 0xb851, 0x8922] {
+            let (status, detail) = wifi(sister);
+            assert!(status == "unsupported" && detail.contains("only the RTL8852CE has one"), "{sister:x}: {detail}");
+        }
+        assert_eq!(wifi(0xc822).0, "unsupported");
         let sata = judge(&rules, "storage", &json!({"class": 0x104, "vendor": 0x8086, "device": 0x2822}));
         assert_eq!(sata.0, "supported");
     }

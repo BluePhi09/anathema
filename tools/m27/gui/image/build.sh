@@ -83,7 +83,7 @@ tar -xzf "$bundle" -C "$stage/bundle" --strip-components=1
 assets=$stage/ours/opt/anathema/assets
 mkdir -p "$assets"
 for f in BOOTX64.EFI Anathema.app; do cp -a "$stage/bundle/assets/$f" "$assets/"; done
-cp -a "$stage/bundle"/assets/Anathema*.kext "$assets/"
+cp -a "$stage/bundle"/assets/*.kext "$assets/"
 # the Metal layer (crates/anathema-core payload.rs: GPU_VULKAN, GPU_METAL)
 [ -n "$metal" ] || metal=$stage/bundle/assets
 if [ -f "$metal/anathema-vulkan-macos-x86_64.tar.gz" ] && [ -f "$metal/AnathemaMetal.bundle/Contents/Info.plist" ]; then

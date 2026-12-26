@@ -21,6 +21,8 @@ one() {
 cmp "$K/AnathemaAccel/AnaScanout.h" "$K/AnathemaFB/AnaScanout.h"
 
 one AnathemaPS2 test.cpp
+# the Wi-Fi driver's off switch (boot argument anx_off)
+one shared tests/anx_off_test.cpp
 one AnathemaFB test.cpp
 one AnathemaFB busymarks_test.cpp
 one AnathemaFB guest_account_test.cpp
@@ -46,4 +48,6 @@ CC=clang bash "$K/AnathemaHDA/test/run.sh" >/dev/null
 echo "ok"
 echo "== AnathemaWiFi/test/run.sh"
 bash "$K/AnathemaWiFi/test/run.sh"
+echo "== shared/tests/run.sh"
+CC=clang bash "$K/shared/tests/run.sh"
 echo "all kext host tests passed"

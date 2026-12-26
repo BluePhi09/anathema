@@ -531,6 +531,7 @@ pub fn run(a: &Args) -> Result<()> {
             }
         }
     }
+    let root_params = format!("{root_params}{}", crate::firmware::stamp(&ctx.cache));
     if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
         return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
     }
@@ -550,6 +551,7 @@ pub fn run(a: &Args) -> Result<()> {
             if metal {
                 payload::metal_layer(&pay, &ctx.assets)?;
             }
+            crate::firmware::payload(&pay, &ctx.cache)?;
             if ctx.gpu {
                 payload::gpu(&pay)?;
             }
@@ -565,6 +567,7 @@ pub fn run(a: &Args) -> Result<()> {
         if metal {
             payload::metal_layer(&pay, &ctx.assets)?;
         }
+        crate::firmware::payload(&pay, &ctx.cache)?;
         if ctx.gpu {
             payload::gpu(&pay)?;
         }
