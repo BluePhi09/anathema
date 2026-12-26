@@ -330,6 +330,11 @@ the EAPD verb to control the amplifier. No Linux code was copied; the code is An
 `INT3433`), the clock gate at 0x800, the bus timing from `SSCN` and `FMCN`, and a device's GpioInt
 interrupt; no code was copied from it.
 
+## FreeBSD vmd(4) (AnathemaVMD, NVMe drives behind Intel VMD)
+
+`tools/m27/kext/AnathemaVMD/vmd_chip.h` and `AnathemaVMD.cpp` follow FreeBSD's `sys/dev/vmd` (BSD-2-Clause, Copyright
+(c) 2021 Alexander Motin, 2019 Cisco Systems, Inc.). The notice and its conditions are in both files.
+
 ## OpenBSD amdgpio (AMD GPIO controller)
 
 `tools/m27/kext/AnathemaAMDGPIO/amdgpio.cpp` and `amdgpio.h` are a port of OpenBSD's `sys/dev/acpi/amdgpio.c`

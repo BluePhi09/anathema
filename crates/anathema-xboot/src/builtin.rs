@@ -8,6 +8,9 @@
 //! APFS container is on it (the loader can also sit on a Windows drive's boot partition), and no port on the way to it
 //! can be plugged while the PC runs. Anything else stays as it was. SATA drives need nothing: Apple's AHCI driver calls
 //! them internal by itself (seen in QEMU), and the property would sit on the controller, which they all share.
+//!
+//! Behind Intel VMD the drive is on a PCI bus of its own, which macOS reaches through AnathemaVMD. Whether the firmware
+//! lets us read the ports in there is up to its own VMD driver, so AnathemaACPIPlatform looks at them once more.
 
 use alloc::vec::Vec;
 
@@ -24,10 +27,16 @@ pub enum Port {
     HotPlug,
     /// A bridge of an Intel Thunderbolt chip, in the PC or in the device.
     Thunderbolt,
+    /// No bridge but Intel's Volume Management Device, with a PCI bus of its own behind it.
+    Vmd,
 }
 
 /// Reads a bridge's config space (`read` takes a dword's offset). None when it cannot be read.
 pub fn port(mut read: impl FnMut(u16) -> Option<u32>) -> Option<Port> {
+    // Intel's VMD presents itself as a RAID controller; nothing else of Intel's with that class has PCI devices behind it
+    if read(0)? as u16 == 0x8086 && read(8)? >> 16 == 0x0104 {
+        return Some(Port::Vmd);
+    }
     // status bit 4: there is a capability list, its start is at 0x34
     if read(4)? >> 20 & 1 == 0 {
         return Some(Port::Fixed);
@@ -85,10 +94,10 @@ pub fn choose(
     mut port: impl FnMut(&[u8]) -> Option<Port>,
 ) -> Result<Place, &'static str> {
     let drive = crate::twin::drive_path(own).0;
-    // a PCI root, PCI devices, an NVMe namespace and nothing else
+    // a PCI root, PCI devices, an NVMe namespace and nothing else, but for a vendor's node right after a VMD
     let (mut ends, mut hops) = (Vec::new(), Vec::new());
     let mut at = 0;
-    let mut nvme = false;
+    let (mut nvme, mut vendor) = (false, false);
     while at < drive.len() {
         let len = drive.get(at..at + 4).map_or(0, |n| u16::from_le_bytes([n[2], n[3]]) as usize);
         let Some(node) = drive.get(at..at + len).filter(|n| n.len() >= 4) else { return Err("its device path is broken") };
@@ -99,6 +108,7 @@ pub fn choose(
                 ends.push(at + len);
                 hops.extend([node[5], node[4]]); // the function comes first there
             }
+            (1, 4) if ends.len() == 1 && !vendor && !nvme => vendor = true,
             (3, 23) if !ends.is_empty() && !nvme => nvme = true,
             _ => return Err("not an NVMe drive on the PCI bus"),
         }
@@ -110,11 +120,19 @@ pub fn choose(
     if !parts.iter().any(|(path, apfs)| *apfs && crate::twin::drive_path(path).0 == drive) {
         return Err("no APFS on it, macOS is on another drive");
     }
-    for &end in bridges {
+    if vendor && bridges.is_empty() {
+        return Err("not an NVMe drive on the PCI bus");
+    }
+    let mut vmd = false;
+    for (i, &end) in bridges.iter().enumerate() {
         match port(&drive[..end]) {
+            Some(Port::Vmd) if i == 0 => vmd = true,
+            _ if i == 0 && vendor => return Err("behind a controller that is no VMD"),
             Some(Port::Fixed) => {}
+            Some(Port::Vmd) => return Err("behind a VMD that is not on the root bus"),
             Some(Port::HotPlug) => return Err("behind a port for plugging while the PC runs"),
             Some(Port::Thunderbolt) => return Err("behind Thunderbolt"),
+            None if vmd => {} // AnathemaACPIPlatform reads it
             None => return Err("a PCI bridge before it cannot be read"),
         }
     }

@@ -83,6 +83,7 @@ Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolli
 | Graphics of Intel's 4th generation Core processors (HD 4600) | AnathemaHSW | Not supported | In development. |
 | Other graphics cards: AMD, Intel, other NVIDIA | none | Not supported | The desktop is drawn by the processor. |
 | Drives in a firmware RAID (Intel RST and others) | AnathemaDriveGuard | Tried on a model only | It keeps macOS off them, so that nothing on them changes. |
+| NVMe drives behind Intel VMD | AnathemaVMD | Tried on a model only | Not with the IOMMU on, and not for drives joined in a RAID. |
 | USB ports | AnathemaUSBMap | Works on a real PC | |
 
 ## Real PCs, December 20 to 23, 2026
@@ -157,7 +158,7 @@ The Dell exposed its Intel SATA controller in RAID mode (`8086:2822`). The drive
 
 **A drive that left its RAID long ago** can still carry the old mark. Its volumes then don't appear in Finder by themselves, but Disk Utility lists them in grey. Select the volume and click Mount, or use `diskutil list` and `diskutil mount diskXsY`. This is needed again after every start and every time the drive is plugged in. Do it only if you're sure that the drive isn't part of a RAID any more. Nothing on it is damaged. Don't reset the drive in the RAID's own setup just to get rid of the mark: that can erase it, so copy your files first.
 
-**An NVMe drive that isn't there** may be hidden behind the SATA controller (RAID mode, "Intel RST with Optane") or behind VMD, from about the 6th generation of Core on. macOS has no driver for either. The drive isn't damaged. Switching to AHCI in the PC's settings makes it visible, but Windows may not start any more after that unless it was prepared for the change.
+**An NVMe drive that isn't there** may be hidden behind the SATA controller (RAID mode, "Intel RST with Optane") or behind Intel VMD, from about the 6th generation of Core on. macOS has no driver for the first. For VMD there is `AnathemaVMD`, tried in a simulated PC only so far, and only in installers that carry it. The drive isn't damaged. Switching to AHCI in the PC's settings makes it visible, but Windows may not start any more after that unless it was prepared for the change.
 
 ### USB (xHCI)
 
