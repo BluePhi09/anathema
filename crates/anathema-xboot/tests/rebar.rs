@@ -1,4 +1,4 @@
-use anathema_xboot::rebar::{describe, entries, find_ext_cap, shrink, Config, Entry, Outcome, TARGET};
+use anathema_xboot::rebar::{bar_base, describe, entries, find_ext_cap, hold_picture, shrink, Config, Entry, Outcome, TARGET};
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -150,6 +150,7 @@ const FB: u64 = 1920 * 1080 * 4;
 #[test]
 fn shrinks_an_nvidia_bar1_in_place() {
     let mut c = Card::gb206(0x8_0000_0000, 16 * GIB);
+    assert_eq!(bar_base(&mut c, 1), 0x8_0000_0000);
     let o = c.run(Some((0x8_0000_0000, FB)));
     assert_eq!(
         o,
@@ -369,4 +370,17 @@ fn nvidia_cards_get_larger_kernel_stacks_by_themselves() {
     let long = "x".repeat(1003);
     assert!(with(&long[..1002], true).ends_with(" kernel_stack_pages=8") && with(&long[..1002], true).len() == 1023);
     assert_eq!(with(&long, true), long);
+}
+
+#[test]
+fn only_the_pictures_own_bar_stops_the_user() {
+    let gib = 1u64 << 30;
+    let (second, picture) = ((0xa_0000_0000, 8 * gib), (0x40_0000_0000, 8 * gib));
+    let fb = Some((0x40_0100_0000, 0x7e_9000));
+    assert!(!hold_picture(&[], None));
+    assert!(!hold_picture(&[second], fb));
+    assert!(hold_picture(&[second, picture], fb));
+    assert!(hold_picture(&[second], None));
+    // the address behind the BAR is no longer in it
+    assert!(!hold_picture(&[second], Some((0xa_0000_0000 + 8 * gib, 1))));
 }
