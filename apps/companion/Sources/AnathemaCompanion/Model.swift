@@ -25,6 +25,11 @@ enum InstallPhase: Equatable, Sendable {
     case needsApproval
     case downloading(done: Int, total: Int)
     case verifying
+    /// A whole update: the helper makes the new files. `message` is its own words.
+    case makingFiles(message: String, progress: Double)
+    case paused(version: String)
+    /// Everything is made. What is left takes a restart.
+    case ready(version: String)
     case installing(step: String?, progress: Double)
     case installed(version: String)
     case rollingBack(step: String?, progress: Double)
@@ -33,7 +38,7 @@ enum InstallPhase: Equatable, Sendable {
 
     var busy: Bool {
         switch self {
-        case .preparing, .downloading, .verifying, .installing, .rollingBack: return true
+        case .preparing, .downloading, .verifying, .makingFiles, .installing, .rollingBack: return true
         default: return false
         }
     }
@@ -97,6 +102,12 @@ struct Preferences {
         nonmutating set { defaults.set(newValue, forKey: "textSize") }
     }
 
+    /// The whole update that was begun, so that it can go on after the app was closed.
+    var startedWhole: String? {
+        get { defaults.string(forKey: "startedWholeUpdate") }
+        nonmutating set { defaults.set(newValue, forKey: "startedWholeUpdate") }
+    }
+
     var autoCheck: Bool {
         get { defaults.object(forKey: Self.autoCheckKey) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Self.autoCheckKey) }
@@ -142,6 +153,8 @@ final class CompanionModel {
     /// The last thing asked of the helper for each, which is what "Continue" and "Try again" repeat.
     @ObservationIgnored var driversAction: HelperAction = .stageDrivers
     @ObservationIgnored var buildAction: HelperAction = .wantBuild
+    /// Counts up when the free space has to be looked at again (roomToFree), which draws the page anew.
+    var roomLookedAt = 0
     /// macOS would not open the installer.
     var installerOpenFailed = false
     /// Anything the root helper is being asked to do, or about to be.
@@ -195,6 +208,10 @@ final class CompanionModel {
     @ObservationIgnored var crashFolders: [URL]?
     /// How long to wait for the helper. Mock mode has nobody to answer.
     @ObservationIgnored var logTimeout: TimeInterval = 30
+    /// "Stop" was pressed and the helper hasn't stopped yet.
+    var stopping = false
+    /// This start is the one after an update of the app: what an earlier version remembers of its checks doesn't count.
+    @ObservationIgnored private var afterAppUpdate = false
     /// A page no browser could open: the report screen shows its link to copy instead.
     var unopenedLink: URL?
     /// Snapshots only: the row whose Details start open.
@@ -203,7 +220,10 @@ final class CompanionModel {
     /// Stored in UserDefaults, so it is computed. The two calls tell Observation when it is read and changed.
     var autoCheck: Bool {
         get { access(keyPath: \.autoCheck); return prefs.autoCheck }
-        set { withMutation(keyPath: \.autoCheck) { prefs.autoCheck = newValue } }
+        set {
+            withMutation(keyPath: \.autoCheck) { prefs.autoCheck = newValue }
+            services?.setCheckJob(newValue)
+        }
     }
 
     /// "Bigger text" in the View menu. The fonts read it, so the window is drawn again when it changes.
@@ -296,11 +316,18 @@ final class CompanionModel {
     func launch() async {
         await loadHardware()
         // only now is the app known to work, which is what the helper is waiting to hear
-        confirmLaunch()
+        if confirmLaunch() {
+            afterAppUpdate = true
+            // the system's own update is often the next step, so the person lands where it is offered
+            section = .updates
+        }
         showLastResult()
         showGraphics()
         resetBuild()
         if autoCheck { await checkForUpdates(manual: false) }
+        // after that check: launchd starts a new job at once, and it must find that today is done
+        services?.setCheckJob(autoCheck)
+        await resumeWhole()
     }
 
     /// What status.json says about a job that ended while nobody was looking. Read once.
@@ -318,10 +345,12 @@ final class CompanionModel {
             }
         // an undo the user asked for is "rolled-back" too
         case .rolledBack where s.message.contains("did not start"):
-            tell(info.install.map { "The last update did not start, so Anathema went back to version \(InstallInfo.shown($0.system))." } ?? s.message, at: at)
+            tell(info.install.map { "The last update did not start, so Anathema went back to version \(InstallInfo.shown($0.system)). Your files were not touched." } ?? s.message, at: at)
         // the loader went on without the new drivers, or a startup file was damaged: the helper says which
         case .rolledBack where !s.message.isEmpty && !s.message.hasPrefix("Went back to"):
             tell(s.message, at: at)
+        case .rolledBack where s.message.contains("was interrupted"):
+            tell("The update was interrupted, so Anathema went back to the version before it. Your files were not touched. You can install it again.", at: at)
         case .done where s.action == .apply && !version.isEmpty && install == .idle:
             if let boot = services.bootTime(), at > boot { install = .installed(version: version) }
         default:
@@ -371,13 +400,14 @@ final class CompanionModel {
         await checkForSystemUpdate(manual: manual)
         await checkForAppUpdate(manual: manual)
         await checkForDrivers(manual: manual)
+        noteCheck()
     }
 
     private func checkForSystemUpdate(manual: Bool) async {
         guard let checker else { return }
         if manual { update = .checking; buildPhase = .idle }
         manifest = nil
-        switch await checker.outcome(useCache: !manual) {
+        switch await checker.outcome(useCache: !manual && !afterAppUpdate) {
         case .available(let u):
             update = .available(u)
             lastChecked = now()
@@ -403,12 +433,23 @@ final class CompanionModel {
 
     var canUndo: Bool { info.install?.previous != nil && services != nil && !busy }
 
+    /// What the person has to know before going back.
+    var undoWarning: String {
+        let first = "Save your work first: your Mac restarts by itself when this is done. Your files are not touched."
+        guard info.install?.previous?.keychain == true else { return first }
+        return first + "\n\nPasswords saved since the update will be missing afterwards, because the earlier version can't read them. "
+            + "They are not deleted: your Mac keeps them in a separate file. Write down any new ones you need."
+            + "\n\nYour apps go on with what they saved last. What they had before the update is kept in your home folder, in Library/Anathema/Kept. "
+            + "If an app looks empty afterwards, its data is still in Library/Containers."
+    }
     var undoVersion: String? { info.install?.previous.map { InstallInfo.shown($0.system) } }
 
     /// Downloads, verifies and installs the available update through the root helper.
     func installUpdate() async {
         // another macOS build is never installed as an ordinary update, the screen says why
         guard let services, case .available(let u) = update, !busy, buildOffer == nil else { return }
+        // the disk may have filled up since the page was drawn, and tells nobody: without this the click did nothing at all
+        guard roomToFree == nil else { roomLookedAt += 1; return }
         restartFailed = false
         notice = nil
         install = .preparing
@@ -420,7 +461,7 @@ final class CompanionModel {
         }
         do {
             let dir = services.cacheRoot.appendingPathComponent(u.version, isDirectory: true)
-            let staged = try await services.stager.stage(assets: assets, expectedVersion: u.version, installed: info.install?.system, into: dir) { [self] p in
+            let staged = try await services.stager.stage(assets: assets, expectedVersion: u.version, installed: info.install?.system, into: dir, keep: true) { [self] p in
                 await stageProgress(p)
             }
             manifest = staged.manifest
@@ -432,6 +473,10 @@ final class CompanionModel {
             }
             // fetched now, not when the update was offered: it may have been withdrawn since
             try await clearance(checker, for: u.version).write(into: staged.dir)
+            if staged.manifest.whole {
+                try await prepareWhole(services, staged: staged.dir, version: u.version)
+                return
+            }
             install = .installing(step: nil, progress: 0)
             let (_, at) = try services.channel.write(HelperRequest(action: .apply, staged: staged.dir.path))
             let end = try await services.channel.wait(for: .apply, since: at) { [self] s in await helperProgress(s, action: .apply) }
@@ -469,6 +514,8 @@ final class CompanionModel {
             if end.state == .rolledBack || end.state == .done {
                 install = .rolledBack
                 await reloadInfo()
+                // after a whole update old and new programs are mixed until the Mac restarts, so it does at once
+                restartNow()
             } else {
                 install = .failed(Self.helperFailure(end, retry: .rollback))
             }
@@ -504,14 +551,14 @@ final class CompanionModel {
         }
     }
 
-    private func stageProgress(_ p: StageProgress) {
+    func stageProgress(_ p: StageProgress) {
         switch p {
         case .verifyingManifest, .verifyingFiles: install = .verifying
         case .downloading(let done, let total): install = .downloading(done: done, total: total)
         }
     }
 
-    private func helperProgress(_ s: HelperStatus, action: HelperAction) {
+    func helperProgress(_ s: HelperStatus, action: HelperAction) {
         guard s.state == .working else { return }
         install = action == .rollback ? .rollingBack(step: s.step, progress: s.progress) : .installing(step: s.step, progress: s.progress)
     }
@@ -525,6 +572,8 @@ final class CompanionModel {
         switch error {
         case let e as RevocationError:
             return UpdateFailure(message: e.plain, todo: "Nothing was installed.", details: e.technical, retry: retry)
+        case StageError.full(let needs):
+            return .full(needs: needs, details: StageError.full(needs: needs).technical, retry: retry)
         case let e as StageError:
             return UpdateFailure(message: e.plain, todo: "Nothing was installed. Try again later.", details: e.technical, retry: retry)
         case HelperError.timedOut:

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 pub mod image;
+pub mod power;
 
 use anathema_update::blockdev::{Aligned, Dev};
 use anathema_update::esp::EspOpener;
@@ -25,7 +26,7 @@ pub fn sha_hex(b: &[u8]) -> String {
 #[derive(Clone, Default)]
 pub struct Mem {
     pub data: Arc<Mutex<Vec<u8>>>,
-    pos: u64,
+    pub pos: u64,
 }
 
 impl Mem {

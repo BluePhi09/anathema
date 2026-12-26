@@ -19,7 +19,7 @@ Same look and rules as the installer: brand kit edition 3 (grey desk, white wind
 1. **This Mac.** The dashboard. Top: "Anathema 1.2.3, macOS 27.3 (build)". Then a short list of versions: loader, driver set, core files. Below it the hardware, one row per part with the verdict chip and note from the hardware database ("Works", "Partly works", "Untested", "Not yet"), using the same code as the installer's check screen (`AnathemaKit` compat and hwdb). Technical ids sit under each row's Details.
 2. **What works.** Each part as macOS drives it right now: "Working", "Working without acceleration" or "Not supported yet". This is observed, not predicted: graphics count as accelerated only with an `IOAccelerator` under the card (not `AnathemaAccel`, which accelerates nothing) and a Metal device, network needs a network interface, sound needs an audio engine.
 3. **Known problems.** The most common ones and what to do, from [`known-problems.json`](../apps/companion/Sources/AnathemaCompanion/Resources/known-problems.json). Keep it in step with the release notes' known issues. Where the app can help, there is a button: copy the time zone command and open Terminal (nothing is run), open a settings page, or go to another page.
-4. **Updates.** Shows "You are up to date" or "A system update is available." with the release notes and one button. A switch "Check for updates automatically" is on by default and explained in one plain paragraph (see Privacy). Turning it off shows a warning that they will miss fixes.
+4. **Updates.** Shows "You are up to date" or "A system update is available." with the release notes and one button. When only the app has something new, the headline says that instead. "New" stands beside Updates in the sidebar while something is offered. Someone who is no administrator is told so before anything is downloaded, and a full drive is named as the reason. A switch "Check for updates automatically" is on by default and explained in one plain paragraph (see Privacy). Turning it off shows a warning that they will miss fixes.
 5. **Report.** See [reports and logs](#reports-and-logs). Also "Report a problem" (issue in `summythq/anathema`) and "Report my hardware" (issue in `summythq/anathema-hwdb`, parts prefilled from the dashboard). Both open the browser on a prefilled page. GitHub receives the details when the page opens. The user can read and edit them there, and nothing is posted until they submit it.
 6. **Links.** Discord, GitHub, release notes, the FAQ. A plain list, each opens the browser.
 
@@ -41,7 +41,7 @@ There is no settings sprawl. The only setting is the update check switch.
 
 ### Release files
 
-[System release tooling](../tools/release/system-update.sh) produces a manifest, its Ed25519 signature and the individual payload files for a `system-vX.Y.Z` release. The [companion](../apps/companion/README.md) verifies the manifest and checks each download's size and SHA-256 before submitting an installation request.
+[System release tooling](../tools/release/system-update.sh) produces a manifest, its Ed25519 signature and the individual payload files for a `system-update-vX.Y.Z` release. The [companion](../apps/companion/README.md) verifies the manifest and checks each download's size and SHA-256 before submitting an installation request.
 
 The [helper](../crates/anathema-update/src/lib.rs) handles files on the FAT32 EFI system partition (ESP). The allowed targets are `EFI/BOOT/BOOTX64.EFI` and individual files under `anathema/`. Other files on the APFS system volume are outside that scope; the app itself has [its own update](#app-self-update). Keep Apple binaries out of release assets.
 
@@ -51,12 +51,50 @@ The [helper](../crates/anathema-update/src/lib.rs) handles files on the FAT32 EF
 2. The [Rust updater](../crates/anathema-update/src/updater.rs) rechecks the signed input and writes the ESP through the FAT filesystem library on the raw partition. The app reads progress from `/Library/Anathema/Updates/status.json`.
 3. The helper records the pending update. Another update is refused until the Mac restarts. An undo that is cut short can be run again. On a later boot it confirms the new version and removes the pending marker. [Integration tests](../crates/anathema-update/tests/loader_fallback.rs) cover the interaction with the loader.
 
+### System programs
+
+A system update can replace programs on the system volume (`programs.tar`, made by `tools/release/system-update.sh --programs`; [programs.rs](../crates/anathema-update/src/programs.rs)). A program counts as part of the system only while its hash is on the list in the kext collection, so the list always goes first:
+
+1. The update's collection gets this Mac's list plus the new programs' hashes. The programs are only laid aside.
+2. After the first good start the earlier collection gets the same list, then the programs are swapped, one rename each. A power cut in between is finished at the next start, or taken back.
+3. The next update takes out the replaced programs' hashes. "Undo last update" puts the programs back and takes the undone ones off the list at the next restart.
+
+From the installation of an update to the start after the next one, the list holds the new programs and the ones they replaced, never older ones. If the loader itself goes back to the earlier collection because the current one is damaged, the undone programs stay on the list until the next update.
+
+An update is refused, with the program's name, if a program would lose its place on the list or its keychain items: another signing identifier or designated requirement, a second copy that is not replaced, or a program that is not on the list.
+
+### The whole system
+
+An update from 0.1.2 replaces over a thousand files, among them the shared cache (`parts.json`, `system-update.sh --system`; [system.rs](../crates/anathema-update/src/system.rs), [whole.rs](../crates/anathema-update/src/whole.rs)). It holds no Apple files: it names each file with the hashes it may have before and the one it has after, and the Mac makes the new ones first. The helper of 0.1.2 doesn't know this kind, so the app's own update comes before it.
+
+Its releases carry the tag `system-update-vX.Y.Z`. The app of 0.1.2 looks for `system-v`, takes the newest without reading what it needs, and can install none of these, so that prefix is not used any more. An update from 0.1.2 has two steps: the app updates itself and its helper (`app-v`), opens again on Updates, and offers the system.
+
+This Mac makes the new files itself ([prepare.rs](../crates/anathema-update/src/prepare.rs)): the release holds the list, the boot files and a kit (`kit.tar`, `--kit`), the originals come from Apple, and the kext collection is linked here and only accepted with the hash in the signed manifest. The manifest's `prepare` says how much is downloaded and how much room is needed, and the app shows both before anything starts. Preparing runs at low priority, can be stopped and continued, and goes on when the app is closed. The app gives up on a helper that has said nothing for ten minutes, however long the work takes. Then "Restart and install" does the following, and the app restarts the Mac at once, because old and new programs are mixed until then:
+
+A kit is handed out, so it holds our own work and nothing else. `system-update.sh` holds every file in it against [kit-files.txt](../tools/release/kit-files.txt), the list of all a kit may hold and where each file comes from, and against `--sums`, the hashes written where our files were built ([check-kit.py](../tools/release/check-kit.py)). Anything else stops the release: a file that is not on the list, one signed under an identifier of Apple's, one whose hash is Apple's or that of a file the Mac is to make. Programs the installer keeps under another name are made from Apple's original too (`place` in `recipe.json`), and a switch in one of Apple's texts goes in as that line alone (`insert`). Kext collections without a kit, kernels and `--programs` hold Apple's code and need `--private`: such a release is for our own machines and must not be uploaded.
+
+1. The new files lie beside the old ones. Every old and new file is read and compared with the list. Every one of these programs must be on a list, or nothing is changed. On a Mac with a list of its own, both collections, the new one and the one the loader would go back to, get one list out of the two.
+2. The login keychains are copied, and a journal says that the update has begun. This comes before the first change to the boot partition.
+3. The boot files change places, then the system files, one step each. The Mac restarts.
+4. At every start the helper brings the system files to the side the boot files are on: all new, or all old. A power cut costs one more restart.
+5. The update counts as good when somebody has logged in and the desktop has stayed for a minute (`crates/anathema-update/src/trial.rs`). Until then the loader counts the starts, and after three it goes back; the system files follow. When no login window is drawn for five minutes, the helper restarts the PC itself, so nobody has to press the button three times.
+
+Going back puts the login keychain from before the update back too, because the earlier system can't open the newer one. The newer one stays beside it as `login-from-<version>.keychain-db`. The question before going back says so when `previous.keychain` in `install.json` is true.
+
+Up to 0.1.2 our translated programs had no lasting identity, so what they kept in the login keychain belongs to exactly that build. After the update macOS would ask for the login password on behalf of "Accessibility" and `sharingd`. The helper takes three such items out before the first login (`OLD_ITEMS` in system.rs): a random name for this Mac, Handoff's own key and the key of remembered file permissions. The programs make them anew. An app that remembered access to a file by a security-scoped bookmark may ask for that file once more. From 0.1.3 on the programs have Apple's designated requirement and are on the list, and what they save outlives every update.
+
+Going back to a version without `PlatformSSOUIAgent` (up to 0.1.2) also switches the login window back to the list of accounts: with "Name and password" it would never come there.
+
+`parts.json` can also bring the Metal layer (`layer`: its mark, and path, hash and mode of each file; the files are in the kit's `layer/`). Its folders have the mark of the `AnathemaAccel` they belong to in their names:
+`/Library/Anathema/Vulkan-MARK`, `Metal-MARK`, `Shaders-MARK` and `/System/Library/Extensions/AnathemaMetal-MARK.bundle`. They are written under temporary names, checked and renamed before the boot files change, so old and new ones lie side by side and going back needs no change to them.
+A mark's folders are deleted at a later start, once no file in the boot partition's `anathema` folder names it. An update whose collection names a mark that is neither in the update nor on the Mac is refused. The shader job's launchd file is an ordinary entry of `files`.
+
 ### Rollback
 
 - Before the swap nothing has changed, so a failure there leaves the system exactly as it was.
 - The helper keeps each replaced file as `<name>.prev` (or a `<name>.prev-absent` marker for a new file) and lists the replaced files in `anathema/update-pending`.
 - If macOS never comes up, the loader counts the boots (`crates/anathema-xboot/src/update.rs`): after three unconfirmed ones it renames the `.prev` files back, restarts, and the helper reports "did not start, so Anathema went back". Every step survives power loss, and when anything is in doubt the boot goes on unchanged. It logs to `anathema/update.log`.
-- After a good update the `.prev` files stay, and the helper keeps the list of them as `anathema/update-undo`. The loader checks the list of system programs in the kext collection (`crates/anathema-xboot/src/trustlist.rs`) before every start. If it is damaged, missing or empty, the loader goes back to that earlier set at once, when that one has a whole list, or, on a fresh installation, to the spare `xkc.bin.prev` the installer wrote. With neither it says what is wrong and does not start the kernel: macOS would take the password and then hang at the login window.
+- After a good update the `.prev` files stay, and the helper keeps the list of them as `anathema/update-undo`. The loader checks the list of system programs in the kext collection (`crates/anathema-xboot/src/trustlist.rs`) before every start. If it is damaged, missing or empty, the loader goes back to that earlier set at once, when that one has a whole list, or, on a fresh installation, to the spare `xkc.bin.prev` the installer wrote. The spare and its record stay until an update brings another collection or kernel. With neither it says what is wrong and does not start the kernel: macOS would take the password and then hang at the login window.
 - Limit: a new loader that cannot run at all cannot count. Recovery then is the install stick.
 
 ### Reboot flow
@@ -123,10 +161,18 @@ The helper gets `{"action":"stage-drivers","staged":"<dir>"}`. It checks the sig
 
 **A new macOS build.** A system manifest may carry `"macos":{"version":"27.3","build":"26C62"}` ([`system-update.sh`](../tools/release/system-update.sh) `--macos-version` and `--macos-build`). When the build differs from the running one (`kern.osversion`), the helper refuses to apply it as an ordinary update. With the feature on, the app sends `{"action":"want-build","staged":"<dir>"}` with only the signed manifest and list, and the helper checks the `system` list and writes `anathema/wanted-build.txt`. Beside it, `anathema/wanted/` holds `manifest.json`, `manifest.json.sig`, `revoked.json` and `revoked.json.sig` (the exact signed bytes), so the installer can check the request itself. No update can use those names as targets. While a build is wanted the app shows Cancel, which sends `{"action":"cancel-build"}` and removes all of these files.
 
+## The daily check
+
+launchd starts `Anathema --check-updates` as the user, at login and every two hours. It ends at once unless 24 hours have passed since the last check (6 after one that failed). Opening the app and pressing Check now count as a check. It uses the same rules as the Updates screen and downloads and installs nothing.
+
+When there is a version the user has not seen yet, a small window comes up at the top right with "Show update" and "Later". It appears once per version, does not take the keyboard, waits for the desktop after a login, and is put off to the next day while a program has the whole screen. It is a window of our own because macOS's notices do not appear on installed 0.1.x systems.
+
+New installations have the job in `/Library/LaunchAgents` (step 45). On older ones the app writes it to the user's `~/Library/LaunchAgents` at its first start, and removes it when the switch is turned off. With the switch off, the preinstalled job ends before any request.
+
 ## Privacy
 
 - Zero telemetry. No analytics SDK, no crash reporter, no identifiers, no machine id, no cookies.
-- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app (and one for drivers when that feature is on), plus the list of withdrawn updates when there is a newer version. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
+- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app (and one for drivers when that feature is on), plus the list of withdrawn updates when there is a newer version. They carry no version, language, cookie or identifier, only fixed headers (`PlainRequests` in `AnathemaKit`). GitHub sees the user's IP address, like with any web request, and nothing else. The Updates screen says exactly this in one paragraph.
 - The check can be switched off. The switch warns that the user will miss fixes. A manual "Check now" button always works.
 - The hardware dashboard is computed on the Mac with the bundled or cached hardware database. It is not sent anywhere.
 - The hardware report and the log zip stay on the PC until the person sends them.

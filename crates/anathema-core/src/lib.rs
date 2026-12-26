@@ -23,6 +23,8 @@ mod media_manifest;
 mod metal;
 mod package;
 mod payload;
+#[cfg(unix)]
+mod prepare;
 mod report;
 mod root;
 mod rt;
@@ -82,7 +84,7 @@ pub fn fail<T>(code: &'static str, text: impl Into<String>, hint: impl Into<Stri
 }
 
 /// The options that take no value.
-const FLAGS: [&str; 18] = ["no-metal", "accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "all", "with-parts"];
+const FLAGS: [&str; 19] = ["no-metal", "accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "all", "with-parts", "discard"];
 
 pub struct Args {
     opts: HashMap<String, String>,
@@ -163,6 +165,13 @@ fn run(argv: &[String]) -> Result<i32> {
         "media-manifest" => media_manifest::run(&a)?,
         // development: the volume from the entry lists against the host tree (compare.rs)
         "compare-direct" => compare::run(&a)?,
+        // development: do two machines translate the same programs to the same bytes (root.rs)
+        "translate" => root::translate(&a)?,
+        // the update helper (anathema-update): the files of an update of the whole system
+        #[cfg(unix)]
+        "prepare" => prepare::run(&a)?,
+        #[cfg(unix)]
+        "kit-index" => prepare::kit_index(&a)?,
         _ => bail!("{USAGE}"),
     }
     Ok(0)
@@ -377,6 +386,19 @@ pub fn report(o: &ReportOptions) -> Result<()> {
         }
     }
     report::run(&a)
+}
+
+#[cfg(test)]
+mod args_tests {
+    /// An option that is also in FLAGS takes no value: `--keep DIR` ended every "prepare" of the update helper.
+    #[test]
+    fn the_update_helpers_command_line_is_understood() {
+        let line = "--kit k --parts p --out o --work w --system / --collection-sha256 0";
+        let a = super::Args::parse(&line.split(' ').map(String::from).collect::<Vec<_>>(), &super::FLAGS).unwrap();
+        for (k, v) in [("kit", "k"), ("parts", "p"), ("out", "o"), ("work", "w"), ("system", "/"), ("collection-sha256", "0")] {
+            assert_eq!(a.need(k).unwrap(), v);
+        }
+    }
 }
 
 #[cfg(test)]

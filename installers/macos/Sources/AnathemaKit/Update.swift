@@ -16,7 +16,7 @@ public struct SemVer: Comparable, Equatable, Hashable, Sendable {
         self.init(nums[0], nums[1], nums[2])
     }
 
-    /// "installer-v1.2.3" only (or another prefix, such as "system-v").
+    /// "installer-v1.2.3" only (or another prefix, such as "app-v").
     public init?(tag: String, prefix: String = "installer-v") {
         guard tag.hasPrefix(prefix) else { return nil }
         self.init(String(tag.dropFirst(prefix.count)))
@@ -142,7 +142,8 @@ public struct UpdateFlavor: Equatable, Sendable {
     }
 
     public static let installer = UpdateFlavor(tagPrefix: "installer-v", assetStem: "Anathema-macos", manifestName: "installer-manifest.json")
-    public static let system = UpdateFlavor(tagPrefix: "system-v", assetStem: "Anathema-system", manifestName: nil, channel: .system)
+    /// Not "system-v": the app of 0.1.2 offers the newest of those without looking at what it needs, and can install none.
+    public static let system = UpdateFlavor(tagPrefix: "system-update-v", assetStem: "Anathema-system", manifestName: nil, channel: .system)
 
     public static let app = UpdateFlavor(tagPrefix: "app-v", assetStem: "Anathema-app", manifestName: nil, channel: .app)
 
@@ -219,12 +220,31 @@ public enum UpdateLogic {
     }
 }
 
+/// The session every update request goes through. A server learns the address a request comes from and nothing else:
+/// no cookies, no stored logins, nothing kept on disk, and not the languages of this Mac, which URLSession sends by itself.
+public enum PlainRequests {
+    public static let userAgent = "Anathema"
+
+    static func configuration() -> URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        c.urlCredentialStorage = nil
+        c.urlCache = nil
+        c.httpAdditionalHeaders = ["Accept-Language": "en", "User-Agent": userAgent]
+        return c
+    }
+
+    static let session = URLSession(configuration: configuration())
+}
+
 public struct UpdateTransport: Sendable {
     public var get: @Sendable (URLRequest) async throws -> (Data, Int)
     public init(get: @escaping @Sendable (URLRequest) async throws -> (Data, Int)) { self.get = get }
 
     public static let network = UpdateTransport { request in
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await PlainRequests.session.data(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 }
@@ -270,13 +290,15 @@ public struct UpdateChecker: Sendable {
             .appendingPathComponent("Anathema/update-check.json")
     }
 
-    struct Cached: Codable { var checkedAt: Date; var appVersion: String; var update: AvailableUpdate? }
+    /// `prefix`: an answer about other releases says nothing about these. An older app may have left one.
+    struct Cached: Codable { var checkedAt: Date; var appVersion: String; var update: AvailableUpdate?; var prefix: String? }
 
     func request(_ url: URL, accept: String) -> URLRequest {
         var r = URLRequest(url: url)
         r.timeoutInterval = Self.timeout
         r.cachePolicy = .reloadIgnoringLocalCacheData
-        r.setValue("Anathema-Installer/\(appVersion)", forHTTPHeaderField: "User-Agent")
+        // the installer says which one it is (apps/shared/CONTRACT.md), the installed app says nothing about itself
+        r.setValue(flavor == .installer ? "Anathema-Installer/\(appVersion)" : PlainRequests.userAgent, forHTTPHeaderField: "User-Agent")
         r.setValue(accept, forHTTPHeaderField: "Accept")
         return r
     }
@@ -289,7 +311,7 @@ public struct UpdateChecker: Sendable {
     func cached() -> Cached? {
         guard let cacheFile, let data = try? Data(contentsOf: cacheFile) else { return nil }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .secondsSince1970
-        guard let c = try? dec.decode(Cached.self, from: data), c.appVersion == appVersion,
+        guard let c = try? dec.decode(Cached.self, from: data), c.appVersion == appVersion, c.prefix == flavor.tagPrefix,
               now().timeIntervalSince(c.checkedAt) >= 0, now().timeIntervalSince(c.checkedAt) < Self.ttl else { return nil }
         return c
     }
@@ -297,7 +319,7 @@ public struct UpdateChecker: Sendable {
     func store(_ update: AvailableUpdate?) {
         guard let cacheFile else { return }
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .secondsSince1970
-        guard let data = try? enc.encode(Cached(checkedAt: now(), appVersion: appVersion, update: update)) else { return }
+        guard let data = try? enc.encode(Cached(checkedAt: now(), appVersion: appVersion, update: update, prefix: flavor.tagPrefix)) else { return }
         try? FileManager.default.createDirectory(at: cacheFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: cacheFile)
     }
