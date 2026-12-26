@@ -50,6 +50,7 @@ Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the 
 | MediaTek MT7921, MT7922 (AMD RZ608, RZ616) | AnxWiFi80211 | Tried on a model only | |
 | Qualcomm WCN6855 | AnxWiFi80211 | Tried on a model only | |
 | Realtek RTL8852CE | AnxWiFi80211 | Tried on a model only | |
+| Bluetooth controllers on USB of Intel (8087:*) and Realtek | AnathemaBTFirmware | Tried on a model only | Only loads their firmware, no Bluetooth driver. |
 | Intel cards older than the AC 9260, Realtek RTL8851BE, 8852AE, 8852BE, 8922AE | none | Not supported | The hardware check says so. |
 
 ### Sound
@@ -193,6 +194,8 @@ With `M27_NET=1`, choose `M27_WIFI=native` for a macOS Wi-Fi interface or `M27_W
 - Portable step 70 adds MediaTek MT7921/MT7922 with `M27_WIFI_MT76=1` and Qualcomm WCN6855/QCA6390 with `M27_WIFI_QWX=1`, Realtek RTL8852CE with `M27_WIFI_RTW89=1`.
 
 The [reported tests](../PROGRESS.md#2026-12-15) used emulated cards. Physical radios, Bluetooth pairing and 6 GHz require separate verification.
+
+Intel's (USB vendor 8087) and Realtek's Bluetooth controllers need a firmware file at every start. [AnathemaBTFirmware](../tools/m27/kext/README.md#anathemabtfirmware-firmware-for-usb-bluetooth-controllers) loads it and leaves a standard USB Bluetooth controller behind; it is no Bluetooth driver itself. It was tested on simulated controllers only. MediaTek's, and Intel controllers on PCIe, are not covered.
 
 ### Laptops and sleep
 

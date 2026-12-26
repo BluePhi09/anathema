@@ -353,7 +353,7 @@ mod tests {
         let of = |s: Ship| all().iter().filter(|k| k.ship == s).map(|k| k.name.trim_start_matches("Anathema")).collect::<Vec<_>>();
         assert_eq!(of(Ship::Required), ["AMFI", "Sandbox", "ACPIPlatform", "Accel"]);
         assert_eq!(of(Ship::Always), ["DriveGuard", "USBMap", "EM", "IGC", "RE", "RGE", "ALC", "BGE", "AQ", "IX", "MSK", "HDA", "FB", "PS2", "I2CHID", "AMDGPIO", "AnxWiFi80211", "NVClean"]);
-        assert_eq!(of(Ship::Carried), ["GbE", "WiFi"]);
+        assert_eq!(of(Ship::Carried), ["GbE", "WiFi", "BTFirmware"]);
     }
 
     /// The hardware check doesn't promise a driver that isn't there, and nobody is asked for its firmware.

@@ -458,6 +458,14 @@ Pyun YongHyeon (atphy.c, atphyreg.h). All rights reserved.
 A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the headers of
 `AnathemaALC.cpp` and `alc/if_alcreg.h`) in its documentation. No code from Linux's alx or from the GPL
 AtherosE2200Ethernet was used.
+## FreeBSD iwmbtfw(8) and rtlbtfw(8) (AnathemaBTFirmware)
+
+`tools/m27/kext/AnathemaBTFirmware/btfw.c`, `btfw_intel.c` and `btfw_rtl.c` follow FreeBSD's
+`usr.sbin/bluetooth/iwmbtfw` and `usr.sbin/bluetooth/rtlbtfw` at revision cf678cafceedbc4029c506edec5c6f793ea26655
+(BSD-2-Clause, Copyright (c) 2013 Adrian Chadd, 2019 Vladimir Kondratyev, 2023 Future Crew LLC). The notices are kept
+at the top of the files. The IOKit side is Anathema's own. The firmware files are in no build: the person's PC fetches
+them from linux-firmware after the question about their licence (`crates/anathema-core/data/firmware.json`).
+
 ## Cranelift (m27aot's experimental backend)
 
 `tools/m27/aot` can be built with the cargo feature `cranelift` (off by default). It then links Cranelift 0.138
