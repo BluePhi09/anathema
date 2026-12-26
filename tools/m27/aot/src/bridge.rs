@@ -1117,6 +1117,7 @@ const NARROW_RET: &[(&str, char)] = &[
     ("os_variant_is_darwinos", 'B'), // 31 calls: 9 cbz, 3 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("xcselect_get_developer_dir_path", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("xpc_array_apply", 'B'), // 67 calls: 4 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("xpc_connection_is_extension", 'B'), // eax 0x4a726000 with al 0 for a client launchd started (26C62): nehelper took every client for an app extension without an app, no VPN app could add its configuration
 ];
 
 fn ret_ext(name: &str) -> Option<char> {

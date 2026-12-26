@@ -8,7 +8,11 @@ void nr_set(int v) { nr_val = (unsigned char)v; }
 
 #if defined(__x86_64__)
 __asm__(".text\n.globl __ISProcessIsRoot\n__ISProcessIsRoot:\n"
+        "\tmovl $0x12345600, %eax\n\tmovb _nr_val(%rip), %al\n\tretq\n"
+        // nehelper's question about its client
+        ".globl _xpc_connection_is_extension\n_xpc_connection_is_extension:\n"
         "\tmovl $0x12345600, %eax\n\tmovb _nr_val(%rip), %al\n\tretq\n");
 #else
 unsigned char _ISProcessIsRoot(void) { return nr_val; }
+unsigned char xpc_connection_is_extension(void) { return nr_val; }
 #endif

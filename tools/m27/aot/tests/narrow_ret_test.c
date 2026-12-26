@@ -10,6 +10,7 @@
 extern void nr_set(int v);
 extern int t_cbz(void);
 extern int t_cmp1(void);
+extern int t_ext(void);
 
 // t_cbz: 0 when `cbz w0` falls through (callee returned 0), else 1; t_cmp1: 1 only when w0 == 1
 __asm__(".text\n.p2align 2\n.globl _t_cbz\n_t_cbz:\n"
@@ -19,10 +20,15 @@ __asm__(".text\n.p2align 2\n.globl _t_cbz\n_t_cbz:\n"
         "\tstp x29, x30, [sp, #-16]!\n\tmov x29, sp\n\tbl __ISProcessIsRoot\n"
         "\tcmp w0, #1\n\tcset w0, eq\n\tldp x29, x30, [sp], #16\n\tret\n");
 
+// the same for xpc_connection_is_extension (nehelper took every client for an app extension)
+__asm__(".text\n.p2align 2\n.globl _t_ext\n_t_ext:\n"
+        "\tstp x29, x30, [sp, #-16]!\n\tmov x29, sp\n\tbl _xpc_connection_is_extension\n"
+        "\tcbz w0, 1f\n\tmov w0, #1\n1:\tldp x29, x30, [sp], #16\n\tret\n");
+
 int main(void) {
   nr_set(0);
-  printf("false cbz %d cmp %d\n", t_cbz(), t_cmp1());
+  printf("false cbz %d cmp %d ext %d\n", t_cbz(), t_cmp1(), t_ext());
   nr_set(1);
-  printf("true cbz %d cmp %d\n", t_cbz(), t_cmp1());
+  printf("true cbz %d cmp %d ext %d\n", t_cbz(), t_cmp1(), t_ext());
   return 0;
 }
