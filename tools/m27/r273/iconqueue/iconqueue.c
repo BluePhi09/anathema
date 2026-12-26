@@ -7,7 +7,8 @@
 //
 // iconservicesagent alone loads this library under libSystem's place (../pipeline changes the path, nothing else): all of
 // it is the re-exported libSystem but for the two functions below. secinitd's request waits on its own connection's thread
-// until nobody else is in the line, then joins it. The line itself, the drawing and the store stay as Apple made them.
+// until nobody else is in the line, then joins it.
+// symbols.c, started from here too, draws the small symbol icons without OpenGL. The line itself, the drawing and the store stay as Apple made them.
 #include "gate.h"
 
 typedef __INT64_TYPE__ i64;
@@ -21,7 +22,7 @@ extern unsigned long long clock_gettime_nsec_np(int);
 static long long now_ms(void) { return (long long)(clock_gettime_nsec_np(4) / 1000000); }
 
 static int option(char k, int normal) {
-#ifdef TEST                                       // /usr/share/aot-icons: S0 = as Apple made it, L1 = a line for every request and drawing
+#ifdef TEST                                       // /usr/share/aot-icons: S0 = as Apple made it, G0 = symbol icons too, L1 = a line for every request and drawing
 	static char b[32];
 	static int have;
 	if (!have) {
@@ -71,7 +72,9 @@ EXPORT void *os_transaction_create(const char *name) {
 }
 
 // The agent's only dispatch_sync draws one request.
+extern void symbols_start(void);                   // symbols.c
 EXPORT void dispatch_sync(void *q, void *block) {
+	if (option('G', 1)) symbols_start();
 	i64 t = now_ms();
 	((void (*)(void *, void *))dlsym(dlopen("/usr/lib/system/libdispatch.dylib", 1), "dispatch_sync"))(q, block);
 	gate_done();
