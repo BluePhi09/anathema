@@ -130,6 +130,19 @@ repository. A build with `M27_WIFI_QWX=1` embeds it in the kext; a built kext or
 Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use only with a Qualcomm Atheros chipset) and the `Notice.txt`
 of each chip.
 
+## FreeBSD ath10k (Wi-Fi driver, Qualcomm Atheros QCA6174, QCA6164 and QCA9377)
+
+`tools/m27/kext/AnathemaWiFi/src/ath10k/athk/` is ath10k with the regulatory code it shares with its sisters, from FreeBSD's
+`sys/contrib/dev/athk` at commit cf678cafceed. Every file is under the **ISC licence**, with its own header kept. Our changes
+are marked `ANX`; the names these files expect from Linux are declared in this project's own `src/ath10k` and `src/rtw89`.
+
+Copyright (c) 2005-2011 Atheros Communications Inc., (c) 2011-2017 Qualcomm Atheros, Inc., (c) 2018-2019 The Linux Foundation and
+(c) Qualcomm Innovation Center, Inc. A built kext contains this code, so a copy that is handed out must come with these notices.
+
+Qualcomm's firmware (`ath10k/QCA6174/hw2.1`, `ath10k/QCA6174/hw3.0` and `ath10k/QCA9377/hw1.0` in linux-firmware 20261124) is not in
+this repository and not in a release: the person's PC fetches it after Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use
+only with a Qualcomm Atheros chipset) was shown and accepted, and the `notice_ath10k_firmware-*.txt` beside each firmware with it.
+
 ## Linux mt76 (Wi-Fi drivers, MediaTek MT7921 and MT7922)
 
 `tools/m27/kext/AnathemaWiFi/src/mt76/` drives MediaTek's connac2 PCIe chips. It was ported from **Linux v6.18.67**
