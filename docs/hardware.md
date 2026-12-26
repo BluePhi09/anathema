@@ -215,6 +215,8 @@ A laptop's own keyboard and touchpad have drivers, but have not been tried on ev
 
 Portable step 70 offers `M27_LAPTOP=1` for battery, lid and backlight. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. Record the display driver and wake source.
 
+**macOS does not sleep in VMware's virtual machines.** Only the screen goes dark.
+
 **Closing the lid does not put a laptop that shows a picture to sleep yet.** The screen goes dark and is locked, and the PC stays on until the battery reaches 3 %, then it shuts down. Shut it down before you put it in a bag. On some laptops the panel only gets dim, or stays lit. None of this has been tried on a real laptop.
 
 ### CPU
