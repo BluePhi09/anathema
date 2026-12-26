@@ -250,7 +250,11 @@ fn boot_files_are_only_for_installs_that_can_start_them() {
         assert!(manifest::check_applies(&m, old).unwrap_err().contains("needs 0.1.3 or newer"), "{old}");
     }
     assert_eq!(manifest::check_applies(&m, "0.1.3"), Ok(()));
-    assert_eq!(manifest::check_applies(&m, anathema_rootapply::SYSTEM_VERSION), Ok(()), "a new installation gets the next update");
+    let system = anathema_rootapply::SYSTEM_VERSION;
+    let (front, last) = system.rsplit_once('.').unwrap();
+    min_from(&[], &format!("{front}.{}", last.parse::<u32>().unwrap() + 1), "esp:anathema/xkc.bin:kexts").unwrap();
+    let next = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest::check_applies(&next, system), Ok(()), "a new installation gets the next update");
     // without a collection: 0.1.2 would call itself 0.1.4 after it, and the next collection would not start there
     let args = "esp:anathema/xargs.txt:boot-args";
     assert_eq!(min_from(&[], "0.1.4", args), Ok(Some("0.1.3".into())));
