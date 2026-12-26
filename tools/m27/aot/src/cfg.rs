@@ -800,24 +800,16 @@ impl Program {
                         V::Tgt { base, tab, lg, signed, sh } if matches!(ins, Insn::Br { .. }) => {
                             let near_end = self.table_stop(a, tab, lg, stops, formed);
                             let stop = stops.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
-                            let limit = self.index_limit(a);
-                            let near_stop = match limit {
-                                _ if !m.func_starts.is_empty() => stop,
-                                // `and #63` and the like: a case too many is better than one too few
-                                Some((n, _)) if n < 256 => near_end.max(stop.min(tab + (n << lg))),
-                                _ => near_end,
-                            };
-                            let mut ts = self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, near_stop, formed);
-                            // The same without a compare: `near_end` may be an address formed in the middle of the table.
-                            // Past it only the range's own instructions count, else it would take in half the neighbourhood.
-                            if m.func_starts.is_empty() && !matches!(limit, Some((_, true))) {
-                                ts.extend(self.read_table(m, base, tab, lg, signed, sh, s, 0, stop, formed));
-                                ts.sort();
-                                ts.dedup();
-                            }
+                            let near_ts = self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, near_end, formed);
+                            // The program gets every case up to the next table: one too many is dead code, one too few its
+                            // end, and `near_end` may be an address formed in the middle of the table.
+                            let mut ts = self.read_table(m, base, tab, lg, signed, sh, s, 0, stop, formed);
+                            ts.extend(&near_ts);
+                            ts.sort();
+                            ts.dedup();
                             if !ts.is_empty() {
                                 // where it ends at the latest, by the index's bound and the next address the code forms
-                                near.push((a, self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, near_end, formed), ts.clone(), Some((tab, tab + ((ts.len() as u64) << lg)))));
+                                near.push((a, near_ts, ts.clone(), Some((tab, tab + ((ts.len() as u64) << lg)))));
                                 tabs.push((tab, tab + ((ts.len() as u64) << lg)));
                                 res.insert(a, Resolved::Table(ts));
                             }
