@@ -486,6 +486,22 @@ fn public_folder_share(t: &mut Tree, c: &Creds, uuid: &str) -> Result<()> {
 /// The system loginwindow preferences (autoLoginUser lives here).
 pub const LOGINWINDOW: &str = "Library/Preferences/com.apple.loginwindow.plist";
 
+/// fix105: the installer has asked the first user already, so Apple's Setup Assistant stays away at their login. Only at theirs:
+/// a user added later gets it. A value for everybody (an earlier apply, a donor) is taken out.
+fn first_user_was_asked(t: &mut Tree, user: &str) -> Result<()> {
+    // Apple's own way to leave one account out. MiniBuddyLaunch = false in the user's preferences isn't one: at the
+    // first login the login window's plugin sees a new account and sets it to true.
+    t.say("== fix105: .skipbuddy for the first user");
+    t.put(&format!("Users/{user}/.skipbuddy"), b"", 0o600)?;
+    if t.defaults_delete(LOGINWINDOW, "MiniBuddyLaunch")? {
+        t.say("removed a stale MiniBuddyLaunch for everybody");
+    }
+    if t.exists(LOGINWINDOW) {
+        t.set(LOGINWINDOW, None, None, Some(0o600));
+    }
+    Ok(())
+}
+
 /// inst.sh login user + fix37 + fix89: dslocal record (with the password hash), home, and autologin only when
 /// `cfg.autologin` is set. Without it nothing in the tree logs the user in: a leftover `autoLoginUser` or
 /// `kcpassword` (an earlier apply, a donor) is taken out.
@@ -1011,7 +1027,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     windowserver_env(t)?;
     t.off(&ld("com.apple.InstallerProgress.plist"))?;
     t.say("== fix93: UserAccountUpdater plugins");
-    for b in ["ScreenTimeUAU", "CalendarMigrationUserAccountUpdaterPlugin", "MiniLauncherPlugin"] {
+    for b in ["ScreenTimeUAU", "CalendarMigrationUserAccountUpdaterPlugin"] {
         if t.exists(&format!("{CS}/UAUPlugins/{b}.bundle")) {
             t.rename(&format!("{CS}/UAUPlugins/{b}.bundle"), &format!("{CS}/UAUPlugins.off/{b}.bundle"))?;
             t.say(format!("off {b}"));
@@ -1041,12 +1057,8 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
             t.say(format!("moved {r}"));
         }
     }
-    t.say("== fix105: MiniBuddyLaunch = false");
+    first_user_was_asked(t, &c.user)?;
     let home = format!("Users/{}", c.user);
-    t.mkdir(&format!("{home}/Library/Preferences"))?;
-    t.defaults_write(&format!("{home}/Library/Preferences/com.apple.loginwindow.plist"), "MiniBuddyLaunch", Value::Bool(false), 0o600)?;
-    t.defaults_write("Library/Preferences/com.apple.loginwindow.plist", "MiniBuddyLaunch", Value::Bool(false), 0o600)?;
-    t.set("Library/Preferences/com.apple.loginwindow.plist", None, None, Some(0o600));
     t.say("== fix273h..wv: m27aot builds");
     t.mkdir("usr/local/aot")?;
     let app = pay("aot/MenuBarAgent.app");
@@ -1401,6 +1413,23 @@ mod tests {
         // nothing wrote the loginwindow preferences at all, and there is no kcpassword
         assert!(!t.exists(LOGINWINDOW), "loginwindow plist was made without autologin");
         assert!(!t.exists("private/etc/kcpassword"));
+    }
+
+    #[test]
+    fn setup_assistant_is_off_for_the_first_user_only() {
+        let (_tmp, mut t) = user_tree("asked");
+        first_user_was_asked(&mut t, "anathema").unwrap();
+        assert!(t.exists("Users/anathema/.skipbuddy"));
+        assert!(!t.exists("Library/User Template/Non_localized/.skipbuddy"));
+        // without autologin there is no file for everybody, and nothing may name its mode
+        assert!(!t.exists(LOGINWINDOW) && !t.meta.contains_key(LOGINWINDOW));
+        // an earlier apply had it off for everybody
+        t.defaults_write(LOGINWINDOW, "MiniBuddyLaunch", Value::Bool(false), 0o644).unwrap();
+        t.defaults_write(LOGINWINDOW, "GuestEnabled", Value::Bool(false), 0o644).unwrap();
+        first_user_was_asked(&mut t, "anathema").unwrap();
+        let (l, _) = t.read_plist(LOGINWINDOW).unwrap();
+        assert!(l.get("MiniBuddyLaunch").is_none() && matches!(l.get("GuestEnabled"), Some(Value::Bool(false))));
+        assert_eq!(t.mode_of(LOGINWINDOW).unwrap(), 0o600);
     }
 
     #[test]

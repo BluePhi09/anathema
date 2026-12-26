@@ -25,6 +25,7 @@ static const char *const kOnProcessor[] = {
 	"Preview", // pictures stay empty
 	"FindMy",  // no map
 	"Freeform", // crashes when a board opens (PencilKit)
+	"Setup Assistant", // a new user's first login: stops for good after the last page, "Fail to create texture!" in the log
 	0};
 
 // Of these, the ones too heavy for a small PC. Weather's sky lets WindowServer, which composites in software here, use one whole
