@@ -154,6 +154,53 @@ fn align(v: &mut Vec<u8>, a: usize, fill: u8) {
     }
 }
 
+/// The stand-ins of a DriverKit program (dkit.rs) as an object: what `dkit::c_source` says in C.
+pub fn dkit_object(which: &[(&'static str, crate::dkit::Does)], prog: &str) -> Result<Vec<u8>, String> {
+    use crate::dkit::{message, Does};
+    let mut o = Object::new(BinaryFormat::MachO, Architecture::X86_64, Endianness::Little);
+    o.set_mangling(object::write::Mangling::None);
+    o.set_subsections_via_symbols();
+    let mut w = W { o, syms: HashMap::new() };
+    let text = w.o.add_section(b"__TEXT".to_vec(), b"__text".to_vec(), SectionKind::Text);
+    let cstr = w.o.add_section(b"__TEXT".to_vec(), b"__cstring".to_vec(), SectionKind::ReadOnlyString);
+    let fmt = w.o.append_section_data(cstr, b"%s\0", 1);
+    w.def("l_dkit_fmt", cstr, fmt, SymbolKind::Data, SymbolScope::Compilation);
+    for (name, does) in which {
+        let (code, rel): (&[u8], &[(u64, String, u8)]) = match does {
+            Does::Nothing => (&[0xc3], &[]),
+            // xor eax, eax; ret
+            Does::Null => (&[0x31, 0xc0, 0xc3], &[]),
+            Does::Stop => {
+                let l = format!("l_dkit{name}");
+                let mut s = message(name, prog).into_bytes();
+                s.push(0);
+                let at = w.o.append_section_data(cstr, &s, 1);
+                w.def(&l, cstr, at, SymbolKind::Data, SymbolScope::Compilation);
+                (
+                    &[
+                        0x55, // push rbp
+                        0x48, 0x89, 0xe5, // mov rbp, rsp
+                        0x48, 0x83, 0xe4, 0xf0, // and rsp, -16
+                        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + fmt]
+                        0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + message]
+                        0x31, 0xc0, // xor eax, eax
+                        0xe8, 0, 0, 0, 0, // call _aot_err
+                        0xe8, 0, 0, 0, 0, // call _abort
+                        0x0f, 0x0b, // ud2
+                    ],
+                    &[(11, "l_dkit_fmt".into(), R_SIGNED), (18, l, R_SIGNED), (25, "_aot_err".into(), R_BRANCH), (30, "_abort".into(), R_BRANCH)],
+                )
+            }
+        };
+        let at = w.o.append_section_data(text, code, 16);
+        w.def(name, text, at, SymbolKind::Text, SymbolScope::Linkage);
+        for (off, target, ty) in rel {
+            w.reloc(text, at + off, target, *ty, true, 2);
+        }
+    }
+    w.o.write().map_err(|e| e.to_string())
+}
+
 /// The glue object.
 pub fn emit(g: &In) -> Result<Vec<u8>, String> {
     let mut o = Object::new(BinaryFormat::MachO, Architecture::X86_64, Endianness::Little);
