@@ -44,6 +44,11 @@ impl App {
                     let ok = self.wifi_password.chars().count() >= if net.security == WifiSecurity::Wep { 5 } else { 8 };
                     Foot::default().back(true).button(Btn::Primary, "Join", ok && s.net.wifi.joining.is_none(), Act::NetJoin)
                 }
+                NetView::SignIn(_) => {
+                    let l = &self.wifi_login;
+                    let ok = !l.user.trim().is_empty() && !self.wifi_password.is_empty() && server_domain(&l.user, &l.server).is_some();
+                    Foot::default().back(true).button(Btn::Primary, "Join", ok && s.net.wifi.joining.is_none(), Act::NetJoin)
+                }
                 NetView::Hidden => {
                     let ok = !self.hidden_ssid.trim().is_empty() && (self.wifi_password.is_empty() || self.wifi_password.chars().count() >= 8);
                     Foot::default().back(true).button(Btn::Primary, "Join", ok && s.net.wifi.joining.is_none(), Act::NetJoin)
@@ -195,6 +200,7 @@ impl App {
         match self.net_view.clone() {
             NetView::Manual => return self.network_manual(ui),
             NetView::Password(net) => return self.network_password(ui, net),
+            NetView::SignIn(net) => return self.network_sign_in(ui, net),
             NetView::Hidden => return self.network_hidden(ui),
             NetView::Main => {}
         }
@@ -327,7 +333,7 @@ impl App {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
             for net in &n.wifi.nets {
-                let usable = net.security != WifiSecurity::Enterprise && n.wifi.joining.is_none();
+                let usable = n.wifi.joining.is_none();
                 let joining = n.wifi.joining.as_deref() == Some(&net.ssid);
                 let connected = n.wifi.connected.as_deref() == Some(&net.ssid) && n.active_kind() == Some(IfKind::Wifi);
                 let (r, _) = w::card(ui, ("wifi", &net.ssid), &net.ssid, connected, usable, |ui| {
@@ -339,13 +345,13 @@ impl App {
                             w::text_nowrap(ui, Type::Title, if usable || connected || joining { INK } else { MUTED }, &net.ssid);
                             let kind = match net.security {
                                 WifiSecurity::Open => "No password",
-                                WifiSecurity::Enterprise => "Needs a company sign-in, which this installer can’t do",
+                                WifiSecurity::Enterprise => "User name and password needed",
                                 _ => "Password needed",
                             };
-                            w::text_nowrap(ui, Type::SysLabel, if net.security == WifiSecurity::Enterprise { MUTED } else { INK2 }, kind);
+                            w::text_nowrap(ui, Type::SysLabel, INK2, kind);
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let word = if joining { "Joining…" } else if connected { "Connected" } else if net.security == WifiSecurity::Enterprise { "Unavailable" } else { "Join" };
+                            let word = if joining { "Joining…" } else if connected { "Connected" } else { "Join" };
                             w::text_nowrap(ui, Type::SysBodyBold, if usable || connected || joining { INK } else { MUTED }, word);
                         });
                     });
@@ -355,8 +361,14 @@ impl App {
                         self.backend.send(Cmd::WifiJoin(net.clone(), String::new()));
                     } else {
                         self.wifi_password.clear();
-                        self.net_view = NetView::Password(net.clone());
-                        self.focus_request = Some("Password");
+                        if net.security == WifiSecurity::Enterprise {
+                            self.wifi_login.server.clear();
+                            self.net_view = NetView::SignIn(net.clone());
+                            self.focus_request = Some("User name");
+                        } else {
+                            self.net_view = NetView::Password(net.clone());
+                            self.focus_request = Some("Password");
+                        }
                     }
                 }
             }
@@ -492,6 +504,10 @@ impl App {
     pub(crate) fn join_wifi(&mut self) {
         match self.net_view.clone() {
             NetView::Password(net) => self.backend.send(Cmd::WifiJoin(net, self.wifi_password.clone())),
+            NetView::SignIn(net) => {
+                let login = Login { password: self.wifi_password.clone(), ..self.wifi_login.clone() };
+                self.backend.send(Cmd::WifiSignIn(net, login));
+            }
             NetView::Hidden => {
                 let net = WifiNet { ssid: self.hidden_ssid.trim().to_string(), signal: 0, security: if self.wifi_password.is_empty() { WifiSecurity::Open } else { WifiSecurity::Psk } };
                 self.backend.send(Cmd::WifiJoin(net, self.wifi_password.clone()));
@@ -516,6 +532,53 @@ impl App {
             w::waiting(ui, "Joining the network…", "This takes a few seconds.");
         }
         // joined: back to the overview, which now shows the connection
+        if self.snap.net.wifi.connected.as_deref() == Some(&net.ssid) && self.snap.net.phase == NetPhase::Online {
+            self.wifi_password.clear();
+            self.net_view = NetView::Main;
+            self.net_change = false;
+        }
+    }
+
+    fn network_sign_in(&mut self, ui: &mut Ui, net: WifiNet) {
+        let n = self.snap.net.wifi.clone();
+        w::text(ui, Type::Item, INK, format!("Sign in to “{}”.", net.ssid));
+        w::para(ui, Type::Body, INK2, "Use the user name and password your school or workplace gave you. A school’s user name often looks like an email address.");
+        let r = Field::new("User name").width(360.0).no_line().show(ui, &mut self.wifi_login.user);
+        if self.take_focus("User name") {
+            r.request_focus();
+        }
+        let r = Field::new("Password").password(!self.wifi_show).width(360.0).no_line().show(ui, &mut self.wifi_password);
+        // after a sign-in that did not work, typing goes into the password again without a click
+        let failed = self.wifi_was_joining && n.joining.is_none() && n.error.is_some();
+        if failed {
+            r.request_focus();
+        }
+        self.wifi_was_joining = n.joining.is_some();
+        if let Some(e) = &n.error {
+            let e = w::para(ui, Type::Small, RED, e.clone());
+            // on a small screen the reason may be below the edge
+            if failed {
+                e.scroll_to_me(None);
+            }
+        }
+        w::tick(ui, &mut self.wifi_show, "Show the password");
+        // without an @ in the user name there is nothing else to check the server against
+        let user = self.wifi_login.user.trim();
+        let needed = !user.is_empty() && server_domain(user, "").is_none();
+        let help = if needed { "Needed with this user name: your network’s instructions give it." } else { "Only if your network’s instructions give one." };
+        Field::new("Server name").width(360.0).help(help).show(ui, &mut self.wifi_login.server);
+        w::para(ui, Type::Small, INK2, "Your password is sent only to a server that proves it belongs to this name.");
+        w::details(ui, "Sign-in method", &mut self.wifi_more);
+        if self.wifi_more {
+            for m in EapMethod::ALL {
+                if w::row(ui, m.label(), self.wifi_login.method == m).clicked() {
+                    self.wifi_login.method = m;
+                }
+            }
+        }
+        if n.joining.is_some() {
+            w::waiting(ui, "Joining the network…", "This takes a few seconds.");
+        }
         if self.snap.net.wifi.connected.as_deref() == Some(&net.ssid) && self.snap.net.phase == NetPhase::Online {
             self.wifi_password.clear();
             self.net_view = NetView::Main;

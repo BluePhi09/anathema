@@ -447,6 +447,19 @@ impl Platform for Sim {
         }
         .map(|()| self.wifi_joined.store(true, Ordering::SeqCst))
     }
+    fn wifi_sign_in(&self, _iface: &str, _net: &WifiNet, login: &Login) -> Result<(), JoinError> {
+        self.pause(if self.sc.slow_join { 40.0 } else { 2.5 });
+        let domain = server_domain(&login.user, &login.server).ok_or(JoinError::Other("no server name to check".into()))?;
+        // the pretend network's server is radius.example.edu
+        if domain != "example.edu" && domain != "radius.example.edu" {
+            return Err(JoinError::ServerName(domain));
+        }
+        if login.password != "correct horse" {
+            return Err(JoinError::SignInRefused);
+        }
+        self.wifi_joined.store(true, Ordering::SeqCst);
+        Ok(())
+    }
     fn fetch_b43_firmware(&self, _legacy: bool, note: Note) -> Result<(), String> {
         note("Downloading Broadcom's driver package");
         self.pause(2.0);

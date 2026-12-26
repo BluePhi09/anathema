@@ -187,6 +187,27 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.wifi_password = "correct horse".into();
         Ok(())
     })?;
+    shot("06b-network-wifi-sign-in", "net=wifi", &|st| {
+        offline(st)?;
+        st.app.go(Screen::Network);
+        let net = st.app.backend.state(|s| s.net.wifi.nets[4].clone());
+        st.app.net_view = NetView::SignIn(net);
+        st.app.wifi_login.user = "ada@example.edu".into();
+        st.app.wifi_password = "correct horse".into();
+        st.app.wifi_more = true;
+        Ok(())
+    })?;
+    shot("06c-network-wifi-sign-in-refused", "net=wifi", &|st| {
+        offline(st)?;
+        st.app.go(Screen::Network);
+        let net = st.app.backend.state(|s| s.net.wifi.nets[4].clone());
+        let login = Login { user: "ada@other.org".into(), password: "correct horse".into(), ..Login::default() };
+        st.app.backend.send(Cmd::WifiSignIn(net.clone(), login));
+        st.app.net_view = NetView::SignIn(net);
+        st.app.wifi_login.user = "ada@other.org".into();
+        st.app.wifi_password = "correct horse".into();
+        st.wait("the sign-in to fail", |s| s.net.wifi.error.is_some())
+    })?;
     shot("07-network-wifi-wrong-password", "net=wifi", &|st| {
         offline(st)?;
         st.app.go(Screen::Network);

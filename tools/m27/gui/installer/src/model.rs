@@ -95,8 +95,58 @@ pub enum WifiSecurity {
     Wep,
     Psk,
     Sae,
-    /// 802.1X: needs a user name and certificates, which the installer does not ask for
+    /// 802.1X: a user name and a password, checked against a server that shows a certificate
     Enterprise,
+}
+
+/// How an 802.1X network takes the user name and password. Both run inside TLS to the network's server.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum EapMethod {
+    #[default]
+    Peap,
+    TtlsPap,
+    TtlsMschapv2,
+}
+
+impl EapMethod {
+    pub const ALL: [EapMethod; 3] = [EapMethod::Peap, EapMethod::TtlsPap, EapMethod::TtlsMschapv2];
+    pub fn label(self) -> &'static str {
+        match self {
+            EapMethod::Peap => "PEAP with MSCHAPv2 (usual)",
+            EapMethod::TtlsPap => "TTLS with PAP",
+            EapMethod::TtlsMschapv2 => "TTLS with MSCHAPv2",
+        }
+    }
+}
+
+/// What a person types to sign in to an 802.1X network.
+#[derive(Clone, Default, PartialEq)]
+pub struct Login {
+    pub user: String,
+    pub password: String,
+    pub method: EapMethod,
+    /// the server's name, if the network's instructions give one; else the part of the user name after the @
+    pub server: String,
+}
+
+/// Never the password, wherever a login is printed.
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login").field("method", &self.method).finish_non_exhaustive()
+    }
+}
+
+/// The domain the network server's certificate must be under: the server name typed, else the realm of the user
+/// name. None: there is nothing to check the server against, and then nothing is sent. A single word is refused:
+/// "com" would accept anybody's certificate.
+pub fn server_domain(user: &str, server: &str) -> Option<String> {
+    let d = match server.trim() {
+        "" => user.trim().rsplit_once('@')?.1,
+        s => s,
+    };
+    let d = d.trim_end_matches('.').to_ascii_lowercase();
+    let label = |l: &str| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    (d.contains('.') && d.split('.').all(label)).then_some(d)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
