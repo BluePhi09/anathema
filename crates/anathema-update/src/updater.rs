@@ -263,7 +263,7 @@ pub(crate) fn boot_files_fit(root: &Root, parts: &Parts, m: &Manifest) -> Result
     Ok(())
 }
 
-pub(crate) fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
+pub fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
     let dev = esp.open()?;
     fatfs::FileSystem::new(dev, fatfs::FsOptions::new()).map_err(|e| format!("Could not read the boot partition: {e}"))
 }
