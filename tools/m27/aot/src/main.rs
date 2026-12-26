@@ -640,6 +640,28 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
         println!("untyped imports called with by-value-looking blocks or packed stack arguments: {}", r.len());
         return Ok(());
     }
+    if what == "--dump-calls-near" {
+        // the imports called around M27AOT_NEAR (hex, the OFFSET of a crash line's "arm-lr a+OFFSET" or an address): the call
+        // that returns there is marked, since arm-lr may be the return address of the call before the faulty one
+        let near = std::env::var("M27AOT_NEAR").ok().and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()).ok_or("--dump-calls-near needs M27AOT_NEAR=HEX")?;
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let near = if p.insns.contains_key(&near) { near } else { near + 0x1_0000_0000 };
+        for &a in p.insns.keys().filter(|a| a.abs_diff(near) <= 0x200) {
+            if let Some(i) = callsites::callee(&p, a) {
+                println!("{}{a:#x}\t{}\t{:?}", if a + 4 == near { "> " } else { "  " }, m.imports[i].name, bridge::classify(&m.imports[i].name));
+            } else if let (true, Some((_, decode::Insn::Bl { off }))) = (a + 4 == near, p.insns.get(&a)) {
+                // a call inside the program returns there: the last native call was a jump at the end of what it called
+                println!("> {a:#x}\tcalls {:#x}, a function of the program", (a as i64 + off) as u64);
+                for (j, to) in callsites::tail_jumps(&p, (a as i64 + off) as u64) {
+                    println!("> \tends at {j:#x} in {}", to.map_or("an address of its own (br)".into(), |i| format!("{} {:?}", m.imports[i].name, bridge::classify(&m.imports[i].name))));
+                }
+            } else if a + 4 == near {
+                println!("> {a:#x}\t{}", if matches!(p.insns.get(&a), Some((_, decode::Insn::Blr { .. }))) { "calls through a pointer" } else { "no call" });
+            }
+        }
+        return Ok(());
+    }
     if what == "--dump-resolved" {
         let m = macho::Macho::parse(data)?;
         // every indirect call/jump the CFG pass resolved: an import name, or the targets of a jump table
@@ -833,7 +855,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" | "--dump-boundary-calls" | "--dump-swift-calls" | "--dump-swift-types" | "--dump-fp-calls" | "--dump-variadic-sends" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-calls-near" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" | "--dump-boundary-calls" | "--dump-swift-calls" | "--dump-swift-types" | "--dump-fp-calls" | "--dump-variadic-sends" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }

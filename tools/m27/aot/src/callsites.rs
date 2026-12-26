@@ -526,6 +526,32 @@ pub fn callee(p: &Program, a: u64) -> Option<usize> {
     }
 }
 
+/// The jumps that end the function at `f`, or a function it ends in: the place, and the import it goes to (None: a `br`
+/// nothing resolved). x30 is the return address of `f`'s caller there.
+pub fn tail_jumps(p: &Program, f: u64) -> Vec<(u64, Option<usize>)> {
+    let (mut todo, mut seen, mut out) = (vec![f], std::collections::BTreeSet::new(), vec![]);
+    while let Some(f) = todo.pop() {
+        if !seen.insert(f) {
+            continue;
+        }
+        let end = p.starts.range(f + 1..).next().copied().unwrap_or(u64::MAX);
+        for (&a, (_, ins)) in p.insns.range(f..end) {
+            let to = match ins {
+                Insn::B { off } => (a as i64 + off) as u64,
+                Insn::Br { .. } if !matches!(p.resolved.get(&a), Some(Resolved::Table(_))) => 0,
+                _ => continue,
+            };
+            match callee(p, a) {
+                Some(i) => out.push((a, Some(i))),
+                None if to == 0 => out.push((a, None)),
+                None if p.starts.contains(&to) => todo.push(to),
+                None => {}
+            }
+        }
+    }
+    out
+}
+
 /// Calls to imports that some value of x8 reaches which nothing else reads on any path. A local function that gets such
 /// a value may pass it on without touching it, so its entry counts as one more place that sets x8, but only once every
 /// direct call of it does: its bridges serve all its callers, and a function that some caller calls with x8 dead
