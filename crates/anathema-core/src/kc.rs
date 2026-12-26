@@ -796,7 +796,9 @@ mod tests {
         let list = include_str!("../../../tools/release/kit-files.txt");
         for k in kexts::all().iter().filter(|k| k.ship != kexts::Ship::No) {
             let k = &k.name;
-            assert!(list.contains(&format!("\nassets/{k}.kext/Contents/MacOS/")), "{k} is missing in tools/release/kit-files.txt");
+            for part in ["Info.plist\t", "MacOS/"] {
+                assert!(list.contains(&format!("\nassets/{k}.kext/Contents/{part}")), "{k}'s {part} is missing in tools/release/kit-files.txt");
+            }
         }
     }
 
