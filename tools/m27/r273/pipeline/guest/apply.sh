@@ -139,6 +139,11 @@ say "== boot-time fixes (anathema-bootfix)"
 inst $W/anathema-bootfix.sh $MP/Library/Anathema/anathema-bootfix 755 0:0
 inst $W/anathema-datavol.sh $MP/Library/Anathema/anathema-datavol 755 0:0
 inst $W/com.anathema.bootfix.plist $MP/Library/LaunchDaemons/com.anathema.bootfix.plist 644 0:0
+say "== shut down in order when a laptop battery is empty"
+# keep our helper in /Library/Anathema
+/bin/mkdir -p $MP/Library/Anathema && /usr/sbin/chown 0:0 $MP/Library/Anathema && /bin/chmod 755 $MP/Library/Anathema || exit 1
+inst $W/anathema-battery-empty.sh $MP/Library/Anathema/anathema-battery-empty 755 0:0
+inst $W/net.summyt.anathema.battery-empty.plist $MP/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist 644 0:0
 
 say "== no SMC: PerfPowerServices spins"
 # with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
