@@ -427,8 +427,7 @@ pub fn run(a: &Args) -> Result<()> {
         for part in ["system", "cryptex-os", "cryptex-app", "cryptex-rosetta"] {
             let _ = std::fs::remove_dir_all(inputs.join(part));
         }
-        // cryptex-os is never read (the root is the system volume plus the App and Rosetta cryptexes): skipping it saves its
-        // decrypted image, its tree and the time to write them
+        // of cryptex-os (the arm64 system cryptex) only the few programs that are nowhere else are taken
         let opts = m27::ExtractOpts {
             parts: root::INPUT_PARTS.map(str::to_string).to_vec(),
             part_as: None,
@@ -439,6 +438,7 @@ pub fn run(a: &Args) -> Result<()> {
             plan: false,
             filter: Vec::new(),
             skip: root::ROSETTA_UNUSED.iter().map(|p| ("cryptex-rosetta".to_string(), p.to_string())).collect(),
+            only: root::CRYPTEX_OS_PROGRAMS.iter().map(|p| ("cryptex-os".to_string(), p.to_string())).collect(),
             store: ctx.store,
             full_images: false,
             cryptexes_first: early_ok,

@@ -21,7 +21,15 @@ const STANDINS_B: &str = include_str!("../../../tools/m27/r273/pipeline/manifest
 const KEEP: &str = include_str!("../../../tools/m27/aot/standin_keep.tsv");
 
 /// The parts of the installer the build reads: everything below comes from these.
-pub const INPUT_PARTS: [&str; 3] = ["system", "cryptex-app", "cryptex-rosetta"];
+pub const INPUT_PARTS: [&str; 4] = ["system", "cryptex-os", "cryptex-app", "cryptex-rosetta"];
+
+/// Programs of services whose bundle is on the system while the program, arm64 only, is in no part but Apple's
+/// arm64 system cryptex: just these files are taken from it, then translated (aot_targets.txt lists them too).
+/// Without this one launchd logs "Missing executable", and 1Password, waiting for it to say whether it is set up for
+/// AutoFill, never shows a window.
+pub const CRYPTEX_OS_PROGRAMS: [&str; 1] = [
+    "System/Library/PrivateFrameworks/SafariFoundation.framework/Versions/A/XPCServices/CredentialProviderExtensionHelper.xpc/Contents/MacOS/CredentialProviderExtensionHelper",
+];
 
 /// What the Rosetta cryptex has that no step reads: the AOT caches of Apple's translator (9.45 GB in 26C62, a
 /// third of the extracted inputs). m27-extract leaves them out and assemble() drops them from older inputs.
@@ -103,6 +111,32 @@ fn read_part(part: &Part, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) 
     Ok(())
 }
 
+/// `path` with the root's symlinks followed, as far as the root knows them.
+fn follow(all: &BTreeMap<String, Entry>, path: &str) -> String {
+    let mut todo: Vec<&str> = path.split('/').rev().collect();
+    let mut done: Vec<&str> = Vec::new();
+    let mut hops = 0;
+    while let Some(part) = todo.pop() {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                done.pop();
+                continue;
+            }
+            _ => done.push(part),
+        }
+        if let Some(e) = all.get(&done.join("/")).filter(|e| e.kind == 'l' && hops < 16) {
+            hops += 1;
+            done.pop();
+            if e.target.starts_with('/') {
+                done.clear();
+            }
+            todo.extend(e.target.split('/').rev());
+        }
+    }
+    done.join("/")
+}
+
 /// The root as build_root.py layers it: Data template, then the system volume, then the Rosetta cryptex; and the
 /// App cryptex under System/Cryptexes/App.
 /// The extractor keeps Apple's real modes, so some directories (dslocal) and programs (visudo) are not
@@ -136,6 +170,7 @@ pub(crate) fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
     let skipped = |p: &str| SKIP.iter().any(|s| p.starts_with(s) || (p.len() + 1 == s.len() && s.starts_with(p)));
     let mut out = BTreeMap::new();
     let system = Part::load(inputs, "system")?;
+    let arm = Part::load(inputs, "cryptex-os")?;
     let app = Part::load(inputs, "cryptex-app")?;
     let rosetta = Part::load(inputs, "cryptex-rosetta")?;
     read_part(&system, &mut out, |p| p.strip_prefix(TEMPLATE).map(str::to_string))?;
@@ -149,6 +184,11 @@ pub(crate) fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
     // x86Support holds the cryptex's stock x86 caches a second time (3.3 GB): the volume runs the patched ones in
     // System/Library/dyld, and importcheck reads these from the inputs, not from the volume
     read_part(&rosetta, &mut out, |p| (!ROSETTA_UNUSED.iter().any(|u| p.starts_with(u)) && p != "System/x86Support" && !p.starts_with("System/x86Support/")).then(|| p.to_string()))?;
+    // the programs only: their bundles are there already, and nothing else of this cryptex belongs on the volume
+    read_part(&arm, &mut out, |p| CRYPTEX_OS_PROGRAMS.contains(&p).then(|| p.to_string()))?;
+    for p in CRYPTEX_OS_PROGRAMS {
+        ensure!(out.contains_key(p), "the inputs have no /{p} (part cryptex-os is incomplete)");
+    }
     Ok(out)
 }
 
@@ -360,6 +400,47 @@ impl LeftOut {
             }
         }
         apps
+    }
+
+    /// What launchd can start by itself or on request (the jobs' plists, XPC services, extensions) and will find no
+    /// program for: not in macOS's parts at all, or left out here. launchd accepts such a service all the same and
+    /// whoever asks it may wait for ever. Returns (plist, program), both without the leading slash.
+    fn services_without_a_program(&self, all: &BTreeMap<String, Entry>) -> Vec<(String, String)> {
+        let left: HashSet<&str> = self.0.iter().map(|(rel, _)| rel.as_str()).collect();
+        let mut out = Vec::new();
+        for (rel, e) in all.iter().filter(|(_, e)| e.kind == 'f') {
+            let bundle = rel.strip_suffix("/Contents/Info.plist").filter(|b| b.ends_with(".xpc") || b.ends_with(".appex"));
+            let job = rel.ends_with(".plist") && (rel.contains("Library/LaunchDaemons/") || rel.contains("Library/LaunchAgents/"));
+            if bundle.is_none() && !job {
+                continue;
+            }
+            let Some(d) = e.src.read().ok().and_then(|b| plist::Value::from_reader(std::io::Cursor::new(b)).ok()).and_then(plist::Value::into_dictionary) else { continue };
+            let text = |k: &str| d.get(k).and_then(plist::Value::as_string);
+            let program = match bundle {
+                Some(b) => text("CFBundleExecutable").map(|x| format!("{b}/Contents/MacOS/{x}")),
+                None => text("Program")
+                    .or_else(|| d.get("ProgramArguments").and_then(plist::Value::as_array).and_then(|a| a.first()).and_then(plist::Value::as_string))
+                    .and_then(|p| p.strip_prefix('/'))
+                    .map(str::to_string),
+            };
+            let Some(program) = program else { continue };
+            let real = follow(all, &program);
+            if !all.get(&real).is_some_and(|e| e.kind == 'f') || left.contains(real.as_str()) {
+                out.push((rel.clone(), program));
+            }
+        }
+        out
+    }
+
+    /// Writes AOT/noprogram.tsv (plist, program) and says how many there are.
+    pub(crate) fn report_services(&self, all: &BTreeMap<String, Entry>, aot_dir: &Path) -> Result<()> {
+        let missing = self.services_without_a_program(all);
+        let text: String = missing.iter().map(|(a, b)| format!("{a}\t{b}\n")).collect();
+        fs::write(aot_dir.join("noprogram.tsv"), text).context("writing noprogram.tsv")?;
+        if !missing.is_empty() {
+            ev::log(format!("Services of macOS whose program is not on the system: {}. Their names are in aot/noprogram.tsv.", missing.len()));
+        }
+        Ok(())
     }
 
     /// Writes AOT/left.tsv (path, reason) and says how many were left out for each reason.
@@ -1040,6 +1121,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     }
     manifest.flush()?;
     ev::log(format!("root: {stats:?}"));
+    left.report_services(&all, aot_dir)?;
     left.report(aot_dir)?;
     Ok(())
 }
@@ -1085,6 +1167,45 @@ mod tests {
     }
 
     #[test]
+    fn the_services_taken_from_the_arm_cryptex_are_translated() {
+        for name in CRYPTEX_OS_PROGRAMS {
+            assert!(aot_list("converted").contains(name), "{name} is not in aot_targets.txt");
+        }
+    }
+
+    #[test]
+    fn a_service_without_its_program_is_named() {
+        let d = std::env::temp_dir().join(format!("anathema-services-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let plist = |name: &str, key: &str, value: &str| {
+            let p = d.join(name);
+            fs::write(&p, format!("<plist version=\"1.0\"><dict><key>{key}</key><string>{value}</string></dict></plist>")).unwrap();
+            Entry { kind: 'f', mode: 0o644, uid: 0, gid: 0, src: Loc::whole(p), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new(), first: None }
+        };
+        let other = |kind: char, target: &str| Entry { kind, mode: 0o755, uid: 0, gid: 0, src: Loc::whole(PathBuf::new()), target: target.into(), mtime: None, flags: 0, xattrs: Vec::new(), first: None };
+        let all: BTreeMap<String, Entry> = [
+            ("System/F/Gone.xpc/Contents/Info.plist", plist("a", "CFBundleExecutable", "Gone")),
+            ("System/F/Here.xpc/Contents/Info.plist", plist("b", "CFBundleExecutable", "Here")),
+            ("System/F/Here.xpc/Contents/MacOS/Here", other('f', "")),
+            ("System/Library/LaunchDaemons/linked.plist", plist("c", "Program", "/etc/tool")),
+            ("System/Library/LaunchAgents/left.plist", plist("e", "Program", "/usr/bin/left")),
+            ("etc", other('l', "private/etc")),
+            ("private/etc/tool", other('f', "")),
+            ("usr/bin/left", other('f', "")),
+        ]
+        .into_iter()
+        .map(|(p, e)| (p.to_string(), e))
+        .collect();
+        let mut left = LeftOut::default();
+        left.add("usr/bin/left", &HashSet::new());
+        let got = left.services_without_a_program(&all);
+        fs::remove_dir_all(&d).unwrap();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(got, [pair("System/F/Gone.xpc/Contents/Info.plist", "System/F/Gone.xpc/Contents/MacOS/Gone"), pair("System/Library/LaunchAgents/left.plist", "usr/bin/left")]);
+    }
+
+    #[test]
     fn every_name_of_a_listed_file_is_translated() {
         let d = std::env::temp_dir().join(format!("anathema-links-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -1099,6 +1220,7 @@ mod tests {
         tsv("system", &[("usr/bin/one", 'f', ""), ("usr/bin/two", 'h', "/usr/bin/one"), ("usr/bin/three", 'h', "/usr/bin/one"), ("usr/bin/other", 'f', "")]);
         tsv("cryptex-app", &[("Applications/a", 'f', ""), ("Applications/b", 'h', "/Applications/a")]);
         tsv("cryptex-rosetta", &[]);
+        tsv("cryptex-os", &CRYPTEX_OS_PROGRAMS.map(|p| (p, 'f', "")));
         let all = layers(&d).unwrap();
         fs::remove_dir_all(&d).unwrap();
         let got = |listed: &[&str]| other_names(&all, &listed.iter().map(|s| s.to_string()).collect());
@@ -1194,7 +1316,9 @@ mod tests {
         .map(|p| format!("/{p}\tf\t644\t0\t0\t1\t0\t0\t\n"))
         .collect();
         fs::write(d.join("cryptex-rosetta.tsv"), format!("header\n{rows}")).unwrap();
-        let got: Vec<String> = layers(&d).unwrap().into_keys().collect();
+        let arm: String = CRYPTEX_OS_PROGRAMS.iter().chain(&["usr/lib/not-taken"]).map(|p| format!("/{p}\tf\t755\t0\t0\t1\t0\t0\t\n")).collect();
+        fs::write(d.join("cryptex-os.tsv"), format!("header\n{arm}")).unwrap();
+        let got: Vec<String> = layers(&d).unwrap().into_keys().filter(|p| !CRYPTEX_OS_PROGRAMS.contains(&p.as_str())).collect();
         fs::remove_dir_all(&d).unwrap();
         assert_eq!(got, ["System/Library/Rosetta", "System/Library/dyld/dyld_shared_cache_x86_64"]);
     }

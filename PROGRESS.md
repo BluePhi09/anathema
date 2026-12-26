@@ -76,6 +76,10 @@ These were in the status table before. They have been tried in QEMU and on the m
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-26
+
+- 1Password showed no window because it waits for `CredentialProviderExtensionHelper` (password AutoFill), whose program is arm64 only and lies only in Apple's arm64 system cryptex, which no build read. The build now takes that one file from it (21 MB more to download) and translates it, with Apple's own entitlements, and names every service launchd can start whose program is missing (`aot/noprogram.tsv`). With the translated helper put into a warm VM of 0.2.0 the "Welcome to 1Password" window appeared, without it none. Not yet proven with an installation made by the changed build.
+
 ### 2026-12-25
 
 - **SECURITY: `iconservicesagent` now also runs our own drawing, on the icons of any app.** The library from 2026-12-24 (`libIconQueue.dylib`) got larger; how it gets into the program, the program's new cdhash in the trust list and the library in no trust list are as described there. The drawing (`crates/anathema-icondraw`, `tools/m27/r273/icondraw`) turns an icon's layers into a picture where macOS would do it on the processor; finding, storing and handing out icons stay macOS'. It steps aside where macOS finds a Metal device; that has not been tried on a real card. 26C62 in QEMU without Metal, test builds: a deliberate panic, a hang and a broken icon each left the picture to macOS and the agent went on; after two crashes of the agent in a row, or four in all, macOS draws everything; `/Library/Application Support/Anathema/icondraw.off` turns it off from the next login. Pictures are close to a real Mac's, not identical. See docs/icons.md. Not seen yet: a first login of the finished 0.1.3 image with this drawing in it.

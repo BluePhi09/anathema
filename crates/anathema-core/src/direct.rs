@@ -133,6 +133,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
     }
     require_safari(matches!(m.node(&format!("/{SAFARI}")), Some(Node::File(_))))?;
     crate::ev::log(format!("root: {} recompiled, {} dropped, {} thinned, {} copied, {} implied folders", st.recompiled, st.dropped, st.thinned, st.copied, st.implied));
+    left.report_services(&all, aot_dir)?;
     left.report(aot_dir)?;
     Ok((m, base, st))
 }
@@ -392,6 +393,21 @@ mod tests {
         ]
     }
 
+    /// The one thing the build takes from the arm64 system cryptex.
+    fn arm_rows() -> Vec<(String, char, u32, u32, u32, Vec<u8>)> {
+        let mut rows = Vec::new();
+        for p in crate::root::CRYPTEX_OS_PROGRAMS {
+            let mut at = String::new();
+            let mut names = p.split('/').peekable();
+            while let Some(n) = names.next() {
+                at = format!("{at}/{n}");
+                let dir = names.peek().is_some();
+                rows.push((at.clone(), if dir { 'd' } else { 'f' }, 0o755, 0, 0, if dir { vec![] } else { b"a service".to_vec() }));
+            }
+        }
+        rows
+    }
+
     fn rosetta_rows() -> Vec<(String, char, u32, u32, u32, Vec<u8>)> {
         vec![
             ("/System".into(), 'd', 0o755, 0, 0, vec![]),
@@ -479,6 +495,7 @@ mod tests {
         write_part(&inp, "system", &system_rows(), store);
         write_part(&inp, "cryptex-app", &app_rows(), store);
         write_part(&inp, "cryptex-rosetta", &rosetta_rows(), store);
+        write_part(&inp, "cryptex-os", &arm_rows(), store);
         let aot = dir.join("aot");
         std::fs::create_dir_all(&aot).unwrap();
         std::fs::write(aot.join("list.tsv"), "usr/bin/armonly\tusr_bin_armonly.x86\n").unwrap();
