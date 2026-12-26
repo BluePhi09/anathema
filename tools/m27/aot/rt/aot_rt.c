@@ -1871,6 +1871,31 @@ static void aot_dump(cpu_t *c) {
                 (unsigned long long)(i + 3 < 31 ? c->x[i + 3] : c->sp));
     }
     aot_err("  image base %p\n", (void *)IMG(0));
+    /* who called: the program's own frame records, read without faulting (offsets of this image's code only) */
+    u64 lo = IMG(0), fp = c->x[29], rec[2];
+    aot_err("  arm frames");
+    for (int i = 0; i < 24 && fp && !(fp & 7); i++) {
+        mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), fp, 16, (mach_vm_address_t)rec, &got) != KERN_SUCCESS || got != 16) break;
+        u64 ret = rec[1] & 0x7fffffffffffull;
+        aot_err(ret >= lo && ret - lo < 1ull << 31 ? " +%llx" : " %llx", (unsigned long long)(ret >= lo && ret - lo < 1ull << 31 ? ret - lo : ret));
+        if (rec[0] <= fp) break;
+        fp = rec[0];
+    }
+    aot_err("\n");
+    /* the native calls into this image that are still open, innermost first: who, and with which arguments */
+    int n = 0;
+    for (erec *e = c->erec; e && n < 8; e = e->prev, n++) {
+        eframe f;
+        mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), e->efp - sizeof f, sizeof f, (mach_vm_address_t)&f, &got) != KERN_SUCCESS || got != sizeof f) break;
+        u64 ret = 0;
+        mach_vm_read_overwrite(mach_task_self(), e->efp + 8, 8, (mach_vm_address_t)&ret, &got);
+        Dl_info di = {0};
+        dladdr((void *)ret, &di);
+        aot_err("  entered from %s (%llx) with %llx %llx %llx %llx\n", di.dli_sname ? di.dli_sname : "?", (unsigned long long)ret,
+                (unsigned long long)f.gpr[0], (unsigned long long)f.gpr[1], (unsigned long long)f.gpr[2], (unsigned long long)f.gpr[3]);
+    }
 }
 
 void aot_unsup(cpu_t *c, u64 pc, u32 word, const char *what) {
