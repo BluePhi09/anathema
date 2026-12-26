@@ -710,6 +710,8 @@ pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/g
 pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
 
 pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
+pub const WALLPAPER_JS: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-wallpaper.js");
+pub const WALLPAPER_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist");
 
 /// OpenCL's CPU engine for Mac Catalyst programs alone, under the name that opencl273 gave it in the shared cache. Core Image
 /// has no other renderer in them without Metal, and Maps ended within a minute. Source and build: tools/m27/r273/clcat.
@@ -1083,6 +1085,11 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     // macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which needs a
     // GPU and stays white here
     t.put("Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store/Index.plist", &still, 0o644)?;
+    // and the job that gives Settings the picture's name and preview, once per account at login
+    t.mkdir("Library/Anathema")?;
+    t.set("Library/Anathema", Some(0), Some(0), Some(0o755));
+    t.put("Library/Anathema/anathema-wallpaper.js", WALLPAPER_JS.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    t.put("System/Library/LaunchAgents/net.summyt.anathema.wallpaper.plist", WALLPAPER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
     t.say("== fix273t: home ownership, container roots");
     new_home(t, &home, cfg.uid, cfg.gid)?;
     updates_off(t)?;

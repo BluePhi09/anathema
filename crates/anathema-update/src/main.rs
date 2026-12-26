@@ -95,6 +95,11 @@ fn main() {
         Ok(_) => {}
         Err(e) => eprintln!("writing the empty battery's job: {e}"),
     }
+    // the login job that gives Settings the wallpaper's name and preview (wallpaper.rs): each account's next login runs it
+    #[cfg(unix)]
+    if let Err(e) = anathema_update::wallpaper::write_job(&root) {
+        eprintln!("writing the wallpaper's login job: {e}");
+    }
     // a test root has no accounts of its own
     #[cfg(unix)]
     if root == std::path::Path::new("/") {
