@@ -452,43 +452,113 @@ static BOOL optedIn(const char **why, BOOL *processor)
 	return NO;
 }
 
-// Weather's cards without the capture of what is behind them (kPlainPanels says why): switched off, and a dark tint instead, on
-// which the white text stays readable under a white sky too. Their filters go as well, they would blur the tint's edges.
+// Weather's panels without the capture of what is behind them (kPlainPanels says why): switched off, with a tint instead that keeps
+// the white text readable under a white sky too. Their filters go as well, they would blur the tint's edges.
 // CABackdropLayer isn't in the SDK's headers, and the gate doesn't link QuartzCore: everybody with a Metal device loads it.
-static void (*oldSetGroup)(id, SEL, NSString *), (*oldSetEnabled)(id, SEL, BOOL), (*oldSetFilters)(id, SEL, NSArray *);
-static BOOL plainPanel(id layer) { return [[layer valueForKey:@"groupName"] isEqual:@(kPlainPanelGroup)]; }
-static void newSetEnabled(id layer, SEL sel, BOOL on) { oldSetEnabled(layer, sel, on && !plainPanel(layer)); }
-static void newSetFilters(id layer, SEL sel, NSArray *filters) { oldSetFilters(layer, sel, plainPanel(layer) ? nil : filters); }
-static void newSetGroup(id layer, SEL sel, NSString *name)
+static void (*oldSetGroup)(id, SEL, NSString *), (*oldSetEnabled)(id, SEL, BOOL), (*oldSetFilters)(id, SEL, NSArray *),
+	(*oldSetColor)(id, SEL, CFTypeRef);
+static CFTypeRef (*rgbColor)(double, double, double, double), (*withAlpha)(CFTypeRef, double);
+static void (*dropColor)(CFTypeRef);
+static const char *typeOf(id filter) // a CAFilter, or its name
 {
-	oldSetGroup(layer, sel, name);
-	if (!plainPanel(layer)) return;
-	static CFTypeRef tint;
+	NSString *s = [filter isKindOfClass:[NSString class]] ? filter : [filter valueForKey:@"type"];
+	return s.UTF8String ?: "";
+}
+static char kOwnKey; // set on a panel that had a blur: SwiftUI sets the colour again later, without the filter
+static enum AnaPlain plainKind(id layer)
+{
+	NSString *group = [layer valueForKey:@"groupName"];
+	return anaPlainKind(group.UTF8String, objc_getAssociatedObject(layer, &kOwnKey) != nil);
+}
+static void newSetColor(id layer, SEL sel, CFTypeRef color)
+{
+	if (!color || plainKind(layer) != kPlainOwn) {
+		oldSetColor(layer, sel, color);
+		return;
+	}
+	CFTypeRef c = withAlpha(color, 1);
+	oldSetColor(layer, sel, c);
+	dropColor(c);
+}
+static void makePlain(id layer)
+{
+	enum AnaPlain kind = plainKind(layer);
+	if (kind == kSeeThrough) return;
+	static CFTypeRef card, edge;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
-		CFTypeRef (*rgb)(double, double, double, double) = dlsym(RTLD_DEFAULT, "CGColorCreateGenericRGB");
-		if (rgb) tint = rgb(0, 0, 0, 0.25);
+		card = rgbColor(0, 0, 0, 0.25);
+		edge = rgbColor(0.3, 0.3, 0.3, 0.9);
 		os_log(gateLog(), "%{public}s: its panels are plain, WindowServer draws in software", getprogname());
 	});
 	oldSetEnabled(layer, @selector(setEnabled:), NO);
 	oldSetFilters(layer, @selector(setFilters:), nil);
-	((void (*)(id, SEL, CFTypeRef))objc_msgSend)(layer, @selector(setBackgroundColor:), tint);
+	SEL set = @selector(setBackgroundColor:);
+	if (kind == kPlainOwn)
+		newSetColor(layer, set, ((CFTypeRef (*)(id, SEL))objc_msgSend)(layer, @selector(backgroundColor)));
+	else if (kind == kPlainCard || ![[layer valueForKey:@"captureOnly"] boolValue]) // an edge is two layers, one only captures
+		oldSetColor(layer, set, kind == kPlainCard ? card : edge);
+}
+static void newSetEnabled(id layer, SEL sel, BOOL on) { oldSetEnabled(layer, sel, on && plainKind(layer) == kSeeThrough); }
+static void newSetFilters(id layer, SEL sel, NSArray *filters)
+{
+	for (id f in filters)
+		if (!strcmp(typeOf(f), "gaussianBlur")) objc_setAssociatedObject(layer, &kOwnKey, @YES, OBJC_ASSOCIATION_RETAIN);
+	oldSetFilters(layer, sel, filters);
+	makePlain(layer);
+}
+static void newSetGroup(id layer, SEL sel, NSString *name)
+{
+	oldSetGroup(layer, sel, name);
+	makePlain(layer);
+}
+
+// White boxes instead of small texts (anaLightBox says why). SwiftUI sets both properties, in either order, at every change.
+static void (*oldLayerFilters)(id, SEL, NSArray *), (*oldLayerCompositing)(id, SEL, id);
+static NSArray *withoutBox(id compositing, NSArray *filters)
+{
+	if (!compositing || !filters.count) return filters;
+	const char *how = typeOf(compositing);
+	return [filters filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id f, NSDictionary *b) {
+		return !anaLightBox(how, typeOf(f));
+	}]];
+}
+static void newLayerFilters(id layer, SEL sel, NSArray *filters)
+{
+	oldLayerFilters(layer, sel, withoutBox([layer valueForKey:@"compositingFilter"], filters));
+}
+static void newLayerCompositing(id layer, SEL sel, id compositing)
+{
+	oldLayerCompositing(layer, sel, compositing);
+	NSArray *had = compositing ? [layer valueForKey:@"filters"] : nil, *now = withoutBox(compositing, had);
+	if (now.count != had.count) oldLayerFilters(layer, @selector(setFilters:), now);
+}
+
+static void *swap(Class c, SEL sel, void *imp) // on the class itself, also where it only inherits the method
+{
+	Method m = class_getInstanceMethod(c, sel);
+	void *old = (void *)method_getImplementation(m);
+	class_replaceMethod(c, sel, (IMP)imp, method_getTypeEncoding(m));
+	return old;
 }
 static void plainPanels(void)
 {
-	Class c = NSClassFromString(@"CABackdropLayer");
-	Method g = class_getInstanceMethod(c, @selector(setGroupName:)), e = class_getInstanceMethod(c, @selector(setEnabled:)),
-	       f = class_getInstanceMethod(c, @selector(setFilters:));
-	if (!g || !e || !f) {
+	Class c = NSClassFromString(@"CABackdropLayer"), l = NSClassFromString(@"CALayer");
+	rgbColor = dlsym(RTLD_DEFAULT, "CGColorCreateGenericRGB");
+	withAlpha = dlsym(RTLD_DEFAULT, "CGColorCreateCopyWithAlpha");
+	dropColor = dlsym(RTLD_DEFAULT, "CGColorRelease");
+	for (NSString *s in @[@"setGroupName:", @"setEnabled:", @"setFilters:", @"setBackgroundColor:"])
+		if (![c instancesRespondToSelector:NSSelectorFromString(s)]) c = nil;
+	if (!c || !rgbColor || !withAlpha || !dropColor) {
 		os_log_error(gateLog(), "no CABackdropLayer with a group and a switch: the panels stay as they are");
 		return;
 	}
-	oldSetGroup = (void *)method_getImplementation(g);
-	oldSetEnabled = (void *)method_getImplementation(e);
-	oldSetFilters = (void *)method_getImplementation(f);
-	class_replaceMethod(c, @selector(setFilters:), (IMP)newSetFilters, method_getTypeEncoding(f));
-	class_replaceMethod(c, @selector(setEnabled:), (IMP)newSetEnabled, method_getTypeEncoding(e));
-	class_replaceMethod(c, @selector(setGroupName:), (IMP)newSetGroup, method_getTypeEncoding(g));
+	oldSetGroup = swap(c, @selector(setGroupName:), newSetGroup);
+	oldSetEnabled = swap(c, @selector(setEnabled:), newSetEnabled);
+	oldSetFilters = swap(c, @selector(setFilters:), newSetFilters);
+	oldSetColor = swap(c, @selector(setBackgroundColor:), newSetColor);
+	oldLayerFilters = swap(l, @selector(setFilters:), newLayerFilters);
+	oldLayerCompositing = swap(l, @selector(setCompositingFilter:), newLayerCompositing);
 }
 
 @implementation AnathemaMetalDevice
