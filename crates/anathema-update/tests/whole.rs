@@ -449,11 +449,15 @@ fn a_cut_at_every_write_of_the_whole_update() {
         let is_new = pc.env.install()["system"] == V;
         pc.is(is_new, &format!("cut {n} of {all}"));
         assert_eq!(pc.keychain(), "kc old", "cut {n}");
+        // the app shows what stands there, and nobody works on it any more
+        let says = fs::read_to_string(pc.env.root().join("Library/Anathema/Updates/status.json")).unwrap_or_default();
+        assert!(!says.contains("\"working\""), "cut {n}: {says}");
         if is_new {
             new.fetch_add(1, SeqCst);
             finished.fetch_add(restarts, SeqCst);
         } else {
             old.fetch_add(1, SeqCst);
+            assert!(says.contains("was interrupted"), "cut {n}: {says}");
             // the person tries again
             if n % 16 == 0 {
                 assert_eq!(pc.helper("again", ALL, |u| u.apply(pc.env.staged("up").to_str().unwrap())).0, Some(Outcome::Done), "after cut {n}: {}", pc.env.status());

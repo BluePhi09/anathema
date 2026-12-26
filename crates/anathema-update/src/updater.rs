@@ -1185,6 +1185,29 @@ impl<'a> Updater<'a> {
         Ok(Some(Outcome::Done))
     }
 
+    /// An update still "working" that no helper works on any more, and that left nothing to take back: the power went
+    /// before its first change, or the files are the old ones again. Only after `finish_cut` has had its look.
+    #[cfg(unix)]
+    fn apply_was_cut(&self) {
+        let Some(s) = fs::read(self.paths.status()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return };
+        if s["action"] != "apply" || s["state"] != "working" {
+            return;
+        }
+        let v = s["version"].as_str().unwrap_or(""); // none yet while the update is being checked
+        let begun = || -> Result<bool, String> {
+            let moving = matches!(self.system().stage()?, Some((_, stage)) if !matches!(stage, crate::system::Stage::Ready | crate::system::Stage::Old));
+            Ok(moving || read_install(&self.paths)?["system"] == v || exists(&open_fs(self.esp)?.root_dir(), PENDING)?)
+        };
+        match begun() {
+            Ok(true) => {}
+            Ok(false) => {
+                self.log(&format!("installing update {v} was cut short, nothing was changed"));
+                self.set("rolled-back", "rollback", v, "check", 1.0, "Installing the update was interrupted, so nothing was changed. You can install it again.");
+            }
+            Err(e) => self.log(&format!("installing update {v} was cut short: {e}")),
+        }
+    }
+
     // ---------------------------------------------------------------- queue
 
     pub fn process_queue(&self) -> Vec<Outcome> {
@@ -1282,6 +1305,8 @@ impl<'a> Updater<'a> {
             let o = self.confirm();
             if o != Outcome::Failed {
                 self.confirm_system();
+                #[cfg(unix)]
+                self.apply_was_cut();
                 if let Err(e) = self.tidy_layers() {
                     self.log(&format!("Metal layer: {e}"));
                 }
