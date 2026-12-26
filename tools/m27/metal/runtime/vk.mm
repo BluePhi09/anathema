@@ -1060,7 +1060,13 @@ bool AnaVk::subAlloc(uint32_t type, const VkMemoryRequirements &req, bool host, 
 		g.lock();
 	}
 	for (int pass = 0; pass < 2; pass++) {
-		for (AnaBlock *b : blocks[type])
+		for (AnaBlock *b : blocks[type]) {
+			// where private and shared memory are the same type (integrated cards, the processor's driver) a private buffer may have
+			// made this block, without a CPU pointer: a shared one got NULL as its contents and crashed on it
+			if (host && !b->map && vkMapMemory(dev, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map) != VK_SUCCESS) {
+				b->map = nullptr;
+				continue;
+			}
 			for (auto it = b->holes.begin(); it != b->holes.end(); ++it) {
 				uint64_t off = (it->first + align - 1) & ~(align - 1), end = it->first + it->second;
 				if (off + size > end) continue;
@@ -1076,6 +1082,7 @@ bool AnaVk::subAlloc(uint32_t type, const VkMemoryRequirements &req, bool host, 
 				out.charged = size;
 				return true;
 			}
+		}
 		if (pass) break;
 		// a new block: allocated and (host) mapped once for its life
 		VkMemoryAllocateFlagsInfo fl{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
