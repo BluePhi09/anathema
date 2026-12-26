@@ -29,7 +29,7 @@ This list is checked by a test against `crates/anathema-core/data/kexts.json`, t
 
 | Cards | Driver | State | What we know |
 | --- | --- | --- | --- |
-| Intel gigabit: 82540EM, 82574L, I217 to I219, I210, I350 and more | AnathemaEM | Works on a real PC | An earlier version, on a Z390 board. Not every chip of the list has been seen. |
+| Intel gigabit: 82540EM, 82545EM, 82574L, I217 to I219, I210, I350 and more | AnathemaEM | Works on a real PC | An earlier version, on a Z390 board. Not every chip of the list has been seen. |
 | Realtek gigabit: RTL8111, RTL8168 | AnathemaRE | Works on a real PC | An earlier version, on an A520 board (RTL8168H). The changes since then ran on a real RTL8111G in a virtual machine. |
 | Realtek 2.5 and 5 gigabit: RTL8125, RTL8126, Killer E3000 | AnathemaRGE | Works on a real PC | An earlier version, on one RTL8125B board, at 1 gigabit. 2.5 gigabit and the other chips only on models. |
 | Intel 2.5 gigabit: I225, I226 | AnathemaIGC | Tried on a model only | |
@@ -75,6 +75,8 @@ Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolli
 | Parts | Driver | State | What we know |
 | --- | --- | --- | --- |
 | Screens of virtual machines (virtio-gpu and others) | AnathemaFB | Tried on a model only | Virtual machines only. |
+| Network card of VMware's virtual machines (vmxnet3) | AnathemaVMX | Not supported | In development. |
+| Disk controller of VMware's virtual machines (PVSCSI) | AnathemaPVSCSI | Not supported | In development. |
 | NVIDIA graphics cards: RTX 30 (GA104, GA107) and RTX 50 | NVClean | Tried on a real card in a virtual machine | It needs NVIDIA's firmware, which the installer offers to download. Without it, or if the card doesn't start, the processor draws the desktop. |
 | Graphics of Intel's 4th generation Core processors (HD 4600) | AnathemaHSW | Not supported | In development. |
 | Other graphics cards: AMD, Intel, other NVIDIA | none | Not supported | The desktop is drawn by the processor. |
