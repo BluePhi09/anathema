@@ -739,6 +739,7 @@ mod uefi_app {
         unsafe { boot::open_protocol::<P>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()
     }
 
+    /// EFI_EDID_ACTIVE_PROTOCOL: what the firmware read from the monitor of an output.
     #[uefi::proto::unsafe_protocol("bd8c1056-9f36-44ec-92a8-a6337f817986")]
     #[repr(C)]
     struct EdidActive {
@@ -1154,14 +1155,6 @@ mod uefi_app {
         }
         print!("{}", note);
         note
-    }
-
-    /// EFI_EDID_ACTIVE_PROTOCOL: what the firmware read from the monitor of an output.
-    #[uefi::proto::unsafe_protocol("bd8c1056-9f36-44ec-92a8-a6337f817986")]
-    #[repr(C)]
-    struct EdidActive {
-        size: u32,
-        edid: *const u8,
     }
 
     /// The raw device path of `handle`, with its end node (at most 1 KiB).
