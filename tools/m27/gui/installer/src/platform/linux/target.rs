@@ -2,6 +2,7 @@
 //! area, the finished volume and boot files. Each step checks what it is about to write to.
 
 use super::disks::{self, part_name};
+use crate::model::CertFile;
 use crate::bcd::{self, Behind};
 use crate::efi;
 use crate::gpt::{self, *};
@@ -653,6 +654,57 @@ pub fn previous_log() -> Option<String> {
 /// Where the installer's USB drive is mounted for a moment while a log is copied onto it.
 const STICK_MNT: &str = "/run/anathema/stick";
 
+/// One at a time: everything here mounts the same partition.
+static STICK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The certificate files in the top folder of the installer's USB drive and of other USB drives with a FAT file
+/// system (the kernel has no other for removable drives). Each is mounted read-only for this and let go again.
+pub fn cert_files() -> Vec<CertFile> {
+    let _one = STICK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut drives: Vec<(PathBuf, String)> = stick_partition().map(|p| (p, "the installer’s USB drive".to_string())).into_iter().collect();
+    for d in disks::list() {
+        if d.bus != Bus::Usb || d.refusal == Some(crate::model::Refusal::BootMedium) {
+            continue;
+        }
+        if d.parts.is_empty() {
+            // formatted without a partition table, as many USB drives are
+            drives.push((PathBuf::from(format!("/dev/{}", d.id)), d.model.clone()));
+        }
+        drives.extend(d.parts.iter().filter(|p| p.fs.starts_with("FAT")).map(|p| (PathBuf::from(dev_of(&d.id, p.number)), d.model.clone())));
+    }
+    let mnt = "/run/anathema/certs";
+    let mut found = Vec::new();
+    for (dev, on) in drives {
+        if fs::create_dir_all(mnt).is_err() || run("mount", &["-t", "vfat", "-o", "ro,nodev,nosuid,noexec,utf8", &dev.display().to_string(), mnt]).is_err() {
+            continue;
+        }
+        found.extend(cert_files_in(Path::new(mnt), &on));
+        let _ = run("umount", &[mnt]).or_else(|_| run("umount", &["-l", mnt]));
+    }
+    found.truncate(20);
+    found
+}
+
+fn cert_files_in(dir: &Path, on: &str) -> Vec<CertFile> {
+    let mut found: Vec<CertFile> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        // regular files only: no link is followed and no device is opened
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
+        .filter(|(name, _)| crate::cert::is_cert_name(name))
+        .map(|(name, path)| {
+            let mut data = Vec::new();
+            let read = File::open(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, crate::cert::MAX_FILE as u64 + 1), &mut data));
+            let pem = read.map_err(|_| crate::cert::CertError::Damaged).and_then(|_| crate::cert::read(&data));
+            CertFile { name, on: on.to_string(), pem }
+        })
+        .collect();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
 /// The partition of the installer's own USB drive that carries the label ANATHEMA, if the PC was started from one.
 fn stick_partition() -> Option<PathBuf> {
     let boot = fs::read_to_string("/run/anathema/boot-disk").ok()?.trim().to_string();
@@ -681,8 +733,6 @@ pub fn save_running_log(text: &str) -> Result<(), String> {
 /// Writes `logs/name` on the installer's USB drive: beside it first, then given its name, so that a PC that loses power
 /// while writing leaves the copy before.
 fn write_on_stick(name: &str, text: &str) -> Result<(), String> {
-    // one at a time: both ways mount the same partition
-    static STICK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = STICK.lock().unwrap_or_else(|e| e.into_inner());
     let part = stick_partition().ok_or("this PC was not started from the installer's USB drive")?;
     fs::create_dir_all(STICK_MNT).map_err(err(STICK_MNT))?;

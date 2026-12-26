@@ -135,6 +135,8 @@ pub enum NetView {
     Manual,
     /// a network was picked and wants its password
     Password(WifiNet),
+    /// an 802.1X network was picked and wants a user name and a password
+    SignIn(WifiNet),
     Hidden,
 }
 
@@ -218,6 +220,13 @@ pub struct App {
     pub(crate) manual_tried: bool,
     pub(crate) wifi_password: String,
     pub(crate) wifi_show: bool,
+    pub(crate) wifi_login: Login,
+    /// the rest of the sign-in settings are shown
+    pub(crate) wifi_more: bool,
+    /// the certificate files are being offered
+    pub(crate) wifi_certs: bool,
+    /// why the certificate file that was picked cannot be used
+    pub(crate) wifi_cert_error: Option<String>,
     /// a join was under way at the last frame (when it fails, the password field takes the keyboard again)
     pub(crate) wifi_was_joining: bool,
     pub(crate) hidden_ssid: String,
@@ -301,6 +310,10 @@ impl App {
             manual_tried: false,
             wifi_password: String::new(),
             wifi_show: false,
+            wifi_login: Login::default(),
+            wifi_more: false,
+            wifi_certs: false,
+            wifi_cert_error: None,
             wifi_was_joining: false,
             hidden_ssid: String::new(),
             open_details: Default::default(),

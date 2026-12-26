@@ -116,6 +116,12 @@ impl Platform for Linux {
     fn wifi_join(&self, iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError> {
         self.net.join(iface, net, password)
     }
+    fn wifi_sign_in(&self, iface: &str, net: &WifiNet, login: &Login) -> Result<(), JoinError> {
+        self.net.sign_in(iface, net, login)
+    }
+    fn cert_files(&self) -> Vec<CertFile> {
+        target::cert_files()
+    }
     fn fetch_b43_firmware(&self, legacy: bool, note: Note) -> Result<(), String> {
         let (name, urls, sha, member) = if legacy { B43_LEGACY } else { B43 };
         let dir = self.temp_dir().join("b43");

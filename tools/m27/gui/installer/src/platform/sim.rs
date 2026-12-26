@@ -2,6 +2,7 @@
 //! as its scenario says and runs the fake core (src/bin/anathema-fake-core.rs), a replayed event stream.
 
 use super::*;
+use crate::cert::CertError;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
@@ -61,6 +62,8 @@ pub struct Scenario {
     pub side_by_side: bool,
     /// the processor runs hot: the sensors say so, and cool down when the work is slowed
     pub hot: bool,
+    /// the 802.1X network's certificate comes from a private authority
+    pub private_ca: bool,
     /// the USB drive's Wi-Fi firmware pack is missing
     pub no_pack: bool,
     /// the Wi-Fi scan takes several seconds, as a real one does (tests: what the installer does meanwhile)
@@ -94,7 +97,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false, firmware: false }
+        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, private_ca: false, no_pack: false, slow_scan: false, room: false, unfinished: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false, firmware: false }
     }
 }
 
@@ -138,6 +141,7 @@ impl Scenario {
                 "twowindows" => (sc.other, sc.several) = (true, true),
                 "sidebyside" => sc.side_by_side = true,
                 "hot" => sc.hot = true,
+                "privateca" => sc.private_ca = true,
                 "nopack" => sc.no_pack = true,
                 "room" => sc.room = true,
                 "unfinished" => sc.unfinished = true,
@@ -452,6 +456,26 @@ impl Platform for Sim {
             _ => Err(JoinError::WrongPassword),
         }
         .map(|()| self.wifi_joined.store(true, Ordering::SeqCst))
+    }
+    fn wifi_sign_in(&self, _iface: &str, _net: &WifiNet, login: &Login) -> Result<(), JoinError> {
+        self.pause(if self.sc.slow_join { 40.0 } else { 2.5 });
+        let domain = server_domain(&login.user, &login.server).ok_or(JoinError::Other("no server name to check".into()))?;
+        // the pretend network's server is radius.example.edu
+        if domain != "example.edu" && domain != "radius.example.edu" {
+            return Err(JoinError::ServerName(domain));
+        }
+        if self.sc.private_ca && login.ca.as_ref().is_none_or(|c| c.file != "school-ca.pem") {
+            return Err(JoinError::ServerUntrusted);
+        }
+        if login.password != "correct horse" {
+            return Err(JoinError::SignInRefused);
+        }
+        self.wifi_joined.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+    fn cert_files(&self) -> Vec<CertFile> {
+        let file = |name: &str, pem: Result<String, CertError>| CertFile { name: name.into(), on: "the installer’s USB drive".into(), pem };
+        vec![file("broken.cer", Err(CertError::Damaged)), file("school-ca.pem", Ok("pretend".into()))]
     }
     fn fetch_b43_firmware(&self, _legacy: bool, note: Note) -> Result<(), String> {
         note("Downloading Broadcom's driver package");
