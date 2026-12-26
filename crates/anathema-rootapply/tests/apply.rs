@@ -260,6 +260,12 @@ fn applies_like_apply_sh() {
     // a test build (--test-autologin): kcpassword in the payload turns autologin on
     put(&pay, "creds/kcpassword", b"kc");
     put(&pay, "Index.plist", b"idx");
+    // the login window's picture as Apple ships it: a link to the 4:4:4 HEIC, the JPEG beside that
+    for f in ["DefaultAerial.heic", "DefaultAerial.jpg"] {
+        put(&tree, &format!("System/Library/Wallpapers/.default/{f}"), f.as_bytes());
+    }
+    fs::create_dir_all(tree.join("System/Library/CoreServices")).unwrap();
+    std::os::unix::fs::symlink(anathema_rootapply::LOGIN_HEIC, tree.join(&anathema_rootapply::LOGIN_PICTURE[1..])).unwrap();
     // the companion app, and the Dock a new account is made with
     put(&pay, "companion/Anathema.app/Contents/Info.plist", b"companion");
     put(&pay, "companion/build", b"0123abcd");
@@ -438,6 +444,7 @@ fn applies_like_apply_sh() {
     for h in ["Users/alice", "Library/User Template/Non_localized"] {
         assert_eq!(fs::read(tree.join(h).join("Library/Application Support/com.apple.wallpaper/Store/Index.plist")).unwrap(), b"idx", "{h}");
     }
+    assert_eq!(fs::read_link(tree.join(&anathema_rootapply::LOGIN_PICTURE[1..])).unwrap(), Path::new(anathema_rootapply::LOGIN_JPEG));
     let (v, b) = load(&tree.join("Library/Preferences/com.apple.loginwindow.plist"));
     assert!(b);
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUser").unwrap().as_string(), Some("alice"));

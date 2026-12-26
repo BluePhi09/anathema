@@ -738,6 +738,25 @@ pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/g
 pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
 
 pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
+/// The login window's picture is Apple's JPEG, not the 4:4:4 HEIC next to it, which WindowServer can't draw without Metal
+/// (anathema-rootapply, LOGIN_PICTURE, says more).
+pub fn login_picture(t: &mut Tree) -> Result<()> {
+    const PICTURE: &str = "System/Library/CoreServices/DefaultDesktop.heic";
+    const JPEG: &str = "/System/Library/Wallpapers/.default/DefaultAerial.jpg";
+    if !t.exists(JPEG) {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        t.remove(PICTURE)?;
+        t.mkdir(CS)?;
+        std::os::unix::fs::symlink(JPEG, t.p(PICTURE)).with_context(|| format!("linking {PICTURE}"))?;
+        t.say("the login window's picture: the JPEG");
+    }
+    #[cfg(not(unix))]
+    t.say(format!("no symlinks on this platform: {PICTURE} stays"));
+    Ok(())
+}
 pub const WALLPAPER_JS: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-wallpaper.js");
 pub const WALLPAPER_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist");
 
@@ -1117,6 +1136,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     t.set("Library/Anathema", Some(0), Some(0), Some(0o755));
     t.put("Library/Anathema/anathema-wallpaper.js", WALLPAPER_JS.replace("\r\n", "\n").as_bytes(), 0o644)?;
     t.put("System/Library/LaunchAgents/net.summyt.anathema.wallpaper.plist", WALLPAPER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    login_picture(t)?;
     t.say("== fix273t: home ownership, container roots");
     new_home(t, &home, cfg.uid, cfg.gid)?;
     updates_off(t)?;
@@ -1296,6 +1316,23 @@ pub fn untar(rd: &mut dyn std::io::Read, t: &mut Tree) -> Result<UntarStats> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_login_window_shows_the_jpeg() {
+        let d = std::env::temp_dir().join(format!("m27-login-picture-{}", std::process::id()));
+        let mut t = Tree::new(&d);
+        let link = d.join("System/Library/CoreServices/DefaultDesktop.heic");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/System/Library/Wallpapers/.default/DefaultAerial.heic", &link).unwrap();
+        login_picture(&mut t).unwrap();
+        assert!(fs::read_link(&link).unwrap().ends_with("DefaultAerial.heic"), "no JPEG, no change");
+        t.put("System/Library/Wallpapers/.default/DefaultAerial.jpg", b"jpeg", 0o644).unwrap();
+        login_picture(&mut t).unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("/System/Library/Wallpapers/.default/DefaultAerial.jpg"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     use crate::plist_io::normalize;
 
     /// the two ways to make the volume switch off the same daemons

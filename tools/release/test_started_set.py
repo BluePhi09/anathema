@@ -97,6 +97,27 @@ class Moved(unittest.TestCase):
         self.assertEqual(re.findall(r'"([^"]+)"', re.search(r"OUR_JOBS: \[&str; \d+\] = \[(.*?)\];", rust, re.S)[1]), list(s.OUR_JOBS))
 
 
+class LoginPicture(unittest.TestCase):
+    """The login window's picture: a link the helper changes, so the list of an update's files leaves it out."""
+    link = staticmethod(lambda to: ("l", 0o755, 0, to))
+
+    def test_apples_link_to_ours_is_the_helpers(self):
+        apple, ours = self.link(s.LOGIN_HEIC), self.link(s.LOGIN_JPEG)
+        self.assertTrue(s.by_helper(s.LOGIN_PICTURE, [apple], ours))
+        self.assertTrue(s.by_helper(s.LOGIN_PICTURE, [apple, ours], ours))
+
+    def test_nothing_else_is(self):
+        apple, ours, file = self.link(s.LOGIN_HEIC), self.link(s.LOGIN_JPEG), ("f", 0o644, 4, "aa")
+        for q, was, n in ((s.LOGIN_PICTURE, [ours], apple), (s.LOGIN_PICTURE, [apple], None), (s.LOGIN_PICTURE, [None], ours), (s.LOGIN_PICTURE, [file], ours),
+                          (s.LOGIN_PICTURE, [apple], file), (s.LOGIN_PICTURE, [self.link("/x")], ours), (s.LOGIN_PICTURE + "2", [apple], ours)):
+            self.assertFalse(s.by_helper(q, was, n), (q, was, n))
+
+    def test_the_names_are_the_installers(self):
+        with open(os.path.join(s.REPO, "crates/anathema-rootapply/src/lib.rs"), encoding="utf-8") as f: rust = f.read()
+        for name in ("LOGIN_PICTURE", "LOGIN_HEIC", "LOGIN_JPEG"):
+            self.assertEqual(re.search(name + r': &str = "([^"]+)"', rust)[1], getattr(s, name))
+
+
 class Started(unittest.TestCase):
     def disk(self, *more):
         with tempfile.NamedTemporaryFile("w", suffix=".tsv") as f:

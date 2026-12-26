@@ -515,8 +515,9 @@ pub fn run(a: &Args) -> Result<()> {
     // 14: DriverKit's half of the shared cache calls dyld one slot further; 15: the silent output, the first account's Public Folder share;
     // 16: anathema-bootfix turns FileVault's switch off, the root programs lie in /Library/Anathema; 17: the empty
     // battery's shutdown job; 18: our background jobs in System/Library/LaunchDaemons, which Login Items does not list;
-    // 19: the default wallpaper's name and preview; 20: AirPlay's two helpers are on
-    const ROOT_REV: u32 = 20;
+    // 19: the default wallpaper's name and preview; 20: AirPlay's two helpers are on; 21: the login window's picture is
+    // the JPEG
+    const ROOT_REV: u32 = 21;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {

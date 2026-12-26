@@ -32,6 +32,9 @@ LAYER_JOB = "/System/Library/LaunchDaemons/net.summyt.anathema.metalshaders.plis
 OLD_JOBS, JOBS = "/Library/LaunchDaemons/", "/System/Library/LaunchDaemons/"
 OUR_JOBS = ("com.anathema.bootfix", "com.anathema.bootlog", "com.anathema.necp", "com.anathema.netdetect",
             "net.summyt.anathema.battery-empty", "net.summyt.anathema.driver", "net.summyt.anathema.metalshaders", "net.summyt.anathema.updater")
+# the one link of Apple's that is another one since 0.2.0. No update brings it: the helper sets it at each start, on every
+# system (login_picture in crates/anathema-update/src/wallpaper.rs; the names are anathema-rootapply's, the tests compare)
+LOGIN_PICTURE, LOGIN_HEIC, LOGIN_JPEG = "/System/Library/CoreServices/DefaultDesktop.heic", "/System/Library/Wallpapers/.default/DefaultAerial.heic", "/System/Library/Wallpapers/.default/DefaultAerial.jpg"
 # what the kernel collection is linked from, for the driver manager. Mostly Apple's, so no kit holds it: each Mac links the
 # new collection itself and keeps what it linked. Without them an updated Mac could add no driver any more, and one that a
 # person has added would stay off
@@ -52,6 +55,11 @@ TRACES = ("/private/var/db/uuidtext/", "/private/var/db/diagnostics/Persist/")
 
 def no(why): sys.exit(f"started-set.py: {why}")
 def sha(b, raw=False): return hashlib.sha256(b).digest() if raw else hashlib.sha256(b).hexdigest()
+
+
+def by_helper(q, was, n):
+    """Is this change the link the helper sets? Only from Apple's to ours: any other change of it has nobody who makes it."""
+    return q == LOGIN_PICTURE and all(x and x[0] == "l" for x in (n, *was)) and n[3] == LOGIN_JPEG and all(x[3] in (LOGIN_HEIC, LOGIN_JPEG) for x in was)
 
 
 def listed(kc):
@@ -279,6 +287,7 @@ def main():
     for q in sorted(set(new.files).union(*(d.files for d in before_all))):
         o, n = old.files.get(q), new.files.get(q); was = [d.files.get(q) for d in before_all]
         if all(x == n or x and n and x[0] == n[0] and x[3] == n[3] for x in was): continue
+        if by_helper(q, was, n): continue
         if "l" in (n and n[0], *(x and x[0] for x in was)): unknown.append(q + " (a link)"); continue
         if len({x is None for x in was}) > 1: unknown.append(q + " (not in every version before)"); continue
         e = {"path": q, "old": list(dict.fromkeys(x[3] for x in was if x))}

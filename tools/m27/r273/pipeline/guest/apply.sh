@@ -235,6 +235,9 @@ S="$UH/Library/Application Support/com.apple.wallpaper/Store"
 # macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which stays white
 S="$MP/Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store"
 /bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist" && /usr/sbin/chown -R root:wheel "${S%/Store}"
+# the login window's picture: Apple's link names a 4:4:4 HEIC, which WindowServer can't draw without Metal (grey); its JPEG lies next to it
+J=/System/Library/Wallpapers/.default/DefaultAerial.jpg; L=$MP/System/Library/CoreServices/DefaultDesktop.heic
+[ ! -e "$MP$J" ] || { /bin/ln -sfn $J "$L" && /usr/sbin/chown -h root:wheel "$L"; }
 
 say "== fix273t: the home belongs to the user; container roots exist (containermanagerd EACCES otherwise)"
 # the folders macOS copies from its user template into a new home: the login makes Desktop, Documents and Downloads itself, but
