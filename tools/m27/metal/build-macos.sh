@@ -60,6 +60,7 @@ for s in calltimes twin warm recorder shared vk object device buffer argenc pipe
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n
 done
 clang $T -O2 -fobjc-arc -Wall -I$VULKAN_HEADERS -c "$here/runtime/gate.m" -o "$OUT/obj/gate.o"
+clang $T -O2 -fobjc-arc -Wall -c "$here/runtime/films.m" -o "$OUT/obj/films.o"
 clang++ -x objective-c++ -fobjc-arc $CXXF -c "$here/runtime/shaderjob.mm" -o "$OUT/obj/shaderjob.o"
 wait
 [ -n "${ONLY:-}" ] && { echo "compiled"; exit 0; }
@@ -75,7 +76,7 @@ cp "$LLVM_LICENSE" "$B/Resources/LICENSES/LLVM-LICENSE.TXT"
 SPIRV_LICENSE=${SPIRV_LICENSE:-$SPIRV_HEADERS/../LICENSE}
 [ -f "$SPIRV_LICENSE" ] || { echo "no SPIRV-Headers licence at $SPIRV_LICENSE (SPIRV_LICENSE=...)" >&2; exit 1; }
 cp "$SPIRV_LICENSE" "$B/Resources/LICENSES/SPIRV-Headers-LICENSE"
-$LD -bundle -o "$B/MacOS/AnathemaMetalGate" "$OUT/obj/gate.o" -framework Foundation -framework Metal -framework IOKit -lobjc -lSystem
+$LD -bundle -o "$B/MacOS/AnathemaMetalGate" "$OUT/obj/gate.o" "$OUT/obj/films.o" -framework Foundation -framework Metal -framework IOKit -lobjc -lSystem
 # root's job that has macOS's own pipelines compiled ahead, its list and launchd's file; the installer puts them into /Library/Anathema/Metal-MARK
 mkdir -p "$B/Resources/Metal"
 $LD -o "$B/Resources/Metal/metalshaders" "$OUT/obj/shaderjob.o" -framework Foundation -framework IOKit -framework Metal -lobjc -lc++ -lSystem
