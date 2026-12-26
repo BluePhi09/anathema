@@ -509,8 +509,8 @@ pub fn run(a: &Args) -> Result<()> {
     // 13: that and 0.1.3's final state (the icon service draws with our library, the installer draws the apps' icons);
     // 14: DriverKit's half of the shared cache calls dyld one slot further; 15: the silent output, the first account's Public Folder share;
     // 16: anathema-bootfix turns FileVault's switch off, the root programs lie in /Library/Anathema; 17: the empty
-    // battery's shutdown job
-    const ROOT_REV: u32 = 17;
+    // battery's shutdown job; 18: our background jobs in System/Library/LaunchDaemons, which Login Items does not list
+    const ROOT_REV: u32 = 18;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {

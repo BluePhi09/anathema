@@ -10,7 +10,7 @@
 #             Library/Anathema/install.json        what this image is (the dashboard reads it, the updater rewrites it)
 #             Library/Anathema/Updates/requests/   the updater's launchd spool, writable by admins (root:admin 1770, sticky)
 #             Library/Logs/Anathema/
-#             Library/LaunchDaemons/net.summyt.anathema.updater.plist   the root update helper's launch daemon
+#             System/Library/LaunchDaemons/net.summyt.anathema.updater.plist   the root update helper's launch daemon
 #   81-install-host.sh unpacks it after the overlay and signed tars. Without COMPANION_APP the step only warns, so a
 #   build without a Mac-built app still works (no companion in that image).
 # Version facts: SYSTEM_VERSION (anathema-rootapply's, its only place) names the whole system and is what system-vX.Y.Z releases compare to;
@@ -101,8 +101,8 @@ daemon = """<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 """
-entry('Library/LaunchDaemons', tarfile.DIRTYPE, 0o755)
-entry('Library/LaunchDaemons/net.summyt.anathema.updater.plist', tarfile.REGTYPE, 0o644, data=daemon.encode())
+entry('System/Library/LaunchDaemons', tarfile.DIRTYPE, 0o755)
+entry('System/Library/LaunchDaemons/net.summyt.anathema.updater.plist', tarfile.REGTYPE, 0o644, data=daemon.encode())
 entry('Library/Anathema/install.json', tarfile.REGTYPE, 0o644, data=(json.dumps(info, indent=2) + '\n').encode())
 # the helper trusts this over the Info.plist in /Applications, which admins can edit
 with open(os.path.join(app, 'Contents/Info.plist'), 'rb') as f:
@@ -112,7 +112,7 @@ entry('Library/Anathema/app-version', tarfile.REGTYPE, 0o600, data=(version + '\
 entry('Library/Anathema/anathema-update-helper', tarfile.REGTYPE, 0o755,
       data=open(os.path.join(app, 'Contents/MacOS/anathema-update-helper'), 'rb').read())
 entry('Library/Anathema/anathema-driver', tarfile.REGTYPE, 0o755, data=open(os.path.join(app, 'Contents/MacOS/anathema-driver'), 'rb').read())
-entry('Library/LaunchDaemons/net.summyt.anathema.driver.plist', tarfile.REGTYPE, 0o644, data=open(driver_plist, 'rb').read())
+entry('System/Library/LaunchDaemons/net.summyt.anathema.driver.plist', tarfile.REGTYPE, 0o644, data=open(driver_plist, 'rb').read())
 for d in ('usr/local', 'usr/local/bin'):
     entry(d, tarfile.DIRTYPE, 0o755)
 ti = tarfile.TarInfo('usr/local/bin/anathema-driver'); ti.type = tarfile.SYMTYPE; ti.linkname = '/Library/Anathema/anathema-driver'; ti.mtime = now

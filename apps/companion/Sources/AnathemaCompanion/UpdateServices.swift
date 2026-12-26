@@ -24,9 +24,11 @@ struct SMAppServiceHelper: UpdateHelper {
     /// An image may preinstall the daemon. Then there is nothing to register.
     var preinstalled: URL = HelperPaths.system.preinstalledDaemon
     var installed: URL = HelperPaths.system.installedHelper
+    /// Where installations up to 0.1.3 have the job until the helper moves it. Registering then would make a second job of one label.
+    var legacy = URL(fileURLWithPath: "/Library/LaunchDaemons/net.summyt.anathema.updater.plist")
 
     func prepare() -> HelperAvailability {
-        if FileManager.default.fileExists(atPath: preinstalled.path) { return .ready }
+        if [preinstalled, legacy].contains(where: { FileManager.default.fileExists(atPath: $0.path) }) { return .ready }
         // registering a daemon with nothing to run would only end in a ten minute wait
         guard FileManager.default.fileExists(atPath: installed.path) else { return .unavailable("the installer service is not installed on this Mac") }
         let service = SMAppService.daemon(plistName: Self.plistName)

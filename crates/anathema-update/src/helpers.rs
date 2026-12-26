@@ -23,12 +23,66 @@ const HELPERS: [(&str, &[u8]); 4] = [
     ("sustub", guest!("anathema-sustub")),
 ];
 /// Every file that names one of them by path, and the launchd job that file defines.
-const NAMING: [(&str, Option<&str>); 4] = [
+const NAMING: [(&str, Option<&str>); 5] = [
     ("usr/libexec/init_featureflags", None),
     ("Library/LaunchDaemons/com.anathema.bootfix.plist", Some("com.anathema.bootfix")),
+    ("System/Library/LaunchDaemons/com.anathema.bootfix.plist", Some("com.anathema.bootfix")),
     ("System/Library/LaunchDaemons/com.anathema.btstub.plist", Some("com.anathema.btstub")),
     ("System/Library/LaunchDaemons/com.anathema.sustub.plist", Some("com.anathema.sustub")),
 ];
+
+/// The jobs that installations up to 0.1.3 have in /Library/LaunchDaemons, where Settings lists each as a login item
+/// of an "Unknown Developer" that the person can switch off: the update helper's own job among them.
+const JOBS: [&str; 8] = [
+    "com.anathema.bootfix",
+    "com.anathema.bootlog",
+    "com.anathema.necp",
+    "com.anathema.netdetect",
+    "net.summyt.anathema.battery-empty",
+    "net.summyt.anathema.driver",
+    "net.summyt.anathema.metalshaders",
+    "net.summyt.anathema.updater",
+];
+
+fn job_file(root: &Path, dir: &str, label: &str) -> std::path::PathBuf {
+    root.join(format!("{dir}LaunchDaemons/{label}.plist"))
+}
+
+/// Moves them to /System/Library/LaunchDaemons. launchd reads a job's file only when it loads it, so nothing that runs
+/// changes. The new file is on the disk before the old one goes: a power cut leaves one of them or both, and of two
+/// with one label launchd loads one. When both are there the one in /System stays: it is whole (renamed into place)
+/// and whoever writes jobs now writes there.
+pub fn move_jobs(root: &Path) -> io::Result<()> {
+    for label in JOBS {
+        let (old, new) = (job_file(root, "Library/", label), job_file(root, "System/Library/", label));
+        if !old.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        if !new.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            let dir = root.join("System/Library/LaunchDaemons");
+            fs::create_dir_all(&dir)?;
+            put(&new, &fs::read(&old)?, 0o644)?;
+            fs::File::open(&dir)?.sync_all()?;
+        }
+        fs::remove_file(old)?;
+    }
+    Ok(())
+}
+
+/// Before a system update is taken back: the earlier version has its jobs in /Library, and the files an update added
+/// go with it, the ones in /System among them. Copies stay there so that the update helper is never without a job.
+pub fn jobs_back(root: &Path) -> io::Result<()> {
+    for label in JOBS {
+        let (old, new) = (job_file(root, "Library/", label), job_file(root, "System/Library/", label));
+        if new.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            let dir = root.join("Library/LaunchDaemons");
+            fs::create_dir_all(&dir)?;
+            put(&old, &fs::read(&new)?, 0o644)?;
+            fs::File::open(&dir)?.sync_all()?;
+        }
+    }
+    Ok(())
+}
 
 /// A new file beside `to`, then a rename: a start never finds half a file or none.
 fn put(to: &Path, data: &[u8], mode: u32) -> io::Result<()> {
@@ -104,6 +158,35 @@ mod tests {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, data).unwrap();
+    }
+
+    #[test]
+    fn moves_the_jobs_where_settings_does_not_list_them() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        let (old, new) = (|l: &str| job_file(r, "Library/", l), |l: &str| job_file(r, "System/Library/", l));
+        for l in JOBS {
+            put_in(r, &format!("Library/LaunchDaemons/{l}.plist"), l);
+        }
+        put_in(r, "Library/LaunchDaemons/org.example.theirs.plist", "theirs");
+        // a power cut between the two writes, or a system update that brought the new file and could not take the old
+        put_in(r, "System/Library/LaunchDaemons/com.anathema.necp.plist", "newer");
+        for _ in 0..2 {
+            move_jobs(r).unwrap();
+            for l in JOBS {
+                assert!(!old(l).exists(), "{l}");
+                assert_eq!(fs::read_to_string(new(l)).unwrap(), if l == "com.anathema.necp" { "newer" } else { l });
+                assert_eq!(fs::metadata(new(l)).unwrap().permissions().mode() & 0o777, 0o644);
+            }
+        }
+        assert!(old("org.example.theirs").exists() && !new("org.example.theirs").exists());
+        // taking a system update back: a copy in the old place, whether or not the new one goes
+        jobs_back(r).unwrap();
+        for l in JOBS {
+            assert!(old(l).exists() && new(l).exists(), "{l}");
+        }
+        move_jobs(r).unwrap();
+        assert!(JOBS.iter().all(|l| !old(l).exists() && new(l).exists()));
     }
 
     #[test]

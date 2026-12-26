@@ -38,7 +38,8 @@ pub fn path_of(arg: &str) -> PathBuf {
 
 fn talk(socket: &Path, head: &Value, sent: Option<(&str, &Files)>, show: bool) -> Result<Value, String> {
     // right after a start launchd may not have come to the service yet
-    let there = Path::new("/Library/LaunchDaemons/net.summyt.anathema.driver.plist").exists();
+    // /Library: installations up to 0.1.3, until the update helper has moved the job
+    let there = ["/System/Library", "/Library"].iter().any(|d| Path::new(d).join("LaunchDaemons/net.summyt.anathema.driver.plist").exists());
     let mut tries = if there { 60 } else { 0 };
     let s = loop {
         match UnixStream::connect(socket) {

@@ -10,7 +10,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 pub const LABEL: &str = "net.summyt.anathema.battery-empty";
-pub const PLIST: &str = "Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist";
+pub const PLIST: &str = "System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist";
 const SCRIPT: &str = "Library/Anathema/anathema-battery-empty";
 
 /// Writes `text` at `to` unless a plain file with that content and mode is there. True if it wrote.
