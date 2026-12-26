@@ -54,6 +54,8 @@ Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the 
 | Atheros AR9380, AR9485, AR9580, AR9462, AR1111, QCA9565 | AnxWiFi80211 | Tried on a model only | The driver loads in macOS and was tested on a made-up card; it has not joined a network yet. No firmware needed. |
 | Intel cards older than the AC 9260, Realtek RTL8851BE, 8852AE, 8852BE, 8922AE | none | Not supported | The hardware check says so. |
 
+AnxWiFi80211 also has a driver for Qualcomm Atheros QCA6174, QCA6164 and QCA9377. It is not in the table because it has run on nothing yet, not even an emulated card; only its code was tested.
+
 ### Sound
 
 | Chips | Driver | State | What we know |
