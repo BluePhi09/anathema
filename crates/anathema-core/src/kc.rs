@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(taken, want);
 
         let compat: serde_json::Value = serde_json::from_str(include_str!("../data/compat.json")).unwrap();
-        let rule = compat["storage"].as_array().unwrap().iter().find(|r| r["match"]["class"] == 0x104 && r["match"]["vendor"] == 0x8086).unwrap();
+        let rule = compat["storage"].as_array().unwrap().iter().find(|r| r["match"]["class"] == 0x104 && r["match"]["device"].is_array()).unwrap();
         assert_eq!(rule["match"]["device"], serde_json::json!(INTEL_RAID_IDS.to_vec()));
         // the older pipeline builds its sticks without the guard
         assert!(include_str!("../../../tools/m27/r273/pipeline/gen_ahci_override.py").contains("RAID_IDS = '0x28228086 0x28268086 0x282a8086'"));

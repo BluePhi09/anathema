@@ -725,11 +725,7 @@ impl App {
             return;
         }
         let rows: Vec<Row> = hw.items.iter().map(describe).collect();
-        let bad: Vec<&str> = {
-            let mut v: Vec<&str> = rows.iter().filter(|r| r.status == Support::Unsupported).map(|r| r.short).collect();
-            v.dedup();
-            v
-        };
+        let bad = missing(&rows);
         if let Some(warn) = self.wont_start() {
             w::notice(ui, Tone::Warn, "macOS probably won’t start on this PC.", &format!("{} Nothing has been changed so far. If you go on, the drive you choose later is erased.", warn.why), |_| {});
         } else if hw.items.iter().any(|i| i.item == "cpu" && i.status != Support::Supported) {
@@ -1599,9 +1595,8 @@ impl App {
             w::para(ui, Type::Small, INK2, "A copy of the log is on the installer’s USB drive, in the folder called logs. It has no passwords in it.");
         }
         // What will not work is said once more, plainly. Nothing here that only worries.
-        let rows: Vec<Row> = self.snap.hw.items.iter().map(describe).filter(|r| r.status == Support::Unsupported).collect();
-        let mut miss: Vec<&str> = rows.iter().map(|r| r.short).collect();
-        miss.dedup();
+        let rows: Vec<Row> = self.snap.hw.items.iter().map(describe).collect();
+        let miss = missing(&rows);
         if !miss.is_empty() {
             w::para(ui, Type::Small, INK2, format!("A reminder: {} won’t work in macOS on this PC yet.", join_and(&miss)));
         }
@@ -2077,6 +2072,8 @@ pub fn describe(i: &CheckItem) -> Row {
         ("storage", Supported, _) => "Your drives can be used.",
         ("storage", Partial, _) => "Your drives should work. This kind hasn’t been tried on many PCs yet.",
         ("storage", Unknown, _) => "We don’t know yet whether macOS can use these drives.",
+        ("storage", Unsupported, _) if i.detail.starts_with("IDE mode") => "macOS can’t use drives in IDE mode. In the PC’s setup screen (BIOS), switch the storage setting from IDE to AHCI, then start the installer again.",
+        ("storage", Unsupported, _) if i.detail.starts_with("SAS") => "macOS can’t use drives on this card.",
         ("storage", Unsupported, _) => "macOS can’t use the drives the way this PC is set up. In the PC’s setup screen (BIOS), switch the storage setting from RAID to AHCI, then start the installer again.",
         ("network", Supported, true) => "Wi-Fi works in macOS.",
         ("network", Partial, true) if new => "New: nobody has used this Wi-Fi on a real PC yet. Keep an Ethernet cable at hand, and please tell us whether it works.",
@@ -2086,23 +2083,27 @@ pub fn describe(i: &CheckItem) -> Row {
         ("network", Supported, false) => "Works in macOS.",
         ("network", Partial, false) if new => "New: nobody has tried this one on a real PC yet. Please tell us whether it works.",
         ("network", Partial, false) => "Should work in macOS. It hasn’t been tried on every PC yet.",
-        ("network", Unsupported, false) => "Won’t work in macOS yet. A USB Ethernet adapter may help.",
+        ("network", Unsupported, false) => "Won’t work in macOS yet. A USB Ethernet adapter with an ASIX AX88772 chip may help.",
         ("network", Unknown, false) => "We don’t know yet whether this works in macOS.",
         ("gpu", Supported, _) => "Works in macOS.",
         ("gpu", Partial, _) => "Shows the desktop. Animations and games will be slow.",
         ("gpu", Unknown, _) => "We don’t know yet how well this works. Expect a slow but usable desktop.",
         ("gpu", Unsupported, _) => "macOS can’t show a picture with this yet.",
         ("audio", Supported, _) => "Sound works in macOS.",
-        ("audio", Partial, _) => "Sound should work in macOS, with limits.",
+        ("audio", Partial, _) => "Sound from speakers and headphones should work in macOS. Microphones don’t yet.",
+        ("audio", Unsupported, _) if i.detail.contains("HDMI") => "No sound over HDMI or DisplayPort in macOS yet. Use the PC’s own sound sockets.",
         ("audio", Unsupported, _) => "No sound in macOS on this PC for now.",
         ("audio", Unknown, _) => "We don’t know yet whether sound works in macOS on this PC.",
         ("card_reader", Partial, _) if new => "New: nobody has tried this one on a real PC yet. Please tell us whether it works.",
         ("card_reader", Supported | Partial, _) => "SD cards should work in macOS.",
         ("card_reader", _, _) => "SD cards won’t work in this reader yet.",
         ("usb", Supported, _) => "USB works in macOS.",
-        ("usb", Partial, _) => "USB works in macOS. On a PC with very many ports, a few may stay off.",
+        ("usb", Partial, _) if new => "USB 2.0 ports: a new driver, nobody has tried it on a real PC yet. Please tell us whether it works.",
+        // only an older controller beside a USB 3 one is partial: the one kind of PC where a socket may stay dead
+        ("usb", Partial, _) => "USB works in macOS. If one socket stays dead, use another one.",
         ("usb", Unknown, _) => "These are older USB ports that haven’t been tried. Use a USB 3 port (often blue) if something isn’t found.",
-        ("usb", Unsupported, _) => "These USB ports won’t work in macOS yet.",
+        ("usb", Unsupported, _) if i.detail.starts_with("USB 1.1") => "A keyboard or mouse plugged straight into this PC won’t work in macOS yet. Connect them through a USB 2.0 hub.",
+        ("usb", Unsupported, _) => "These USB ports won’t work in macOS yet, and neither will a keyboard or mouse on them.",
         _ => "",
     };
     // "Off" is the good answer for Secure Boot, so its badge says so instead of "Works"
@@ -2110,11 +2111,21 @@ pub fn describe(i: &CheckItem) -> Row {
         ("cpu", Supported) => Some("Expected"),
         ("secure-boot", Supported) => Some("Good"),
         ("secure-boot", Partial | Unsupported) => Some("Turn off"),
-        ("network" | "card_reader", Partial) if new => Some("New"),
+        ("network" | "card_reader" | "usb", Partial) if new => Some("New"),
+        ("usb", Partial) => Some("Works"),
         _ => None,
     };
     let technical = if matches!(i.item.as_str(), "ram" | "firmware" | "secure-boot") { String::new() } else { format!("{}\n{}: {}", i.name, i.item, if i.detail.is_empty() { "-" } else { &i.detail }) };
     Row { status: i.status, label, short, name, detail: detail.to_string(), technical, chip }
+}
+
+/// What this PC is left without: a part nothing of which works. A graphics card's silent HDMI sound beside working
+/// sound sockets, or a second network card without a driver, has its own row and stays out of the summary.
+fn missing(rows: &[Row]) -> Vec<&'static str> {
+    let works = |short| rows.iter().any(|r| r.short == short && matches!(r.status, Support::Supported | Support::Partial));
+    let mut v: Vec<&'static str> = rows.iter().filter(|r| r.status == Support::Unsupported && !works(r.short)).map(|r| r.short).collect();
+    v.dedup();
+    v
 }
 
 /// The mark and the right-hand text of one step in the list, and whether that text is a guess.
@@ -2188,4 +2199,20 @@ pub struct WontStart {
     pub short: String,
     /// what goes into the log when the person continues: the part's name and the check's own words
     pub record: String,
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_part_nothing_of_which_works_is_in_the_summary() {
+        let row = |item: &str, status, detail: &str| describe(&CheckItem { item: item.into(), name: "10de:228b".into(), status, detail: detail.into() });
+        let hdmi = || row("audio", Support::Unsupported, "HDMI and DisplayPort sound of NVIDIA graphics: no driver");
+        assert!(hdmi().detail.starts_with("No sound over HDMI"), "{}", hdmi().detail);
+        assert_eq!(missing(&[hdmi()]), ["sound"]);
+        assert!(missing(&[hdmi(), row("audio", Support::Partial, "sound on the mainboard (AnathemaHDA)")]).is_empty());
+        let ide = row("storage", Support::Unsupported, "IDE mode: no driver");
+        assert!(ide.detail.contains("IDE to AHCI"), "{}", ide.detail);
+    }
 }
