@@ -31,7 +31,7 @@ mod uefi_app {
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
     };
-    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, display_pci_path, usb_map_node};
+    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, usb_map_node};
     use anathema_xboot::fwcfg;
     use anathema_xboot::fwvars;
     use anathema_xboot::usbmap;
@@ -41,6 +41,7 @@ mod uefi_app {
     use anathema_xboot::twin;
     use anathema_xboot::pci64;
     use anathema_xboot::rebar::{self, Config as _};
+    use anathema_xboot::screens;
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
         fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, sandbox_tables_va, KBASE,
@@ -1120,42 +1121,75 @@ mod uefi_app {
         note
     }
 
-    /// The PCI device path of the display behind a graphics output protocol, for AAPL,boot-display: the first
-    /// GOP handle whose device path has a PCI root and a PCI node. None in QEMU setups without one (the device
-    /// tree then keeps QEMU's -vga std slot).
-    fn gop_display_path() -> Option<Vec<u8>> {
-        use uefi::proto::console::gop::GraphicsOutput;
+    /// EFI_EDID_ACTIVE_PROTOCOL: what the firmware read from the monitor of an output.
+    #[uefi::proto::unsafe_protocol("bd8c1056-9f36-44ec-92a8-a6337f817986")]
+    #[repr(C)]
+    struct EdidActive {
+        size: u32,
+        edid: *const u8,
+    }
+
+    /// The raw device path of `handle`, with its end node (at most 1 KiB).
+    fn raw_device_path(handle: uefi::Handle) -> Option<Vec<u8>> {
         use uefi::proto::device_path::DevicePath;
-        use uefi::Identify;
-        let handles = boot::locate_handle_buffer(boot::SearchType::ByProtocol(&GraphicsOutput::GUID)).ok()?;
-        for &h in handles.iter() {
-            let params = boot::OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
-            let Ok(dp) = (unsafe { boot::open_protocol::<DevicePath>(params, boot::OpenProtocolAttributes::GetProtocol) }) else {
-                continue;
-            };
-            // the protocol interface is the first node; copy nodes up to the end node (at most 1 KiB)
-            let p = (&*dp) as *const DevicePath as *const u8;
-            let mut raw = Vec::new();
-            let mut off = 0usize;
-            unsafe {
-                while off + 4 <= 1024 {
-                    let t = *p.add(off);
-                    let len = u16::from_le_bytes([*p.add(off + 2), *p.add(off + 3)]) as usize;
-                    if len < 4 || off + len > 1024 {
-                        break;
-                    }
-                    raw.extend_from_slice(core::slice::from_raw_parts(p.add(off), len));
-                    off += len;
-                    if t == 0x7f {
-                        break;
-                    }
+        let params = boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+        let dp = unsafe { boot::open_protocol::<DevicePath>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()?;
+        // the protocol interface is the first node; copy nodes up to the end node
+        let p = (&*dp) as *const DevicePath as *const u8;
+        let mut raw = Vec::new();
+        let mut off = 0usize;
+        unsafe {
+            while off + 4 <= 1024 {
+                let t = *p.add(off);
+                let len = u16::from_le_bytes([*p.add(off + 2), *p.add(off + 3)]) as usize;
+                if len < 4 || off + len > 1024 {
+                    break;
+                }
+                raw.extend_from_slice(core::slice::from_raw_parts(p.add(off), len));
+                off += len;
+                if t == 0x7f {
+                    break;
                 }
             }
-            if let Some(path) = display_pci_path(&raw) {
-                return Some(path);
-            }
         }
-        None
+        Some(raw)
+    }
+
+    /// Every graphics output of the firmware in its order, with its handle.
+    fn firmware_screens() -> (Vec<uefi::Handle>, Vec<screens::Output>) {
+        use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
+        use uefi::Identify;
+        let mut found = (Vec::new(), Vec::new());
+        let Ok(handles) = boot::locate_handle_buffer(boot::SearchType::ByProtocol(&GraphicsOutput::GUID)) else { return found };
+        for &handle in handles.iter() {
+            let params = || boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+            let Ok(mut gop) = (unsafe { boot::open_protocol::<GraphicsOutput>(params(), boot::OpenProtocolAttributes::GetProtocol) }) else {
+                continue;
+            };
+            let info = gop.current_mode_info();
+            let (width, height) = info.resolution();
+            let (fb, fb_len) = if info.pixel_format() == PixelFormat::BltOnly {
+                (0, 0)
+            } else {
+                let mut f = gop.frame_buffer();
+                (f.as_mut_ptr() as u64, f.size() as u64)
+            };
+            let monitor = unsafe { boot::open_protocol::<EdidActive>(params(), boot::OpenProtocolAttributes::GetProtocol) }
+                .ok()
+                .map(|e| e.size >= 128 && !e.edid.is_null());
+            found.0.push(handle);
+            found.1.push(screens::Output {
+                path: raw_device_path(handle),
+                width,
+                height,
+                stride: info.stride(),
+                format: alloc::format!("{:?}", info.pixel_format()),
+                fb,
+                fb_len,
+                monitor,
+            });
+        }
+        found
     }
 
     /// The device tree node of the drive the loader was started from, if macOS should call it built-in; else why not.
@@ -2895,7 +2929,12 @@ mod uefi_app {
         }
         let usb_extra: Vec<Vec<u8>> = if usb_maps.is_empty() { Vec::new() } else { alloc::vec![usb_map_node(&usb_maps)] };
         let acpi_note = add_file_acpi_tables(&mut fs);
-        let display_dp = gop_display_path();
+        // one choice for both the picture and the card that is called the boot display
+        let (screen_handles, screen_list) = firmware_screens();
+        let screen = screens::choose(&screen_list);
+        let screens_note = screens::describe(&screen_list, screen);
+        print!("{}", screens_note);
+        let display_dp = screens::display_path(&screen_list, screen);
         let dp_note = match &display_dp {
             Some(dp) => {
                 let mut txt = String::new();
@@ -3109,8 +3148,7 @@ mod uefi_app {
         checkpoint!("memory layout ready; querying graphics");
         let mut gop_note = String::new();
         // uefi framebuffer -> boot_args.Video so the kernel's console draws on the real screen
-        if let Ok(h) = boot::get_handle_for_protocol::<uefi::proto::console::gop::GraphicsOutput>()
-        {
+        if let Some(h) = screen.map(|i| screen_handles[i]) {
             let params = boot::OpenProtocolParams {
                 handle: h,
                 agent: boot::image_handle(),
@@ -3431,6 +3469,7 @@ mod uefi_app {
         hw.push_str(&fwcfg_note);
         hw.push('\n');
         hw.push_str(&nosmt_note);
+        hw.push_str(&screens_note);
         hw.push_str(&gop_note);
         if want_pat_wc {
             let _ = writeln!(hw, "pat: \\anathema\\xpat-wc: {}", if want_amd_patch {
