@@ -83,6 +83,8 @@ fn main() {
         // after the repair, which makes a missing Public folder
         anathema_update::share::add_on_start(&Paths::new(&root), home::FIRST_UID);
     }
+    #[cfg(unix)]
+    anathema_update::staging::clear_nested(&anathema_update::state::Paths::new(&root), &root);
     let opener: Box<dyn EspOpener> = match esp {
         Some(p) => Box::new(FileEsp(p)),
         None => discovered(),
