@@ -160,8 +160,8 @@ fn resolve_inc_dir(rt_objs_dir: Option<&Path>, baked: &Path) -> Result<PathBuf, 
 }
 
 const RT_HEADERS: [&str; 5] = ["aot.h", "aot_pop.h", "aot_swlayout.h", "aot_swsigs.h", "aot_swtypes.h"];
-// aot_swhook.c first: it defines what aot_rt.c only has weakly, and the first definition counts (Obj::merge)
-const RT_FILES: [&str; 8] = ["aot_swhook.c", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_swlayout.c", "aot_spatial.s"];
+// aot_swhook.c and aot_addm.c first: they define what the others only have weakly, and the first definition counts (Obj::merge)
+const RT_FILES: [&str; 9] = ["aot_swhook.c", "aot_addm.c", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_swlayout.c", "aot_spatial.s"];
 
 /// The compiler command for one source file. `portable_inc` is the compiler's own header
 /// directory when no SDK may be used (the generated code only needs stdint.h and stddef.h).
@@ -1302,6 +1302,11 @@ fn real_main() -> Result<(), String> {
     if need_spatial && !portable {
         files.push(rtdir.join("aot_spatial.s"));
     }
+    // methods with a struct or many arguments, added at run time: typed entries for native code
+    let need_addm = m.imports.iter().any(|i| matches!(bridge::classify(&i.name), bridge::Kind::GetImp(2..)));
+    if need_addm && !portable {
+        files.push(rtdir.join("aot_addm.c"));
+    }
     let mut inc_dir = rtdir.clone();
     // a missing compiler only matters if something is left to compile (the Cranelift backend needs none)
     let mut cc_missing = None;
@@ -1331,7 +1336,7 @@ fn real_main() -> Result<(), String> {
         report_set(|r| r.rt_stamp = stamp_txt.trim().to_string());
         inc_dir = resolve_inc_dir(Some(&dir), &rtdir)?;
         for f in RT_FILES {
-            if (f == "aot_cxx.cpp" && !need_cxx) || (f == "aot_spatial.s" && !need_spatial) || (matches!(f, "aot_swlayout.c" | "aot_swhook.c") && !need_layouts) {
+            if (f == "aot_cxx.cpp" && !need_cxx) || (f == "aot_spatial.s" && !need_spatial) || (f == "aot_addm.c" && !need_addm) || (matches!(f, "aot_swlayout.c" | "aot_swhook.c") && !need_layouts) {
                 continue;
             }
             let o = dir.join(format!("{f}.o"));

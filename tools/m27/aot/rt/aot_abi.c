@@ -326,6 +326,22 @@ static int packed_stack(const asig *s) {
     return 0;
 }
 
+int aot_sig_entry(const char *enc, int colons) {
+    asig s;
+    if (!enc || !*enc || parse_sig(enc, &s) != 0 || s.nargs < 2 /* self, _cmd */) return -1;
+    int gp = 0, fp = 0, same = is_simple(&s.ret) && s.ret.size <= 8;
+    for (int i = 0; i < s.nargs; i++) {
+        const aty *t = &s.args[i];
+        same &= is_simple(t) && t->size <= 8;
+        if (is_fp(t)) fp++;
+        else gp++;
+    }
+    /* "v@:" for a method that has arguments is common, and does no harm as long as they are handed over as they come. A
+     * typed entry passes on what the types name and no more. */
+    if (same && gp <= 6 && fp <= 8) return 0;
+    return s.nargs < 2 + colons ? -1 : 1;
+}
+
 /* ---------- arm side ---------- */
 
 typedef struct armcur {
@@ -537,6 +553,11 @@ static void x86_get(const eframe *f, xcur *x, const aty *t, u8 *buf) {
 static int ret_in_memory(const aty *t) {
     u8 cls[2];
     return t->kind == K_STRUCT && x86_classes(t, cls) == 0;
+}
+
+int aot_sig_memory(const char *enc) {
+    asig s;
+    return parse_sig(enc, &s) != 0 ? -1 : ret_in_memory(&s.ret);
 }
 
 /* The x86 stack words a call may have. SIUserCtxCreate passes a 1104-byte struct by value: 147 with its other arguments. */
@@ -987,13 +1008,6 @@ float aot_nexttowardf(float x, double y) {
 
 typedef struct objc_super_s { u64 receiver, cls; } objc_super_s;
 
-typedef struct tentry {
-    void (*fn)(cpu_t *, u32);
-    u64 entry;
-    const char *enc;
-    asig *sig;
-} tentry;
-
 enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT, P_GETIMP, P_VARIADIC, P_VATWIN };
 typedef struct plan {
     u64 cls, sel;
@@ -1268,9 +1282,15 @@ static impent *imp_find(u64 imp) {
     return NULL;
 }
 
+/* Set by aot_addm.c, when that is linked in: native code is given a typed entry for a method that needs one, and the
+ * program gets its own address back. */
+__attribute__((weak, visibility("hidden"))) void *(*aot_addm_give)(cpu_t *c, u32 how);
+__attribute__((weak, visibility("hidden"))) u64 (*aot_addm_orig)(u64 imp);
+
 /* The IMP in x0, just returned by its getter. Finding its method can run arm code of this image (+resolveInstanceMethod:)
  * on this cpu_t: x0 is put back. */
 static void imp_note(cpu_t *c, u64 cls, u64 sel, void *m) {
+    if (aot_addm_orig) c->x[0] = aot_addm_orig(c->x[0]);
     u64 imp = c->x[0];
     /* the forwarder stands for methods of every type */
     static u64 fwd;
@@ -1293,8 +1313,19 @@ static void imp_note(cpu_t *c, u64 cls, u64 sel, void *m) {
 }
 
 /* The imports that give a program an IMP. how: 0 class_getMethodImplementation(cls, sel), 1 method_getImplementation(m),
- * 2 method_setImplementation(m, imp) and 3 class_replaceMethod(cls, sel, imp, types), which return the former one. */
+ * 2 method_setImplementation(m, imp) and 3 class_replaceMethod(cls, sel, imp, types), which return the former one.
+ * And those that only take IMPs: 4 class_addMethod(cls, sel, imp, types), 5 class_addMethodsBulk(cls, sels, imps, types, n,
+ * failed) and 6 class_replaceMethodsBulk(cls, sels, imps, types, n). */
 void aot_get_imp(cpu_t *c, u64 target, u32 how) {
+    void *copy = how >= IMP_SET && aot_addm_give ? aot_addm_give(c, how) : NULL;
+    if (how >= IMP_ADD) {
+        aot_call_generic(c, target);
+        if (how == IMP_ADD) c->x[0] = (u8)c->x[0]; /* a bool: only al counts */
+        u64 r = c->x[0];
+        free(copy);
+        c->x[0] = r;
+        return;
+    }
     u64 cls = c->x[0], sel = c->x[1];
     void *m = NULL;
     if (how == 1 || how == 2) {

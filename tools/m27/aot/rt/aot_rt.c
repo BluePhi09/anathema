@@ -1524,8 +1524,9 @@ extern void aot_enter(void), aot_enter_typed(void);
 
 /* The lifted function behind the entry stub at a: `lea r11, [rip + U]; mov r10, entry; jmp aot_enter`, or for a typed
  * entry `lea r11, [rip + TE]; jmp aot_enter_typed`. */
+__attribute__((weak, visibility("hidden"))) int (*aot_addm_fn)(u64 a, void (**fn)(cpu_t *, u32), u32 *entry); /* set by aot_addm.c */
 static int aot_stub_fn(u64 a, void (**fn)(cpu_t *, u32), u32 *entry) {
-    if (a < (u64)aot_stubs_lo || a >= (u64)aot_stubs_hi) return 0;
+    if (a < (u64)aot_stubs_lo || a >= (u64)aot_stubs_hi) return aot_addm_fn && aot_addm_fn(a, fn, entry);
     const u8 *p = (const u8 *)a;
     i32 d1, d2;
     if (p[0] != 0x4c || p[1] != 0x8d || p[2] != 0x1d) return 0;

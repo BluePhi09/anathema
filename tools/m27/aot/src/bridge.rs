@@ -630,7 +630,8 @@ pub enum Kind {
     /// pthread_get_stackaddr_np (0), pthread_get_stacksize_np (1): of its own thread, translated code is told the
     /// bounds of the arm stack it runs on (rt/aot_rt.c aot_pthread_stack)
     PthreadStack(u8),
-    /// gives the program a method's IMP (see classify): the runtime remembers the method's types for calls through it
+    /// gives the program a method's IMP or takes one of its own (see classify): the runtime remembers the method's types for
+    /// calls through the former, and makes an entry that fits them for native calls of the latter (rt/aot_addm.c)
     /// (rt/aot_abi.c aot_get_imp; the `how` there)
     GetImp(u8),
     /// a way to get executable memory (mmap, mprotect, vm_protect, mach_vm_protect, pthread_jit_write_protect_supported_np,
@@ -1259,6 +1260,9 @@ pub fn classify(name: &str) -> Kind {
         "method_getImplementation" => return Kind::GetImp(1),
         "method_setImplementation" => return Kind::GetImp(2),
         "class_replaceMethod" => return Kind::GetImp(3),
+        "class_addMethod" => return Kind::GetImp(4),
+        "class_addMethodsBulk" => return Kind::GetImp(5),
+        "class_replaceMethodsBulk" => return Kind::GetImp(6),
         _ => {}
     }
     match b {
@@ -2085,7 +2089,7 @@ mod va_tests {
         // a thread's own stack bounds: the arm stack's
         assert!(matches!(classify("_pthread_get_stackaddr_np"), Kind::PthreadStack(0)));
         assert!(matches!(classify("_pthread_get_stacksize_np"), Kind::PthreadStack(1)));
-        for (i, n) in ["_class_getMethodImplementation", "_method_getImplementation", "_method_setImplementation", "_class_replaceMethod"].iter().enumerate() {
+        for (i, n) in ["_class_getMethodImplementation", "_method_getImplementation", "_method_setImplementation", "_class_replaceMethod", "_class_addMethod", "_class_addMethodsBulk", "_class_replaceMethodsBulk"].iter().enumerate() {
             assert!(matches!(classify(n), Kind::GetImp(k) if k as usize == i), "{n}");
         }
         // executable memory: refused to translated code

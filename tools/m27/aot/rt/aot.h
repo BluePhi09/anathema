@@ -241,6 +241,18 @@ int aot_is_entry(u64 target);
 enum { AOT_BACK_ERROR = 7 };
 void aot_when_back(cpu_t *c, void (*fn)(void *arg, u64 *regs), void *arg);
 int aot_typed_stub_call(cpu_t *c, u64 target);
+/* What a typed entry is called with (r11): the lifted function and its signature, parsed at the first call. */
+typedef struct tentry {
+    void (*fn)(cpu_t *, u32);
+    u64 entry;
+    const char *enc;
+    struct asig *sig;
+} tentry;
+/* Whether a method of these types needs one: 1, 0, or -1 when they don't tell. colons: its selector's. */
+int aot_sig_entry(const char *enc, int colons);
+int aot_sig_memory(const char *enc); /* whether it returns a struct in memory: 1, 0, or -1 */
+/* aot_get_imp's `how` (bridge.rs GetImp) */
+enum { IMP_GET, IMP_OF, IMP_SET, IMP_REPLACE, IMP_ADD, IMP_ADD_BULK, IMP_REPLACE_BULK };
 /* The arguments of the call being made, kept over a lookup on its way: dyld's and the runtime's malloc can be the
  * program's own, which comes back in on this cpu_t and leaves x0..x18 and v0..v7 as it likes. */
 typedef struct { u64 x[9]; v128 v[8]; } aot_args;
