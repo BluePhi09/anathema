@@ -43,6 +43,8 @@ struct Recipe {
     absent: HashSet<String>,
     /// Apple's table of strings for the Software Update page, which gets the texts the installer gives it
     strings: HashSet<String>,
+    /// what the collection was linked from, for the driver manager: this Mac links it, so it has them (kc::parts)
+    link: HashSet<String>,
     /// a file of this Mac under another name
     copy: BTreeMap<String, String>,
 }
@@ -69,6 +71,7 @@ impl Recipe {
         Ok(Recipe {
             absent: set("absent")?,
             strings: set("strings")?,
+            link: set("link")?,
             place,
             spare: v["spare"].as_u64().context("recipe.json has no spare")?,
             download: v["download"].as_u64().context("recipe.json has no download")?,
@@ -325,7 +328,7 @@ pub fn run(a: &crate::Args) -> Result<()> {
     let fetch: u64 = programs.iter().filter(|p| !keep.join("originals").join(p).is_file()).map(|p| index.files.get(*p).map_or(0, |f| f.size)).sum();
     let made: u64 = programs.iter().map(|p| recipe.translate[*p]).sum();
     let boot = keep.join("boot/xkc.bin");
-    let link = hash_of(&boot)?.as_deref() != Some(collection);
+    let link = hash_of(&boot)?.as_deref() != Some(collection) || todo.iter().any(|p| recipe.link.contains(*p));
     enough_room(&out, fetch + made + recipe.spare)?;
 
     originals(&source, &index, &programs, &keep.join("originals"), recipe.download)?;
@@ -372,7 +375,7 @@ pub fn run(a: &crate::Args) -> Result<()> {
     say("translate", total, total);
 
     let translated: HashSet<&str> = programs.iter().map(|p| recipe.place_of(p)).collect();
-    for p in todo.iter().filter(|p| !translated.contains(p.trim_start_matches('/'))) {
+    for p in todo.iter().filter(|p| !translated.contains(p.trim_start_matches('/')) && !recipe.link.contains(**p)) {
         let to = under(&out, p);
         let part = part_of(&to)?;
         if let Some(l) = recipe.patch.get(*p) {
@@ -407,6 +410,13 @@ pub fn run(a: &crate::Args) -> Result<()> {
         let part = part_of(&boot)?;
         fs::rename(to.join("made/xkc.bin"), &part)?;
         finish(&part, &boot, collection, "The driver collection")?;
+        for p in todo.iter().filter(|p| recipe.link.contains(**p)) {
+            let (_, name) = p.rsplit_once('/').context("a file without a folder")?;
+            let new = under(&out, p);
+            let part = part_of(&new)?;
+            fs::rename(to.join("parts").join(name), &part)?;
+            finish(&part, &new, &list[*p], p)?;
+        }
         fs::remove_dir_all(&to)?;
         // it is part of what the next update starts from only as Apple's download, and that is small
         let _ = fs::remove_dir_all(keep.join("kdk-cache"));

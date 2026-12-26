@@ -2,7 +2,7 @@
 # the whole system does about it on an installed Mac (started-set.py). A new one in the installer without a line here
 # fails the installer's tests: nobody would notice that updated Macs lack it.
 #
-#   file <TAB> key <TAB> rule      * as key: any, not with bring or there
+#   file <TAB> key <TAB> rule      * as key: any, not with bring, there or once
 #
 #   bring    the update brings it: read from both installations, changed only on a Mac where the key is still as the
 #            version before left it, put back by the undo. Files that hold nothing else (FeatureFlags) belong here too: as
@@ -10,6 +10,8 @@
 #            launchd's list: one that a new version no longer switches off has to come on again on updated Macs too
 #   there    every version has written it, always the same: compared, and any difference (gone counts) refuses the kit until
 #            the line says bring
+#   once     the same, but macOS takes it out itself at its first start (looked at on 0.2.0's disk before and after): where it
+#            is gone nothing is compared. Not bring: that would take it from every Mac that still has it
 #   person   an answer given at the installation or in System Settings
 #   test     only in test builds
 /Library/Preferences/FeatureFlags/Domain/FuseBoard.plist	enable_skybridge	bring
@@ -20,9 +22,9 @@
 /Library/Preferences/FeatureFlags/Domain/GenerativeLearningPlatform.plist	ObservationIndexing	bring
 /Library/Preferences/FeatureFlags/Domain/GenerativeLearningPlatform.plist	PlatformDaemons	bring
 /private/var/root/Library/Preferences/com.apple.duetactivityscheduler.plist	pluggedInPredictionInterval	bring
-/Library/Preferences/com.apple.CoreDisplay.plist	useIOP	there
-/Library/Preferences/com.apple.CoreDisplay.plist	useIOP_onIG	there
-/Library/Preferences/com.apple.SoftwareUpdate.plist	AutomaticCheckEnabled	there
+/Library/Preferences/com.apple.CoreDisplay.plist	useIOP	bring
+/Library/Preferences/com.apple.CoreDisplay.plist	useIOP_onIG	bring
+/Library/Preferences/com.apple.SoftwareUpdate.plist	AutomaticCheckEnabled	once
 /Library/Preferences/com.apple.SoftwareUpdate.plist	AutomaticDownload	there
 /Library/Preferences/com.apple.SoftwareUpdate.plist	AutomaticallyInstallMacOSUpdates	there
 /Library/Preferences/com.apple.SoftwareUpdate.plist	CriticalUpdateInstall	there

@@ -51,6 +51,30 @@ class Layer(unittest.TestCase):
             self.assertEqual(len(s.layer_wrong(started, files)), max(1, 2 - len(files)))
 
 
+class Started(unittest.TestCase):
+    def disk(self, *more):
+        with tempfile.NamedTemporaryFile("w", suffix=".tsv") as f:
+            for q in ("/Library/LaunchDaemons/com.apple.postfixsetup.plist", *more): f.write(f"{q}\tf\t644\t1\taa\n")
+            f.flush(); return s.Disk("", "disk", f.name)
+
+    def test_the_version_before_has_to_have_started_too(self):
+        fresh, started = self.disk(), self.disk("/private/var/db/diagnostics/Persist/a.tracev3")
+        self.assertIsNone(s.never_started((started, started)))
+        for d in ((fresh, started), (started, fresh), (started, started, fresh)): self.assertIn("never been started", s.never_started(d))
+
+
+class Parts(unittest.TestCase):
+    """What the kernel collection is linked from comes with an update, or an updated Mac can add no driver."""
+    def test_the_disk_lists_them_and_nothing_else_of_the_driver_manager(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".tsv") as f:
+            for q in (*s.PARTS, "/Library/Anathema/Drivers/state.json", "/Library/Anathema/Drivers/added/x"): f.write(f"{q}\tf\t644\t1\taa\n")
+            f.flush(); self.assertEqual(sorted(s.Disk("", "disk", f.name).files), sorted(s.PARTS))
+
+    def test_the_record_has_to_be_the_one_every_mac_makes(self):
+        self.assertIsNone(s.parts_wrong({"collection": "aa"}, "aa"))
+        for r in ({}, {"collection": "bb"}, {"collection": "aa", "without_new": {"collection": "cc", "drivers": ["x"]}}): self.assertTrue(s.parts_wrong(r, "aa"))
+
+
 class Settings(unittest.TestCase):
     def of(self, new, old=lambda v: None, also=()):
         with tempfile.TemporaryDirectory() as d:
@@ -79,10 +103,15 @@ class Settings(unittest.TestCase):
         self.refused("AutoUpdate in " + SHOP, lambda v: None, old=lambda v: v[SHOP].pop("AutoUpdate"))
         self.refused("AutoUpdate in " + SHOP, lambda v: None, also=[lambda v: v[SHOP].update(AutoUpdate=False)])
 
+    def test_once_may_be_gone_but_not_another(self):
+        file = "/Library/Preferences/com.apple.SoftwareUpdate.plist"; key = "AutomaticCheckEnabled"
+        self.assertEqual(self.of(lambda v: v[file].pop(key)), [])
+        self.refused(key, lambda v: v[file].update({key: False}))
+
     def test_there_needs_a_name(self):
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "settings.txt")
-            for rule, bad in (("there", True), ("bring", True), ("person", False)):
+            for rule, bad in (("there", True), ("bring", True), ("once", True), ("person", False)):
                 with open(f, "w") as o: o.write(f"{SHOP}\t*\t{rule}\n")
                 if bad: self.assertRaises(SystemExit, s.rules, f)
                 else: self.assertEqual(s.rules(f), {})

@@ -27,6 +27,11 @@ NOT = ("/System/Library/Caches/", "/System/Library/AssetsV2/", "/System/Volumes/
 # the Metal layer: metal-layer.py puts all of it into the update, and the updater makes its folders, which carry its mark
 LAYER = re.compile(r"/(?:System/Library/Extensions/AnathemaMetal-[0-9a-f]{16}\.bundle|Library/Anathema/(?:Metal|Vulkan)-[0-9a-f]{16})/")
 LAYER_JOB = "/Library/LaunchDaemons/net.summyt.anathema.metalshaders.plist"
+# what the kernel collection is linked from, for the driver manager. Mostly Apple's, so no kit holds it: each Mac links the
+# new collection itself and keeps what it linked. Without them an updated Mac could add no driver any more, and one that a
+# person has added would stay off
+RECORD = "/Library/Anathema/Drivers/parts/parts.json"
+PARTS = ("/Library/Anathema/Drivers/parts/parts.tgz", RECORD)
 CACHE = "/System/Library/dyld/dyld_shared_cache_x86_64"
 STRINGS = "/System/Library/ExtensionKit/Extensions/SoftwareUpdateSettingsExtension.appex/Contents/Resources/Localizable.loctable"
 # Apple's programs the installer keeps under a name of its own
@@ -102,7 +107,7 @@ class Disk:
             if LAYER.match(f[0]):
                 if f[1] != "d": self.layer[f[0]] = f[4]
                 continue
-            if f[0].startswith(SYSTEM) and not f[0].startswith(NOT) and f[1] != "d": self.files[f[0]] = (f[1], int(f[2], 8), int(f[3]) if f[1] == "f" else 0, f[4])
+            if f[0] in PARTS or f[0].startswith(SYSTEM) and not f[0].startswith(NOT) and f[1] != "d": self.files[f[0]] = (f[1], int(f[2], 8), int(f[3]) if f[1] == "f" else 0, f[4])
 
     def get(self, path, tmp):
         subprocess.run([self.media, "apfs-edit", self.disk + "@p2", "--volume", "M27", "get", path, "--out", tmp], check=True, stdout=subprocess.DEVNULL)
@@ -118,12 +123,12 @@ class Disk:
 
 
 def rules(name=os.path.join(HERE, "settings.txt")):
-    """settings.txt: file -> key -> bring or there, for what an update brings and what has to be the same in every version."""
+    """settings.txt: file -> key -> bring, there or once, for what an update brings and what has to be the same in every version."""
     out = {}
     for l in open(name, encoding="utf-8"):
         if l.startswith("#"): continue
         file, key, rule = l.rstrip("\n").split("\t")
-        if rule not in ("bring", "there"): continue
+        if rule not in ("bring", "there", "once"): continue
         if key == "*": no(f"{file} in settings.txt: {rule} needs the names of the keys")
         out.setdefault(file, {})[key] = rule
     return out
@@ -132,10 +137,23 @@ def rules(name=os.path.join(HERE, "settings.txt")):
 RULES = rules()
 
 
+def never_started(disks):
+    """An update is made only from installations that have started once: macOS takes two of its jobs away then
+    (com.apple.postfixsetup.plist, amsdstat.plist). As files of the version before they would refuse the update on every
+    Mac, where they are gone."""
+    return next((f"{d.disk} has never been started: an update is made only from installations that have" for d in disks if not d.started), None)
+
+
 def layer_wrong(started, files):
     """What is wrong with these files of an update's Metal layer: they have to be those the installation started with."""
     have, want = {f["path"]: f.get("sha256") or f["link"] for f in files}, started.get("layer", {})
     return [f"{q} of the Metal layer is not the installation's" for q in sorted(set(have) | set(want)) if have.get(q) != want.get(q)]
+
+
+def parts_wrong(record, bare):
+    """What is wrong with the record beside the installation's parts: each updated Mac has to come out with the same one."""
+    if record.get("collection") != bare: return "belongs to another kernel collection, or half of the parts is missing"
+    if record.get("without_new"): return "knows a second collection: make the installation on a PC without a card for a new driver"
 
 
 def settings(old, new, tmp, also=()):
@@ -151,6 +169,11 @@ def settings(old, new, tmp, also=()):
             if file.startswith("/Library/Preferences/FeatureFlags/") and set(v) - set(keys): no(f"{sorted(set(v) - set(keys))[0]} in {file} of {d.disk} is not in settings.txt")
         for k, rule in keys.items():
             b = have[1].get(k); was = []
+            if rule == "once":
+                try: left = [v[k] for v in have if k in v]; differs = any(not same(x, left[0]) for x in left)
+                except TypeError: differs = True
+                if differs: no(f"{k} in {file} is not the same in every version (" + ", ".join(repr(v.get(k, "gone")) for v in have) + ")")
+                continue
             if rule == "there":
                 # nobody looks at these on an installed Mac: one that a new version drops would stay there for good
                 try: differs = any(k not in v or not same(v[k], have[0].get(k)) for v in have)
@@ -202,12 +225,16 @@ def main():
     p.add_argument("--also", nargs=2, action="append", default=[]); p.add_argument("--from", dest="oldest", default="0.1.2")
     a = p.parse_args(); os.makedirs(os.path.join(a.out, "boot"), exist_ok=True)
     old, new = Disk(a.media, *a.old), Disk(a.media, *a.new); also = [Disk(a.media, *d) for d in a.also]; before_all = (old, *also)
-    if not new.started: no(f"{a.new[0]} has never been started: an update is made only from an installation that has")
+    if why := never_started((new, *before_all)): no(why)
     kc = new.boot(KC)
     if kc is None: no(f"{KC} is not on the boot partition of {a.new[0]}")
     bare, programs = collection(kc)
     on_it = lambda b: any(h.hex() in known for h, _ in cdhashes(b))
     known = set(programs)
+    if any(q in new.files for q in PARTS):
+        rec = json.load(open(new.get(RECORD, os.path.join(a.out, "new.tmp")), "rb")) if all(q in new.files for q in PARTS) else {}
+        if why := parts_wrong(rec, bare): no(f"{RECORD} of {a.new[0]} {why}")
+    elif any(q in d.files for d in before_all for q in PARTS): no(f"{a.new[0]} has no {RECORD}, the version before has")
     ours = {}
     for l in open(os.path.join(HERE, "kit-files.txt"), encoding="utf-8"):
         m = re.fullmatch(r"files(/.+)\trepo (.+)\n", l)
@@ -218,9 +245,9 @@ def main():
     # a replaced file keeps its owner and mode, and no folder is made: such a change would be lost
     unlike = [q for d in before_all for q in d.files if q in new.files and d.files[q][:2] != new.files[q][:2]]
     if unlike: no("another kind or mode than before: " + ", ".join(unlike[:20]))
-    homeless = [q for d in before_all for q in new.files if q not in d.files and os.path.dirname(q) not in d.folders]
+    homeless = [q for d in before_all for q in new.files if q not in d.files and q not in PARTS and os.path.dirname(q) not in d.folders]  # the update makes the parts' folders
     if homeless: no("the version before has no folder for " + ", ".join(homeless[:20]))
-    files, translate, patch, insert, copy, strings, own, unknown, replaced = [], {}, {}, {}, {}, [], [], [], set()
+    files, translate, patch, insert, copy, strings, link, own, unknown, replaced = [], {}, {}, {}, {}, [], [], [], [], set()
     tmp = [os.path.join(a.out, n) for n in ("old.tmp", "new.tmp")]
     for q in sorted(set(new.files).union(*(d.files for d in before_all))):
         o, n = old.files.get(q), new.files.get(q); was = [d.files.get(q) for d in before_all]
@@ -239,6 +266,7 @@ def main():
         e["new"] = n[3]
         if not o: e["mode"] = n[1] & 0o755
         if q == LAYER_JOB: continue
+        if q in PARTS: link.append(q); continue
         if q.startswith(CACHE):
             if not o or o[2] != n[2] or len(e["old"]) > 1: unknown.append(q); continue
             patch[q] = runs(old.get(q, tmp[0]), new.get(q, tmp[1]))
@@ -271,7 +299,7 @@ def main():
     w = lambda name, v: json.dump(v, open(os.path.join(a.out, name), "w"), indent=0, sort_keys=True)
     prefs = settings(old, new, tmp[0], also)
     w("parts.json", {"format": 1, "version": a.version, "files": files, "boot": boot, "settings": prefs})
-    w("recipe-part.json", dict(translate=translate, place={k: v for k, v in PLACE.items() if k in translate}, patch=patch, insert=insert, copy=copy, strings=strings, absent=a.absent))
+    w("recipe-part.json", dict(translate=translate, place={k: v for k, v in PLACE.items() if k in translate}, patch=patch, insert=insert, copy=copy, strings=strings, link=link, absent=a.absent))
     w("started.json", {"from": a.oldest, "files": {e["path"]: [e.get("new"), e.get("mode", 0), e.get("own", False)] for e in files}, "boot": boot, "boot_before": before, "collection": bare, "programs": programs, "settings": prefs, "layer": new.layer})
     open(os.path.join(a.out, "own.txt"), "w").write("".join(q + "\n" for q in own))
     for s in prefs: print(f"setting {s['key']} of {s['file']}: {' or '.join(map(str, s['old']))} -> {s['new']}")
