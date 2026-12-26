@@ -2672,6 +2672,10 @@ static void xi_class_witnesses(u64 md) {
 void aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));
 void aot_pthread_stack(cpu_t *c, u64 target, u32 how);
 void aot_fenv(cpu_t *c, u32 which);
+/* the type's letter, as in Kind::RetExt */
+static u64 ret_ext_by(u64 r, u64 how) {
+    return how == 'c' ? (u32)(int)(signed char)r : how == 's' ? (u32)(int)(short)r : how == 'S' ? (u16)r : (u8)r;
+}
 static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc) {
     typedef struct { u64 n[3], fn; } spec;
     spec *s = (spec *)__atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
@@ -2692,7 +2696,10 @@ static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc) {
     const u64 *n = s->n;
     xva va = { 48, 304, NULL, NULL };
     switch (cc->enc[1]) {
-    case 'i': aot_call_vaint(c, target, n[0]); break;
+    case 'i':
+        aot_call_vaint(c, target, n[0]);
+        if (n[1]) c->x[0] = ret_ext_by(c->x[0], n[1]);
+        break;
     case 'f': aot_call_fmt(c, target, n[0], n[1], n[2]); break;
     case 'p': aot_call_pairs(c, target, n[0], n[1]); break;
     case 'v': aot_call_vafmt(c, s->fn, n[0], n[1]); break;
@@ -2707,12 +2714,10 @@ static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc) {
         aot_call_generic(c, target);
         break;
     case 'l': aot_call_valist(c, target, n[0], n[1]); break;
-    case 'r': { /* the type's letter, as in Kind::RetExt */
+    case 'r':
         aot_call_generic(c, target);
-        u64 r = c->x[0];
-        c->x[0] = n[0] == 'c' ? (u32)(int)(signed char)r : n[0] == 's' ? (u32)(int)(short)r : n[0] == 'S' ? (u16)r : (u8)r;
+        c->x[0] = ret_ext_by(c->x[0], n[0]);
         break;
-    }
     case 'j': aot_longjmp(c, n[0]);
     case 't': aot_pthread_stack(c, target, n[0]); break;
     case 'I': aot_get_imp(c, target, n[0]); break;

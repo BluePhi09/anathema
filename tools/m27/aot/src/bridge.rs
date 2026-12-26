@@ -71,6 +71,8 @@ const SZ: &str = "{CGSize=dd}";
 /// carry no runtime type info, so their signatures are listed; from anxrun). R/P/S stand for
 /// CGRect/CGPoint/CGSize and K for audit_token_t.
 const CSIGS: &[(&str, &str)] = &[
+    // two 64-byte structs by value (Journal): addresses in x0 and x1 on arm64, 128 bytes of stack on x86_64
+    ("CACornerRadiiEqualToRadii", "B{?=SSSS}{?=SSSS}"),
     // float _Complex: two s registers on arm64, both halves in one xmm on x86_64
     ("cacosf", "{c=ff}{c=ff}"), ("cacoshf", "{c=ff}{c=ff}"), ("casinf", "{c=ff}{c=ff}"), ("casinhf", "{c=ff}{c=ff}"),
     ("catanf", "{c=ff}{c=ff}"), ("catanhf", "{c=ff}{c=ff}"), ("ccosf", "{c=ff}{c=ff}"), ("ccoshf", "{c=ff}{c=ff}"),
@@ -610,6 +612,8 @@ pub enum Kind {
     /// format for a %L (long double), whose size differs on x86_64
     VaFmtVia(usize, &'static str, u8),
     VaInt(usize),
+    /// VaInt with a narrow result: fixed argument count, the type's letter as in RetExt.
+    VaIntExt(usize, char),
     /// fixed count, format register, objc string format
     VaFmt(usize, usize, u8),
     /// fixed count, doubles: NULL-key-terminated key/value pairs, the values integers/pointers or doubles
@@ -1016,7 +1020,6 @@ const NARROW_RET: &[(&str, char)] = &[
     ("AnalyticsRolloverEvents", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("AnalyticsSendEventLazy", 'B'), // 135 calls: 3 cbz, 2 cmp/tbz, 20 saved; x86 setcc or and 1 to al; read only
     ("BUIsRunningTests", 'B'), // 17 calls: 4 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
-    ("CACornerRadiiEqualToRadii", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
     ("CGColorSpaceEqualToColorSpace", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("CGColorTransformConvertRequired", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("CGContextGetAllowsAntialiasing", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
@@ -1303,6 +1306,16 @@ const NARROW_RET: &[(&str, char)] = &[
     ("xpc_remote_connection_is_server", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
 ];
 
+/// The whole x0 an arm64 caller expects for a result of type `e` (RetExt's letters), in C.
+fn ext_c(e: char) -> &'static str {
+    match e {
+        'c' => "(u64)(u32)(i32)(i8)c->x[0]",
+        's' => "(u64)(u32)(i32)(i16)c->x[0]",
+        'S' => "(u64)(u16)c->x[0]",
+        _ => "(u64)(u8)c->x[0]",
+    }
+}
+
 fn ret_ext(name: &str) -> Option<char> {
     if SWIFT_BOOL.binary_search(&name).is_ok() {
         return Some('B');
@@ -1521,6 +1534,10 @@ pub fn classify(name: &str) -> Kind {
         return Kind::Csig(e);
     }
     if let Some(e) = ret_ext(b) {
+        // variadic too: a plain call would lose the arguments arm64 passes on the stack
+        if let Some(&(_, n)) = VA_INT.iter().find(|v| v.0 == b) {
+            return Kind::VaIntExt(n, e);
+        }
         return Kind::RetExt(e);
     }
     if SRET_CALLBACKS.contains(&b) {
@@ -1727,6 +1744,7 @@ pub(crate) fn icsig_entries(m: &crate::macho::Macho) -> Vec<(String, String)> {
 fn pointer_enc(name: &str) -> Option<String> {
     Some(match classify(name) {
         Kind::VaInt(n) => format!("!i{n}"),
+        Kind::VaIntExt(n, e) => format!("!i{n},{}", e as u32),
         Kind::VaFmt(n, f, flavor) => format!("!f{n},{f},{flavor}"),
         Kind::VaPairs(n, dbl) => format!("!p{n},{}", dbl as u8),
         Kind::VaFmtVia(n, v, flavor) => format!("!v{n},{flavor}:{v}"),
@@ -1846,12 +1864,7 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_midi(c, (u64)t_{i}, {how}); }}", quote(name));
             }
             Kind::RetExt(e) => {
-                let ext = match e {
-                    'c' => "(u64)(u32)(i32)(i8)c->x[0]",
-                    's' => "(u64)(u32)(i32)(i16)c->x[0]",
-                    'S' => "(u64)(u16)c->x[0]",
-                    _ => "(u64)(u8)c->x[0]",
-                };
+                let ext = ext_c(e);
                 let _ = writeln!(
                     c,
                     "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_generic(c, (u64)t_{i}); c->x[0] = {ext}; }}",
@@ -1932,6 +1945,14 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                     quote(name)
                 );
             }
+            Kind::VaIntExt(n, e) => {
+                let ext = ext_c(e);
+                let _ = writeln!(
+                    c,
+                    "void B_{i}(cpu_t *c) {{ extern char tgt_{i}[] __asm__({}); aot_call_vaint(c, (u64)tgt_{i}, {n}); c->x[0] = {ext}; }}",
+                    quote(name)
+                );
+            }
             Kind::VaInt(n) => {
                 let _ = writeln!(
                     c,
@@ -2001,10 +2022,30 @@ mod csig_db_tests {
         for f in ["_LFUserHasAuthAuthority", "_LFUserAuthAuthorityContainsDisabled", "_LFUserAuthAuthorityContainsBasic"] {
             assert!(matches!(super::classify(f), super::Kind::RetExt('B')), "{f}");
         }
+        // and none takes a variadic function's arguments away: the bool tables are asked first, and a plain call leaves
+        // the variadic part on the arm64 stack (the Dock died in MGIsDeviceOneOfType at every start)
+        let bools = super::NARROW_RET.iter().map(|e| e.0).chain(db.iter().map(|e| e.0)).chain(super::SWIFT_BOOL.iter().copied());
+        for n in bools {
+            let variadic = super::VA_INT.iter().any(|e| e.0 == n)
+                || super::VA_LIST.iter().any(|e| e.0 == n)
+                || crate::variadic_db::C_VARIADIC.binary_search_by(|e| e.0.cmp(n)).is_ok();
+            assert!(!variadic || !matches!(super::classify(&format!("_{n}")), super::Kind::RetExt(_)), "{n}: variadic, called as if it were not");
+            // a typed signature widens the bool itself; a second entry here would only hide that the two disagree
+            assert!(super::csig(n).is_none() && !super::CSIG_VA.iter().any(|e| e.0 == n), "{n}: has a signature, a bool entry says nothing about its arguments");
+        }
         // every entry takes effect: no other table answers for its name first
         for e in super::NARROW_RET {
-            assert!(matches!(super::classify(&format!("_{}", e.0)), super::Kind::RetExt(c) if c == e.1), "{}", e.0);
+            assert!(matches!(super::classify(&format!("_{}", e.0)), super::Kind::RetExt(c) | super::Kind::VaIntExt(_, c) if c == e.1), "{}", e.0);
         }
+        // variadic and a bool: both at once, also through a pointer
+        assert!(matches!(super::classify("_MGIsDeviceOneOfType"), super::Kind::VaIntExt(1, 'B')));
+        assert_eq!(super::pointer_enc("_MGIsDeviceOneOfType").as_deref(), Some("!i1,66"));
+        let c = super::emit(&[(0, "_MGIsDeviceOneOfType".into())]).1;
+        assert!(c.contains("aot_call_vaint(c, (u64)tgt_0, 1); c->x[0] = (u64)(u8)c->x[0];"), "{c}");
+        // structs over 16 bytes by value and a bool: a plain call hands over their two addresses
+        let c = super::emit(&[(0, "_CACornerRadiiEqualToRadii".into())]).1;
+        let radii = "{?={CGSize=dd}{CGSize=dd}{CGSize=dd}{CGSize=dd}}";
+        assert!(matches!(super::classify("_CACornerRadiiEqualToRadii"), super::Kind::Csig(e) if e == format!("B{radii}{radii}")), "{c}");
         // an unlisted private function with a similar name stays a plain call
         assert!(matches!(super::classify("__ISProcessIsRootX"), super::Kind::Generic));
     }

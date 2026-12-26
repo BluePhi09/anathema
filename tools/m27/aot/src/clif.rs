@@ -3776,6 +3776,19 @@ impl Br<'_> {
     fn generic(&mut self, t: Value) {
         self.call("aot_call_generic", &[I64, I64], None, &[self.c, t]);
     }
+    /// x0 as an arm64 caller expects a result of type `e` (RetExt's letters): extended to 32 bits
+    fn ret_ext(&mut self, e: char) {
+        let x0 = self.x(0);
+        let t = if matches!(e, 's' | 'S') { I16 } else { I8 };
+        let n = self.b.ins().ireduce(t, x0);
+        let v = if matches!(e, 'c' | 's') {
+            let w = self.b.ins().sextend(I32, n);
+            self.b.ins().uextend(I64, w)
+        } else {
+            self.b.ins().uextend(I64, n)
+        };
+        self.setx(0, v);
+    }
     /// x86's va_list {gp_offset = 48, fp_offset = 304 (both exhausted), overflow area, reg save area = 0} on this frame
     fn va(&mut self, overflow: Value) -> Value {
         let ss = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3));
@@ -4044,23 +4057,7 @@ pub fn bridges(
             Kind::RetExt(e) => Box::new(move |b, _| {
                 let t = b.slot(&ts);
                 b.generic(t);
-                let x0 = b.x(0);
-                let v = match e {
-                    'c' | 's' => {
-                        let n = b.b.ins().ireduce(if e == 'c' { I8 } else { I16 }, x0);
-                        let w = b.b.ins().sextend(I32, n);
-                        b.b.ins().uextend(I64, w)
-                    }
-                    'S' => {
-                        let n = b.b.ins().ireduce(I16, x0);
-                        b.b.ins().uextend(I64, n)
-                    }
-                    _ => {
-                        let n = b.b.ins().ireduce(I8, x0);
-                        b.b.ins().uextend(I64, n)
-                    }
-                };
-                b.setx(0, v);
+                b.ret_ext(e);
             }),
             Kind::SwiftPk(pk) => {
                 g.swiftpk.push((i, pk));
@@ -4158,6 +4155,12 @@ pub fn bridges(
                 let t = b.slot(&ts);
                 let k = b.k32(n as i64);
                 b.call("aot_call_vaint", &[I64, I64, I32], None, &[b.c, t, k]);
+            }),
+            Kind::VaIntExt(n, e) => Box::new(move |b, _| {
+                let t = b.slot(&ts);
+                let k = b.k32(n as i64);
+                b.call("aot_call_vaint", &[I64, I64, I32], None, &[b.c, t, k]);
+                b.ret_ext(e);
             }),
         };
         define_fn(&mut module, &mut ctx, &mut fbc, &isa, &bname, &c1, None, &mut *body)?;
