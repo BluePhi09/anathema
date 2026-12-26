@@ -31,6 +31,7 @@
 #include <sys/sysctl.h>
 #include <stdlib.h>
 #include "drivers.h"
+#include "films.h"
 #include "fits.h"
 #include "onprocessor.h"
 #include "../../kext/AnathemaAccel/metal_switch.h"
@@ -516,6 +517,10 @@ static void plainPanels(void)
 	const char *why = "", *path;
 	const BOOL ws = !strcmp(getprogname(), "WindowServer");
 	BOOL processor = NO;
+	if (!ws) { // a program that gets the processor's device needs it as well: what counts is what WindowServer can draw
+		const char *unused;
+		anaFilms(cardHasMetal(), displayPathNow(&unused));
+	}
 	if (!optedIn(&why, &processor)) {
 		os_log(gateLog(), "no Metal device for %{public}s: %{public}s", getprogname(), why);
 		if (ws && gpuDisplayPath(&path)) drawInSoftware(why); // turned away for whatever reason, but the pipes are there
