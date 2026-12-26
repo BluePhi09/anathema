@@ -39,7 +39,9 @@ say "== inst.sh: no Bluetooth controller in QEMU (bluetoothd hangs the session)"
 off $LD/com.apple.bluetoothd.plist
 # With nobody behind its name, ContextStoreAgent and sharingd look it up thousands of times a second, for good. The stub
 # (../../btstub) holds it and answers "nothing here". In /System, so that the name is there before WindowServer first asks.
-inst $W/anathema-btstub $MP/usr/local/sbin/anathema-btstub 755 0:0
+# root runs these, so only root may own the folder and its parents: Homebrew takes over /usr/local
+/bin/mkdir -p $MP/Library/Anathema && /usr/sbin/chown 0:0 $MP/Library/Anathema && /bin/chmod 755 $MP/Library/Anathema || exit 1
+inst $W/anathema-btstub $MP/Library/Anathema/anathema-btstub 755 0:0
 inst $W/com.anathema.btstub.plist $LD/com.anathema.btstub.plist 644 0:0
 
 say "== fix273b: system users and groups from the helper's dslocal (the host can't read the template's)"
@@ -127,8 +129,8 @@ if [ $AUTOLOGIN = 1 ]; then
 	/usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUserScreenLocked -bool false
 fi
 say "== boot-time fixes (anathema-bootfix)"
-inst $W/anathema-bootfix.sh $MP/usr/local/sbin/anathema-bootfix 755 0:0
-inst $W/anathema-datavol.sh $MP/usr/local/sbin/anathema-datavol 755 0:0
+inst $W/anathema-bootfix.sh $MP/Library/Anathema/anathema-bootfix 755 0:0
+inst $W/anathema-datavol.sh $MP/Library/Anathema/anathema-datavol 755 0:0
 inst $W/com.anathema.bootfix.plist $MP/Library/LaunchDaemons/com.anathema.bootfix.plist 644 0:0
 
 say "== no SMC: PerfPowerServices spins"
@@ -206,7 +208,7 @@ F=$MP/usr/libexec/init_featureflags
 /usr/libexec/init_featureflags.real "$@"
 echo "m27: init_featureflags exited $? (ignored)" > /dev/console
 # a boot task is done before the first daemon starts: mount the Data volume here, so that mds finds it
-/usr/bin/timeout -k 5 30 /usr/local/sbin/anathema-datavol early
+/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early
 exit 0
 X
 /usr/sbin/chown root:wheel $F && /bin/chmod 755 $F
@@ -251,7 +253,7 @@ done
 /usr/sbin/chown 0:0 "$DP"; /bin/chmod 644 "$DP"
 # With nobody behind softwareupdated's name, Safari and System Settings ask about 10 times a second how far the scan is, and
 # log every try. The stub (../../sustub) answers in its place; it can't start an update.
-inst $W/anathema-sustub $MP/usr/local/sbin/anathema-sustub 755 0:0
+inst $W/anathema-sustub $MP/Library/Anathema/anathema-sustub 755 0:0
 inst $W/com.anathema.sustub.plist $LD/com.anathema.sustub.plist 644 0:0
 say "updates blocked"
 
@@ -262,7 +264,7 @@ say "== networking: NECP management drop off"
 # ping, tcp and http work. Harmless without an Ethernet driver.
 NP=$MP/Library/LaunchDaemons/com.anathema.necp.plist
 if [ -f "$W/anathema-bootlog" ]; then
-	inst "$W/anathema-bootlog" "$MP/usr/local/bin/anathema-bootlog" 755 root:wheel || exit 1
+	inst "$W/anathema-bootlog" "$MP/Library/Anathema/anathema-bootlog" 755 root:wheel || exit 1
 	inst "$W/com.anathema.bootlog.plist" "$MP/Library/LaunchDaemons/com.anathema.bootlog.plist" 644 root:wheel || exit 1
 fi
 /bin/mkdir -p "$MP/Library/LaunchDaemons"

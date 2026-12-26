@@ -12,6 +12,8 @@ pub mod clean;
 pub mod drivers;
 pub mod esp;
 #[cfg(unix)]
+pub mod helpers;
+#[cfg(unix)]
 pub mod home;
 pub mod logs;
 pub mod manifest;

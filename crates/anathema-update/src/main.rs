@@ -62,6 +62,21 @@ fn main() {
         unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
         Some(f)
     });
+    // root's own programs out of /usr/local (helpers.rs); launchd has to read the changed jobs again
+    #[cfg(unix)]
+    match anathema_update::helpers::move_root_helpers(&root) {
+        Ok(jobs) if root == std::path::Path::new("/") => {
+            for (label, plist) in jobs {
+                let run = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).status();
+                let _ = run(&["bootout", &format!("system/{label}")]);
+                if !run(&["bootstrap", "system", &format!("/{plist}")]).is_ok_and(|s| s.success()) {
+                    eprintln!("{label}: not loaded again, the next start loads it");
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("moving root's programs out of /usr/local: {e}"),
+    }
     // a test root has no accounts of its own
     #[cfg(unix)]
     if root == std::path::Path::new("/") {

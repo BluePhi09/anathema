@@ -47,5 +47,5 @@ L=/System/Cryptexes/Rosetta/System/Library
 
 # 5. The Data volume, if the boot task did not mount it (see anathema-datavol).
 n=0; until diskutil list >/dev/null 2>&1 || [ $n -ge 60 ]; do n=$((n+1)); sleep 1; done
-/usr/local/sbin/anathema-datavol
+/Library/Anathema/anathema-datavol
 : > /var/run/anathema-bootfix.done
