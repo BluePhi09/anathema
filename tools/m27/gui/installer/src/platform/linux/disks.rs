@@ -301,6 +301,40 @@ fn fat_places(f: &File, off: u64) -> Option<Result<FatPlaces, ()>> {
     Some(Ok(FatPlaces { bits, cluster: spc * bps, table, data: off + first_data * bps, end, root: 0, fixed_root: Some((off + root_at * bps, roots * 32)) }))
 }
 
+/// The long names of the folders in a folder's bytes, upper case. A name counts only if all its parts stand in order
+/// before the entry it belongs to and carry that entry's checksum: what an older system leaves of a long name does not.
+fn long_folder_names(b: &[u8]) -> Vec<String> {
+    let mut found = vec![];
+    let mut name: Vec<u16> = vec![];
+    // the number of the part that has to come next (0: the name is whole) and the checksum every part carries
+    let mut open: Option<(u8, u8)> = None;
+    for e in b.chunks_exact(32).take_while(|e| e[0] != 0) {
+        if e[0] != 0xE5 && e[11] & 0x3F == 0x0F {
+            // the last part comes first, marked with 0x40; 20 parts are the 255 characters a name may have
+            if e[0] & 0xC0 == 0x40 && (1..=20).contains(&(e[0] & 0x3F)) {
+                name.clear();
+                open = Some((e[0] & 0x3F, e[13]));
+            }
+            open = match open {
+                Some((n, sum)) if n > 0 && e[0] & 0x3F == n && e[13] == sum => {
+                    let part = [&e[1..11], &e[14..26], &e[28..32]].concat();
+                    name.splice(0..0, part.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+                    Some((n - 1, sum))
+                }
+                _ => None,
+            };
+            continue;
+        }
+        let sum = e[..11].iter().fold(0u8, |s, c| s.rotate_right(1).wrapping_add(*c));
+        if e[0] != 0xE5 && e[11] & 0x18 == 0x10 && open == Some((0, sum)) {
+            let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+            found.push(String::from_utf16_lossy(&name[..end]).to_uppercase());
+        }
+        open = None;
+    }
+    found
+}
+
 /// The names in the root of a FAT volume (12, 16 or 32) and in its EFI folder, upper case: enough to tell whose boot
 /// files are on an EFI system partition, without mounting it.
 fn fat_boot_names(f: &File, off: u64) -> Vec<String> {
@@ -363,7 +397,7 @@ fn fat_boot_names(f: &File, off: u64) -> Vec<String> {
         }
         all
     };
-    let parse = |b: Vec<u8>| -> Vec<(String, u64, bool)> {
+    let parse = |b: &[u8]| -> Vec<(String, u64, bool)> {
         b.chunks_exact(32).take_while(|e| e[0] != 0).filter(|e| e[0] != 0xE5 && e[11] & 0x0F != 0x0F && e[11] & 0x08 == 0).map(|e| {
             let name = text(&e[0..8]);
             let ext = text(&e[8..11]);
@@ -371,7 +405,7 @@ fn fat_boot_names(f: &File, off: u64) -> Vec<String> {
             (if ext.is_empty() { name } else { format!("{name}.{ext}") }, first, e[11] & 0x10 != 0)
         }).collect()
     };
-    let entries = |c: u64| parse(folder(c));
+    let entries = |c: u64| parse(&folder(c));
     let root = match v.fixed_root {
         None => entries(v.root),
         // at most 65535 entries: the boot sector's number has 16 bits
@@ -381,7 +415,7 @@ fn fat_boot_names(f: &File, off: u64) -> Vec<String> {
                 failed.set(true);
                 b.fill(0);
             }
-            parse(b)
+            parse(&b)
         }
     };
     let mut names = vec![];
@@ -392,8 +426,11 @@ fn fat_boot_names(f: &File, off: u64) -> Vec<String> {
             names.extend(entries(first).iter().filter(|(n, ..)| !n.starts_with('.')).map(|(n, ..)| format!("ANATHEMA/{n}")));
         }
         if name == "EFI" && dir {
-            let efi = entries(first);
+            let bytes = folder(first);
+            let efi = parse(&bytes);
             names.extend(efi.iter().filter(|(n, ..)| !n.starts_with('.')).map(|(n, ..)| format!("EFI/{n}")));
+            // beside the short names, never instead: LINUXM~1 alone says nothing about whose folder it is
+            names.extend(long_folder_names(&bytes).iter().map(|n| format!("EFI/{n}")));
             // the loader is a file in EFI/BOOT: whether it is there says whether an installation was finished
             for folder in ["BOOT", "ANATHEMA", "MICROSOFT"] {
                 if let Some((_, at, true)) = efi.iter().find(|(n, _, d)| n == folder && *d) {
@@ -1047,6 +1084,29 @@ mod tests {
             let d = self.drive();
             assert!(!d.is_unfinished() && d.unfinished_parts().is_none() && !d.systems.contains(&crate::model::UNFINISHED.to_string()), "offered for Start over: {:?}", d.systems);
             assert_eq!(d.looks_damaged(), damaged);
+        }
+    }
+
+    #[test]
+    fn a_distribution_whose_folder_has_a_long_name_is_named() {
+        for (bits, kib) in [("12", "1024"), ("16", "16384"), ("32", "65536")] {
+            for (folder, called) in [("linuxmint", "Linux Mint"), ("endeavouros", "EndeavourOS")] {
+                let e = Esp(format!("{}/anathema-esp-long{bits}-{folder}-{}", std::env::temp_dir().display(), std::process::id()));
+                let _ = std::fs::remove_file(&e.0);
+                if !std::process::Command::new("mkfs.fat").args(["-C", "-F", bits, "-s", "1", &e.0, kib]).output().is_ok_and(|o| o.status.success()) {
+                    eprintln!("skipped: mkfs.fat and mtools are needed");
+                    return;
+                }
+                e.mtools("mmd", &["::EFI", &format!("::EFI/{folder}")]);
+                assert_eq!(e.drive().systems, vec!["macOS", called], "FAT{bits} {:?}", e.names());
+                // a long name whose checksum is not that of the entry after it is a leftover, and names nothing
+                let mut image = std::fs::read(&e.0).unwrap();
+                let first: Vec<u8> = folder.encode_utf16().take(5).flat_map(u16::to_le_bytes).collect();
+                let at = (0..image.len()).step_by(32).find(|&i| image[i + 11] == 0x0F && image[i + 1..i + 11] == first[..]).unwrap();
+                image[at + 13] ^= 1;
+                e.poke(at as u64 + 13, &image[at + 13..at + 14]);
+                assert_eq!(e.drive().systems, vec!["macOS"], "FAT{bits} {:?}", e.names());
+            }
         }
     }
 
