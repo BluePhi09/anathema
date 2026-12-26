@@ -58,7 +58,7 @@ Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the 
 
 | Chips | Driver | State | What we know |
 | --- | --- | --- | --- |
-| Sound on the mainboard (HD Audio, for example Realtek ALC1220) | AnathemaHDA | Works on a real PC | Playback reported on a Z390 board and an A520 board. Programs that record get silence. |
+| Sound on the mainboard (HD Audio, for example Realtek ALC1220) | AnathemaHDA | Works on a real PC | Playback reported on a Z390 board and an A520 board. Programs that record get silence. Sound over HDMI and DisplayPort was tried on a model only. |
 
 ### Laptop keyboards and touchpads
 
