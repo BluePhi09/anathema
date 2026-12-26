@@ -20,17 +20,7 @@ pub struct Plan {
 
 /// `patch`: function starts with the bytes available at each; `data`: ranges inside code that are read at run time.
 pub fn plan(patch: &[(u64, u64)], data: &[(u64, u64)]) -> Plan {
-    // The arm bytes after the 5 of a `jmp rel32` are never executed: 5-byte slots for the short entries.
-    let mut slots: BTreeSet<u64> = BTreeSet::new();
-    for &(f, size) in patch.iter().filter(|p| p.1 >= 5) {
-        let mut s = f + 5;
-        while s + 5 <= f + size {
-            if !data.iter().any(|&(a, b)| s < b && a < s + 5) {
-                slots.insert(s);
-            }
-            s += 5;
-        }
-    }
+    let mut slots = slots(patch, data);
     let mut out = Plan::default();
     for &(f, _) in patch.iter().filter(|p| p.1 < 5) {
         let lo = (f + 2).saturating_sub(128);
@@ -49,6 +39,38 @@ pub fn plan(patch: &[(u64, u64)], data: &[(u64, u64)]) -> Plan {
             None => {
                 out.noroom.insert(f);
             }
+        }
+    }
+    out
+}
+
+/// The arm bytes after the 5 of a `jmp rel32` are never executed: 5-byte slots for the short entries, where no data lies.
+fn slots(patch: &[(u64, u64)], data: &[(u64, u64)]) -> BTreeSet<u64> {
+    let data = joined(data);
+    let mut slots = BTreeSet::new();
+    for &(f, size) in patch.iter().filter(|p| p.1 >= 5) {
+        let mut s = f + 5;
+        while s + 5 <= f + size {
+            // Zed has millions of places and many thousands of ranges: a look at every range each time took over 10 minutes
+            let next = data.partition_point(|&(_, b)| b <= s);
+            if data.get(next).is_none_or(|&(a, _)| a >= s + 5) {
+                slots.insert(s);
+            }
+            s += 5;
+        }
+    }
+    slots
+}
+
+/// The same ranges in order, those that touch or overlap as one.
+fn joined(ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut v: Vec<(u64, u64)> = ranges.to_vec();
+    v.sort_unstable();
+    let mut out: Vec<(u64, u64)> = vec![];
+    for (a, b) in v {
+        match out.last_mut() {
+            Some(l) if a <= l.1 => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
         }
     }
     out
@@ -408,6 +430,31 @@ mod tests {
         let mut s: Vec<_> = r.sites.iter().map(|(&a, &t)| ((a - CODE) / 4, t as i64 - CODE as i64)).collect();
         s.sort();
         (s, r.untracked.iter().map(|a| (a - CODE) / 4).collect())
+    }
+
+    /// Slots keep off the data, also where its ranges overlap, lie inside each other or come out of order.
+    #[test]
+    fn slots_keep_off_every_data_range() {
+        let mut r = 12345u64;
+        let mut rnd = |n: u64| {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (r >> 33) % n
+        };
+        for _ in 0..200 {
+            let data: Vec<(u64, u64)> = (0..12)
+                .map(|_| {
+                    let a = 0x1000 + rnd(900);
+                    (a, a + rnd(40))
+                })
+                .collect();
+            let want: BTreeSet<u64> = (0..179).map(|k| 0x1005 + 5 * k).filter(|&s| !data.iter().any(|&(a, b)| s < b && a < s + 5)).collect();
+            assert_eq!(slots(&[(0x1000, 900)], &data), want, "{data:x?}");
+        }
+        // as many as in a big app: under a second, minutes if every place looks at every range
+        let data: Vec<(u64, u64)> = (0..100_000).map(|i| (0x1000 + 50 * i, 0x1005 + 50 * i)).collect();
+        let t = std::time::Instant::now();
+        assert_eq!(slots(&[(0xffb, 5_000_005)], &data).len(), 900_000);
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
     }
 
     #[test]

@@ -2481,6 +2481,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_local_loaded_into_a_saved_register_is_not_that_register_back() {
+        // plist's XmlReader::next, a loop that calls read_next and dispatches with its table's base in x27; read_next saves
+        // x27 and then uses it for a local of its own loop. The base was lost: "indirect branch ... is not a known
+        // function start" (Anathema's own update helper, at every start).
+        //   0: adrp x27  1: add x27, x27, #0x100  2: bl 12  3: and x8, x8, #7  4: adr x9, 8  5: ldrb w10, [x27, x8]
+        //   6: add x9, x9, x10, lsl #2  7: br x9  8: nop  9: b 2  10: b 2  11: ret
+        //   12: stp x28, x27, [sp, #-32]!  13: ldr x27, [sp, #16]  14: cbz x0, 16  15: b 13  16: ldp x28, x27, [sp], #32  17: ret
+        let code = [
+            0x9000_003b, 0x9104_037b, 0x9400_000a, 0x9240_0908, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, 0xd503_201f, b(-7), b(-8), RET,
+            0xa9be_6ffc, 0xf940_0bfb, cbz_x0(2), b(-2), 0xa8c2_6ffc, RET,
+        ];
+        let p = with_table(&code, &[CODE, CODE + 48], &[0, 2]);
+        assert!(p.unresolved_tables().is_empty());
+        match p.resolved.get(&(CODE + 28)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 32, CODE + 40]),
+            other => panic!("br x9 not resolved: {:?}", other.is_some()),
+        }
+        // the same without a loop: 15: add x27, x27, #256
+        let mut c = code;
+        c[15] = 0x9104_037b;
+        assert!(with_table(&c, &[CODE, CODE + 48], &[0, 2]).unresolved_tables().is_empty());
+        // the callee really changes x27: put back (`ldp x28, x27, [sp], #32`) and then written (`add x27, x27, #256`)
+        let mut c = code;
+        (c[13], c[15], c[16]) = (0xa8c2_6ffc, 0xd503_201f, 0x9104_037b);
+        let p = with_table(&c, &[CODE, CODE + 48], &[0, 2]);
+        assert_eq!(p.unresolved_tables(), vec![CODE + 28]);
+    }
+
+    #[test]
     fn saturating_adds_set_the_flag_where_fpsr_is_read() {
         const SQADD: u32 = 0x4ea1_0c00; // sqadd v0.4s, v0.4s, v1.4s
         const MRS_FPSR: u32 = 0xd53b_4420; // mrs x0, fpsr
