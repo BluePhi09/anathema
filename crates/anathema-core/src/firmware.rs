@@ -392,6 +392,23 @@ mod tests {
         }
     }
 
+    /// A stick built from step 70 fetches the same Realtek files with a script of its own.
+    #[test]
+    fn the_stick_fetches_the_same_realtek_files() {
+        let l = List::ours();
+        for (card, script) in [
+            ("rtw88/", include_str!("../../../tools/m27/drivers/wifi/fetch_firmware_rtw88.py")),
+            ("rtw89/", include_str!("../../../tools/m27/drivers/wifi/fetch_firmware_rtw89.py")),
+        ] {
+            let mut n = 0;
+            for name in script.lines().filter_map(|x| x.trim().strip_prefix('"')?.strip_prefix(card)?.split_once('"')).map(|x| x.0) {
+                assert!(script.contains(&format!("\"{name}\": \"{}\"", s(l.file(name), "sha256"))), "{name}");
+                n += 1;
+            }
+            assert!(n > 0, "no file of {card} found in the script");
+        }
+    }
+
     /// One word in the list switches a generation on, and only that one.
     #[test]
     fn a_generation_is_switched_on_by_its_row() {
