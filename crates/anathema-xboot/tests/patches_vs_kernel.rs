@@ -11,6 +11,8 @@
 //!   ANATHEMA_KERNEL=.../k_26C60/kdk_files/System/Library/Kernels/kernel \
 //!   ANATHEMA_XMARK=tools/m27/debian/xmark-273.bin cargo test -p anathema-xboot --test patches_vs_kernel
 
+mod common;
+use common::needs;
 use anathema_xboot::macho::{find_symbols, parse_kernel, rd32, rd64, KBASE};
 use anathema_xboot::patches::{
     amd_topology, amd_topology_patches, apply_dyn_patch_in_buf, apply_patch_in_buf, patch_tsc_ratio_site, Patch, PatchOutcome, AMD_CAVE_PA, AMD_PATCHES, AMFI_STANDIN_PATCHES,
@@ -202,10 +204,7 @@ fn every_address_in_use_names_its_symbol() {
 
 #[test]
 fn addresses_are_at_their_symbols() {
-    let Some(path) = env_path("ANATHEMA_KERNEL") else {
-        eprintln!("ANATHEMA_KERNEL not set, skipping");
-        return;
-    };
+    let Some(path) = needs("ANATHEMA_KERNEL", "the 26C60 kernel") else { return };
     let k = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     let names: Vec<&str> = ADDRESSES.iter().map(|a| a.1).collect();
     let bad: Vec<String> = ADDRESSES
@@ -222,10 +221,7 @@ fn addresses_are_at_their_symbols() {
 
 /// the kernel laid out as the loader leaves it in memory: index = physical address = virtual address - KBASE
 fn kernel_image() -> Option<Vec<u8>> {
-    let Some(path) = env_path("ANATHEMA_KERNEL") else {
-        eprintln!("ANATHEMA_KERNEL not set, skipping");
-        return None;
-    };
+    let Some(path) = needs("ANATHEMA_KERNEL", "the 26C60 kernel") else { return None };
     let k = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     let info = parse_kernel(&k).expect("kernel parses");
     let mut img = vec![0u8; info.end_pa as usize];
@@ -248,15 +244,6 @@ fn disjoint(r: &[(&str, u64, u64)]) {
             assert!(x.2 <= y.1 || y.2 <= x.1, "{} {:#x}..{:#x} overlaps {} {:#x}..{:#x}", x.0, x.1, x.2, y.0, y.1, y.2);
         }
     }
-}
-
-/// a path from the environment; a relative one is taken from the workspace root, not the crate directory
-fn env_path(var: &str) -> Option<String> {
-    let v = std::env::var(var).ok()?;
-    if std::path::Path::new(&v).is_absolute() {
-        return Some(v);
-    }
-    Some(format!("{}/../../{v}", env!("CARGO_MANIFEST_DIR")))
 }
 
 fn is_zero(img: &[u8], pa: u64, len: usize) -> bool {
@@ -374,10 +361,7 @@ fn hook_sites_match_and_caves_are_empty() {
 #[test]
 fn xmark_sites_match_and_caves_are_empty() {
     let Some(img) = kernel_image() else { return };
-    let Some(path) = env_path("ANATHEMA_XMARK") else {
-        eprintln!("ANATHEMA_XMARK not set, skipping");
-        return;
-    };
+    let Some(path) = needs("ANATHEMA_XMARK", "tools/m27/debian/xmark-273.bin") else { return };
     let b = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     assert_eq!(rd32(&b, 0), MARKER_MAGIC);
     let (mut o, mut caves) = (8usize, Vec::new());
@@ -462,10 +446,7 @@ fn interface_slots_are_the_offsets_the_kernel_calls() {
     let policy = std::fs::read_to_string(&policy).unwrap_or_else(|e| panic!("cannot read {policy}: {e}"));
     assert!(policy.contains("#define ANX_SLOT_POLICY_SYSCALL (0x3a8 / 8)"), "the pinned drivers (tools/m27/kext) do not match the loader: policy.c's slot");
 
-    let Some(path) = env_path("ANATHEMA_KERNEL") else {
-        eprintln!("ANATHEMA_KERNEL not set, skipping");
-        return;
-    };
+    let Some(path) = needs("ANATHEMA_KERNEL", "the 26C60 kernel") else { return };
     let k = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     let img = kernel_image().unwrap();
     // (function, offset, instruction up to the slot's disp32, slot): call [reg + slot], or mov rax, [rax + slot]
@@ -495,10 +476,7 @@ fn interface_slots_are_the_offsets_the_kernel_calls() {
 #[test]
 fn kext_patches_match_once() {
     use anathema_xboot::patches::{patch_pci_10bit_tags, patch_xhci_intx};
-    let Ok(path) = std::env::var("ANATHEMA_XKC") else {
-        println!("ANATHEMA_XKC not set, kext patches not checked");
-        return;
-    };
+    let Some(path) = needs("ANATHEMA_XKC", "a stick's xkc.bin") else { return };
     let mut kc = std::fs::read(path).unwrap();
     assert_eq!(patch_xhci_intx(&mut kc), 1, "AppleUSBXHCIPCI::start");
     assert_eq!(patch_pci_10bit_tags(&mut kc), 1, "IOPCIFamily probeBusGated");
@@ -509,10 +487,7 @@ fn kext_patches_match_once() {
 #[test]
 fn a_real_collection_passes_the_loaders_checks() {
     use anathema_xboot::boot_data::{amfi_pairing, sandbox_pairing, QUARANTINE_POLICY_TEXT};
-    let Ok(path) = std::env::var("ANATHEMA_XKC") else {
-        println!("ANATHEMA_XKC not set, the loader's checks not tried on a real collection");
-        return;
-    };
+    let Some(path) = needs("ANATHEMA_XKC", "a stick's xkc.bin") else { return };
     let xcp3 = include_bytes!("../../anathema-setup/assets/xcp3.bin");
     let mut kc = std::fs::read(path).unwrap();
     amfi_pairing(&kc, true).unwrap();

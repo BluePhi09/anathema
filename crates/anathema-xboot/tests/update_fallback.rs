@@ -2,6 +2,7 @@ use anathema_xboot::update::{
     check, is_ours, knows_two_places, place_of, recount, started_from, undo_damaged, with_started_arg, Esp, Outcome, LOADER, OWN_LOADER,
     PENDING, ROLLED_BACK, TWO_PLACES, UNDO,
 };
+mod common;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -328,7 +329,7 @@ fn a_loader_is_recognised() {
 /// CI runs this on the loader it built: `ANATHEMA_LOADER_EFI=... cargo test -p anathema-xboot built_loader`.
 #[test]
 fn built_loader_is_recognised() {
-    let Ok(path) = std::env::var("ANATHEMA_LOADER_EFI") else { return };
+    let Some(path) = common::needs("ANATHEMA_LOADER_EFI", "the built anathema-xboot.efi") else { return };
     let data = std::fs::read(path).unwrap();
     assert!(is_ours(&data), "the helper would not know this loader");
     assert!(knows_two_places(&data), "the helper would not put this loader on a shared boot partition");
