@@ -485,7 +485,7 @@ impl<'a> Lifter<'a> {
         // C++ imports, and plain C imports that go through the generic bridge: C functions that
         // return a struct > 16 bytes also take the result address in x8 (first case:
         // _SLSDisplayGetTiming in WindowManager). Every other bridge kind handles x8 itself.
-        if !(name.starts_with("__Z") || crate::bridge::is_generic(name)) || crate::bridge::returns_string(name) {
+        if !(name.starts_with("__Z") || crate::bridge::is_generic(name)) || crate::bridge::returns_string(name) || self.m.is_libsystem_c(i) {
             return false;
         }
         // Never sret: operator new/delete, the TLV resolver, strlen (Finder false positives where x8

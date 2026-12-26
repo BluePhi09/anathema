@@ -1034,20 +1034,25 @@ fn real_main() -> Result<(), String> {
 
     // Lift.
     let mut lf = lift::Lifter::new(&m, &p);
-    lf.hints = callsites::scan(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some());
+    let no_sret = |i: usize| bridge::reg_arg(&m.imports[i].name).is_some() || m.is_libsystem_c(i);
+    lf.hints = callsites::scan(&p, &no_sret);
     lf.wide = callsites::wide_calls(&p, bridge::STACK_WORDS, &|i| bridge::may_be_wide(&m.imports[i].name), &|i| swift_sig::stack_words(&m.imports[i].name).1);
     let cut = callsites::cut_calls(&p, &|i, a| bridge::words_given(i.map(|i| m.imports[i].name.as_str()), lf.wide.get(&a).copied()), &|i| swift_sig::stack_words(&m.imports[i].name));
     for (a, i, n, g) in &cut {
         let to = i.map_or("a function pointer", |i| m.imports[i].name.as_str());
         eprintln!("m27aot: warning: the call at {a:#x} to {to} has {n} words of stack arguments, but an x86_64 callee gets {g}");
     }
-    // M27AOT_SRET_LOG=1: which rule gave each call its struct-return hint
+    // M27AOT_SRET_LOG=1 (or only): which rule gave each call its struct-return hint
     if std::env::var_os("M27AOT_SRET_LOG").is_some() {
-        for (a, i, why) in callsites::sret_reasons(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some()) {
+        for (a, i, why) in callsites::sret_reasons(&p, &no_sret) {
             let n = &m.imports[i].name;
             // bridge::may_sret drops the hint for Swift (x8 goes on in rax), objc_ and the runtime calls that take no result address
             let used = if bridge::may_sret(n) { "" } else { " [not used for this import]" };
-            eprintln!("m27aot-sret: {a:#x} {n}: {why}{used}");
+            eprintln!("m27aot-sret: {a:#x} {n} [{}]: {why}{used}", m.library_of(i).unwrap_or("?"));
+        }
+        // "only": a survey of many programs needs no translation
+        if std::env::var("M27AOT_SRET_LOG").as_deref() == Ok("only") {
+            return Ok(());
         }
     }
     let mut decls = String::from("#include \"aot.h\"\n");
