@@ -51,12 +51,22 @@ pub fn is_menu(bytes: &[u8]) -> bool {
     bytes.windows(19).any(|w| w == b"anathema-start-menu")
 }
 
+/// What the start menu looks for to tell whether the drives it asks about are still there.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KnownBy {
+    /// their partitions
+    pub seen: Vec<[u8; 16]>,
+    /// how large those are (in bytes) that show no partition: one that could not be read shows nothing else
+    pub sizes: Vec<u64>,
+}
+
 /// `start.cfg` where the menu has nothing of another drive to start: it asks at every start, or counts down to macOS.
-/// `seen`: partitions of the drives meant; the menu counts down when none of them is in the PC any more. More of them
-/// than the menu reads are none at all: a list that is cut short could miss the drive that is still there.
-pub fn unread_settings(on: &str, old: bool, macos: bool, seen: &[[u8; 16]]) -> String {
+/// `known`: how the menu finds the drives meant; it counts down when none of them can be read any more, or is in the PC.
+/// More lines than the menu reads are none at all: a list that is cut short could miss the drive that is still there.
+pub fn unread_settings(on: &str, old: bool, macos: bool, known: &KnownBy) -> String {
     let on: String = on.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(80).collect();
-    let ids: String = if seen.len() > 40 { String::new() } else { seen.iter().map(|id| format!("seen={}\n", id.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect() };
+    let seen = known.seen.iter().map(|id| format!("seen={}\n", id.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+    let ids: String = if known.seen.len() + known.sizes.len() > 40 { String::new() } else { seen.chain(known.sizes.iter().map(|s| format!("size={s}\n"))).collect() };
     format!("unread={}\nwhy={}\ndefault={}\n{ids}", if on.trim().is_empty() { "A drive" } else { &on }, if old { "old" } else { "read" }, if macos { "macos" } else { "ask" })
 }
 
@@ -130,8 +140,8 @@ pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Load
 /// The same where there is nothing of the other drive to start: ours is listed last and the menu asks, or goes to
 /// macOS.
 #[allow(clippy::too_many_arguments)]
-pub fn choose_unread(root: &Path, vars: &Path, esp: Esp, menu: &[u8], on: &str, old: bool, macos: bool, seen: &[[u8; 16]]) -> Result<Vec<String>, String> {
-    place(root, vars, menu, unread_settings(on, old, macos, seen), |said| match efi::add_listed(vars, &esp.option(efi::OWN_PATH), esp.unique) {
+pub fn choose_unread(root: &Path, vars: &Path, esp: Esp, menu: &[u8], on: &str, old: bool, macos: bool, known: &KnownBy) -> Result<Vec<String>, String> {
+    place(root, vars, menu, unread_settings(on, old, macos, known), |said| match efi::add_listed(vars, &esp.option(efi::OWN_PATH), esp.unique) {
         crate::model::BootEntry::Listed { number } => {
             said.push(format!("boot entry Boot{number:04X} is last in the boot order"));
             Ok(())
@@ -363,10 +373,13 @@ mod tests {
     fn the_settings_name_the_partitions_to_look_for() {
         let mut id = [9; 16];
         id[0] = 0xab;
-        assert_eq!(unread_settings("A drive", false, false, &[id]), "unread=A drive\nwhy=read\ndefault=ask\nseen=ab090909090909090909090909090909\n");
+        let ids = |n: usize, sizes: &[u64]| KnownBy { seen: vec![id; n], sizes: sizes.to_vec() };
+        assert_eq!(unread_settings("A drive", false, false, &ids(0, &[500107862016])), "unread=A drive\nwhy=read\ndefault=ask\nsize=500107862016\n");
+        assert!(!unread_settings("A drive", false, false, &ids(40, &[1])).contains("s="));
+        assert_eq!(unread_settings("A drive", false, false, &ids(1, &[])), "unread=A drive\nwhy=read\ndefault=ask\nseen=ab090909090909090909090909090909\n");
         // more than the menu reads: none, never a part of them
-        assert!(unread_settings("A drive", false, false, &[id; 40]).contains("seen="));
-        assert!(!unread_settings("A drive", false, false, &[id; 41]).contains("seen="));
-        assert!(unread_settings(&"x".repeat(80), true, true, &[id; 40]).len() < 2048);
+        assert!(unread_settings("A drive", false, false, &ids(40, &[])).contains("seen="));
+        assert!(!unread_settings("A drive", false, false, &ids(41, &[])).contains("seen="));
+        assert!(unread_settings(&"x".repeat(80), true, true, &ids(40, &[])).len() < 2048);
     }
 }

@@ -60,25 +60,43 @@ fn volume(partition: [u8; 16], path: &str) -> Option<Handle> {
     all.iter().copied().find(|h| boot::open_protocol_exclusive::<DevicePath>(*h).ok().and_then(|p| partition_signature(&p)) == Some(partition) && file_exists(*h, path))
 }
 
+/// The size in bytes and the first block of a partition, or of a whole drive; the block is None when it can't be read.
+/// None: `h` is the other kind, or has nothing in it (a card reader). Read once: the firmware has its own retries.
+fn first_block(h: Handle, partition: bool) -> Option<(u64, Option<Vec<u8>>)> {
+    let params = OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
+    // not exclusively: that would take the drive away from the file system on it. Only read
+    let mut b = unsafe { boot::open_protocol::<BlockIO>(params, OpenProtocolAttributes::GetProtocol) }.ok()?;
+    let m = b.media();
+    let (id, size, blocks) = (m.media_id(), m.block_size() as usize, m.last_block().checked_add(1)?);
+    if m.is_logical_partition() != partition || !m.is_media_present() || !(512..=4096).contains(&size) {
+        return None;
+    }
+    // some firmware wants the buffer aligned
+    let mut buf = vec![0u8; size + 4096];
+    let skip = buf.as_ptr().align_offset(4096);
+    let sector = &mut buf[skip..skip + size];
+    let read = b.read_blocks(id, 0, sector).is_ok();
+    Some((blocks.checked_mul(size as u64)?, read.then(|| sector.to_vec())))
+}
+
+/// Every drive but the one the menu is on: its size, and whether it can be read.
+fn other_drives(own: Option<Handle>) -> Vec<(u64, bool)> {
+    let nodes = |h: Handle| -> Option<Vec<Vec<u8>>> {
+        let params = OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
+        let path = unsafe { boot::open_protocol::<DevicePath>(params, OpenProtocolAttributes::GetProtocol) }.ok()?;
+        Some(path.node_iter().map(|n| [&[n.device_type().0, n.sub_type().0], n.data()].concat()).collect())
+    };
+    let ours = own.and_then(nodes).unwrap_or_default();
+    let Ok(all) = boot::locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else { return vec![] };
+    // a partition's path is its drive's and one more step
+    all.iter().filter(|h| !nodes(**h).is_some_and(|n| ours.starts_with(&n))).filter_map(|h| first_block(*h, false).map(|(size, block)| (size, block.is_some()))).collect()
+}
+
 /// Whether a partition in this PC is encrypted by BitLocker. Any of them: Windows can be on another drive than its boot
 /// partition, and a question too many costs less than a recovery key nobody has.
 fn bitlocker_here() -> bool {
     let Ok(all) = boot::locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else { return false };
-    all.iter().any(|h| {
-        let params = OpenProtocolParams { handle: *h, agent: boot::image_handle(), controller: None };
-        // not exclusively: that would take the drive away from the file system on it. Only read
-        let Ok(mut b) = (unsafe { boot::open_protocol::<BlockIO>(params, OpenProtocolAttributes::GetProtocol) }) else { return false };
-        let m = b.media();
-        let (id, size) = (m.media_id(), m.block_size() as usize);
-        if !m.is_logical_partition() || !m.is_media_present() || !(512..=4096).contains(&size) {
-            return false;
-        }
-        // some firmware wants the buffer aligned
-        let mut buf = vec![0u8; size + 4096];
-        let skip = buf.as_ptr().align_offset(4096);
-        let sector = &mut buf[skip..skip + size];
-        b.read_blocks(id, 0, sector).is_ok() && is_bitlocker(sector)
-    })
+    all.iter().any(|h| first_block(*h, true).is_some_and(|(_, block)| block.is_some_and(|b| is_bitlocker(&b))))
 }
 
 /// Asked before an encrypted Windows is started without a restart. True only for the second line, chosen by hand.
@@ -136,7 +154,7 @@ fn partition_here(partition: [u8; 16]) -> bool {
 }
 
 /// What `look` finds. A drive that has just been switched on may need a moment.
-fn wait_for<T>(look: impl Fn() -> Option<T>) -> Option<T> {
+fn wait_for<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
     for wait in 0..12 {
         if let Some(found) = look() {
             return Some(found);
@@ -574,20 +592,38 @@ pub fn run() -> Status {
     // the other system, if its file is where the settings say
     let other_volume = settings.as_ref().and_then(|s| wait_for(|| volume(s.partition, &s.path)));
     let other = settings.as_ref().filter(|_| other_volume.is_some());
-    // the other drive is not in this PC at all (a stick that was taken out). A drive that is there without the file is not
-    let gone = match (&settings, &unread) {
-        (Some(s), _) => other.is_none() && !partition_here(s.partition),
-        (None, Some(u)) => !u.seen.is_empty() && wait_for(|| u.seen.iter().any(|p| partition_here(*p)).then_some(())).is_none(),
-        _ => false,
+    // is the other drive in this PC at all (a stick that was taken out is not), and can it be read? One that is there
+    // without the file is Here
+    let drive = match (&settings, &unread) {
+        (Some(s), _) if other.is_none() => {
+            let part = partition_here(s.partition);
+            meant(true, &[], false, part, &if part { vec![] } else { other_drives(own) })
+        }
+        (None, Some(u)) => {
+            let look = || {
+                let part = u.seen.iter().any(|p| partition_here(*p));
+                meant(!u.seen.is_empty(), &u.sizes, u.old, part, &if part { vec![] } else { other_drives(own) })
+            };
+            // a drive that fails now failed before connect_all() and after it: it is not read again and again
+            let mut now = Meant::Gone;
+            let _ = wait_for(|| {
+                let before = core::mem::replace(&mut now, look());
+                (now == Meant::Here || now == Meant::Unreadable && before == now).then_some(())
+            });
+            now
+        }
+        _ => Meant::Here,
     };
+    let alone = only_macos(drive, settings.is_some());
     let mut note = String::new();
     let missing = match (&settings, &unread) {
         (Some(s), _) if other.is_none() => Some(&s.name),
-        (None, Some(u)) if gone => Some(&u.on),
+        (None, Some(u)) if drive == Meant::Gone => Some(&u.on),
         _ => None,
     };
     if let Some(name) = missing {
-        note = format!("{name} was not found.\nCheck that its drive is plugged in.");
+        let next = if drive == Meant::Unreadable { "A drive in this PC could not be read." } else { "Check that its drive is plugged in." };
+        note = format!("{name} was not found.\n{next}");
     } else if settings.is_none() && unread.is_none() {
         // the installer puts this menu only where another system is, and always with settings: none, or an empty file,
         // is damage. Starting macOS would be a choice nobody made
@@ -659,7 +695,7 @@ pub fn run() -> Status {
     }
     // a countdown only to what was chosen
     let other_ready = note.is_empty() && items[at] == Item::Other;
-    let mut left = counts_down(settings.is_some() || unread.is_some(), macos_first, other_ready, gone, stop).then_some(SECONDS * 10);
+    let mut left = counts_down(settings.is_some() || unread.is_some(), macos_first, other_ready, alone, stop).then_some(SECONDS * 10);
     // where it asks and macOS is the only thing to start, restarting is the way to the PC's boot menu
     if !note.is_empty() || unread.as_ref().is_some_and(|u| !u.macos) {
         items.push(Item::Restart);
@@ -674,10 +710,11 @@ pub fn run() -> Status {
         for l in note.lines() {
             lines.push((l.into(), false));
         }
-        if let Some(u) = unread.as_ref().filter(|_| !gone) {
+        if let Some(u) = unread.as_ref().filter(|_| drive != Meant::Gone) {
             // two short lines: they must fit a small screen
-            lines.push((format!("{}: {}", u.on, if u.old { "an older system." } else { "could not be read." }), false));
-            lines.push(("Its system is in the PC's boot menu.".into(), false));
+            let bad = drive == Meant::Unreadable;
+            lines.push((format!("{}: {}", u.on, if u.old && !bad { "an older system." } else { "could not be read." }), false));
+            lines.push((if bad { "macOS starts without it." } else { "Its system is in the PC's boot menu." }.into(), false));
         }
         lines.push((String::new(), false));
         for (i, item) in items.iter().enumerate() {
