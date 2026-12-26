@@ -350,7 +350,8 @@ bool AnaVk::init(std::string &why)
 		e.fillModeNonSolid = h.fillModeNonSolid;
 		e.largePoints = h.largePoints;
 		e.multiViewport = h.multiViewport;
-		e.geometryShader = h.geometryShader; // only for [[primitive_id]] in fragment functions
+		e.geometryShader = h.geometryShader; // for [[primitive_id]] in fragment functions, and [[barycentric_coord]] without its extension
+		e.shaderTessellationAndGeometryPointSize = h.shaderTessellationAndGeometryPointSize;
 		e.sampleRateShading = h.sampleRateShading;
 		e.samplerAnisotropy = h.samplerAnisotropy;
 		e.imageCubeArray = h.imageCubeArray;

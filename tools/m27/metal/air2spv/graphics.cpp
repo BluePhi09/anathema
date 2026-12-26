@@ -255,13 +255,25 @@ void Translator::emitStageInputs()
 			interface.push_back(var);
 			v = fitScalarBuiltin(b.op(spv::OpBitcast, tU32, {b.op(spv::OpLoad, tI32, {var})}), t);
 		} else if (stage == Stage::Fragment && r.role == "air.barycentric_coord") {
-			if (!opt.barycentric)
+			if (!opt.barycentric && !opt.barycentricVarying)
 				throw Unsupported("fragment function argument role '" + r.role + "' on this device");
-			b.capability(spv::CapabilityFragmentBarycentricKHR);
-			b.extension("SPV_KHR_fragment_shader_barycentric");
+			if (opt.barycentric) {
+				b.capability(spv::CapabilityFragmentBarycentricKHR);
+				b.extension("SPV_KHR_fragment_shader_barycentric");
+			}
 			Id f3 = b.tVec(b.tFloat(32), 3);
 			Id var = b.variable(b.tPtr(spv::StorageClassInput, f3), spv::StorageClassInput);
-			b.decorate(var, spv::DecorationBuiltIn, {(uint32_t)(r.has("air.no_perspective") ? spv::BuiltInBaryCoordNoPerspKHR : spv::BuiltInBaryCoordKHR)});
+			if (opt.barycentric) {
+				b.decorate(var, spv::DecorationBuiltIn, {(uint32_t)(r.has("air.no_perspective") ? spv::BuiltInBaryCoordNoPerspKHR : spv::BuiltInBaryCoordKHR)});
+			} else {
+				uint32_t at = baryVaryings++; // after the vertex function's
+				for (auto &l : opt.link) at = std::max(at, l.location + baryVaryings);
+				if (at >= 32)
+					throw Unsupported("barycentric coordinates after 32 varyings on this device");
+				b.decorate(var, spv::DecorationLocation, {at});
+				if (r.has("air.no_perspective")) b.decorate(var, spv::DecorationNoPerspective);
+				b.name(var, kBaryName);
+			}
 			if (r.has("air.centroid"))
 				b.decorate(var, spv::DecorationCentroid);
 			if (r.has("air.sample")) {

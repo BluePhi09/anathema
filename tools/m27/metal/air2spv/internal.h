@@ -165,6 +165,7 @@ public:
 	llvm::Function &F;
 	const llvm::DataLayout &DL;
 	const Options &opt;
+	uint32_t baryVaryings = 0; // barycentric coordinates that came as varyings (Options::barycentricVarying)
 	KernelInfo &info;
 	SpvBuilder b;
 	std::vector<ArgRole> roles;

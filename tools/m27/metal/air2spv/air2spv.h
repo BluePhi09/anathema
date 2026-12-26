@@ -150,6 +150,7 @@ struct Options {
 	// program's channel, and with it all its drawing until it is started again
 	bool nullGuard = false;
 	bool barycentric = false, fragmentSubgroups = false; // VK_KHR_fragment_shader_barycentric; subgroups in fragment shaders
+	bool barycentricVarying = false;   // without that extension: a varying named kBaryName, which barycentricGeometry's shader writes
 	uint32_t samples = 1;
 	uint32_t alphaTargets = 0;         // fragment: [[color(n)]] (bit n) whose attachment keeps only alpha in its red channel        // shaderSignedZeroInfNanPreserveFloat32/16 (VK_KHR_shader_float_controls)
 	// kernels: the pipeline's stage-in descriptor, one entry per attribute, buffer layout included (Metal's enumerations)
@@ -199,6 +200,13 @@ struct StitchInfo {
 	std::vector<std::pair<std::string, StitchType>> args;
 };
 bool stitchInfo(const void *bitcode, size_t size, const std::string &name, StitchInfo &info, std::string &error);
+
+// barycentric coordinates without the extension (passthrough.cpp): does this fragment shader want them (while it still has its
+// names), and the geometry shader for these two stages and primitives of 1, 2 or 3 corners. pointSize: a geometry shader may write it
+inline constexpr char kBaryName[] = "ana_barycentric";
+bool readsBarycentricVarying(const std::vector<uint32_t> &fragment);
+bool barycentricGeometry(const std::vector<uint32_t> &vertex, const std::vector<uint32_t> &fragment, unsigned corners, bool pointSize,
+                         std::vector<uint32_t> &spirv, std::string &error);
 
 // the stage of a function (kernel, vertex, fragment); false if the module does not declare it as an entry
 bool functionStage(const void *bitcode, size_t size, const std::string &name, Stage &stage, std::string &error);

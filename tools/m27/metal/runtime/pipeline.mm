@@ -58,6 +58,7 @@ air2spv::Options anaTranslatorOptions(AnaVk *vk)
 	opt.stencilBits = !vk->stencilExport;
 	opt.nullGuard = vk->props.vendorID == 0x10de;
 	opt.barycentric = vk->barycentric;
+	opt.barycentricVarying = !vk->barycentric && vk->features.geometryShader;
 	opt.fragmentSubgroups = (vk->subgroup.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) && (vk->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT);
 	opt.fixedBindings = vk->fixedBindings;
 	opt.framebufferFetch = vk->localRead;

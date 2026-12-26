@@ -1323,6 +1323,48 @@ int main(int argc, char **argv)
 			result(67, !bad && !bigBad && cb[0].status == MTLCommandBufferStatusCompleted && cb[1].status == MTLCommandBufferStatusCompleted,
 			       @"the small one (%.0f ms alone): %d of 4096 wrong, status %d; the large one: %d wrong, status %d", t0 * 4000, bad, (int)cb[0].status, bigBad, (int)cb[1].status);
 		}
+		if (want(only, 68)) { // barycentric coordinates: offered (Blender crashes at its start without them) and right, with a varying and the primitive id
+			NSError *e = nil;
+			id<MTLLibrary> l = [dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+				"struct V { float4 p [[position]]; float v; };\n"
+				"vertex V vb(uint n [[vertex_id]]) { uint i = n % 3; return { float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1), float(i) }; }\n"
+				"fragment float4 fb(V in [[stage_in]], float3 b [[barycentric_coord]], uint p [[primitive_id]]) { return float4(b, in.v + 10 * p); }\n" options:nil error:&e];
+			MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+			d.vertexFunction = [l newFunctionWithName:@"vb"];
+			d.fragmentFunction = [l newFunctionWithName:@"fb"];
+			d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+			id<MTLRenderPipelineState> p = d.fragmentFunction ? [dev newRenderPipelineStateWithDescriptor:d error:&e] : nil;
+			BOOL says = dev.supportsShaderBarycentricCoordinates;
+			int bad = 0;
+			if (p) {
+				MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float width:4 height:4 mipmapped:NO];
+				td.usage = MTLTextureUsageRenderTarget;
+				td.storageMode = MTLStorageModePrivate;
+				id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+				id<MTLBuffer> o = buf(4 * 256);
+				MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+				rp.colorAttachments[0].texture = t;
+				rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+				rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+				id<MTLCommandBuffer> cb = [[dev newCommandQueue] commandBuffer];
+				id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
+				[r setRenderPipelineState:p];
+				[r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6]; // the second triangle covers the first
+				[r endEncoding];
+				id<MTLBlitCommandEncoder> c = [cb blitCommandEncoder];
+				[c copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(4, 4, 1)
+				          toBuffer:o destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:1024];
+				[c endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+				for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) {
+					const float *g = (const float *)((const char *)o.contents + y * 256) + x * 4;
+					float b1 = (x + 0.5f) / 8, b2 = (3.5f - y) / 8;
+					bad += !(fabsf(g[0] - (1 - b1 - b2)) < 1e-4f && fabsf(g[1] - b1) < 1e-4f && fabsf(g[2] - b2) < 1e-4f && fabsf(g[3] - (b1 + 2 * b2 + 10)) < 1e-3f);
+				}
+			}
+			result(68, l && says && p && !bad, @"device says %d, pipeline %s, %d of 16 pixels wrong%@", says, p ? "built" : "refused", bad, p ? @"" : [@", " stringByAppendingString:e.localizedDescription ?: @"no error"]);
+		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;
 			NSError *e = nil;
