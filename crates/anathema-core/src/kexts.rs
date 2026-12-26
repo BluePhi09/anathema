@@ -266,7 +266,7 @@ mod tests {
                 let (status, detail) = crate::check::network(vendor, device);
                 let named = detail.contains(&format!("({})", k.name));
                 if k.ship == Ship::Always && vendor == 0x8086 && WIFI7.contains(&device) {
-                    assert!(named && status == "unsupported", "{vendor:04x}:{device:04x}: {status} {detail}");
+                    assert!(named && status == "unsupported" && !detail.contains(": new, "), "{vendor:04x}:{device:04x}: {status} {detail}");
                 } else if k.ship == Ship::Always {
                     assert!(named && status != "unsupported", "{vendor:04x}:{device:04x} is {}'s, compat.json says {status}: {detail}", k.name);
                 } else {
