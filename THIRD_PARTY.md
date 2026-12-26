@@ -137,7 +137,7 @@ of each chip.
 are marked `ANX`; the names these files expect from Linux are declared in this project's own `src/ath10k` and `src/rtw89`.
 
 Copyright (c) 2005-2011 Atheros Communications Inc., (c) 2011-2017 Qualcomm Atheros, Inc., (c) 2018-2019 The Linux Foundation and
-(c) Qualcomm Innovation Center, Inc. A built kext contains this code, so a copy that is handed out must come with these notices.
+(c) Qualcomm Innovation Center, Inc. and Qualcomm Technologies, Inc. A built kext contains this code, so a copy that is handed out must come with these notices.
 
 Qualcomm's firmware (`ath10k/QCA6174/hw2.1`, `ath10k/QCA6174/hw3.0` and `ath10k/QCA9377/hw1.0` in linux-firmware 20261124) is not in
 this repository and not in a release: the person's PC fetches it after Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use

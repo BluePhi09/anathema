@@ -46,6 +46,7 @@ Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the 
 | Intel AC 9260, 9560, AX200, AX201, AX203, AX210, AX211 | AnxWiFi80211 | Tried on a model only | One real AX201, handed to a virtual machine, joined networks at 12 to 15 Mbit/s. No real PC yet. |
 | MediaTek MT7921, MT7922 (AMD RZ608, RZ616) | AnxWiFi80211 | Tried on a model only | |
 | Qualcomm WCN6855 | AnxWiFi80211 | Tried on a model only | |
+| Qualcomm Atheros QCA6174, QCA6164, QCA9377 | AnxWiFi80211 | Not tried yet | Tests of the driver without a card only. |
 | Realtek RTL8852CE | AnxWiFi80211 | Tried on a model only | |
 | Intel cards older than the AC 9260, Realtek RTL8851BE, 8852AE, 8852BE, 8922AE | none | Not supported | The hardware check says so. |
 
