@@ -5,6 +5,8 @@
     {"match": {"vendor": "GenuineIntel", "family": 6, "model": [23, 26, 30, 31, 46, 37, 44, 47, 42, 45, 58, 62, 125, 126, 159]}, "status": "unknown", "detail": "only Haswell to Cascade Lake have been tried"},
     {"match": {"vendor": "GenuineIntel"}, "status": "unsupported", "detail": "the macOS 27 kernel does not know this processor; the loader presents it as Haswell. 12th to 14th generation and low-power Pentium, Celeron and Atom most likely stop while starting, others have not been reported"},
     {"match": {"vendor": "AuthenticAMD", "family": [23, 25, 26]}, "status": "partial", "detail": "experimental: a few people have reached the desktop on real AMD PCs, a B550 board with beta1 and an A520 board with all cores on an earlier build"},
+    {"match": {"vendor": "AuthenticAMD", "family": 21}, "status": "unknown", "detail": "AMD FX: macOS starts on an emulated one, no real PC has been tried"},
+    {"match": {"vendor": "AuthenticAMD", "family": [15, 16, 17, 18, 20]}, "status": "unsupported", "detail": "an AMD processor without AVX (Athlon 64, Phenom, Athlon II, the first A series): macOS 27 stops while it starts"},
     {"match": {"vendor": "Apple"}, "status": "unsupported", "detail": "Anathema boots PCs; a Mac only builds the stick"}
   ],
   "storage": [
@@ -59,7 +61,8 @@
   ],
   "audio": [
     {"match": {"vendor": 6900}, "status": "unknown", "detail": "virtio-sound: not tried"},
-    {"match": {"class": 1027, "vendor": 4098, "device": [17275, 17283]}, "status": "unsupported", "detail": "old AMD chipset sound (SB450 to SB950): AnathemaHDA passes over vendor 1002"},
+    {"match": {"class": 1027, "vendor": 4098, "device": 17283}, "status": "partial", "detail": "sound on the mainboard of an AMD FX board (AnathemaHDA): should work, tried with an emulated controller only"},
+    {"match": {"class": 1027, "vendor": 4098, "device": 17275}, "status": "unsupported", "detail": "old AMD chipset sound (SB450): no driver"},
     {"match": {"class": 1027, "vendor": 4098}, "status": "unsupported", "detail": "HDMI and DisplayPort sound of AMD graphics: no driver"},
     {"match": {"class": 1027, "vendor": 4318}, "status": "unsupported", "detail": "HDMI and DisplayPort sound of NVIDIA graphics: no driver"},
     {"match": {"class": 1025}, "status": "unsupported", "detail": "a sound chip of another kind than HD Audio (class 0401): no driver"},
