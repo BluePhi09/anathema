@@ -106,12 +106,14 @@ typedef struct erec {
 #define FSAVE (c->nzcv = (N << 3) | (Z << 2) | (C << 1) | V)
 #define FLOAD do { u64 _f = c->nzcv; N = (_f >> 3) & 1; Z = (_f >> 2) & 1; C = (_f >> 1) & 1; V = _f & 1; } while (0)
 
-/* Guest memory access: unaligned, may alias anything. */
-typedef u8 __attribute__((may_alias, aligned(1))) a_u8;
-typedef u16 __attribute__((may_alias, aligned(1))) a_u16;
-typedef u32 __attribute__((may_alias, aligned(1))) a_u32;
-typedef u64 __attribute__((may_alias, aligned(1))) a_u64;
-typedef u128 __attribute__((may_alias, aligned(1))) a_u128;
+/* Guest memory access: unaligned, may alias anything. Volatile: another thread may change it between two reads of one
+ * address or wait for a write, and the compiler would make one access of them or move them out of a loop. 128 bits as a
+ * vector: a volatile __int128 is read in two halves. */
+typedef volatile u8 __attribute__((may_alias, aligned(1))) a_u8;
+typedef volatile u16 __attribute__((may_alias, aligned(1))) a_u16;
+typedef volatile u32 __attribute__((may_alias, aligned(1))) a_u32;
+typedef volatile u64 __attribute__((may_alias, aligned(1))) a_u64;
+typedef volatile v2u64 __attribute__((may_alias, aligned(1))) a_u128;
 #define M8(a) (*(a_u8 *)(uintptr_t)(a))
 #define M16(a) (*(a_u16 *)(uintptr_t)(a))
 #define M32(a) (*(a_u32 *)(uintptr_t)(a))

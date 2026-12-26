@@ -331,13 +331,19 @@ enum Lazy {
     Logic(Value),
 }
 
-/// cpu_t accesses: their own alias region (created first in every function, so index 0), which lets Cranelift
-/// forward a stored register to a later load across guest memory stores
+/// cpu_t accesses: their own alias region (created first in every function, so index 0). Cranelift 0.138 forgets what it knows of every region at a
+/// guest access all the same (a store without a region, a volatile load). Giving those a region of their own changed neither speed nor size (12-25).
 fn trusted() -> MemFlagsData {
     MemFlagsData::trusted().with_alias_region(Some(ir::AliasRegion::from_u32(0)))
 }
 fn guest() -> MemFlagsData {
     MemFlagsData::new()
+}
+/// A plain guest load. Volatile, since another thread may change the memory between two reads of one address: Cranelift would make one load of them,
+/// and a loop that waits for a flag would never end. Stores don't need it: Cranelift takes
+/// none out of a loop, and drops one only if the same address is written again with nothing in between.
+fn guest_load() -> MemFlagsData {
+    guest().with_volatile(true)
 }
 
 type R<T> = Result<T, String>;
@@ -1271,7 +1277,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         }
     }
     fn gload(&mut self, size: u8, sext: u8, a: Value) -> Value {
-        let f = guest();
+        let f = guest_load();
         match (size, sext) {
             (3, _) => self.b.ins().load(I64, f, a, 0),
             (0, 0) => self.b.ins().uload8(I64, f, a, 0),
@@ -2218,7 +2224,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                                 let v = self.lane(reg as u8, size, e);
                                 self.b.ins().store(guest(), v, a, off);
                             } else {
-                                vals.push(self.b.ins().load(t, guest(), a, off));
+                                vals.push(self.b.ins().load(t, guest_load(), a, off));
                             }
                         }
                         if !store {
@@ -2238,7 +2244,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 let t = lt(size);
                 let mut vals = vec![];
                 for s in 0..selem as u32 {
-                    vals.push(self.b.ins().load(t, guest(), a, (s * eb) as i32));
+                    vals.push(self.b.ins().load(t, guest_load(), a, (s * eb) as i32));
                 }
                 for s in 0..selem as u32 {
                     let l = vec![vals[s as usize]; ne as usize];
@@ -3164,7 +3170,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
             VLd { size, rt, rn, addr } => {
                 let (a, wb) = self.mem_addr(rn, addr, pc);
                 let t = [I8, I16, I32, I64, I128][size as usize];
-                let v = self.b.ins().load(t, guest(), a, 0);
+                let v = self.b.ins().load(t, guest_load(), a, 0);
                 self.wb(wb);
                 self.vset(rt, v)
             }
@@ -3178,8 +3184,8 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
             VLdp { sz, rt, rt2, rn, off, mode } => {
                 let (a, wb) = self.mem_addr(rn, Addr::Imm { off, mode }, pc);
                 let t = [I8, I16, I32, I64, I128][sz as usize];
-                let v1 = self.b.ins().load(t, guest(), a, 0);
-                let v2 = self.b.ins().load(t, guest(), a, 1 << sz);
+                let v1 = self.b.ins().load(t, guest_load(), a, 0);
+                let v2 = self.b.ins().load(t, guest_load(), a, 1 << sz);
                 self.wb(wb);
                 self.vset(rt, v1);
                 self.vset(rt2, v2)
@@ -3560,7 +3566,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                         let e = self.cld(t, o);
                         self.b.ins().store(guest(), e, a, ga);
                     } else {
-                        let e = self.b.ins().load(t, guest(), a, ga);
+                        let e = self.b.ins().load(t, guest_load(), a, ga);
                         self.cst(e, o);
                     }
                 }
