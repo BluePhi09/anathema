@@ -86,8 +86,8 @@ CARD_TEST=DIR tools/release/add-image.sh installer-vX.Y.Z IMAGE.img.zst LICENSES
       missing or incomplete Metal layer, and a layer that is of another build than `AnathemaAccel.kext`
 - [ ] No name or path of the builder in the parts, packages unpacked too (no output is good):
       `for f in /big/parts/assets/*.tar.gz; do d=$(mktemp -d); tar xzf "$f" -C "$d"; grep -rla "$HOME" "$d"; done; grep -rla "$HOME" /big/parts/assets`
-- [ ] In a system installed from the image: `ls -d /Library/Anathema/Vulkan-* /System/Library/Extensions/AnathemaMetal-*`
-      shows one folder each, both with MARK
+- [ ] In a system installed from the image: `ls -d /System/Library/Extensions/AnathemaMetal-*/Contents/Resources/Vulkan`
+      shows one folder, with MARK, and `ls /Library/Anathema` no `Vulkan-*`
 
 Step 1 ran on December 23 (22 minutes on 8 threads, with the finished LLVM) and gave the same bytes as an earlier build
 on another machine. Step 2 ran with an old bundle relabelled for the test. **Step 3 was not run while writing this.**

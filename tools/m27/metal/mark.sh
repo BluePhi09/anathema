@@ -1,7 +1,7 @@
 #!/bin/bash
 # mark.sh: the mark of the Metal layer in this checkout, 16 hex digits. AnathemaAccel.kext and the layer are two halves
 # of one thing in two places (the boot partition and the system volume), and nothing replaces both at one moment. So
-# both halves carry this mark in their names: AnathemaMetal-MARK.bundle, /Library/Anathema/Vulkan-MARK. Both builds ask here,
+# both halves carry this mark: the bundle (with the drivers in it) is called AnathemaMetal-MARK.bundle. Both builds ask here,
 # each kext looks only for its own half, and an older pair can stay beside a newer one.
 #   usage: mark.sh           the mark: a hash over names and contents of the sources, the same on every machine
 #          mark.sh --list    the files it covers

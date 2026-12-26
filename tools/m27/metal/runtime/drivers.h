@@ -35,7 +35,9 @@ static_assert(sizeof ANA_METAL_MARK == 17, "the mark is 16 hex digits");
 _Static_assert(sizeof ANA_METAL_MARK == 17, "the mark is 16 hex digits");
 #endif
 // This name is all there is: no search for other folders, no way back to one without the mark or with an older one.
-#define ANA_DRIVER_ROOT "/Library/Anathema/Vulkan-" ANA_METAL_MARK
+// It lies in the layer's bundle, where Apple's own graphics drivers are too: the profiles of WebKit's GPU process and others let
+// a program read and run code from /System/Library/Extensions, but only see that there is something in most of /Library.
+#define ANA_DRIVER_ROOT "/System/Library/Extensions/AnathemaMetal-" ANA_METAL_MARK ".bundle/Contents/Resources/Vulkan"
 #define ANA_DRIVER_DIR ANA_DRIVER_ROOT "/lib"
 #define ANA_MAX_DRIVERS 8
 
@@ -102,8 +104,8 @@ static inline bool anaOnlyRootWrites(const char *path)
 // Not on a volume mounted over the folder: what root owns on a disk image is whatever its maker wrote there.
 static inline bool anaOnRootsVolume(const char *path)
 {
-	struct stat st, lib;
-	return (!stat(path, &st) && !stat("/Library", &lib) && st.st_dev == lib.st_dev) || anaRefuse(path, "is on another volume");
+	struct stat st, root;
+	return (!stat(path, &st) && !stat("/", &root) && st.st_dev == root.st_dev) || anaRefuse(path, "is on another volume than macOS");
 }
 
 // Is this a program that its own user must not steer from outside? The question dyld asks before it listens to DYLD_
@@ -160,6 +162,8 @@ static inline int anaDrivers(char out[ANA_MAX_DRIVERS][PATH_MAX], bool processor
 {
 	int n = 0;
 	DIR *d = anaOnlyRootWrites(ANA_DRIVER_DIR) && anaOnRootsVolume(ANA_DRIVER_DIR) ? opendir(ANA_DRIVER_DIR) : NULL;
+	if (!d && !anaRefused[0]) // a sandbox that lets a program see the folder, but not look into it, must not look like "no card"
+		snprintf(anaRefused, sizeof anaRefused, "%s can't be read: %s", ANA_DRIVER_DIR, strerror(errno));
 	for (struct dirent *e; d && (e = readdir(d)) && n < ANA_MAX_DRIVERS - 1;) {
 		size_t l = strlen(e->d_name);
 		// libvulkan_NAME.dylib is a driver; libvulkan.1.dylib is Khronos' loader

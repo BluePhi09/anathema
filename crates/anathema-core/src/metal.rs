@@ -3,7 +3,7 @@
 //! its own: halves that don't fit give a system that draws in software, and nobody but its user would notice.
 
 use crate::payload::{GPU_METAL, GPU_VULKAN};
-use anathema_rootapply::{METAL_JOB, METAL_JOB_DIR, METAL_LIST, METAL_PLIST};
+use anathema_rootapply::{vulkan_folder, METAL_JOB, METAL_JOB_DIR, METAL_LIST, METAL_PLIST};
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::fs;
@@ -29,7 +29,7 @@ fn mark(bundle: &Path, program: &str, name: impl Fn(&str) -> String) -> Result<S
 /// Both halves are there and of one build.
 pub fn fits(assets: &Path) -> Result<String> {
     let kext = mark(&assets.join(ACCEL), "Contents/MacOS/AnathemaAccel", |m| format!("/System/Library/Extensions/AnathemaMetal-{m}.bundle/"))?;
-    let layer = mark(&assets.join(GPU_METAL), RUNTIME, |m| format!("/Library/Anathema/Vulkan-{m}/lib"))?;
+    let layer = mark(&assets.join(GPU_METAL), RUNTIME, |m| format!("{}/lib", vulkan_folder(m)))?;
     ensure!(kext == layer, "{ACCEL} ({kext}) and {GPU_METAL} ({layer}) are of two builds: build both from one checkout (tools/m27/kext/build-all.sh, tools/m27/metal/assets.sh)");
     Ok(layer)
 }
@@ -114,7 +114,7 @@ mod tests {
         says("AnathemaMetalGate is missing");
         put(&d.join(GPU_METAL).join(GATE), "gate");
         says("libanametal.dylib is missing");
-        put(&d.join(GPU_METAL).join(RUNTIME), &format!("..\0/Library/Anathema/Vulkan-{A}/lib\0"));
+        put(&d.join(GPU_METAL).join(RUNTIME), &format!("..\0{}/lib\0", vulkan_folder(A)));
         says("Metal/metalshaders is missing");
         let job = |f: &str, s: &str| put(&d.join(GPU_METAL).join(METAL_JOB_DIR).join(f), s);
         let plist = |m: &str| job(METAL_PLIST, &format!("<string>/Library/Anathema/Metal-{m}/metalshaders</string>"));
