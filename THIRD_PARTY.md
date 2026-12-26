@@ -535,6 +535,19 @@ Pyun YongHyeon (atphy.c, atphyreg.h). All rights reserved.
 A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the headers of
 `AnathemaALC.cpp` and `alc/if_alcreg.h`) in its documentation. No code from Linux's alx or from the GPL
 AtherosE2200Ethernet was used.
+## FreeBSD graid(8) (AnathemaRAID, Intel RST firmware RAID)
+
+`tools/m27/kext/AnathemaRAID/imsm.h` reads the metadata that Intel's RAID firmware leaves on its drives. The layout, the field
+names, the checksum and the place of a block in a stripe are taken over from FreeBSD src (https://github.com/freebsd/freebsd-src,
+commit cf678cafceedbc4029c506edec5c6f793ea26655): `sys/geom/raid/md_intel.c`, `tr_raid0.c` and `tr_raid1.c`. All three are
+BSD-2-Clause; the notice is kept in `imsm.h`. The other files of AnathemaRAID are our own (MIT).
+
+Copyright (c) 2010 Alexander Motin <mav@FreeBSD.org> (md_intel.c, tr_raid0.c, tr_raid1.c); Copyright (c) 2000 - 2008 Søren
+Schmidt <sos@FreeBSD.org> (md_intel.c). All rights reserved.
+
+A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the header of `imsm.h`) in
+its documentation. No code from mdadm or Linux's md was used.
+
 ## Cranelift (m27aot's experimental backend)
 
 `tools/m27/aot` can be built with the cargo feature `cranelift` (off by default). It then links Cranelift 0.138
