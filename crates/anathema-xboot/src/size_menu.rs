@@ -9,6 +9,8 @@ use uefi::proto::console::text::Key;
 #[path = "../../../tools/m27/gui/chooser/src/font.rs"]
 mod font;
 use font::{GLYPHS, H, W};
+#[path = "../../../tools/m27/gui/chooser/src/sizes.rs"]
+mod sizes;
 
 fn key() -> Option<char> {
     if uefi::table::system_table_raw().is_none_or(|st| unsafe { st.as_ref() }.stdin.is_null()) {
@@ -70,10 +72,8 @@ pub fn ask(gop: &mut GraphicsOutput, fs: &mut uefi::fs::FileSystem) {
     if cur.pixel_format() == PixelFormat::BltOnly {
         return;
     }
-    let mut sizes: Vec<(usize, usize)> = gop.modes().filter(|m| m.info().pixel_format() == cur.pixel_format()).map(|m| m.info().resolution()).filter(|s| s.0 >= 1024 && s.1 >= 720).collect();
-    sizes.sort_by_key(|s| core::cmp::Reverse((s.0 * s.1, s.0)));
-    sizes.dedup();
-    sizes.truncate(9);
+    let offered: Vec<(usize, usize)> = gop.modes().filter(|m| m.info().pixel_format() == cur.pixel_format()).map(|m| m.info().resolution()).collect();
+    let sizes = sizes::pick(&offered, 9);
     let mut lines: Vec<String> = vec!["Screen size for macOS".into(), String::new(), "0  Automatic".into()];
     lines.extend(sizes.iter().enumerate().map(|(i, s)| format!("{}  {} x {}", i + 1, s.0, s.1)));
     lines.extend([String::new(), "Press a number. Any other key goes on.".into()]);

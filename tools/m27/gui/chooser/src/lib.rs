@@ -443,17 +443,11 @@ impl Attempt {
     }
 }
 
-/// The sizes to offer, of those the screen's firmware can draw: largest first, none smaller than 1024x768 unless
-/// there is nothing else, and no more than fit a small screen with the other lines.
+mod sizes;
+
+/// The sizes to offer: no more than fit a small screen with the other lines.
 pub fn sizes(modes: &[(usize, usize)]) -> alloc::vec::Vec<(usize, usize)> {
-    let mut all: alloc::vec::Vec<_> = modes.iter().copied().filter(|m| m.0 >= 1024 && m.1 >= 768).collect();
-    if all.is_empty() {
-        all = modes.to_vec();
-    }
-    all.sort_by_key(|m| core::cmp::Reverse((m.0 * m.1, m.0)));
-    all.dedup();
-    all.truncate(7);
-    all
+    sizes::pick(modes, 7)
 }
 
 /// `\anathema\xgop`, as the loader reads it.
@@ -515,6 +509,15 @@ mod size_tests {
         assert_eq!(sizes(&[(800, 600), (1024, 768), (1920, 1080), (1024, 768)]), [(1920, 1080), (1024, 768)]);
         assert_eq!(sizes(&[(640, 480), (800, 600)]), [(800, 600), (640, 480)]);
         assert_eq!(sizes(&(0..20).map(|i| (1024 + i, 768)).collect::<alloc::vec::Vec<_>>()).len(), 7);
+    }
+
+    #[test]
+    fn usual_sizes_come_before_the_firmwares_odd_ones() {
+        let odd = [(4096, 2160), (3200, 2400), (2800, 2100), (2560, 2048), (2048, 2048), (2000, 2000), (2048, 1536), (1920, 1440), (1600, 1200)];
+        let usual = [(1920, 1080), (2560, 1440), (3840, 2160)];
+        let got = sizes(&[&odd[..], &usual[..]].concat());
+        assert_eq!(got.len(), 7);
+        assert!(usual.iter().all(|u| got.contains(u)));
     }
 
     #[test]
