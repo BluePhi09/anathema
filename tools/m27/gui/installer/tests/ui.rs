@@ -451,7 +451,7 @@ fn names_networks_and_serial_numbers_are_in_no_log() {
         to_disk_screen_from_welcome(&mut st);
         let disk = st.app.backend.state(|s| s.disks.iter().find(|d| d.serial == "S4EVNX0M512345").cloned()).unwrap();
         let licence_sha256 = st.app.backend.state(|s| match &s.licence { Licence::Ready { sha256, .. } => sha256.clone(), _ => panic!("no licence") });
-        st.app.backend.send(Cmd::InstallStart { disk, licence_sha256, macos: None, place: Place::Whole });
+        st.app.backend.send(Cmd::InstallStart { disk, licence_sha256, firmware: Vec::new(), macos: None, place: Place::Whole });
         st.app.backend.send(Cmd::InstallAccount(Account { user: user.into(), full_name: full.into(), password: PASSWORD.into(), ..Default::default() }));
         st.wait("the end", |s| s.install.log_copy.is_some()).unwrap();
         assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
