@@ -116,7 +116,7 @@ fn what_is_refused_and_why() {
     assert!(ask(&d, &K { libs: &[(KPI, "9.0"), ("com.apple.family", "2.0")], ..Default::default() }.write(&d)).unwrap().versions.is_empty());
     assert_eq!(refused(&d, &K { exports: vec![("__ZN6Family10gMetaClassE", 0x4100)], ..Default::default() }.write(&d)), ("class-clash", one("Family")));
     assert_eq!(refused(&d, &K { exports: vec![("__ZN9IOService10gMetaClassE", 0x4100)], ..Default::default() }.write(&d)), ("class-clash", one("IOService")));
-    let long = format!("<key>x</key><string>{}</string>", "y".repeat(520 << 10));
+    let long = format!("<key>x</key><string>{}</string>", "y".repeat(anathema_kc::link::PLIST_RESERVE as usize));
     assert_eq!(refused(&d, &K { extra: long, ..Default::default() }.write(&d)).0, "descriptions-full");
     assert_eq!(refused(&d, &K::default().with(&d, b"text")).0, "damaged");
     let mut exe = K::default().program();
