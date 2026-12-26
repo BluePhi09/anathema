@@ -1159,7 +1159,7 @@ mod tests {
         for want in ["smbfs", "nfs", "autofs", "webdav", "cd9660", "udf"] {
             assert!(roots.contains(&format!("com.apple.filesystems.{want}")), "{want}");
         }
-        for want in ["com.apple.iokit.IOGameControllerFamily", "com.apple.driver.AppleGameControllerPersonality"] {
+        for want in ["com.apple.iokit.IOGameControllerFamily", "com.apple.driver.AppleGameControllerPersonality", "com.apple.plugin.IOgPTPPlugin"] {
             assert!(roots.contains(&want.to_string()), "{want}");
         }
         assert!(super::NET_ROOTS.contains(&"com.apple.driver.usb.cdc.ncm"));
