@@ -63,6 +63,8 @@ pub struct Updater<'a> {
     pub trial: &'a dyn Fn(&dyn Fn()) -> Trial,
     /// keeps the login window back until this start is over; false when somebody is logged in already
     pub hold: &'a dyn Fn() -> bool,
+    /// free bytes on the system's drive
+    pub free: &'a dyn Fn(&Path) -> Option<u64>,
     /// see system.rs
     pub forget_items: &'a dyn Fn(u32, &Path),
     pub login_list: &'a dyn Fn(),
@@ -353,9 +355,26 @@ impl Target {
     }
 }
 
+const ROOM_TO_START: u64 = 2 << 30;
+
+#[cfg(unix)]
+fn free_bytes(at: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let at = std::ffi::CString::new(at.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a C string and a place for the answer, both alive during the call
+    unsafe {
+        let mut v: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(at.as_ptr(), &mut v) == 0).then(|| v.f_bavail as u64 * v.f_frsize as u64)
+    }
+}
+#[cfg(not(unix))]
+fn free_bytes(_: &Path) -> Option<u64> {
+    None
+}
+
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, serials: &crate::clean::system_serials, before_write: &|| {}, restart: &|| {}, trial: &|_| Trial::Passed, hold: &|| true, forget_items: &|_, _| {}, login_list: &|| {}, #[cfg(unix)] apps: crate::system::NO_BOXES }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, serials: &crate::clean::system_serials, before_write: &|| {}, restart: &|| {}, trial: &|_| Trial::Passed, free: &free_bytes, hold: &|| true, forget_items: &|_, _| {}, login_list: &|| {}, #[cfg(unix)] apps: crate::system::NO_BOXES }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
@@ -376,7 +395,7 @@ impl<'a> Updater<'a> {
         let mut version = String::new();
         self.log(&format!("apply requested, staged at {staged}"));
         self.set("working", "apply", "", "verify", 0.0, "Checking the update.");
-        match self.apply_inner(staged, &mut version) {
+        match self.room_to_start().and_then(|()| self.apply_inner(staged, &mut version)) {
             Ok(msg) => {
                 self.log(&format!("apply done: {msg}"));
                 self.set("done", "apply", &version, "check", 1.0, &msg);
@@ -387,6 +406,15 @@ impl<'a> Updater<'a> {
                 self.set("failed", "apply", &version, "verify", 0.0, &msg);
                 Outcome::Failed
             }
+        }
+    }
+
+    /// With under 100 MB free macOS can't start at all: tzinit fails and the kernel panics, again and again, whatever version
+    /// it is (seen 2026-12-26; with 1.6 GB it started). So nobody is sent into a restart from such a drive.
+    pub(crate) fn room_to_start(&self) -> Result<(), String> {
+        match (self.free)(self.paths.root()) {
+            Some(n) if n < ROOM_TO_START => Err("Your disk is almost full. Free up at least 2 GB of space, then try again. Nothing was changed.".into()),
+            _ => Ok(()),
         }
     }
 
@@ -1052,6 +1080,11 @@ impl<'a> Updater<'a> {
     pub(crate) fn wait_for_the_next_start(&self) {
         self.starts_anew("somebody is logged in, the files wait for the next start", true);
     }
+    /// The login window comes, so that somebody can make room: a restart from a full drive would end in no system at all.
+    pub(crate) fn wait_for_room(&self, version: &str) {
+        self.starts_anew("the disk is almost full, the files wait for the next start", true);
+        self.set("failed", "apply", version, "check", 1.0, &format!("Your disk is almost full, so update {version} is not finished yet. Free up at least 2 GB of space, then restart your Mac."));
+    }
     fn starts_anew(&self, why: &str, this_one: bool) {
         let r = (|| -> Result<bool, String> {
             let fs = open_fs(self.esp)?;
@@ -1343,7 +1376,14 @@ impl<'a> Updater<'a> {
                     None => self.reject(),
                 },
                 Some("cancel-build") => self.cancel_build(),
-                Some("rollback") => self.rollback(),
+                Some("rollback") => match self.room_to_start() {
+                    Ok(()) => self.rollback(),
+                    Err(e) => {
+                        self.log(&format!("rollback refused: {e}"));
+                        self.set("failed", "rollback", "", "verify", 0.0, &e);
+                        Outcome::Failed
+                    }
+                },
                 Some("retry-graphics") => self.retry_graphics(),
                 _ => self.reject(),
             };

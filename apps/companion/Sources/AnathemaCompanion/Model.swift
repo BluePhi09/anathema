@@ -343,6 +343,9 @@ final class CompanionModel {
             } else {
                 tell(s.message.isEmpty ? "The app was not updated." : s.message, at: at)
             }
+        // found at a start, not after a click
+        case .failed where s.action == .apply && s.message.contains("is not finished yet"):
+            tell(s.message, at: at)
         // an undo the user asked for is "rolled-back" too
         case .rolledBack where s.message.contains("did not start"):
             tell(info.install.map { "The last update did not start, so Anathema went back to version \(InstallInfo.shown($0.system)). Your files were not touched." } ?? s.message, at: at)

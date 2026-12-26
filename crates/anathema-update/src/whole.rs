@@ -140,7 +140,12 @@ impl Updater<'_> {
         let boot = self.boot_files(&version)?;
         let moves = matches!((before, boot), (Stage::Exchanging, BootFiles::New) | (Stage::GoingBack, _) | (Stage::Exchanging | Stage::New | Stage::Confirmed, BootFiles::Old));
         // on nobody's desktop; but files of both sides must not stay beside each other, and then macOS asks before it restarts
-        if moves && !(self.hold)() && before == Stage::Exchanging && boot == BootFiles::New && s.untouched()? {
+        let can_wait = moves && before == Stage::Exchanging && boot == BootFiles::New && s.untouched()?;
+        if can_wait && self.room_to_start().is_err() {
+            self.wait_for_room(&version);
+            return Ok(false);
+        }
+        if moves && !(self.hold)() && can_wait {
             self.wait_for_the_next_start();
             return Ok(false);
         }

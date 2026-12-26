@@ -100,6 +100,7 @@ struct Pc {
     step: Cell<usize>,
     /// somebody is logged in when the files are to be moved
     person: Cell<bool>,
+    free: Cell<u64>,
 }
 
 impl Pc {
@@ -122,7 +123,7 @@ impl Pc {
         put_layer(&env.root(), OLD, true);
         fs::create_dir_all(env.root().join(format!("Library/Anathema/Shaders-{OLD}/card"))).unwrap();
         let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (*p, d.as_slice())).collect();
-        let pc = Pc { env, mem: make_fat(fatfs::FatType::Fat16, 16, &refs), started: Cell::new(0), runs: RefCell::new(old_kc()), step: Cell::new(0), person: Cell::new(false) };
+        let pc = Pc { env, mem: make_fat(fatfs::FatType::Fat16, 16, &refs), started: Cell::new(0), runs: RefCell::new(old_kc()), step: Cell::new(0), person: Cell::new(false), free: Cell::new(3 << 30) };
         fs::create_dir_all(pc.laid("")).unwrap();
         for i in 0..N {
             fs::write(pc.at(i), p(i, 0)).unwrap();
@@ -182,7 +183,8 @@ impl Pc {
             held.set(true);
             !self.person.get()
         };
-        (u.session, u.before_write, u.restart, u.hold) = (session.into(), &step, &again, &hold);
+        let free = |_: &std::path::Path| Some(self.free.get());
+        (u.session, u.before_write, u.restart, u.hold, u.free) = (session.into(), &step, &again, &hold, &free);
         let r = (catch_unwind(AssertUnwindSafe(|| f(&u))).ok(), restarts.get());
         self.programs_may_run();
         r
@@ -320,6 +322,42 @@ fn writes(pc: &Pc, f: impl FnOnce(&Updater)) -> isize {
 /// The loader's count of starts that nobody confirmed.
 fn tries(pc: &Pc) -> Option<char> {
     String::from_utf8(snapshot(&pc.mem).get("anathema/update-pending")?.clone()).unwrap().split_once("\ntries=")?.1.chars().next()
+}
+
+/// macOS can't start from a full drive, whatever its version (tzinit fails, the kernel panics): seen in a VM.
+#[test]
+fn a_full_drive_is_never_sent_into_a_restart() {
+    let pc = Pc::new();
+    let says = |what: &str| assert!(pc.env.status()["message"].as_str().unwrap().contains(what), "{}", pc.env.status());
+    let full = 23 << 20;
+    pc.free.set(full);
+    let before = snapshot(&pc.mem);
+    assert_eq!(pc.apply(ALL), Some(Outcome::Failed));
+    says("Nothing was changed");
+    assert!(snapshot(&pc.mem) == before, "the boot files changed");
+    pc.free.set(3 << 30);
+    assert_eq!(pc.apply(ALL), Some(Outcome::Done), "{}", pc.env.status());
+    // full only now: people get in and can make room, however often they try
+    pc.free.set(full);
+    for session in ["two", "3rd", "4th", "5th"] {
+        assert!(pc.loader(), "{session}: the loader gave the update up");
+        assert_eq!(pc.helper(session, ALL, |u| u.process_queue()), (Some(vec![Outcome::Nothing]), 0), "{session}");
+        assert_eq!((pc.stage_now(), pc.new_ones(), tries(&pc)), (Some(Stage::Exchanging), 0, Some('0')), "{session}");
+        says("is not finished yet");
+    }
+    pc.free.set(3 << 30);
+    assert!(pc.loader());
+    assert_eq!(pc.helper("6th", ALL, |u| u.process_queue()).1, 1);
+    pc.starts();
+    pc.is(true, "with room again");
+    // an undo restarts too
+    pc.free.set(full);
+    let requests = Paths::new(pc.env.root()).requests();
+    fs::create_dir_all(&requests).unwrap();
+    fs::write(requests.join("undo.json"), r#"{"action":"rollback"}"#).unwrap();
+    assert_eq!(pc.helper("undo", ALL, |u| u.process_queue()), (Some(vec![Outcome::Failed]), 0));
+    says("Nothing was changed");
+    pc.is(true, "no undo on a full drive");
 }
 
 /// Automatic login is as fast as the helper: what the person has open must not go with a restart nobody told them of.
