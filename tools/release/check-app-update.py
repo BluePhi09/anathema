@@ -259,7 +259,7 @@ def check_tar(data, new, key):
             check(files[rel].mode & 0o111 == 0o111, f"{name} may be started")
             check_program(name, read(rel), key)
     # what the app's --self-check loads; without it the update is refused after the download
-    for end in ("compat.json", "EBGaramond.ttf", "MartianMono.ttf", "PixelifySans-400.ttf", "PixelifySans-600.ttf"):
+    for end in ("compat.json", "EBGaramond.ttf", "EBGaramond-Greek.ttf", "MartianMono.ttf", "Piazzolla-Regular.ttf", "Piazzolla-SemiBold.ttf", "PixelifySans-600.ttf"):
         check(any(r.endswith("/" + end) for r in files), f"{end} is in the app")
 
 
