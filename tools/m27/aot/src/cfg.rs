@@ -179,13 +179,13 @@ impl Program {
             }
         }
         // bl targets
-        let bls: Vec<u64> = p
+        let bls: Vec<(u64, u64)> = p
             .insns
             .iter()
-            .filter_map(|(&a, (_, i))| if let Insn::Bl { off } = i { Some((a as i64 + off) as u64) } else { None })
+            .filter_map(|(&a, (_, i))| if let Insn::Bl { off } = i { Some((a, (a as i64 + off) as u64)) } else { None })
             .collect();
-        for t in bls {
-            if p.in_code(t) {
+        for (a, t) in bls {
+            if p.in_code(t) && !starts.contains(&t) && !p.among_constants(a) {
                 starts.insert(t);
             }
         }
@@ -474,7 +474,7 @@ impl Program {
             if let Insn::B { off } | Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } = *ins {
                 let t = (a as i64 + off) as u64;
                 let rs = self.starts.range(..=a).next_back().copied().unwrap_or(0);
-                if t < rs || t >= self.range_end(rs) {
+                if (t < rs || t >= self.range_end(rs)) && !external.contains(&t) && !self.among_constants(a) {
                     external.insert(t);
                 }
             }
@@ -603,7 +603,10 @@ impl Program {
         }
         let mut code = jumps;
         code.extend(self.eh.pads.iter().copied());
-        code.extend(self.insns.iter().filter_map(|(&a, (_, i))| if let Insn::Bl { off } = i { Some((a as i64 + off) as u64) } else { None }));
+        code.extend(self.insns.iter().filter_map(|(&a, (_, i))| match i {
+            Insn::Bl { off } if !self.among_constants(a) => Some((a as i64 + off) as u64),
+            _ => None,
+        }));
         code.extend(m.fixups.iter().filter_map(|(_, f)| if let Fixup::Rebase { target, .. } = f { Some(*target) } else { None }));
         code.extend(self.resolved.values().flat_map(|r| if let Resolved::Table(ts) = r { ts.clone() } else { vec![] }));
         let mut found = vec![];
@@ -1237,6 +1240,16 @@ impl Program {
         let mut v: Vec<u64> = self.insns.iter().filter(|(a, (_, i))| matches!(i, Insn::Br { .. }) && !self.resolved.contains_key(a) && self.table_dispatch(**a)).map(|(&a, _)| a).collect();
         v.sort();
         v
+    }
+
+    /// True if the word at `a` lies among constants: words that are no instructions close before it and close behind it.
+    /// Tables of numbers in the code (the elliptic curves of ring and OpenSSL) have
+    /// words that look like jumps and calls to anywhere. Taken for real, a jump into a loop lost the loop's jump table, and
+    /// a call made a function start, cut a function in two there or had an entry jump written over other constants.
+    /// Code with SVE or SME looks the same, but never runs: the processor m27aot shows has neither.
+    fn among_constants(&self, a: u64) -> bool {
+        let odd = |r: std::ops::Range<u64>| self.insns.range(r).filter(|(_, (_, i))| matches!(i, Insn::Unsup(_) | Insn::Exc { kind: crate::decode::ExcKind::Udf, .. })).count() >= 4;
+        odd(a.saturating_sub(128)..a) && odd(a + 4..a + 132)
     }
 
     /// True if the `br` at `a` dispatches through a jump table.
@@ -2392,6 +2405,27 @@ pub(crate) mod tests {
         let mut m = image(&[0x9000_0035, 0xf940_0ab5, 0xd63f_02a0, RET, 0xaa00_03f5, b(-3)]);
         m.func_starts = vec![CODE, CODE + 16];
         assert!(!Program::build(&m).resolved.contains_key(&(CODE + 8)), "blr x21 taken for a call of the import");
+    }
+
+    #[test]
+    fn a_jump_among_constants_is_none() {
+        // VSCodium's tunnel (Rust with ring): a word of a constant table looked like `cbz` into a loop with a jump table,
+        // another like `bl` into the middle of the function.
+        //   0: adrp x8  1: add x8, x8, #0x100  2: nop (loop head)  3..6: dispatch (adr x10, 2)  7: b 2  8: ret   9..: constants
+        let odd = 0x0123_4567u32;
+        let mut code = vec![FAR[0], FAR[1], 0xd503_201f, FAR[2], 0x10ff_ffca, FAR[4], FAR[5], b(-5), RET];
+        code.extend([odd; 8]);
+        code.extend([0xb400_0000 | (2u32.wrapping_sub(17) & 0x7_ffff) << 5, 0x9400_0000 | 7u32.wrapping_sub(18) & 0x3ff_ffff]); // 17: cbz x0, 2  18: bl 7
+        code.extend([odd; 8]);
+        FIRST_PASS_ONLY.set(true);
+        let p = with_table(&code, &[CODE, CODE + 36], &[5, 6]);
+        // the same two words in code are what they look like
+        code[9..17].fill(0xd503_201f);
+        let q = with_table(&code, &[CODE, CODE + 36], &[5, 6]);
+        FIRST_PASS_ONLY.set(false);
+        assert_eq!(cases(&p, 6), Some(vec![7, 8]));
+        assert!(!p.starts.contains(&(CODE + 28)));
+        assert!(q.starts.contains(&(CODE + 28)) && cases(&q, 6).is_none());
     }
 
     #[test]
