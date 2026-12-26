@@ -197,7 +197,11 @@ impl Program {
         }
         if m.func_starts.is_empty() {
             let trie = m.exports_trie.and_then(|(o, n)| m.data.get(o as usize..(o as usize).checked_add(n as usize)?)).unwrap_or(&[]);
-            starts.extend(crate::entries::exports(trie).into_iter().map(|o| m.base.wrapping_add(o)).filter(|&t| p.in_code(t) && p.runs_as_code(t)));
+            let exports = crate::entries::exports(trie).into_iter().map(|o| m.base.wrapping_add(o));
+            // (a method list holds distances, not pointers; the unwind info names the first of the functions with equal rules)
+            let methods = crate::objc::method_types(m).into_keys();
+            let known = exports.chain(methods).chain(p.eh.ranges.keys().copied());
+            starts.extend(known.filter(|&t| t % 4 == 0 && p.in_code(t) && p.runs_as_code(t)));
         }
         let bases = p.label_bases(m, &starts);
         for (l, _) in &bases {
@@ -1185,7 +1189,7 @@ impl Program {
     /// Tables of dispatches both passes gave up on: read at every constant the range writes to the register with the
     /// table's address, wherever that is. The translated `br` looks its real target up among the cases and ends the
     /// program if it isn't there, so a case too many costs some code and can't lead anywhere wrong, while a table not
-    /// found is certain to end the program. Electron's Object::CreateDataProperty sets x27 to a table and on one path to
+    /// found is certain to end the program. a function of Electron's framework sets x27 to a table and on one path to
     /// a flag, which leaves it unknown where the paths meet; only the table's path gets to the dispatch.
     /// Returns (br, cases, the tables).
     #[allow(clippy::too_many_arguments)]
@@ -2718,6 +2722,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn methods_of_a_program_without_function_starts() {
+        // Electron's +load: only the distance in the method list says that there is a function. 0: ret  1: nop  2: ret (method)
+        let mut m = image(&[RET, 0xd503_201f, RET]);
+        m.func_starts.clear();
+        let list = 0x1_0000_4100u64;
+        let mut put = |a: u64, v: u32| m.data[(a - 0x1_0000_0000) as usize..][..4].copy_from_slice(&v.to_le_bytes());
+        for (k, v) in [0x8000_000c, 1, 0, (0x40i64 - 0xc) as u32, (CODE as i64 + 4 - (list as i64 + 16)) as u32].into_iter().enumerate() {
+            put(list + 4 * k as u64, v);
+        }
+        put(list + 0x40, u32::from_le_bytes(*b"v@:\0"));
+        // __objc_classlist -> class -> class_ro_t -> the list
+        for (a, to) in [(0x60u64, 0x80u64), (0x80 + 32, 0xc0), (0xc0 + 32, 0)] {
+            m.fixups.insert(list + a, Fixup::Rebase { target: list + to, high8: 0 });
+        }
+        let sect = |name: &str, addr: u64, size: u64| Sect { seg: "__DATA".into(), name: name.into(), addr, size, offset: (addr - 0x1_0000_0000) as u32, align: 3, flags: 0, reserved1: 0, reserved2: 0, reserved3: 0 };
+        m.segs[1].sects.extend([sect("__objc_const", list, 0x60), sect("__objc_classlist", list + 0x60, 8)]);
+        assert!(Program::build(&m).entry_of.contains_key(&(CODE + 4)));
+        m.func_starts = vec![CODE];
+        assert!(!Program::build(&m).entry_of.contains_key(&(CODE + 4)));
+    }
+
+    #[test]
     fn jump_table_cases_in_another_function() {
         // dav1d's fgy_32x32_8bpc_neon ends in the dispatch, and its cases are in fgy_loop_neon, which has a symbol of its own
         let mut code = vec![0xd503_201f];
@@ -3315,7 +3341,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_base_only_one_path_has_still_gives_the_table() {
-        // Electron's Object::CreateDataProperty: one path has a flag in the base's register, and never gets to the dispatch.
+        // a function of Electron's framework: one path has a flag in the base's register, and never gets to the dispatch.
         //   0: adrp x27, table  1: add x27, x27, #0x100  2: cbz x0, 4  3: ldrb w27, [x1]  4: and x8, x8, #1  5: adr x9, 9
         //   6: ldrb w10, [x27, x8]  7: add x9, x9, x10, lsl #2  8: br x9  9: ret  10: ret
         let code = [0x9000_003b, 0x9104_037b, cbz_x0(2), 0x3940_003b, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, RET, RET];
