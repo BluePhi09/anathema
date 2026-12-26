@@ -100,6 +100,8 @@ struct Fake {
     fail_exchange: bool,
     /// what was in /Applications when the first self check ran
     apps_at_check: Mutex<Option<Vec<String>>>,
+    /// the app folder's mode at the moment of the exchange
+    mode_at_exchange: Mutex<Option<u32>>,
     /// whether the launch marker was still there each time app-pending.json was removed
     marker_at_pending_removal: Mutex<Vec<bool>>,
 }
@@ -127,10 +129,18 @@ impl Runner for Fake {
         fs::rename(from, to)
     }
 
+    fn lock_folder(&self, dir: &Path) -> std::io::Result<()> {
+        // tests are not root: the folder keeps its owner, mode and the symlink refusal are the real ones
+        let me = std::os::unix::fs::MetadataExt::uid(&fs::metadata(dir.parent().unwrap())?);
+        let group = std::os::unix::fs::MetadataExt::gid(&fs::metadata(dir.parent().unwrap())?);
+        anathema_update::app::lock_folder(dir, me, group)
+    }
+
     fn exchange(&self, a: &Path, b: &Path) -> std::io::Result<()> {
         if self.fail_exchange {
             return Err(std::io::Error::other("injected exchange failure"));
         }
+        self.mode_at_exchange.lock().unwrap().get_or_insert(fs::metadata(a.parent().unwrap())?.permissions().mode() & 0o7777);
         anathema_update::app::exchange(a, b)
     }
 
@@ -671,6 +681,40 @@ fn the_app_folder_stays_the_same_one_through_update_and_way_back() {
     assert_eq!(r.apply(&r.stage("0.3.0", &bundle("0.3.0", ID))), Outcome::Failed);
     assert_eq!(r.running(&r.app()), "app 0.2.0");
     assert_eq!(fs::metadata(r.app()).unwrap().ino(), folder);
+}
+
+/// Dragged into /Applications or replaced by hand: the folder stays, so it must not stay open to others.
+/// (The change of owner needs root; tests see the mode and that it happens first.)
+#[test]
+fn a_persons_app_folder_is_closed_before_the_exchange() {
+    let r = Rig::new();
+    fs::set_permissions(r.app(), fs::Permissions::from_mode(0o1777)).unwrap();
+    let (o, _) = r.apply_and_launch(&r.stage("0.2.0", &bundle("0.2.0", ID)), "0.2.0\n");
+    assert_eq!(o, Outcome::Done, "{}", r.message());
+    assert_eq!(*r.runner.mode_at_exchange.lock().unwrap(), Some(0o755));
+    assert_eq!(fs::metadata(r.app()).unwrap().permissions().mode() & 0o7777, 0o755);
+
+    let r = Rig::new();
+    let elsewhere = r.env.root().join("elsewhere.app");
+    fs::rename(r.app(), &elsewhere).unwrap();
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o777)).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, r.app()).unwrap();
+    assert_eq!(r.apply(&r.stage("0.2.0", &bundle("0.2.0", ID))), Outcome::Failed);
+    r.assert_untouched("the app is a symlink");
+    assert_eq!(fs::metadata(&elsewhere).unwrap().permissions().mode() & 0o777, 0o777, "nothing behind it is touched");
+}
+
+#[test]
+fn an_app_folder_without_contents_is_left_as_it_is() {
+    let r = Rig::new();
+    fs::create_dir_all(r.app_version().parent().unwrap()).unwrap();
+    fs::write(r.app_version(), "0.1.0\n").unwrap();
+    fs::remove_dir_all(r.app().join("Contents")).unwrap();
+    assert_eq!(r.apply(&r.stage("0.2.0", &bundle("0.2.0", ID))), Outcome::Failed);
+    assert!(r.message().starts_with("The new app could not be put in place"), "{}", r.message());
+    assert_eq!(fs::read_dir(r.app()).unwrap().count(), 0);
+    assert!(!r.pending().exists() && !r.previous().exists() && !r.work().join("app").exists());
+    assert_eq!(r.helper_text(), "helper 0.1.0");
 }
 
 /// Power cut between the new app waiting in the work folder and the exchange.

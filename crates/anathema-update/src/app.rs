@@ -38,6 +38,11 @@ pub trait Runner {
         exchange(a, b)
     }
 
+    /// The installed app's folder becomes root's alone. Behind the trait because tests are not root.
+    fn lock_folder(&self, dir: &Path) -> std::io::Result<()> {
+        lock_folder(dir, 0, 0)
+    }
+
     /// The end of an update, so tests can see what is still there at that moment.
     fn remove_pending(&self, pending: &Path) -> std::io::Result<()> {
         fs::remove_file(pending)
@@ -284,6 +289,52 @@ pub fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
+/// The app folder stays through updates, so one that belongs to a person (dragged in or replaced by hand) would
+/// stay theirs, and any program of theirs could trade `Contents` later. Owner, mode 0755 and no ACL, all on the
+/// opened folder: a symlink there is refused.
+#[cfg(unix)]
+pub fn lock_folder(dir: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+    std::os::unix::fs::fchown(&f, Some(uid), Some(gid))?;
+    f.set_permissions(fs::Permissions::from_mode(0o755))?;
+    #[cfg(target_os = "macos")]
+    remove_acl(&f)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub fn lock_folder(_: &Path, _: u32, _: u32) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+/// An empty ACL in place of whatever is there.
+#[cfg(target_os = "macos")]
+fn remove_acl(f: &fs::File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+    extern "C" {
+        fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+        fn acl_set_fd_np(fd: libc::c_int, acl: *mut libc::c_void, kind: libc::c_int) -> libc::c_int;
+        fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+    }
+    // SAFETY: an open folder, and an ACL that is freed once after its only use
+    unsafe {
+        let acl = acl_init(0);
+        if acl.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let r = acl_set_fd_np(f.as_raw_fd(), acl, ACL_TYPE_EXTENDED);
+        let e = std::io::Error::last_os_error();
+        acl_free(acl);
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    }
+}
+
 /// Before the exchange: the new files are on the drive, not only their names.
 fn flush(file: &Path) {
     #[cfg(target_os = "macos")]
@@ -497,6 +548,8 @@ impl Updater<'_> {
         if has_driver {
             fs::copy(&driver, self.kept_driver(version)).map_err(not_placed)?;
         }
+        // before anything is moved: from here on only root can change what is in it
+        self.runner.lock_folder(&p.app).map_err(not_placed)?;
         // cleared before the pending file exists: a previous app found with one is always from this swap
         clear(&p.prev).map_err(not_placed)?;
         clear(&p.marker).map_err(fe)?;
