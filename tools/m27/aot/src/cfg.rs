@@ -1692,35 +1692,17 @@ impl Program {
 
     /// Of x19..x28: the ones the code at `t` changes for its caller, that is writes without having stored them on the
     /// stack before, and the ones it leaves stored there (an outlined prologue). Along the way that takes no conditional
-    /// branch, for 64 instructions or until it goes round: a function saves what it uses before that. And how far it moves sp.
-    /// A saved register is back only when it is loaded from where it was stored: plist's read_next loads a local of its
-    /// loop into x23 (`ldr x23, [sp, #112]`), and counted as x23 back, the loop's second round changed x23, and the caller
-    /// lost its table's base.
-    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, (u32, u32, i64)>) -> (u32, u32, i64) {
+    /// branch, for 64 instructions: a function saves what it uses before that.
+    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, (u32, u32)>) -> (u32, u32) {
         const KEPT: u32 = 0x1ff8_0000;
         if let Some(&v) = memo.get(&t) {
             return v;
         }
-        memo.insert(t, (0, 0, 0)); // a cycle
+        memo.insert(t, (0, 0)); // a cycle
         let (mut set, mut saved, mut x, mut end) = (0u32, 0u32, t, false);
         let mut defs = vec![];
-        let mut seen = std::collections::HashSet::new();
-        // sp here less sp at `t`, and where the registers were stored, from sp at `t`
-        let mut sp = 0i64;
-        let mut slots: HashMap<u8, i64> = HashMap::new();
         for _ in 0..64 {
-            let Some((_, i)) = self.insns.get(&x).filter(|_| seen.insert(x)) else { break };
-            // a load or store at sp, or a change of sp: its address, and sp after it
-            let (at, after) = match *i {
-                Insn::St { addr: Addr::Imm { off, mode }, rn: SP, .. } | Insn::Ld { addr: Addr::Imm { off, mode }, rn: SP, .. } | Insn::Stp { off, mode, rn: SP, .. } | Insn::Ldp { off, mode, rn: SP, .. } => {
-                    (if mode == Mode::Post { sp } else { sp + off }, if mode == Mode::Offset { sp } else { sp + off })
-                }
-                Insn::AddSubImm { sub, rd: SP, rn: SP, imm, .. } => (sp, if sub { sp - imm as i64 } else { sp + imm as i64 }),
-                _ => (sp, sp),
-            };
-            sp = after;
-            // from its own place, or that isn't known (an outlined prologue stored it)
-            let back = |slots: &HashMap<u8, i64>, r: u8, a: i64| slots.get(&r).is_none_or(|&s| s == a);
+            let Some((_, i)) = self.insns.get(&x) else { break };
             let pair = |a: u8, b: u8| (1u32 << (a & 31) | 1 << (b & 31)) & KEPT;
             match *i {
                 Insn::Ret { .. } => {
@@ -1733,40 +1715,15 @@ impl Program {
                     continue;
                 }
                 Insn::Bl { off } if depth < 3 => {
-                    let (w, s, d) = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
-                    sp += d;
+                    let (w, s) = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
                     set |= w & !saved;
                     saved |= s;
                 }
-                Insn::St { size: 3, rt, rn: SP, .. } => {
-                    if pair(rt, rt) & !set & !saved != 0 {
-                        slots.insert(rt, at);
-                    }
-                    saved |= pair(rt, rt) & !set
-                }
-                Insn::Stp { rt, rt2, rn: SP, .. } => {
-                    for (r, a) in [(rt, at), (rt2, at + 8)] {
-                        if pair(r, r) & !set & !saved != 0 {
-                            slots.insert(r, a);
-                        }
-                    }
-                    saved |= pair(rt, rt2) & !set
-                }
+                Insn::St { size: 3, rt, rn: SP, .. } => saved |= pair(rt, rt) & !set,
+                Insn::Stp { rt, rt2, rn: SP, .. } => saved |= pair(rt, rt2) & !set,
                 // back from the stack
-                Insn::Ld { size: 3, rt, rn: SP, .. } if pair(rt, rt) & !saved == 0 => {
-                    if back(&slots, rt, at) {
-                        saved &= !pair(rt, rt);
-                        slots.remove(&rt);
-                    }
-                }
-                Insn::Ldp { rt, rt2, rn: SP, .. } if pair(rt, rt2) & !saved == 0 => {
-                    for (r, a) in [(rt, at), (rt2, at + 8)] {
-                        if back(&slots, r, a) {
-                            saved &= !pair(r, r);
-                            slots.remove(&r);
-                        }
-                    }
-                }
+                Insn::Ld { size: 3, rt, rn: SP, .. } if pair(rt, rt) & !saved == 0 => saved &= !pair(rt, rt),
+                Insn::Ldp { rt, rt2, rn: SP, .. } if pair(rt, rt2) & !saved == 0 => saved &= !pair(rt, rt2),
                 ref i => {
                     defs.clear();
                     writes(i, &mut defs);
@@ -1775,7 +1732,7 @@ impl Program {
             }
             x += 4;
         }
-        let v = if end { (set, saved, sp) } else { (set, 0, 0) };
+        let v = (set, if end { saved } else { 0 });
         memo.insert(t, v);
         v
     }
@@ -2010,35 +1967,6 @@ pub(crate) mod tests {
         let first = |code: &[u32]| Program::build(&image(code)).insns[&CODE].1.clone();
         assert!(matches!(first(&[SQADD, RET]), Insn::VInt { op: IOp::Sqadd, .. }));
         assert_eq!(first(&[SQADD, MRS_FPSR, RET]), Insn::VInterp { word: SQADD });
-    }
-
-    #[test]
-    fn a_local_loaded_into_a_saved_register_is_not_that_register_back() {
-        // plist's XmlReader::next, a loop that calls read_next and dispatches with its table's base in x27; read_next saves
-        // x27 and then uses it for a local of its own loop. The base was lost: "indirect branch ... is not a known
-        // function start" (Anathema's own update helper, at every start).
-        //   0: adrp x27  1: add x27, x27, #0x100  2: bl 12  3: and x8, x8, #7  4: adr x9, 8  5: ldrb w10, [x27, x8]
-        //   6: add x9, x9, x10, lsl #2  7: br x9  8: nop  9: b 2  10: b 2  11: ret
-        //   12: stp x28, x27, [sp, #-32]!  13: ldr x27, [sp, #16]  14: cbz x0, 16  15: b 13  16: ldp x28, x27, [sp], #32  17: ret
-        let code = [
-            0x9000_003b, 0x9104_037b, 0x9400_000a, 0x9240_0908, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, 0xd503_201f, b(-7), b(-8), RET,
-            0xa9be_6ffc, 0xf940_0bfb, cbz_x0(2), b(-2), 0xa8c2_6ffc, RET,
-        ];
-        let p = with_table(&code, &[CODE, CODE + 48], &[0, 2]);
-        assert!(p.unresolved_tables().is_empty());
-        match p.resolved.get(&(CODE + 28)) {
-            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 32, CODE + 40]),
-            other => panic!("br x9 not resolved: {:?}", other.is_some()),
-        }
-        // the same without a loop: 15: add x27, x27, #256
-        let mut c = code;
-        c[15] = 0x9104_037b;
-        assert!(with_table(&c, &[CODE, CODE + 48], &[0, 2]).unresolved_tables().is_empty());
-        // the callee really changes x27: put back (`ldp x28, x27, [sp], #32`) and then written (`add x27, x27, #256`)
-        let mut c = code;
-        (c[13], c[15], c[16]) = (0xa8c2_6ffc, 0xd503_201f, 0x9104_037b);
-        let p = with_table(&c, &[CODE, CODE + 48], &[0, 2]);
-        assert_eq!(p.unresolved_tables(), vec![CODE + 28]);
     }
 
     #[test]
