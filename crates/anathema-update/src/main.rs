@@ -100,6 +100,10 @@ fn main() {
     if let Err(e) = anathema_update::wallpaper::write_job(&root) {
         eprintln!("writing the wallpaper's login job: {e}");
     }
+    #[cfg(unix)]
+    if let Err(e) = anathema_update::wallpaper::login_picture(&root) {
+        eprintln!("setting the login window's picture: {e}");
+    }
     // a test root has no accounts of its own
     #[cfg(unix)]
     if root == std::path::Path::new("/") {

@@ -28,6 +28,12 @@ const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest
 pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
 pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
 /// At login, once per account: Apple's own call chooses the default picture, so that Settings shows its name and preview.
+/// The picture the login window shows, before a login and after a logout: Apple's link names a HEIC with full colour
+/// resolution (4:4:4). Without Metal WindowServer draws only 4:2:0 video surfaces and leaves a hole for every other one, so
+/// the login window stayed grey. Apple's JPEG of the same picture lies next to it.
+pub const LOGIN_PICTURE: &str = "/System/Library/CoreServices/DefaultDesktop.heic";
+pub const LOGIN_HEIC: &str = "/System/Library/Wallpapers/.default/DefaultAerial.heic";
+pub const LOGIN_JPEG: &str = "/System/Library/Wallpapers/.default/DefaultAerial.jpg";
 pub const WALLPAPER_JS: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-wallpaper.js");
 pub const WALLPAPER_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist");
 // OpenCL's CPU engine for Mac Catalyst programs (tools/m27/r273/clcat has the source and the build).
@@ -940,6 +946,10 @@ impl Applier {
         for (np, text) in [("/Library/Anathema/anathema-wallpaper.js", WALLPAPER_JS), ("/System/Library/LaunchAgents/net.summyt.anathema.wallpaper.plist", WALLPAPER_PLIST)] {
             self.t.write_bytes(np, text.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
             say(&format!("installed {}", rel(np)));
+        }
+        if self.t.exists(LOGIN_JPEG) {
+            self.t.symlink(LOGIN_PICTURE, LOGIN_JPEG)?;
+            say("the login window's picture: the JPEG");
         }
 
         say("== fix273t: the home belongs to the user; container roots exist");
