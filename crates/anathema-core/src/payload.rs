@@ -68,7 +68,7 @@ macro_rules! patch {
 
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
-const PATCHES: [Patch; 20] = [
+const PATCHES: [Patch; 22] = [
     // CoreDisplay keeps IOPresentment off when no framebuffer's class name is Intel's, AMD's, NVIDIA's or Apple's paravirtual
     // one. The byte is what its classifier answers for "none of them" (1, unknown); 2 is the integrated GPU's answer, without
     // naming our classes after a GPU maker. It only lets CoreDisplay look for display pipes: at every start it goes back to
@@ -111,6 +111,12 @@ const PATCHES: [Patch; 20] = [
     // the processor's own name where AppleSystemInfo's table of Apple's chips says "Unknown": the whole of CopyCPUKind
     // is replaced by tools/m27/r273/pipeline/cpuname.c. The expected bytes are only the beginning of what it replaces.
     Patch { file: ".01", at: 381049128, old: &[0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18, 0x41, 0x89, 0xfd, 0x48, 0x8b, 0x05, 0x9d], old_sha256: None, must_fit: true, new: include_bytes!("../../../tools/m27/r273/pipeline/cpuname.26C62.bin"), what: "fix273cn AppleSystemInfo processor name from the processor" },
+    // SECURITY, this tightens a check: Security.framework leaves out the contents of a bundle on the root file system, on a
+    // Mac the sealed system volume. Anathema has one volume, so no app's contents were checked. Security's import of
+    // statfs goes to tools/m27/r273/pipeline/sysfolders.c now, which leaves the mark of the root file system only on files
+    // in the system folders. The code lies in the zeros behind Security, the six bytes are the linker's stub (jmp *slot).
+    Patch { file: "", at: 142047808, old: &[0; 628], old_sha256: None, must_fit: true, new: include_bytes!("../../../tools/m27/r273/pipeline/sysfolders.26C62.bin"), what: "fix273rf Security: only the system folders count as the root file system" },
+    patch!("", 142046484, [0xff, 0x25, 0x3e, 0xb4, 0x8e, 0x37], [0xe9, 0x27, 0x05, 0x00, 0x00, 0x90], "fix273rf Security: only the system folders count as the root file system (its statfs stub)"),
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
     // no CPU device in OpenCL, as on an arm64 Mac: without Metal, Core Image then draws with its own software renderer
     // instead of libraries that dyld refuses (Preview's pictures were blank). gen_cache.py's opencl_site says it all.
@@ -788,9 +794,11 @@ mod tests {
         let mut theirs: Vec<(String, String, String)> = (2..quoted.len()).filter(|&i| quoted[i].starts_with("fix")).map(|i| (name(quoted[i]), quoted[i - 2].into(), quoted[i - 1].into())).collect();
         assert!(theirs.len() >= 14 && py.contains("what = 'unwind273 "), "gen_cache.py is written differently now");
         let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-        // gen_cache.py works unwind273's bytes out from the cache, and has opencl273's text outside the list
-        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| !["unwind273", "opencl273"].contains(&&*name(p.what))).map(|p| (name(p.what), p.old_sha256.map_or(hex(p.old), |h| format!("sha256{}:{h}", if p.must_fit { "!" } else { "" })), hex(p.new))).collect();
-        assert_eq!(ours.len() + 2, PATCHES.len());
+        // gen_cache.py works unwind273's bytes out from the cache, and has opencl273's text outside the list; fix273rf comes
+        // from sysfolders.py, see the_system_folders_code_is_reached
+        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| !["unwind273", "opencl273", "fix273rf"].contains(&&*name(p.what))).map(|p| (name(p.what), p.old_sha256.map_or(hex(p.old), |h| format!("sha256{}:{h}", if p.must_fit { "!" } else { "" })), hex(p.new))).collect();
+        assert_eq!(ours.len() + 4, PATCHES.len());
+        assert!(py.contains(" + sysfolders.sites(cache):"));
         let cl = PATCHES.iter().find(|p| name(p.what) == "opencl273").unwrap();
         let text = |b: &[u8]| std::str::from_utf8(b).unwrap().trim_matches('\0').to_string();
         assert!(py.contains(&format!("ENGINE = b'\\0{}\\0'", text(cl.old))) && py.contains("new = ENGINE.replace(b'libcld', b'libxld')"));
@@ -805,6 +813,22 @@ mod tests {
         ours.sort();
         assert_eq!(ours, theirs);
         assert!(PATCHES.iter().all(|p| p.old.len() <= p.new.len() && p.old.is_empty() == p.old_sha256.is_some()));
+    }
+
+    /// Security's stub of statfs leads to the first byte of our code, whose last six bytes are that stub again: a jump
+    /// through the same slot. test_sysfolders.py runs the code and compares it with its source.
+    #[test]
+    fn the_system_folders_code_is_reached() {
+        let p: Vec<&Patch> = PATCHES.iter().filter(|p| p.what.starts_with("fix273rf ")).collect();
+        let [code, stub] = p[..] else { panic!("{} patches", p.len()) };
+        let to = |at: u64, b: &[u8]| at as i64 + b.len() as i64 + i64::from(i32::from_le_bytes(b[b.len() - 4..].try_into().unwrap()));
+        assert_eq!((stub.new[0], stub.new[5]), (0xe9, 0x90));
+        assert_eq!(to(stub.at, &stub.new[..5]), code.at as i64);
+        let moved = code.new.len() - 6;
+        assert_eq!((&stub.old[..2], &code.new[moved..moved + 2]), (&[0xff, 0x25][..], &[0xff, 0x25][..]));
+        assert_eq!(to(code.at + moved as u64, &code.new[moved..]), to(stub.at, stub.old));
+        // only zeros are written over, and the stub isn't changed where the code isn't there
+        assert!(code.must_fit && code.old.len() == code.new.len() && code.old.iter().all(|b| *b == 0));
     }
 
     /// The bytes of the icon mask patch: the one call in them goes to CGContextGetCTM's stub,

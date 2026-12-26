@@ -18,6 +18,9 @@ if it is bigger, exactly like the fix passes' `dd conv=notrunc`) and its size at
 import hashlib, mmap, os, re, shutil, struct, subprocess, sys, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # python3 -I leaves it out
+import sysfolders
+
 RESIGN = os.path.normpath(os.path.join(HERE, '..', '..', 'resign_cache.py'))
 
 # the x86_64 cache of builds.conf's M27_BUILD (26C62). The symbol lookup would also patch a newer host's cache without
@@ -52,7 +55,8 @@ ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateE
 
 # (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
 # old covers the patched instruction, for short patches also a neighbour, so a changed function can't match by chance.
-# unwind273 and opencl273 are not in this list: they are data, located by cie_site() and opencl_site().
+# unwind273 and opencl273 are not in this list: they are data, located by cie_site() and opencl_site(). fix273rf neither:
+# sysfolders.py puts our own code behind Security.framework and leads Security's import of statfs to it.
 PATCHES = [
     # An unknown framebuffer counts as an integrated GPU's, so CoreDisplay looks for display pipes; where no driver of ours
     # offers one it goes back to the framebuffer by itself, at every start.
@@ -270,7 +274,7 @@ def main():
     sites = [(cache.symbol(image, func) + off, old, new, what) for image, func, off, old, new, what in PATCHES]
     todo = {DRIVERKIT: [(at, struct.pack('<I', slot).hex(), struct.pack('<I', slot + 8).hex(), f'dext dyld slot of {what}')
                         for at, slot, what in DRIVERKIT_SLOTS]}
-    for va, old, new, what in sites + [cie_site(cache), opencl_site(cache)]:
+    for va, old, new, what in sites + [cie_site(cache), opencl_site(cache)] + sysfolders.sites(cache):
         rel, off, _m = cache.loc(va)
         todo.setdefault(rel, []).append((off, old, new, what))
     for rel in CACHES:
