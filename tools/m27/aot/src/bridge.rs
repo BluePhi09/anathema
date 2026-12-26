@@ -1040,6 +1040,12 @@ const NARROW_RET: &[(&str, char)] = &[
     ("JSValueIsNumber", 'B'), // 10 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
     ("JSValueIsObject", 'B'), // 34 calls: 24 cbz, 0 cmp/tbz, 0 saved; x86 setae al
     ("JSValueIsString", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    // login.framework, only Control Center calls them (user menu in the menu bar). Evidence without reading the x86 code:
+    // login.framework logs each answer; for the same "= NO" genuine and the translated caller took opposite ways, ours as
+    // if YES had come back. So every account counted as disabled and the menu listed nobody.
+    ("LFUserAuthAuthorityContainsBasic", 'B'),
+    ("LFUserAuthAuthorityContainsDisabled", 'B'),
+    ("LFUserHasAuthAuthority", 'B'),
     ("MISProfileSupportsAuxiliarySignature", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
     ("MRContentItemEqualToItem", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setne al
     ("MRDeviceSupportsExternalTouchBarUI", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
@@ -1811,6 +1817,10 @@ mod csig_db_tests {
         // the bridge zero-extends the low byte into a clean 32-bit w0
         let c = super::emit(&[(0, "__ISProcessIsRoot".into())]).1;
         assert!(c.contains("aot_call_generic(c, (u64)t_0); c->x[0] = (u64)(u8)c->x[0];"), "{c}");
+        // Control Center's user menu: a NO read with the rest of eax was a YES, and no user was listed
+        for f in ["_LFUserHasAuthAuthority", "_LFUserAuthAuthorityContainsDisabled", "_LFUserAuthAuthorityContainsBasic"] {
+            assert!(matches!(super::classify(f), super::Kind::RetExt('B')), "{f}");
+        }
         // an unlisted private function with a similar name stays a plain call
         assert!(matches!(super::classify("__ISProcessIsRootX"), super::Kind::Generic));
     }
