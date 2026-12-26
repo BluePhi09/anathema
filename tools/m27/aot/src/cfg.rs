@@ -36,6 +36,8 @@ pub struct Program {
     pub resolved: HashMap<u64, Resolved>,
     /// those of `resolved` that are every table the function has the address of, not one known to be right (`any_base_tables`)
     pub guessed: BTreeSet<u64>,
+    /// `blr`s through a table of offsets, and the labels they call (`called_labels`)
+    pub called: Vec<(u64, Vec<u64>)>,
     /// function starts too small to patch with a 5-byte jmp
     pub tiny: Vec<u64>,
     /// data inside code sections (jump tables, data-in-code): read at run time, so the
@@ -123,6 +125,7 @@ impl Program {
             unit_of: HashMap::new(),
             resolved: HashMap::new(),
             guessed: BTreeSet::new(),
+            called: vec![],
             tiny: vec![],
             data: dic.iter().map(|&(a, l)| (a, a + l)).collect(),
             eh: crate::eh::EhInfo::parse(m),
@@ -192,6 +195,10 @@ impl Program {
                 starts.insert(t);
             }
         }
+        if m.func_starts.is_empty() {
+            let trie = m.exports_trie.and_then(|(o, n)| m.data.get(o as usize..(o as usize).checked_add(n as usize)?)).unwrap_or(&[]);
+            starts.extend(crate::entries::exports(trie).into_iter().map(|o| m.base.wrapping_add(o)).filter(|&t| p.in_code(t) && p.runs_as_code(t)));
+        }
         let bases = p.label_bases(m, &starts);
         for (l, _) in &bases {
             starts.remove(l);
@@ -214,6 +221,12 @@ impl Program {
         // (after the last pass: it takes the constants out of the code, and a second pass did not find them again. They
         // stayed functions without an instruction: Blender's .Lcoeffs_it8 of FFmpeg)
         p.constants_in_code(m, reads.0, reads.1);
+        // (after the scans too: as starts they would cut the function in two)
+        p.called = p.called_labels(m);
+        p.starts.extend(p.called.iter().flat_map(|c| &c.1));
+        if m.func_starts.is_empty() {
+            p.starts.extend(p.formed_functions());
+        }
         p.data.sort();
         // jump tables and data-in-code are read at run time: never treat them as functions
         // (an entry jmp patched there would corrupt the data)
@@ -606,6 +619,173 @@ impl Program {
         self.guessed = guessed;
         self.data.extend(tabs);
         (reads, joins)
+    }
+
+    /// The labels that `blr`s call through a table of offsets, by `blr`: dav1d's save_tmvs_neon picks one of five local
+    /// routines by block size (`add x11, x8, w11, uxtw #3; ldrsw x11, [x11, #4]; add x11, x8, x11; blr x11`). The labels are
+    /// no functions of any list, and the runtime ended the program at the first call.
+    fn called_labels(&self, m: &Macho) -> Vec<(u64, Vec<u64>)> {
+        let mut out = vec![];
+        for (&a, (_, ins)) in &self.insns {
+            let Insn::Blr { rn } = *ins else { continue };
+            // the last write of a register before `to`, on the straight way there
+            let def = |reg: u8, to: u64| {
+                for (&x, (_, i)) in self.insns.range(to.saturating_sub(256)..to).rev() {
+                    let mut w = vec![];
+                    writes(i, &mut w);
+                    if w.contains(&reg) {
+                        return Some((x, i));
+                    }
+                    if matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Bl { .. } | Insn::Blr { .. } | Insn::Ret { .. }) {
+                        break;
+                    }
+                }
+                None
+            };
+            let sum = |i: &Insn| match *i {
+                Insn::AddSubSh { sf: true, sub: false, set: false, rn, rm, sh: crate::decode::Sh::Lsl, amt, .. } => Some((rn, rm, amt)),
+                Insn::AddSubExt { sf: true, sub: false, set: false, rn, rm, amt, .. } => Some((rn, rm, amt)),
+                _ => None,
+            };
+            let Some((x, i)) = def(rn, a) else { continue };
+            let Some((p, q, 0)) = sum(i) else { continue };
+            for (base, off) in [(p, q), (q, p)] {
+                let Some((y, &Insn::Ld { size: 2, sext, rn: at, addr, .. })) = def(off, x) else { continue };
+                let (first, step) = match addr {
+                    Addr::Reg { amt: 2, .. } if at == base => (0, 4),
+                    Addr::Imm { off, mode: Mode::Offset } => match def(at, y).and_then(|(_, i)| sum(i)) {
+                        Some((b, _, k)) if b == base && k >= 2 => (off as u64, 1 << k),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                let Some(tab) = self.only_constant(m, base, a).filter(|_| sext != 0) else { continue };
+                let (lo, hi) = self.listed(m, a);
+                let mut ts = BTreeSet::new();
+                for k in 0..256 {
+                    let e = tab + first + k * step;
+                    if k > 0 && self.starts.contains(&e) || m.sect_at(e).map(|s| s.addr) != m.sect_at(tab).map(|s| s.addr) {
+                        break;
+                    }
+                    let Some(t) = m.r32(e).map(|v| tab.wrapping_add(v as i32 as i64 as u64)) else { break };
+                    // a routine of its own, in the same function: nothing before it runs on into it
+                    let ends = self.insns.range(..t).next_back().is_some_and(|(_, (_, i))| matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. }));
+                    if t < lo || t >= hi || !self.insns.contains_key(&t) || !ends {
+                        break;
+                    }
+                    ts.insert(t);
+                }
+                if !ts.is_empty() {
+                    out.push((a, ts.into_iter().collect()));
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Functions of a program without LC_FUNCTION_STARTS (Chromium and Electron link that way) that only have their address
+    /// taken in code: every callback. Nothing else says they are functions, and the runtime ended the program at the first
+    /// one it called. An address too many is an entry nobody uses, but constants must not get an entry jump written over them.
+    fn formed_functions(&self) -> BTreeSet<u64> {
+        let cases: std::collections::HashSet<u64> = self.resolved.values().flat_map(|r| if let Resolved::Table(ts) = r { &ts[..] } else { &[] }).copied().collect();
+        let mut formed: BTreeMap<u64, bool> = BTreeMap::new();
+        let mut page = [None::<u64>; 32];
+        for (&a, (_, ins)) in &self.insns {
+            let (rd, t) = match *ins {
+                Insn::Adr { rd, imm } => (rd, Some((a as i64 + imm) as u64)),
+                Insn::AddSubImm { sf: true, sub: false, set: false, rd, rn, imm } => (rd, page.get(rn as usize).copied().flatten().map(|p| p.wrapping_add(imm as u64))),
+                Insn::Ret { .. } | Insn::B { .. } | Insn::Br { .. } => {
+                    page = [None; 32];
+                    continue;
+                }
+                _ => (31, None),
+            };
+            let mut w = vec![];
+            writes(ins, &mut w);
+            w.iter().filter(|&&r| r < 32).for_each(|&r| page[r as usize] = None);
+            if let Insn::Adrp { rd, imm } = *ins {
+                page[rd as usize & 31] = Some(((a & !0xfff) as i64 + imm) as u64);
+            }
+            if let Some(t) = t.filter(|&t| t % 4 == 0 && self.insns.contains_key(&t) && !self.starts.contains(&t) && !cases.contains(&t)) {
+                *formed.entry(t).or_default() |= self.loaded_from(rd, a);
+            }
+        }
+        let known = |t: u64| self.data.iter().any(|&(s, e)| t >= s && t < e);
+        // (a call that never returns ends a function too)
+        let ends = |t: u64| {
+            let before = self.insns.range(..t).rev().find(|(_, (w, _))| *w != 0xd503_201f && *w != 0);
+            before.map_or(true, |(_, (_, i))| matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Bl { .. } | Insn::Exc { .. } | Insn::Unsup(_)))
+        };
+        formed.into_iter().filter(|&(t, read)| !read && !known(t) && ends(t) && self.runs_as_code(t)).map(|f| f.0).collect()
+    }
+
+    /// True if a load close behind `a` reads through register `reg`, before something else is in it.
+    fn loaded_from(&self, reg: u8, a: u64) -> bool {
+        for (_, (_, i)) in self.insns.range(a + 4..a + 132) {
+            if loads(i).is_some_and(|l| l.0 == Some(reg)) {
+                return true;
+            }
+            let mut w = vec![];
+            writes(i, &mut w);
+            if w.contains(&reg) || matches!(i, Insn::Ret { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Bl { .. } | Insn::Blr { .. }) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// True if the words from `t` on, up to where the flow ends, are all instructions.
+    fn runs_as_code(&self, t: u64) -> bool {
+        for k in 0..32 {
+            match self.insns.get(&(t + 4 * k)) {
+                None | Some((_, Insn::Unsup(_) | Insn::Exc { kind: crate::decode::ExcKind::Udf, .. })) => return false,
+                Some((_, Insn::Ret { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Exc { .. })) => return true,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// The function around `a` by LC_FUNCTION_STARTS; without that list its range and the neighbourhood.
+    fn listed(&self, m: &Macho, a: u64) -> (u64, u64) {
+        let sect = self.code.iter().find(|c| a >= c.0 && a < c.1).copied().unwrap_or((a, a + 4));
+        if m.func_starts.is_empty() {
+            let s = self.starts.range(..=a).next_back().copied().unwrap_or(a);
+            return (s.saturating_sub(Self::NEAR).max(sect.0), (self.range_end(s) + Self::NEAR).min(sect.1));
+        }
+        let i = m.func_starts.partition_point(|&f| f <= a);
+        let lo = if i > 0 { m.func_starts[i - 1] } else { sect.0 };
+        (lo.max(sect.0), m.func_starts.get(i).map_or(sect.1, |&n| n.min(sect.1)))
+    }
+
+    /// The address a register holds at `a` if every write of it in the function before `a` gives the same one.
+    fn only_constant(&self, m: &Macho, reg: u8, a: u64) -> Option<u64> {
+        let (mut page, mut val) = (None, None);
+        for (&x, (_, i)) in self.insns.range(self.listed(m, a).0..a) {
+            let v = match *i {
+                Insn::Adrp { rd, imm } if rd == reg => {
+                    page = Some(((x & !0xfff) as i64 + imm) as u64);
+                    continue;
+                }
+                Insn::Adr { rd, imm } if rd == reg => (x as i64 + imm) as u64,
+                Insn::AddSubImm { sf: true, sub: false, set: false, rd, rn, imm } if rd == reg && rn == reg && page.is_some() => page.take()? + imm as u64,
+                _ => {
+                    let mut w = vec![];
+                    writes(i, &mut w);
+                    if w.contains(&reg) {
+                        // another function's, or a value we don't know
+                        (page, val) = (None, None);
+                    }
+                    continue;
+                }
+            };
+            if val.is_some_and(|o| o != v) {
+                return None;
+            }
+            val = Some(v);
+        }
+        val.filter(|_| page.is_none())
     }
 
     /// Constants between functions that hand-written assembly loads by address (`adr x2, coeffs; ld1 {v0.4s-v3.4s}, [x2]`),
@@ -2471,6 +2651,38 @@ pub(crate) mod tests {
         code.insert(1, 0x9104_096b);
         let p = with_table(&code, &[], &[0, 1, 3, 4]);
         assert_eq!(cases(&p, 7), Some(vec![9, 10, 12, 13]));
+    }
+
+    #[test]
+    fn labels_called_through_a_table_of_offsets() {
+        // dav1d's save_tmvs_neon. The table: {number, label - table} for each block size
+        //   0: adrp x8, table  1: add x8, x8, #0x100  2: add x11, x8, w0, uxtw #3  3: ldrsw x11, [x11, #4]
+        //   4: add x11, x8, x11  5: blr x11  6: ret  7: nop; ret (label)  9: ret (label)  10: another function
+        let mut code = vec![0x9000_0028, 0x9104_0108, 0x8b20_4d0b, 0xb980_056b, 0x8b0b_010b, 0xd63f_0160];
+        code.extend([RET, 0xd503_201f, RET, RET, RET]);
+        let to = |i: u64| ((CODE + 4 * i) as u32).wrapping_sub(0x4100).to_le_bytes();
+        let table: Vec<u8> = [[7, 0, 0, 0], to(7), [9, 0, 0, 0], to(9), [1, 0, 0, 0], to(10)].concat();
+        let p = with_table(&code, &[CODE, CODE + 40], &table);
+        assert_eq!(p.called, vec![(CODE + 20, vec![CODE + 28, CODE + 36])]);
+        assert!(p.entry_of.contains_key(&(CODE + 28)) && p.entry_of.contains_key(&(CODE + 36)));
+    }
+
+    #[test]
+    fn callbacks_of_a_program_without_function_starts() {
+        //   0: adrp x0, code page  1: mov x2, x3  2: add x0, x0, 9  3: adr x1, 10  4: adr x3, 12  5: ldr w4, [x3]  6: ret
+        //   7: nop  8: ret  9: ret (callback)  10: nop  11: ret (10: callback)  12: 1.0, ret (constant)
+        let mut code = vec![0x9000_0000, 0xaa03_03e2, 0x9104_9000, 0x1000_00e1, 0x1000_0103, 0xb940_0064];
+        code.extend([RET, 0xd503_201f, RET, RET, 0xd503_201f, RET, 0x3f80_0000, RET]);
+        let is = |p: &Program, i: u64| p.entry_of.contains_key(&(CODE + 4 * i));
+        let p = with_table(&code, &[], &[]);
+        assert_eq!([7, 9, 10, 12].map(|i| is(&p, i)), [false, true, true, false]);
+        // a constant that looks like an instruction, but is read
+        code[12] = 0xd503_201f;
+        assert!(!is(&with_table(&code, &[], &[]), 12));
+        code[5] = 0xd503_201f;
+        assert!(is(&with_table(&code, &[], &[]), 12));
+        // the list says it all where there is one
+        assert!(!is(&with_table(&code, &[CODE], &[]), 9));
     }
 
     #[test]

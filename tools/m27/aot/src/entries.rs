@@ -273,6 +273,38 @@ fn put_uleb(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
+/// The addresses (offsets from the image base) of the exports in `trie` that are this image's own.
+pub fn exports(trie: &[u8]) -> Vec<u64> {
+    let uleb = |p: usize| if p < trie.len() && trie[p..].iter().take(10).any(|b| b & 0x80 == 0) { Some(crate::macho::uleb(trie, p)) } else { None };
+    let mut out = vec![];
+    let mut seen = BTreeSet::from([0usize]);
+    let mut todo = vec![0usize];
+    let mut node = |at: usize, todo: &mut Vec<usize>| -> Option<()> {
+        let (size, p) = uleb(at)?;
+        let end = p.checked_add(size as usize)?;
+        if size > 0 {
+            let (flags, q) = uleb(p)?;
+            if flags & 0x08 == 0 && flags & 3 != 2 {
+                out.push(uleb(q)?.0);
+            }
+        }
+        let mut p = end + 1;
+        for _ in 0..*trie.get(end)? {
+            p += trie.get(p..)?.iter().position(|&b| b == 0)? + 1;
+            let (off, q) = uleb(p)?;
+            p = q;
+            if seen.insert(off as usize) {
+                todo.push(off as usize);
+            }
+        }
+        Some(())
+    };
+    while let Some(at) = todo.pop() {
+        node(at, &mut todo);
+    }
+    out
+}
+
 /// `trie` with every export that names a key of `stubs` (both are offsets from the image base) moved to its value,
 /// and how many there were.
 pub fn retarget_exports(trie: &[u8], stubs: &HashMap<u64, u64>) -> Result<(Vec<u8>, usize), String> {
@@ -465,5 +497,9 @@ mod tests {
         assert_eq!((n, find(&out, "_ab"), find(&out, "_ac")), (1, 0x10, 0x1234_5678));
         assert_eq!(retarget_exports(&t, &HashMap::from([(0x30, 1)])).unwrap(), (t.clone(), 0));
         assert!(retarget_exports(&t[..8], &HashMap::from([(0x20, 1)])).is_err(), "a trie that ends early");
+        let mut e = exports(&out);
+        e.sort();
+        assert_eq!(e, vec![0x10, 0x1234_5678]);
+        assert_eq!(exports(&t[..8]), vec![], "a trie that ends early");
     }
 }

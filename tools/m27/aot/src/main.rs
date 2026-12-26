@@ -652,6 +652,7 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
                 cfg::Resolved::Table(ts) => println!("{a:x}\ttable {}", ts.iter().map(|t| format!("{t:x}")).collect::<Vec<_>>().join(",")),
             }
         }
+        p.called.iter().for_each(|(a, ts)| println!("{a:x}\tcalls {}", ts.iter().map(|t| format!("{t:x}")).collect::<Vec<_>>().join(",")));
         p.guessed.iter().for_each(|a| println!("{a:x}\tguessed"));
         p.unresolved_tables().iter().for_each(|a| println!("{a:x}\tnot followed"));
         return Ok(());
