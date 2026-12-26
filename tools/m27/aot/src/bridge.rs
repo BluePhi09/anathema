@@ -1003,39 +1003,81 @@ const SWIFT_BOOL: &[&str] = &[
 /// return path with nothing wider before it (`sete al`, `mov al, 1`, `and al, 1`, `mov al, byte ptr [..]`), and an arm64
 /// call site consumes w0 unextended (cbz/cbnz/cmp/tbz on a high bit, or moved into another register). Wrongly listing a
 /// function that returns int would truncate its result. The comments give the arm64 call sites in the 1,008
-/// aot_targets.txt binaries (m27 26C60 host) and the last x86 write.
+/// aot_targets.txt binaries (m27 26C60 host) and the last x86 write. Entries that also say "measured" or "read only" come
+/// from one pass over every C function those programs import (26C62): measured = called in a 26C62 VM and the whole of rax
+/// looked at, clean = no junk in the cases tried (another path of the function still writes al alone), read only = from the
+/// two sides' code. `M27AOT_NARROW_LOG=1` makes a running program name its candidates (those listed here too).
 const NARROW_RET: &[(&str, char)] = &[
+    ("AFSetGlobalState", 'B'), // 4 calls: 0 cbz, 2 cmp/tbz, 2 saved; x86 mov al, byte; read only
+    ("AKSIdentityGetSessionTimeWindows", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("AXAskShouldHideOptions", 'B'), // 6 calls: 2 cbz, 4 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("AnalyticsIsEventUsed", 'B'), // 26 calls: 23 cbz, 0 cmp/tbz, 3 saved; x86 mov al, 0x1; read only
+    ("AnalyticsRolloverEvents", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("AnalyticsSendEventLazy", 'B'), // 135 calls: 3 cbz, 2 cmp/tbz, 20 saved; x86 setcc or and 1 to al; read only
     ("BUIsRunningTests", 'B'), // 17 calls: 4 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("CACornerRadiiEqualToRadii", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
     ("CGColorSpaceEqualToColorSpace", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CGColorTransformConvertRequired", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("CGContextGetAllowsAntialiasing", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("CGContextGetAllowsFontSmoothing", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("CGContextGetShouldSmoothFonts", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CGDisplayUsesInvertedPolarity", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
     ("CGFloatIsValid", 'B'), // 5 calls: 4 cbz, 0 cmp/tbz, 1 saved; x86 setl al
     ("CGFloatNearlyEqualToFloatWithTolerance", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 1 saved; x86 and al, 0x1
+    ("CGSEventIsAppUnresponsive", 'B'), // 7 calls: 2 cbz, 3 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("CGSInputButtonState", 'B'), // 3 calls: 1 cbz, 1 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
     ("CGSInputModifierKeyState", 'B'), // 187 calls: 38 cbz, 71 cmp/tbz, 42 saved; x86 mov al, byte ptr [mem]
+    ("CGSIsHotKeyEnabled", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("CGSIsMenuBarVisibleOnSpace", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
     ("CGSIsScreenWatcherPresent", 'B'), // 12 calls: 4 cbz, 0 cmp/tbz, 3 saved; x86 mov al, byte ptr [mem]
     ("CGSIsSecureEventInputSet", 'B'), // 6 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte ptr [mem]
+    ("CGSIsSymbolicHotKeyEnabled", 'B'), // 12 calls: 10 cbz, 1 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
     ("CGSServerMightHaveAcceleration", 'B'), // 8 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
     ("CGSServerOperationState", 'B'), // 23 calls: 7 cbz, 3 cmp/tbz, 4 saved; x86 mov al, byte ptr [mem]
+    ("CGSSessionSetCurrentSessionWorkspaceNotificationConnectionID", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("CKConvertFileToChunked", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("CP_GetXPCSuccess", 'B'), // 15 calls: 1 cbz, 0 cmp/tbz, 13 saved; x86 setne al
     ("CP_RemoveSystemProfileWithIdentifier", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("CP_RemoveUserProfileWithIdentifier", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1; read only
+    ("CSArchitectureMatchesArchitecture", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("CSDBRecordSaveStore", 'B'), // 16 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
+    ("CSFDEGetPassphrase", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("CSIsNull", 'B'), // 19 calls: 3 cbz, 1 cmp/tbz, 1 saved; x86 sete al
+    ("CSUUIDStringToCFUUIDBytes", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("CTFontDescriptorIsVisible", 'B'), // 4 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("CTFontGetGlyphsForLongCharacters", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 sete al
+    ("CTFontHasExuberatedLineHeight", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("CTFontIsSystemUIFont", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("CTFontShouldAntiAlias", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CTLineIsRightToLeft", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
     ("ColorSyncGetDisplayTransferFormulaFromVCGT", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("DFRPlacementIsVisible", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
     ("DFRPresentationModeIsConfigured", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
     ("DeviceOSVersionAtOrLaterEx", 'B'), // 15 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setae al
+    ("DisplayServicesCanChangeBrightness", 'B'), // 5 calls: 4 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("EAPOLPacketIsValid", 'B'), // 4 calls: 0 cbz, 1 cmp/tbz, 3 saved; x86 mov al, 0x1; read only
+    ("EAPOLPacketValid", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("FCAppIsSigned", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
+    ("FCAppIsSignedByApple", 'B'), // 4 calls: 3 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
+    ("FCHasAppLaunchRestrictions", 'B'), // 4 calls: 0 cbz, 3 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
+    ("FCIsAppAllowedToLaunchExt", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a yes
     ("FeatureStyleAttributesFind", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 setne al
+    ("GEOBZ2Compress", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("GEOBZ2Uncompress", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("GKAtomicCompareAndSwap32", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 sete al
     ("GKAtomicCompareAndSwap32Barrier", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("IOPMFeatureIsAvailable", 'B'), // 10 calls: 3 cbz, 1 cmp/tbz, 2 saved; x86 setcc or and 1 to al; read only
     ("IOPMGetCapabilitiesDescription", 'B'), // 9 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 setle al
+    ("IOPMGetUUID", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("IOPMIsADarkWake", 'B'), // 40 calls: 12 cbz, 11 cmp/tbz, 7 saved; x86 sete al
+    ("IOPMIsASilentWake", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; measured clean in the cases tried
     ("IOPMIsASleep", 'B'), // 19 calls: 9 cbz, 0 cmp/tbz, 3 saved; x86 sete al
     ("IOPMUserIsActive", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 mov al, byte ptr [mem]
     ("IOPSDrawingUnlimitedPower", 'B'), // 6 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 mov al, 0x1
+    ("IOParseBootArgNumber", 'B'), // 125 calls: 59 cbz, 5 cmp/tbz, 13 saved; x86 setcc or and 1 to al; read only
+    ("IOParseBootArgString", 'B'), // 10 calls: 10 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("IapAuthCertSerial", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("IsConfigurationAllowed", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("JSValueIsBoolean", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
     ("JSValueIsNumber", 'B'), // 10 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
     ("JSValueIsObject", 'B'), // 34 calls: 24 cbz, 0 cmp/tbz, 0 saved; x86 setae al
@@ -1046,8 +1088,18 @@ const NARROW_RET: &[(&str, char)] = &[
     ("LFUserAuthAuthorityContainsBasic", 'B'),
     ("LFUserAuthAuthorityContainsDisabled", 'B'),
     ("LFUserHasAuthAuthority", 'B'),
+    ("MGGetBoolAnswer", 'B'), // 100 calls: 10 cbz, 20 cmp/tbz, 29 saved; x86 setcc or and 1 to al; read only
+    ("MGIsDeviceOfType", 'B'), // 4 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 setcc or and 1 to al; read only
+    ("MGIsDeviceOneOfType", 'B'), // 13 calls: 0 cbz, 9 cmp/tbz, 4 saved; x86 setcc or and 1 to al; read only
+    ("MIDIConfigExists", 'B'), // 4 calls: 3 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("MISProfileSupportsAuxiliarySignature", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("MKBScreenLockEnabled", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a yes
+    ("MRAVOutputDeviceCanRelayCommunicationChannel", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
+    ("MRAVOutputDeviceIsGroupable", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
+    ("MRAVOutputDeviceIsProxyGroupPlayer", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("MRContentItemEqualToItem", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("MRContentItemGetHasDuration", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("MRContentItemGetHasElapsedTime", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("MRDeviceSupportsExternalTouchBarUI", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("MRMediaRemoteAirPlayReceiverGetIsGroupLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("MRMediaRemoteApplicationIsAirPlayReceiver", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
@@ -1058,50 +1110,127 @@ const NARROW_RET: &[(&str, char)] = &[
     ("MRMediaRemoteApplicationIsSystemPodcastApplication", 'B'), // 7 calls: 0 cbz, 0 cmp/tbz, 6 saved; x86 setne al
     ("MRMediaRemoteErrorCodeIsInformational", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setb al
     ("MRMediaRemoteGetLocalGroupContainsDiscoverableGroupLeader", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("MRMediaRemoteGetLocalIsProxyGroupPlayer", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1; measured: junk above a yes
     ("MRMediaRemoteGetParentGroupContainsDiscoverableGroupLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("MRMediaRemoteIsClusterLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("MRMediaRemoteParentGroupSupportsGroupCohesion", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("MRMediaRemotePlaybackStateIsAdvancing", 'B'), // 8 calls: 1 cbz, 2 cmp/tbz, 3 saved; x86 sete al
+    ("MRSystemAppPlaybackQueueIsRequestingImmediatePlayback", 'B'), // 15 calls: 0 cbz, 0 cmp/tbz, 10 saved; x86 setcc or and 1 to al; read only
+    ("MessagePathEndsWith", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("MobileGestalt_get_appleInternalInstallCapability", 'B'), // 7 calls: 4 cbz, 2 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_batteryIsCharging", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
+    ("MobileGestalt_get_cameraButtonCapability", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_containsCellularRadioCapability", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_deviceIsPortableMac", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_deviceSupportsActionAfterPowerConnect", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_deviceSupportsApplePencil", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_deviceSupportsClosedLoopHaptics", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_externalPowerSourceConnected", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a yes
+    ("MobileGestalt_get_internalBuild", 'B'), // 9 calls: 8 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_isSimulator", 'B'), // 4 calls: 0 cbz, 4 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_pearlIDCapability", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_researchFuse", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_signingFuse", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a yes
+    ("MobileGestalt_get_touchIDCapability", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
+    ("MobileGestalt_get_wapiCapability", 'B'), // 24 calls: 13 cbz, 3 cmp/tbz, 8 saved; x86 setcc or and 1 to al; measured: junk above a no
     ("ODSessionNodeNameIsLocal", 'B'), // 8 calls: 3 cbz, 0 cmp/tbz, 4 saved; x86 mov al, 0x1
+    ("ODTrustInfoCopy", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("OctagonPlatformSupportsSOS", 'B'), // 11 calls: 9 cbz, 2 cmp/tbz, 0 saved; x86 mov al, byte; measured: junk above a yes
+    ("PCSIdentityHaveiCloudIdentityLocally", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("PCSServiceItemEscrowManateeIdentityByName", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("PCSServiceItemTypeIsManatee", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
     ("PCSServiceItemTypeIsShareableManatee", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("PKApplicationMessageSourceFromString", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("PKDeviceHasInternalBatteryAndIsUnplugged", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
+    ("PKRestrictionsRecoveryOptionTypeFromString", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("SACScreenLockEnabled", 'B'), // 5 calls: 2 cbz, 3 cmp/tbz, 0 saved; x86 mov al, byte; measured: junk above a no
     ("SESInternalVariant", 'B'), // 10 calls: 8 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("SIGetInvalidTermUpdateSet", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("SIIndexIsLowLatency", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
+    ("SIPersistentIDStoreIsLocal", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
     ("SIPersistentIDStoreSupportsDirMap", 'B'), // 4 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("SIQueryAddResultFilter", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("SIResultQueueSetWakeupTrigger", 'B'), // 6 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
     ("SISupportsFastScoping", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("SLSDisplayCalibrationToolboxCommand", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
+    ("SLSDisplayIsPerPresetUserAdjustmentSupported", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; read only
+    ("SLSDisplayIsPresentationDisplay", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; measured clean in the cases tried
+    ("SLSDisplayIsUserAdjustmentValid", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte; read only
+    ("SLSDisplayIsUserAdjustmentValidForAnyPreset", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
+    ("SLSDisplayIsUserAdjustmentValidForPreset", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
+    ("SLSGetAppearanceThemeSwitchesAutomatically", 'B'), // 6 calls: 3 cbz, 2 cmp/tbz, 1 saved; x86 mov al, byte; measured clean in the cases tried
     ("SLSGetSystemUIHasRTLDirectionLegacy", 'B'), // 10 calls: 0 cbz, 0 cmp/tbz, 6 saved; x86 mov al, byte ptr [mem]
     ("SLSIsDisplayModeProMotion", 'B'), // 4 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setne al
+    ("SLSSidecarGestureEventsSupported", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; measured clean in the cases tried
+    ("SLSWindowIteratorIsInSpace", 'B'), // 5 calls: 1 cbz, 1 cmp/tbz, 3 saved; x86 mov al, 0x1; read only
     ("SOSBSKBHasRecoveryKey", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 and al, cl
+    ("SOSCCIsSOSTrustAndSyncingEnabled", 'B'), // 14 calls: 13 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte; measured: junk above a no
+    ("SOSCCIsSOSTrustAndSyncingEnabledCachedValue", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; measured: junk above a no
+    ("SOSCCRemoveThisDeviceFromCircle", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
     ("SOSCompatibilityModeEnabled", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte ptr [mem]
     ("SecFrameworkIsDNSName", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("SecFrameworkIsIPAddress", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("SecItemBackupWithRegisteredBackups", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
     ("SecItemBackupWithRegisteredViewBackup", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
     ("SecureBackupIsDBREnabled", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("VerifyCertAuthority", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("VerifyCertSerialNumber", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("VerifyNonceSigned", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("WKBooleanGetValue", 'B'), // 32 calls: 4 cbz, 4 cmp/tbz, 16 saved; x86 mov al, byte ptr [mem]
+    ("WKBundleFrameIsMainFrame", 'B'), // 6 calls: 6 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("XTRemoveFonts", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("_CFPreferencesWriteDomainDictionaryToPath", 'B'), // 72 calls: 44 cbz, 8 cmp/tbz, 17 saved; x86 mov al, byte ptr [mem]
     ("_CPSEqualProcess", 'B'), // 17 calls: 10 cbz, 0 cmp/tbz, 4 saved; x86 sete al
+    ("_DFRControlStripPlacementIsVisible", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
+    ("_FTAreIDsEquivalent", 'B'), // 4 calls: 3 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("_IOHIDIsRestrictedRemappingProperty", 'B'), // 3 calls: 2 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("_ISProcessIsRoot", 'B'), // iconservicesagent `bl; cbz w0` in listener:shouldAcceptNewConnection:; x86 `or al, cl; and al, 1` over a dword load
+    ("_NETRBClientStartService", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
     ("_NSStringHasRightToLeftBaseWritingDirectionAtIndex", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
+    ("_NodeIconIsFetched", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 setcc or and 1 to al; read only
+    ("_PCSIdentityIsManatee", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("_PCSIdentityValidate", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("_ZN2PB6Reader9placeMarkERNS_10ReaderMarkE", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("_ZNK32pxrInternal__aapl__pxrReserved__8Sdf_PoolINS_15Sdf_PathPrimTagELj24ELj8ELj16384EE6HandlecvbEv", 'B'), // 6 calls: 6 cbz, 0 cmp/tbz, 0 saved; x86 setne al
     ("_ZNK32pxrInternal__aapl__pxrReserved__8Sdf_PoolINS_15Sdf_PathPropTagELj24ELj8ELj16384EE6HandlecvbEv", 'B'), // 174 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setne al
     ("_ZNSt3__115recursive_mutex8try_lockEv", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
     ("_ZNSt3__15mutex8try_lockEv", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("_availability_version_check", 'B'), // 72 calls: 0 cbz, 0 cmp/tbz, 72 saved; x86 setcc or and 1 to al; read only
+    ("_chunk_support_convert_tracepoint", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("_dispatch_is_multithreaded", 'B'), // 72 calls: 18 cbz, 0 cmp/tbz, 54 saved; x86 and al, 0x1
+    ("_mthid_anyAvailableDevice", 'B'), // 9 calls: 6 cbz, 3 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
     ("_mthid_isPathCollection", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 setne al
     ("_mthid_pathIsTouching", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
     ("_mthid_pathWasRejected", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("_os_feature_enabled_impl", 'B'), // airportd, log, identityservicesd and ~93 more (identityservicesd deadlocked on a stale-true feature: dispatch_sync on its own queue); x86 setle al, rax upper = a pointer from an earlier call
+    ("_os_trace_atm_diagnostic_config", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; measured clean in the cases tried
     ("_os_trace_basesystem_storage_available", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("_os_trace_kic_mode", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("_os_trace_personas_in_oslog_enabled", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("_set_user_dir_suffix", 'B'), // 51 calls: 38 cbz, 6 cmp/tbz, 3 saved; x86 mov al, 0x1; read only
     ("_xpc_runtime_is_app_sandboxed", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("addCollectionFile", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("addKernelFile", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("addKextDataFile", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("addPrelinkInfo", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("addSegmentData", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("am_CGFloatAlmostEqual", 'B'), // 6 calls: 1 cbz, 2 cmp/tbz, 2 saved; x86 and al, 0x1
+    ("analytics_is_event_used", 'B'), // 12 calls: 12 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("analytics_send_event_lazy", 'B'), // 11 calls: 0 cbz, 6 cmp/tbz, 5 saved; x86 setcc or and 1 to al; read only
     ("ardlog_should_oslog", 'B'), // 88 calls: 87 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("canLogAtLevel", 'B'), // 26 calls: 25 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("ccder_blob_decode_bitstring", 'B'), // 8 calls: 8 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("ccder_blob_decode_len", 'B'), // 11 calls: 5 cbz, 6 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("ccder_blob_decode_range", 'B'), // 62 calls: 10 cbz, 50 cmp/tbz, 2 saved; x86 mov al, 0x1; read only
+    ("ccder_blob_decode_sequence_tl", 'B'), // 14 calls: 10 cbz, 4 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("ccder_blob_decode_tag", 'B'), // 14 calls: 6 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("ccder_blob_decode_tl", 'B'), // 152 calls: 129 cbz, 18 cmp/tbz, 5 saved; x86 mov al, 0x1; read only
     ("ccder_blob_decode_uint64", 'B'), // 8 calls: 7 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("ccder_blob_encode_body", 'B'), // 11 calls: 5 cbz, 2 cmp/tbz, 4 saved; x86 setcc or and 1 to al; read only
+    ("ccder_blob_encode_body_tl", 'B'), // 11 calls: 6 cbz, 5 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("ccder_blob_encode_implicit_raw_octet_string", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("ccder_blob_encode_implicit_uint64", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("ccder_blob_encode_tl", 'B'), // 30 calls: 21 cbz, 5 cmp/tbz, 4 saved; x86 mov al, 0x1; read only
     ("ccder_blob_reserve_tl", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("cryptex_asset_is_open", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setns al
     ("cryptex_asset_type_is_cryptex1", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 or al, cl
@@ -1110,20 +1239,67 @@ const NARROW_RET: &[(&str, char)] = &[
     ("cryptex_core_is_sealed", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("cryptex_session_core_get_admin_user", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
     ("cryptex_session_core_get_preset_user", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("dispatch_data_apply", 'B'), // 11 calls: 0 cbz, 0 cmp/tbz, 5 saved; x86 mov al, 0x1; read only
+    ("findBestKextArch", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("findNandExporter_tunnel", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("findNandExporter_userClient", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("isPad", 'B'), // 53 calls: 13 cbz, 38 cmp/tbz, 2 saved; x86 setcc or and 1 to al; read only
+    ("isPhone", 'B'), // 33 calls: 8 cbz, 12 cmp/tbz, 11 saved; x86 setcc or and 1 to al; read only
+    ("kdebug_is_enabled", 'B'), // 26 calls: 26 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; measured clean in the cases tried
+    ("ktrace_file_supports_continuous_time", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("managed_event_fetch", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
     ("mobileactivationErrorHasDomainAndErrorCode", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("ne_is_sockaddr_valid", 'B'), // 4 calls: 3 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
+    ("ne_session_fallback_advisory", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
+    ("ne_session_get_boot_session_uuid", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("ne_tracker_validate_domain", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("nelog_is_debug_logging_enabled", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
+    ("nelog_is_extra_vpn_logging_enabled", 'B'), // 3 calls: 1 cbz, 2 cmp/tbz, 0 saved; x86 mov al, 0x1; measured clean in the cases tried
+    ("nw_activity_is_activated", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; read only
+    ("nw_content_context_get_is_wake_packet", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
+    ("nw_framer_parse_input", 'B'), // 7 calls: 1 cbz, 6 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("nw_nexus_bind_client_port", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 mov al, 0x1; read only
+    ("nw_parameters_get_advertise_wake_to_peer_to_peer_responder", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("nw_parameters_get_high_power_peer_to_peer_discovery", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("nw_parameters_get_include_ble", 'B'), // 2 calls: 0 cbz, 2 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("nw_parameters_get_include_screen_off_devices", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("nw_parameters_get_server_mode", 'B'), // 4 calls: 2 cbz, 2 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("nw_parameters_get_use_aop2_offload", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("nw_parameters_has_protocol_in_stack", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("os_boot_mode_query", 'B'), // 11 calls: 11 cbz, 0 cmp/tbz, 0 saved; x86 setb al
     ("os_lockdown_mode_enabled", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("os_log_is_debug_enabled", 'B'), // 4 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("os_log_shim_legacy_logging_enabled", 'B'), // 3750 calls: 3744 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("os_log_type_enabled", 'B'), // 206549 calls: 198747 cbz, 557 cmp/tbz, 260 saved; x86 and al, 0x1
+    ("os_parse_boot_arg_from_buffer_int", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("os_parse_boot_arg_from_buffer_string", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 mov al, byte; read only
+    ("os_parse_boot_arg_int", 'B'), // 18 calls: 3 cbz, 2 cmp/tbz, 2 saved; x86 mov al, 0x1; read only
+    ("os_parse_boot_arg_string", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; read only
     ("os_signpost_enabled", 'B'), // 1205 calls: 1200 cbz, 1 cmp/tbz, 0 saved; x86 shr al, 0x2
     ("os_unfair_lock_trylock", 'B'), // 5 calls: 1 cbz, 0 cmp/tbz, 2 saved; x86 sete al
+    ("os_variant_allows_internal_security_policies", 'B'), // 74 calls: 58 cbz, 5 cmp/tbz, 4 saved; x86 mov al, 0x1; measured clean in the cases tried
     ("os_variant_has_factory_content", 'B'), // 6 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("os_variant_has_internal_content", 'B'), // 181 calls: 120 cbz, 25 cmp/tbz, 15 saved; x86 mov al, 0x1; measured clean in the cases tried
+    ("os_variant_has_internal_diagnostics", 'B'), // 108 calls: 72 cbz, 6 cmp/tbz, 8 saved; x86 mov al, 0x1; measured clean in the cases tried
+    ("os_variant_has_internal_ui", 'B'), // 63 calls: 38 cbz, 4 cmp/tbz, 11 saved; x86 mov al, 0x1; measured clean in the cases tried
+    ("os_variant_is_basesystem", 'B'), // 24 calls: 5 cbz, 8 cmp/tbz, 4 saved; x86 mov al, 0x1; measured clean in the cases tried
     ("os_variant_is_darwinos", 'B'), // 31 calls: 9 cbz, 3 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("os_variant_is_recovery", 'B'), // 7 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; measured clean in the cases tried
+    ("remote_control_connect_network_peer", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("remote_control_disable_network_peer", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("remote_control_enable_network_peer", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("remote_device_xpc_remote_connection_tls_enabled", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte; read only
+    ("remote_service_should_encrypt_socket_data", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
+    ("simple_session_activate", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("simple_session_add_session_environment", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("sp_key_index_map_contains_key_prefix", 'B'), // 2 calls: 0 cbz, 2 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("xcselect_get_developer_dir_path", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("xpc_array_apply", 'B'), // 67 calls: 4 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("xpc_connection_has_entitlement", 'B'), // 3 calls: 0 cbz, 1 cmp/tbz, 2 saved; x86 mov al, byte; measured clean in the cases tried
     ("xpc_connection_is_extension", 'B'), // eax 0x4a726000 with al 0 for a client launchd started (26C62): nehelper took every client for an app extension without an app, no VPN app could add its configuration
+    ("xpc_dictionary_expects_reply", 'B'), // 74 calls: 62 cbz, 12 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
+    ("xpc_get_service_identifier_for_token", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
+    ("xpc_remote_connection_is_server", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
 ];
 
 fn ret_ext(name: &str) -> Option<char> {
@@ -1820,6 +1996,10 @@ mod csig_db_tests {
         // Control Center's user menu: a NO read with the rest of eax was a YES, and no user was listed
         for f in ["_LFUserHasAuthAuthority", "_LFUserAuthAuthorityContainsDisabled", "_LFUserAuthAuthorityContainsBasic"] {
             assert!(matches!(super::classify(f), super::Kind::RetExt('B')), "{f}");
+        }
+        // every entry takes effect: no other table answers for its name first
+        for e in super::NARROW_RET {
+            assert!(matches!(super::classify(&format!("_{}", e.0)), super::Kind::RetExt(c) if c == e.1), "{}", e.0);
         }
         // an unlisted private function with a similar name stays a plain call
         assert!(matches!(super::classify("__ISProcessIsRootX"), super::Kind::Generic));

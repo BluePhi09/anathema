@@ -1207,6 +1207,7 @@ extern int *_NSGetArgc(void);
 extern char ***_NSGetArgv(void);
 static u64 trace_lo = 1, trace_hi = 0;
 static int trace_fd = -2;
+static int narrow_on; /* M27AOT_NARROW_LOG, see narrow_ret */
 static void trace_out(const char *b, int n) {
     if (trace_fd == -2) trace_fd = getenv("M27AOT_TRACE_STDERR") ? 2 : open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
     if (trace_fd >= 0) write(trace_fd, b, n);
@@ -1247,6 +1248,7 @@ static void trace_init(void) {
     static int done;
     if (done) return;
     done = 1;
+    narrow_on = getenv("M27AOT_NARROW_LOG") != NULL;
     const char *e = getenv("M27AOT_TRACE"); /* "lo hi": image offsets of the calling code to trace */
     if (e) {
         sscanf(e, "%llx %llx", &trace_lo, &trace_hi);
@@ -1292,6 +1294,30 @@ static void trace_ret(cpu_t *c, u64 target, u64 ret) {
     char s[64];
     if (trace_str(c->x[0], s, sizeof s)) trace_log("m27aot-ret p%d +0x%llx %s -> %llx \"%s\"", getpid(), (unsigned long long)off, nm, c->x[0], s);
     else trace_log("m27aot-ret p%d +0x%llx %s -> %llx", getpid(), (unsigned long long)off, nm, c->x[0]);
+}
+
+/* M27AOT_NARROW_LOG=1: names the functions that belong into bridge.rs's NARROW_RET, if they aren't there yet. A native function that returns
+ * a bool fills al only, but arm64 code tests all of w0, so a no with junk above it is a yes. Such a value is above 1 with
+ * a low byte of 0 or 1; the first one of each function is logged. A void function's leftovers and an aligned pointer look
+ * the same: one that later returns another low byte is taken back. A hint for reading both sides, never proof. */
+static void narrow_ret(u64 target, u64 v) {
+    static u64 seen[2048]; /* target << 2 | 1 logged, 2 no bool */
+    if (((u32)v <= 1 && !(v >> 32)) || aot_is_entry(target)) return;
+    for (u32 i = (u32)((target >> 4) * 2654435761u) >> 21, k = 0; k < 2048; k++, i = (i + 1) & 2047) {
+        u64 o = __atomic_load_n(&seen[i], __ATOMIC_RELAXED);
+        if (o && o >> 2 != target) continue;
+        u64 s = (v & 0xff) > 1 ? 2 : 1;
+        if ((o & 3) >= s) return;
+        if (!__atomic_compare_exchange_n(&seen[i], &o, target << 2 | s, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            k--, i--; /* another thread took the place: look at it again */
+            continue;
+        }
+        if (s == 2 && !(o & 3)) return;
+        Dl_info di;
+        const char *nm = dladdr((void *)target, &di) && di.dli_sname ? di.dli_sname : "?";
+        trace_log("m27aot-narrow p%d %s %s -> %llx", getpid(), nm, s == 1 ? "low byte" : "no bool", (unsigned long long)v);
+        return;
+    }
 }
 
 /* About to call a process-ending import (__stack_chk_fail, abort, ...): say who called it. */
@@ -1375,6 +1401,7 @@ __attribute__((noinline)) static void aot_call_generic_traced(cpu_t *c, u64 targ
     memcpy(&st[2], (void *)c->sp, n * 8);
     xcall_words(c, target, st, n + 2);
     if (traced) trace_ret(c, target, ret);
+    if (narrow_on) narrow_ret(target, c->x[0]);
 }
 
 void aot_call_generic(cpu_t *c, u64 target) {
@@ -1394,7 +1421,7 @@ void aot_call_generic(cpu_t *c, u64 target) {
         }
     }
     trace_init();
-    if (trace_hi) {
+    if (trace_hi || narrow_on) {
         aot_call_generic_traced(c, target, (u64)__builtin_return_address(0));
         return;
     }

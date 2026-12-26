@@ -25,10 +25,26 @@ __asm__(".text\n.p2align 2\n.globl _t_ext\n_t_ext:\n"
         "\tstp x29, x30, [sp, #-16]!\n\tmov x29, sp\n\tbl _xpc_connection_is_extension\n"
         "\tcbz w0, 1f\n\tmov w0, #1\n1:\tldp x29, x30, [sp], #16\n\tret\n");
 
+// the same question to other functions of the table: 1 when `cbz w0` sees a yes
+#define ASK(f) \
+  extern int t_##f(void); \
+  __asm__(".text\n.p2align 2\n.globl _t_" #f "\n_t_" #f ":\n\tstp x29, x30, [sp, #-16]!\n\tmov x29, sp\n\tbl _" #f "\n" \
+          "\tcbz w0, 1f\n\tmov w0, #1\n1:\tldp x29, x30, [sp], #16\n\tret\n");
+ASK(MobileGestalt_get_touchIDCapability)
+ASK(CGDisplayUsesInvertedPolarity)
+ASK(SACScreenLockEnabled)
+extern int nr_int(void);
+static void more(void) {
+  printf("touch id %d inverted %d lock %d int %x\n", t_MobileGestalt_get_touchIDCapability(), t_CGDisplayUsesInvertedPolarity(),
+         t_SACScreenLockEnabled(), nr_int());
+}
+
 int main(void) {
   nr_set(0);
   printf("false cbz %d cmp %d ext %d\n", t_cbz(), t_cmp1(), t_ext());
+  more();
   nr_set(1);
   printf("true cbz %d cmp %d ext %d\n", t_cbz(), t_cmp1(), t_ext());
+  more();
   return 0;
 }
