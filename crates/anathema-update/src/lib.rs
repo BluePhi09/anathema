@@ -7,6 +7,8 @@
 //! left on the ESP (`oldlog`).
 
 pub mod app;
+#[cfg(unix)]
+pub mod battery;
 pub mod blockdev;
 pub mod clean;
 pub mod drivers;
