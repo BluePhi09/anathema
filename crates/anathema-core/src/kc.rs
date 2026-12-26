@@ -69,8 +69,10 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 14] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 15] = [
     ("AnathemaDriveGuard.kext", DRIVE_GUARD),
+    // NVMe drives behind Intel's Volume Management Device
+    ("AnathemaVMD.kext", "net.summyt.anathema.vmd"),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaEM.kext", "net.summyt.anathema.em"),

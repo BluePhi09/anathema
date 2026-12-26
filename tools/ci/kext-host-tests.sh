@@ -27,6 +27,7 @@ one AnathemaAccel test.cpp
 one AnathemaAMDGPIO test.cpp
 one AnathemaCPPC test.cpp
 one AnathemaDriveGuard test.cpp
+one AnathemaVMD test.cpp
 one AnathemaI2CHID test.cpp -Wno-missing-field-initializers
 one AnathemaPlatform test.cpp
 one AnathemaUSBConsole test.cpp
