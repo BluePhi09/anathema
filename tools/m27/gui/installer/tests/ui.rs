@@ -2129,6 +2129,11 @@ fn after_erasing_only_the_other_drives_count_for_no_other_system() {
     assert!(lists_another_system(&[target.clone(), disk("b", &["Ubuntu"], None)], Some("a"), None));
     assert!(!lists_another_system(&[disk("u", &["Anathema installer"], Some(Refusal::BootMedium))], None, None));
     assert!(!lists_another_system(&[disk("a", &["macOS (Anathema)", UNFINISHED], None)], None, Some("a")), "our own");
+    // a stick that starts something without a name: the menu does not ask for it, but it is not called nothing
+    let stick = Disk { bus: Bus::Usb, loader: true, ..disk("s", &[], None) };
+    assert!(lists_another_system(&[stick.clone()], None, None));
+    assert!(!lists_another_system(&[Disk { loader: false, ..stick.clone() }], None, None), "a stick with files");
+    assert!(!lists_another_system(&[Disk { refusal: Some(Refusal::BootMedium), ..stick }], None, None), "the installer's own");
 }
 
 /// The network with a user name is far down the list: the wheel is turned first, as a person would.
