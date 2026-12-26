@@ -3,7 +3,8 @@
 // WindowServer without Metal draws only 8 bit 4:2:0 and BGRA (filmpolicy.h). AVFoundation asks the decoder for the film's own depth,
 // so 10 bit, HDR and ProRes films had sound and an empty picture. Here every AVPlayerLayer asks for a format that is drawn, through
 // its public property pixelBufferAttributes, and an HDR film gets the public conversion to BT.709 (AVVideoComposition), unless
-// the app has a composition or outputs of its own. Nothing of this happens where a card draws (anaFilmsHelped).
+// the app has a composition of its own. A video output beside the layer (WebKit) gets the converted
+// pictures, tagged BT.709. Nothing of this happens where a card draws (anaFilmsHelped).
 // AVFoundation is never loaded from here: this code waits until the program does it.
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
@@ -75,7 +76,11 @@ static void treatItem(AVPlayerItem *item)
 			c.colorYCbCrMatrix = mat;
 			dispatch_async(dispatch_get_main_queue(), ^{
 				AVPlayerItem *i = weak;
-				if (!i || i.videoComposition || i.outputs.count) return; // the app's own
+				if (!i) return;
+				if (i.videoComposition) { // the app's own
+					os_log(filmLog(), "HDR film in %{public}s keeps the program's own composition", getprogname());
+					return;
+				}
 				i.videoComposition = c;
 				os_log(filmLog(), "HDR film in %{public}s is converted to BT.709", getprogname());
 			});
