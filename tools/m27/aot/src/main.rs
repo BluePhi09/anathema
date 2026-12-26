@@ -321,11 +321,11 @@ mod resign_tests {
         let bare = codesign::read_identity(&codesign::sign(cs::tiny_macho(), &cs::opts(None, 0)).unwrap());
         assert!(bare.reqs.is_none());
         std::fs::write(&p, cs::tiny_macho()).unwrap();
-        super::rust_sign(p.to_str().unwrap(), "x", Some("com.apple.airport.airportd".into()), None, Some(&bare), false, true).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", Some("com.apple.airport.airportd".into()), None, Some(&bare), None, false, true, (None, "")).unwrap();
         assert_eq!(codesign::read_identity(&std::fs::read(&p).unwrap()).reqs.as_deref(), Some(&dr[..]));
         // but nothing we sign ourselves does
         std::fs::write(&p, cs::tiny_macho()).unwrap();
-        super::rust_sign(p.to_str().unwrap(), "x", None, None, None, false, true).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", None, None, None, None, false, true, (None, "")).unwrap();
         assert!(codesign::read_identity(&std::fs::read(&p).unwrap()).reqs.is_none());
         // without keep_reqs (no trust cache in this build): the platform byte still, but the empty requirements set
         std::fs::write(&p, cs::tiny_macho()).unwrap();
