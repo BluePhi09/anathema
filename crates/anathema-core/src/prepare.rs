@@ -17,6 +17,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 const GB: u64 = 1 << 30;
@@ -343,10 +344,16 @@ pub fn run(a: &crate::Args) -> Result<()> {
     let mut queue: Vec<(u64, &str)> = programs.iter().map(|p| (index.files[*p].size, *p)).collect();
     queue.sort_by_key(|q| (std::cmp::Reverse(q.0), q.1));
     let total: u64 = recipe.translate.keys().filter_map(|p| index.files.get(p)).map(|f| f.size).sum();
-    let mut done = total - queue.iter().map(|q| q.0).sum::<u64>();
+    // the biggest come first, a round of them takes minutes: each finished program counts, not each round
+    let done = Mutex::new((recipe.translate.len() - queue.len(), total - queue.iter().map(|q| q.0).sum::<u64>()));
+    let count = |n: usize, bytes: u64| {
+        let mut d = done.lock().unwrap();
+        *d = (d.0 + n, d.1 + bytes);
+        ev::emit(json!({"event": "prepare", "phase": "translate", "done": d.1, "total": total, "programs": d.0, "of": recipe.translate.len()}));
+    };
+    count(0, 0);
     let work = keep.join("work");
     while !queue.is_empty() {
-        say("translate", done, total);
         let mut n = 0;
         let mut bytes = 0;
         while n < queue.len() && n < BATCH && (n < jobs * 2 || bytes < total / 40) {
@@ -357,7 +364,7 @@ pub fn run(a: &crate::Args) -> Result<()> {
         enough_room(&out, batch.iter().map(|b| recipe.translate[b.1]).sum::<u64>() * 2 + GB / 2)?;
         let _ = fs::remove_dir_all(&work);
         let part: Vec<_> = batch.iter().map(|b| (b.1.to_string(), crate::inputs::Loc::whole(keep.join("originals").join(b.1)))).collect();
-        let failed = crate::root::translate_part(&tools, &part, &all, jobs, &work)?;
+        let failed = crate::root::translate_part(&tools, &part, &all, jobs, &work, &|bytes| count(1, bytes))?;
         for (_, p) in &batch {
             if failed.contains(*p) {
                 return crate::fail("wrong-file", format!("/{p} could not be prepared correctly"), "nothing on this Mac was changed");
@@ -369,7 +376,6 @@ pub fn run(a: &crate::Args) -> Result<()> {
             queue_icons(&tmp, &at, &list[&at])?;
             finish(&tmp, &to, &list[&at], &at)?;
         }
-        done += bytes;
     }
     let _ = fs::remove_dir_all(&work);
     say("translate", total, total);

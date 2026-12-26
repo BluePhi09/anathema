@@ -45,21 +45,49 @@ fn unpack(tar: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Words and overall progress for one line of the kit's program.
 /// The app counts ten minutes from the last change of status.json, or 90 seconds when it finds a job nobody watched.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(30);
 
-fn words(v: &Value) -> Option<(&'static str, f64, String)> {
+/// Words and overall progress for one line of the kit's program. `left`: seconds until the programs are made, once known.
+fn words(v: &Value, left: Option<f64>) -> Option<(&'static str, f64, String)> {
     let (done, total) = (v["done"].as_f64()?, v["total"].as_f64()?);
     let part = if total > 0.0 { (done / total).clamp(0.0, 1.0) } else { 1.0 };
     let gb = |b: f64| format!("{:.1}", b / 1e9);
     Some(match v["phase"].as_str()? {
         "look" => ("look", 0.02 * part, "Looking at what is already there.".into()),
         "fetch" => ("fetch", 0.02 + 0.33 * part, format!("Downloading from Apple: {} of {} GB.", gb(done), gb(total))),
-        "translate" => ("translate", 0.35 + 0.6 * part, "Preparing the new system. You can keep using your Mac.".into()),
+        "translate" => {
+            let how_far = match (v["programs"].as_u64(), v["of"].as_u64()) {
+                (Some(n), Some(of)) if n < of => format!(": {n} of {of} programs"),
+                _ => String::new(),
+            };
+            let time = match left.map(|s| (s / 60.0).ceil() as u64) {
+                _ if how_far.is_empty() => "",
+                None => ". This can take half an hour",
+                Some(0 | 1) => ". About a minute left",
+                Some(n) => &format!(". About {n} minutes left"),
+            };
+            ("translate", 0.35 + 0.6 * part, format!("Preparing the new system{how_far}{time}."))
+        }
         "link" => ("link", 0.95 + 0.04 * part, "Preparing the drivers.".into()),
         _ => return None,
     })
+}
+
+/// How long the programs still take, from what this run has made so far: nothing before a minute and a twentieth of them.
+#[derive(Default)]
+struct Left(Option<(std::time::Instant, f64)>);
+
+impl Left {
+    fn seconds(&mut self, v: &Value, now: std::time::Instant) -> Option<f64> {
+        if v["phase"] != "translate" {
+            return None;
+        }
+        let (done, total) = (v["done"].as_f64()?, v["total"].as_f64()?);
+        let (began, at) = *self.0.get_or_insert((now, done));
+        let (took, made) = (now.duration_since(began).as_secs_f64(), done - at);
+        (took >= 60.0 && made >= total / 20.0).then(|| took / made * (total - done))
+    }
 }
 
 fn end(child: &mut Child) {
@@ -182,6 +210,7 @@ impl Updater<'_> {
         std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).all(|l| tx.send(l).is_ok()));
         let (mut now, mut error) = (("look", 0.0, "Checking the update.".to_string()), None);
         let mut said = std::time::Instant::now();
+        let mut left = Left::default();
         loop {
             match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(line) => {
@@ -192,7 +221,7 @@ impl Updater<'_> {
                         Some("room") => self.log(&format!("prepare: needs {} bytes, {} free", v["need"], v["free"])),
                         _ => {}
                     }
-                    let new = words(&v);
+                    let new = words(&v, left.seconds(&v, std::time::Instant::now()));
                     // any line is a sign of life, but the disk need not see each of them
                     if new.as_ref().is_some_and(|n| n.0 != now.0) || said.elapsed() > Duration::from_secs(1) {
                         self.set("working", "prepare", version, now.0, now.1, &now.2);
@@ -260,6 +289,25 @@ impl Updater<'_> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_long_part_says_how_far_it_is_and_how_long() {
+        let t0 = std::time::Instant::now();
+        let mut left = Left::default();
+        let mut at = |secs: u64, done: u64, n: u64| {
+            let v = serde_json::json!({"event": "prepare", "phase": "translate", "done": done, "total": 1000, "programs": n, "of": 400});
+            let l = left.seconds(&v, t0 + Duration::from_secs(secs));
+            words(&v, l).unwrap()
+        };
+        // a run that goes on: what an earlier one made says nothing about the speed
+        assert_eq!(at(0, 200, 7).2, "Preparing the new system: 7 of 400 programs. This can take half an hour.");
+        assert_eq!(at(30, 260, 8).2, "Preparing the new system: 8 of 400 programs. This can take half an hour.");
+        let (_, bar, text) = at(100, 300, 9);
+        assert_eq!(text, "Preparing the new system: 9 of 400 programs. About 12 minutes left.");
+        assert!((bar - 0.53).abs() < 1e-9);
+        assert_eq!(at(790, 990, 399).2, "Preparing the new system: 399 of 400 programs. About a minute left.");
+        assert_eq!(at(800, 1000, 400).2, "Preparing the new system.");
+    }
 
     #[test]
     fn a_kit_cannot_leave_its_folder() {

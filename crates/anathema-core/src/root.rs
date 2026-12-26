@@ -525,7 +525,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         ensure!(missing.is_empty(), "the assets in {} lack the runtime objects {} (build them with `m27aot --build-rt {}`)", ctx.assets.display(), missing.join(", "), rt.display());
     }
     let how = How { backend: &ctx.aot_backend, glue: &ctx.aot_glue, clang: ctx.clang.as_deref() };
-    let failed = translate_all(&tool, &rt, how, &queue, ctx.jobs, out);
+    let failed = translate_all(&tool, &rt, how, &queue, ctx.jobs, out, &|_| ());
     if let Some(r) = failed.iter().find(|r| required.contains(*r)) {
         bail!("m27aot could not build {r}, which the desktop needs (log in {})", out.display());
     }
@@ -577,7 +577,7 @@ pub fn translate(a: &crate::Args) -> Result<()> {
     let mut bad = 0;
     let tools = Tools { m27aot: tool, rt, libraries: a.path("libraries").unwrap_or_else(|| system.clone()), system, absent: a.opt("absent").unwrap_or("").split(',').filter(|l| !l.is_empty()).map(String::from).collect() };
     for part in queue.chunks(batch) {
-        let failed = translate_part(&tools, part, &all, jobs, &out)?;
+        let failed = translate_part(&tools, part, &all, jobs, &out, &|_| ())?;
         let done: Vec<&String> = part.iter().map(|q| &q.0).filter(|r| !failed.contains(*r)).collect();
         for rel in &done {
             let p = out.join(finished(rel));
@@ -614,10 +614,10 @@ pub(crate) fn finished(rel: &str) -> String {
 
 /// The installer's translation step for `part`, into `out`; returns those that failed. `all`: every program of the system
 /// that is translated.
-pub(crate) fn translate_part(t: &Tools, part: &[(String, Loc)], all: &HashSet<String>, jobs: usize, out: &Path) -> Result<HashSet<String>> {
+pub(crate) fn translate_part(t: &Tools, part: &[(String, Loc)], all: &HashSet<String>, jobs: usize, out: &Path, tick: &(dyn Fn(u64) + Sync)) -> Result<HashSet<String>> {
     fs::create_dir_all(out)?;
     let how = How { backend: BACKENDS[0], glue: "cranelift", clang: None };
-    let failed = translate_all(&t.m27aot, &t.rt, how, part, jobs, out);
+    let failed = translate_all(&t.m27aot, &t.rt, how, part, jobs, out, tick);
     let done = part.iter().map(|q| &q.0).filter(|r| !failed.contains(*r));
     fs::write(out.join("list.tsv"), done.map(|r| format!("{r}\t{}\n", finished(r))).collect::<String>())?;
     // the caches and folders check_inputs names
@@ -629,8 +629,8 @@ pub(crate) fn translate_part(t: &Tools, part: &[(String, Loc)], all: &HashSet<St
     Ok(failed)
 }
 
-/// m27aot for every program of QUEUE, a few at a time; returns those that failed.
-fn translate_all(tool: &Path, rt: &Path, how: How, queue: &[(String, Loc)], jobs: usize, out: &Path) -> HashSet<String> {
+/// m27aot for every program of QUEUE, a few at a time; returns those that failed. TICK gets the size of each one that is done.
+fn translate_all(tool: &Path, rt: &Path, how: How, queue: &[(String, Loc)], jobs: usize, out: &Path, tick: &(dyn Fn(u64) + Sync)) -> HashSet<String> {
     // one single-threaded m27aot per job: its Cranelift pass keeps ~1.5 of 2 threads busy and its CFG pass one, so
     // 8 x 1 finished the 1,072 programs of 26C62 about 10 % sooner than 4 x 2 (ANATHEMA_AOT_THREADS overrides). The
     // biggest programs need ~1.2 GiB each, so no more run at once than the free memory holds.
@@ -664,6 +664,7 @@ fn translate_all(tool: &Path, rt: &Path, how: How, queue: &[(String, Loc)], jobs
                     let n = c.0;
                     c.1.at(n, code_total);
                 }
+                tick(src.len().unwrap_or(0));
                 let mut d = done.lock().unwrap();
                 d.0 += 1;
                 let n = d.0;
@@ -1138,6 +1139,24 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bar of an update stood still for minutes: it only heard of a whole round of programs.
+    #[test]
+    fn each_translated_program_is_counted_when_it_is_done() {
+        let t = std::env::temp_dir().join(format!("anathema-count-{}", std::process::id()));
+        fs::create_dir_all(t.join("out")).unwrap();
+        let queue: Vec<(String, Loc)> = [5usize, 700, 30].iter().map(|&n| {
+            let p = t.join(n.to_string());
+            fs::write(&p, vec![0; n]).unwrap();
+            (format!("usr/bin/{n}"), Loc::whole(p))
+        }).collect();
+        let heard = Mutex::new(Vec::new());
+        let how = How { backend: BACKENDS[0], glue: "cranelift", clang: None };
+        // no translator there: every program ends at once, and is tried once more without being counted again
+        let failed = translate_all(&t.join("none"), &t, how, &queue, 1, &t.join("out"), &|n| heard.lock().unwrap().push(n));
+        fs::remove_dir_all(&t).unwrap();
+        assert_eq!((failed.len(), heard.into_inner().unwrap()), (3, vec![700, 30, 5]));
+    }
 
     #[test]
     fn an_aot_list_file_names_exactly_what_is_translated() {

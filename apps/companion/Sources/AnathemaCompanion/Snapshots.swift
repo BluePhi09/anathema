@@ -129,7 +129,7 @@ enum Snapshots {
         await whole("22-whole-no-room", free: 4_000_000_000) { _ in }
         await whole("23-whole-app-first", app: true) { _ in }
         await whole("24-whole-making") { $0.install = .makingFiles(message: "Downloading from Apple: 1.2 of 3.5 GB.", progress: 0.13) }
-        await whole("25-whole-stopping") { $0.install = .makingFiles(message: "Preparing the new system. You can keep using your Mac.", progress: 0.6); $0.stopping = true }
+        await whole("25-whole-stopping") { $0.install = .makingFiles(message: "Preparing the new system: 214 of 412 programs. About 6 minutes left.", progress: 0.6); $0.stopping = true }
         await whole("26-whole-paused") { $0.install = .paused(version: MockRelease.version) }
         await whole("27-whole-ready") { $0.install = .ready(version: MockRelease.version) }
         await whole("28-whole-restarting") { $0.install = .installed(version: MockRelease.version) }
