@@ -1,4 +1,5 @@
 import AppKit
+import AnathemaKit
 import AnathemaUI
 
 /// --mock and --mock-update=none|available|fail|installing|installed|failed|undo. Mock mode never touches the network.
@@ -23,6 +24,12 @@ struct LaunchOptions {
 
 // Before anything else: the updater runs this as root, with no screen.
 if CommandLine.arguments.contains("--self-check") { exit(SelfCheck.run() ? 0 : 1) }
+
+// A person quit while the app was being updated: the old app asks the new one to report to the helper, no window.
+if CommandLine.arguments.contains(ConfirmUpdate.argument) {
+    if let version = AppVersion.current { ConfirmUpdate.write(paths: .system, version: version) }
+    exit(0)
+}
 
 let options = LaunchOptions(CommandLine.arguments)
 

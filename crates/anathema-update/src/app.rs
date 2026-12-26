@@ -33,6 +33,11 @@ pub trait Runner {
         fs::rename(from, to)
     }
 
+    /// Trades two folders in one step: after a power cut each name holds one of the two, whole.
+    fn exchange(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        exchange(a, b)
+    }
+
     /// The end of an update, so tests can see what is still there at that moment.
     fn remove_pending(&self, pending: &Path) -> std::io::Result<()> {
         fs::remove_file(pending)
@@ -246,6 +251,55 @@ pub fn unpack(tar: &Path, dest: &Path) -> Result<(), String> {
 
 // -------------------------------------------------------------------- apply
 
+/// The atomic exchange of two entries. Neither parent folder is reached through a symlink in its last part:
+/// /Applications is admin writable.
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+pub fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let split = |p: &Path| {
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)) };
+        let dir = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+        Ok((dir, CString::new(name.as_bytes())?))
+    };
+    let ((ad, an), (bd, bn)) = (split(a)?, split(b)?);
+    // SAFETY: two open folders and two NUL terminated names that live through the call
+    #[cfg(target_os = "macos")]
+    let r = unsafe { libc::renameatx_np(ad.as_raw_fd(), an.as_ptr(), bd.as_raw_fd(), bn.as_ptr(), libc::RENAME_SWAP) };
+    // SAFETY: the same
+    #[cfg(target_os = "linux")]
+    let r = unsafe { libc::renameat2(ad.as_raw_fd(), an.as_ptr(), bd.as_raw_fd(), bn.as_ptr(), libc::RENAME_EXCHANGE) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Elsewhere nothing is installed; the helper only ships for macOS.
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+pub fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+/// Before the exchange: the new files are on the drive, not only their names.
+fn flush(file: &Path) {
+    #[cfg(target_os = "macos")]
+    // SAFETY: no arguments, cannot fail
+    unsafe {
+        libc::sync()
+    };
+    // on macOS this is F_FULLFSYNC, which also empties the drive's own cache
+    let _ = fs::File::open(file).and_then(|f| f.sync_all());
+}
+
+/// The app folder itself stays (the Dock knows it by that), so its time says that something in it changed.
+fn touch(dir: &Path) {
+    let _ = fs::File::open(dir).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+}
+
 /// (CFBundleIdentifier, CFBundleShortVersionString) of a bundle's Info.plist, binary or XML.
 fn info(app: &Path) -> Option<(String, String)> {
     let mut o = fs::OpenOptions::new();
@@ -282,8 +336,6 @@ struct AppPaths {
     app: PathBuf,
     /// the app that was replaced, kept in the root only work folder
     prev: PathBuf,
-    /// a new app that did not start, on its way out
-    rejected: PathBuf,
     marker: PathBuf,
 }
 
@@ -292,23 +344,26 @@ impl AppPaths {
         AppPaths {
             app: p.applications().join(BUNDLE),
             prev: p.work().join("app-previous"),
-            rejected: p.work().join("app-rejected"),
             marker: p.requests().join(".launched"),
         }
     }
 
-    /// The previous app back in place. The one the helper put there leaves /Applications by rename and is deleted
-    /// in the work folder.
-    fn restore_previous(&self) -> std::io::Result<()> {
+    /// The app as it was before the update to `version`, or false when nothing had been changed yet. The app
+    /// folder stays where it is and only its `Contents` is traded back, so the Dock's icon stays the same one.
+    fn restore_previous(&self, runner: &dyn Runner, version: &str) -> std::io::Result<bool> {
         fs::symlink_metadata(&self.prev)?;
-        clear(&self.rejected)?;
-        match fs::rename(&self.app, &self.rejected) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+        if fs::symlink_metadata(&self.app).is_err() {
+            fs::rename(&self.prev, &self.app)?;
+            return Ok(true);
         }
-        fs::rename(&self.prev, &self.app)?;
-        let _ = clear(&self.rejected);
-        Ok(())
+        // prev still holds the new app: the exchange never happened
+        let changed = info(&self.prev).is_none_or(|i| i.1 != version);
+        if changed {
+            runner.exchange(&self.app.join("Contents"), &self.prev.join("Contents"))?;
+            touch(&self.app);
+        }
+        let _ = clear(&self.prev);
+        Ok(changed)
     }
 }
 
@@ -447,21 +502,20 @@ impl Updater<'_> {
         clear(&p.marker).map_err(fe)?;
         let pending = serde_json::to_vec(&json!({"version": version, "previous": installed, "session": self.session})).map_err(fe)?;
         write_atomic(&self.paths.app_pending(), &pending, 0o644).map_err(fe)?;
-        // /Library and /Applications share the data volume, so these are plain renames
-        let swapped = self.runner.rename(&p.app, &p.prev).and_then(|_| {
-            self.runner.rename(&unpacked, &p.app).inspect_err(|_| {
-                if let Err(e) = self.runner.rename(&p.prev, &p.app) {
-                    self.log(&format!("could not restore the app: {e}"));
-                }
+        // /Library and /Applications share the data volume. The new app waits in prev, then one atomic
+        // exchange of `Contents` puts it in place and leaves the old one there: at no moment is there half an app.
+        let swapped = self.runner.rename(&unpacked, &p.prev).and_then(|_| {
+            flush(&p.prev.join("Contents/Info.plist"));
+            self.runner.exchange(&p.app.join("Contents"), &p.prev.join("Contents")).inspect_err(|_| {
+                let _ = clear(&p.prev);
             })
         });
         swapped.map_err(|e| {
-            // with no app in place the pending file stays, and a later run puts the previous one back
-            if fs::symlink_metadata(&p.app).is_ok() {
-                let _ = self.runner.remove_pending(&self.paths.app_pending());
-            }
+            let _ = self.runner.remove_pending(&self.paths.app_pending());
             not_placed(e)
-        })
+        })?;
+        touch(&p.app);
+        Ok(())
     }
 
     /// Waits for the new app to write its version; without that the old one comes back.
@@ -481,7 +535,7 @@ impl Updater<'_> {
             self.install_helper(version);
         } else {
             self.drop_kept(version);
-            if let Err(e) = p.restore_previous() {
+            if let Err(e) = p.restore_previous(self.runner, version) {
                 // app-pending.json stays, so a later run still knows
                 self.log(&format!("could not restore the app: {e}"));
                 let _ = clear(&p.marker);
@@ -529,14 +583,19 @@ impl Updater<'_> {
 
     /// The Mac restarted and the new app never said it started: nobody is waiting for it any more.
     fn give_up_on(&self, p: &AppPaths, version: &str) {
+        const UNCHANGED: &str = "The app update was interrupted, so nothing was changed.";
         let message = if fs::symlink_metadata(&p.prev).is_err() {
-            // cut short before the old app was moved
-            "The app update was interrupted, so nothing was changed."
-        } else if let Err(e) = p.restore_previous() {
-            self.log(&format!("could not restore the app: {e}"));
-            return;
+            // cut short before the new app was made ready
+            UNCHANGED
         } else {
-            DID_NOT_START
+            match p.restore_previous(self.runner, version) {
+                Ok(true) => DID_NOT_START,
+                Ok(false) => UNCHANGED,
+                Err(e) => {
+                    self.log(&format!("could not restore the app: {e}"));
+                    return;
+                }
+            }
         };
         self.log(&format!("app update to {version} given up after a restart"));
         self.drop_kept(version);

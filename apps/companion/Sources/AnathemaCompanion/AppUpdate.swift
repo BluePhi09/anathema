@@ -35,6 +35,8 @@ extension CompanionModel {
     /// Downloads and verifies the new app, has the root helper put it in place, then opens it and quits.
     func installAppUpdate() async {
         guard let services, case .available(let u) = appStatus, !busy, !appRetryHeld else { return }
+        // whatever the outcome, a quit that was held back goes on
+        defer { releaseQuit() }
         notice = nil
         appInstall = .preparing
         switch services.helper.prepare() {
@@ -62,7 +64,11 @@ extension CompanionModel {
                 return
             }
             appInstall = .relaunching
-            if await services.app.openNewInstance() {
+            if quitWaiting {
+                // the person quit or is logging out: finish without opening anything
+                await services.app.confirmNewApp()
+            } else if await services.app.openAfterQuit() {
+                handingOver = true
                 services.app.quit()
             } else {
                 // The helper waits for the new app and puts this one back when it does not show up.
@@ -81,6 +87,23 @@ extension CompanionModel {
             if error as? RevocationError == .withdrawn { appStatus = .unchecked }
             appInstall = .failed(Self.failure(error, retry: .applyApp))
         }
+    }
+
+    /// Quit or log out while the helper is replacing the app: hold it back, the helper needs the new app's word
+    /// before it keeps it. Before that nothing has been changed and the app may go.
+    func holdQuitForUpdate() -> Bool {
+        guard !handingOver else { return false }
+        switch appInstall {
+        case .installing, .relaunching: quitWaiting = true
+        default: return false
+        }
+        return true
+    }
+
+    private func releaseQuit() {
+        guard quitWaiting else { return }
+        quitWaiting = false
+        endHeldQuit()
     }
 
     func tryAppUpdateAgain() async {
@@ -102,12 +125,22 @@ extension CompanionModel {
 
     /// After an app update the helper keeps the new app only if it says it started.
     func confirmLaunch() {
-        guard let paths = services?.channel.paths, let data = try? Data(contentsOf: paths.appPending),
+        if let paths = services?.channel.paths { ConfirmUpdate.write(paths: paths, version: appVersion) }
+    }
+}
+
+/// The new app's word to the helper that it starts.
+enum ConfirmUpdate {
+    /// `Anathema --confirm-update`: only that, no window and no Dock icon.
+    static let argument = "--confirm-update"
+
+    static func write(paths: HelperPaths, version: String) {
+        guard let data = try? Data(contentsOf: paths.appPending),
               let pending = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              pending["version"] as? String == appVersion else { return }
+              pending["version"] as? String == version else { return }
         // written under another dot name and renamed, so the helper reads all of it or nothing
         let tmp = paths.requests.appendingPathComponent(".\(UUID().uuidString.lowercased()).tmp")
-        guard (try? Data(appVersion.utf8).write(to: tmp)) != nil else { return }
+        guard (try? Data(version.utf8).write(to: tmp)) != nil else { return }
         if rename(tmp.path, paths.launchedMarker.path) != 0 { try? FileManager.default.removeItem(at: tmp) }
     }
 }

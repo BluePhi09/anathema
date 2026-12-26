@@ -96,6 +96,8 @@ struct Fake {
     fail: Option<&'static str>,
     /// the rename that fails: by the source or destination file name
     fail_rename: Option<(&'static str, &'static str)>,
+    /// the exchange of `Contents` fails, as on a drive that cannot do it
+    fail_exchange: bool,
     /// what was in /Applications when the first self check ran
     apps_at_check: Mutex<Option<Vec<String>>>,
     /// whether the launch marker was still there each time app-pending.json was removed
@@ -123,6 +125,13 @@ impl Runner for Fake {
             return Err(std::io::Error::other("injected rename failure"));
         }
         fs::rename(from, to)
+    }
+
+    fn exchange(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        if self.fail_exchange {
+            return Err(std::io::Error::other("injected exchange failure"));
+        }
+        anathema_update::app::exchange(a, b)
     }
 
     fn remove_pending(&self, pending: &Path) -> std::io::Result<()> {
@@ -540,15 +549,14 @@ fn a_failing_self_check_stops_before_the_swap() {
 
 #[test]
 fn a_failed_rename_leaves_the_old_app() {
-    for (from, to) in [
-        ("Anathema.app", "app-previous"), // the old app out of /Applications
-        ("Anathema.app", "Anathema.app"),  // the new app out of the work folder, e.g. another volume
-    ] {
+    for exchange in [false, true] {
         let mut r = Rig::new();
-        r.runner.fail_rename = Some((from, to));
-        assert_eq!(r.apply(&r.stage("0.2.0", &bundle("0.2.0", ID))), Outcome::Failed, "{from} {to}");
+        // the new app out of the work folder (e.g. another volume), or the exchange itself
+        r.runner.fail_rename = (!exchange).then_some(("Anathema.app", "app-previous"));
+        r.runner.fail_exchange = exchange;
+        assert_eq!(r.apply(&r.stage("0.2.0", &bundle("0.2.0", ID))), Outcome::Failed, "{exchange}");
         assert!(r.message().contains("could not be put in place"), "{}", r.message());
-        r.assert_untouched(&format!("{from} {to}"));
+        r.assert_untouched(&format!("exchange {exchange}"));
     }
 }
 
@@ -650,6 +658,32 @@ fn booted<'a>(r: &'a Rig, session: &str) -> Updater<'a> {
     let mut u = r.updater();
     u.session = session.into();
     u
+}
+
+#[test]
+fn the_app_folder_stays_the_same_one_through_update_and_way_back() {
+    use std::os::unix::fs::MetadataExt;
+    let r = Rig::new();
+    let folder = fs::metadata(r.app()).unwrap().ino();
+    let (o, _) = r.apply_and_launch(&r.stage("0.2.0", &bundle("0.2.0", ID)), "0.2.0\n");
+    assert_eq!(o, Outcome::Done, "{}", r.message());
+    assert_eq!(fs::metadata(r.app()).unwrap().ino(), folder, "the Dock knows the app by its folder");
+    assert_eq!(r.apply(&r.stage("0.3.0", &bundle("0.3.0", ID))), Outcome::Failed);
+    assert_eq!(r.running(&r.app()), "app 0.2.0");
+    assert_eq!(fs::metadata(r.app()).unwrap().ino(), folder);
+}
+
+/// Power cut between the new app waiting in the work folder and the exchange.
+#[test]
+fn a_restart_right_before_the_exchange_keeps_the_installed_app() {
+    let r = Rig::new();
+    fs::create_dir_all(r.previous().join("Contents/MacOS")).unwrap();
+    fs::write(r.previous().join("Contents/Info.plist"), info_plist(ID, "0.2.0")).unwrap();
+    fs::write(r.pending(), r#"{"version":"0.2.0","previous":"0.1.0","session":"one"}"#).unwrap();
+    booted(&r, "two").process_queue();
+    assert_eq!(r.running(&r.app()), "app 0.1.0");
+    assert_eq!(r.message(), "The app update was interrupted, so nothing was changed.");
+    assert!(!r.pending().exists() && !r.previous().exists());
 }
 
 #[test]
