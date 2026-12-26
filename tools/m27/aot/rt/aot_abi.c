@@ -1831,8 +1831,8 @@ static int jit_entitlement(u64 name) {
  * traps when that leaves too little. So a mapping (a[0..5] = mmap's arguments) that `got` put in between is made again
  * inside a reservation with room to align; where that fails, the program keeps the first one. */
 static u64 mmap_16k(u64 got, const u64 *a) {
-    enum { BIG = 0x4000 };
-    if (got == (u64)MAP_FAILED || !(got & (BIG - 1)) || (a[3] & (MAP_FIXED | MAP_JIT))) return got;
+    enum { BIG = 0x4000, MAP_JIT_ = 0x800 };
+    if (got == (u64)MAP_FAILED || !(got & (BIG - 1)) || (a[3] & (MAP_FIXED | MAP_JIT_))) return got;
     int err = errno, prot = (int)a[2], flags = (int)a[3], fd = (int)a[4];
     u64 len = (a[1] + 0xfff) & ~0xfffull, room = len + BIG;
     u64 r = (u64)mmap((void *)a[0], room, PROT_NONE, MAP_PRIVATE | MAP_ANON, flags & MAP_ANON ? fd : -1, 0); /* fd: the tag */
