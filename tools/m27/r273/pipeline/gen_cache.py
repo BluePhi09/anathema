@@ -26,8 +26,9 @@ CACHE_UUID = '2faf0e8b-2109-3e8d-a587-e0885e369d8f'
 
 MAIN = 'System/Library/dyld/dyld_shared_cache_x86_64'
 SPLIT = [MAIN] + [f'{MAIN}.0{i}' for i in range(1, 7)]  # one cache in seven files
+DRIVERKIT = 'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64'
 CACHES = SPLIT + [
-    'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64',
+    DRIVERKIT,
     'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64.symbols',
 ]
 
@@ -122,6 +123,19 @@ PATCHES = [
     (ASI, '_CopyCPUKind', 0x0, '554889e54157415641554154534883ec184189fd488b059d',
      '5541574156534881ecb80000004c8d7c244849c7073f00000048b86d6163686465702e488dbc249000000048890748b86370752e6272616e4889470848b8645f737472696e674889471048c747180000000031db4c8d7424504c89f64c89fa31c94531c0e8c91c000085c00f95c1498b074883f8400f93c208ca0f8552010000c6440450004889e0410fb60e83f92874424863d385c90f849300000083f9400f848a00000080f977400f94c685db400f95c74020f74080ff017550807c02ff207559410fb6760183fe2f746383fe69745eeb48410fb6560183ca2083fa74740583fa72753641807e0229740741807e032975284c89f141807e010074094c8d710180392975ed4989ceeb1880f920750b85db7417807c02ff2074084863d3ffc3880c1449ffc6e95dffffff31dbebf4ffc34889d04883e801720effcb807c14ff204889c274eeeb0231db4989e6ba204350554c89f789dee8870000008d6bfc85c00f44eb48ba6f636573736f72004c89f789eee86b00000085c0743683c5f64889e748ba2d436f726500000089eee85000000085c0741b4863cd6aff5d4889c84883e801720c807c0cff204889c175f089c585ed7e1a89e8c60404004889e631ffba00010008e88f1a00004889c3eb0231db4889d84881c4b80000005b415e415f5dc34889d14889d048c1e83848c1e2084885c074ed89f26a015e4885c9742031c085d27e19440fbe4417ff48ffca4989c949c1f93848c1e1084539c174dcc389f0c3',
      'fix273cn AppleSystemInfo processor name from the processor'),
+]
+
+# (file offset, slot, function): calls of DriverKit's libdyld that have to go one slot further in dyld's function table;
+# why: DRIVERKIT_PATCHES in crates/anathema-core/src/payload.rs
+DRIVERKIT_SLOTS = [
+    (150021, 0x418, '_dyld_stack_range'),
+    (150078, 0x420, '_dyld_call_with_writable_tpro_memory'),
+    (148103, 0x428, '_dyld_shared_cache_file_path_containing_address'),
+    (150108, 0x430, '_dyld_lazy_load'),
+    (150132, 0x438, '_dyld_get_dyld_header'),
+    (150153, 0x440, '_dyld_shared_cache_will_check_for_image_overrides'),
+    (149832, 0x448, '_dyld_get_lib_msg_send_offsets'),
+    (149787, 0x450, '_dyld_register_dlsym_notifier_with_handle'),
 ]
 
 
@@ -254,7 +268,8 @@ def main():
     if found != CACHE_UUID:
         sys.exit(f'{root}: dyld cache {found}, not {CACHE_UUID}: this is not the 26C62 cache')
     sites = [(cache.symbol(image, func) + off, old, new, what) for image, func, off, old, new, what in PATCHES]
-    todo = {}
+    todo = {DRIVERKIT: [(at, struct.pack('<I', slot).hex(), struct.pack('<I', slot + 8).hex(), f'dext dyld slot of {what}')
+                        for at, slot, what in DRIVERKIT_SLOTS]}
     for va, old, new, what in sites + [cie_site(cache), opencl_site(cache)]:
         rel, off, _m = cache.loc(va)
         todo.setdefault(rel, []).append((off, old, new, what))

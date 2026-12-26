@@ -297,6 +297,11 @@ Offsets are of the first patched byte; old and new are the bytes that change.
 | fix273gl empty OpenGL surface ends the program | main | - | 95102949 | `_SLSGetWindowBackingStoreInformation+0x111` | 82 bytes, SHA-256 `2fb06c88...1b9e65` -> see `gen_cache.py`; other code stops the build |
 | unwind273 libdispatch CIE | main | 144165337 | 144140761 | `__eh_frame`, the `zPR` CIE `+0x11` | `9b04000000` -> `1b481bbcfa` |
 
+The DriverKit cache (`System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64`) has eight patches of its own,
+`DRIVERKIT_PATCHES` in `payload.rs` and `DRIVERKIT_SLOTS` in `gen_cache.py`: the calls its libdyld makes through dyld's
+function table behind `_dyld_get_main_func`, which only the macOS dyld has on x86_64, go one slot (8 bytes) further. For a
+new build, take the slot numbers from the published `DyldAPIs.h` of its dyld and find the eight displacements again.
+
 Two places still hold 26C62 offsets and need the next build's: the fix273y byte check in `pipeline/guest/apply.sh`, and
 the test `payload_caches_carry_the_11_patches` in `crates/anathema-media/src/m27_apply.rs` (`M27_WORK` with
 `payload/cache`).

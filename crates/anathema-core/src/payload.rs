@@ -117,6 +117,27 @@ const PATCHES: [Patch; 20] = [
     patch!(".04", FIND, *b"\0/System/Library/Frameworks/OpenCL.framework/Libraries/libcldcpuengine.dylib\0", *b"\0/System/Library/Frameworks/OpenCL.framework/Libraries/libxldcpuengine.dylib\0", "opencl273 OpenCL finds no CPU engine"),
 ];
 
+/// The same cache's DriverKit half. /usr/lib/dyld for x86_64 macOS keeps one more function in the table libdyld calls it
+/// through (_dyld_get_main_func, for programs older than LC_MAIN) than DriverKit's libdyld was built with, so every call
+/// behind it goes one function too far to the front: a dext asks to write its security configuration and dyld hands back
+/// its stack range, over the dext's own code (SIGBUS before main). The two agree on arm64, the only place Apple runs
+/// dexts on 27. Apple's published dyld (DyldAPIs.h, Defines.h) gives both slot numbers; each call goes 8 bytes further.
+macro_rules! slot {
+    ($at:expr, $slot:expr, $what:expr) => {
+        Patch { file: "", at: $at, old: &($slot as u32).to_le_bytes(), old_sha256: None, must_fit: true, new: &($slot as u32 + 8).to_le_bytes(), what: concat!("dext dyld slot of ", $what) }
+    };
+}
+const DRIVERKIT_PATCHES: [Patch; 8] = [
+    slot!(150021, 0x418, "_dyld_stack_range"),
+    slot!(150078, 0x420, "_dyld_call_with_writable_tpro_memory"),
+    slot!(148103, 0x428, "_dyld_shared_cache_file_path_containing_address"),
+    slot!(150108, 0x430, "_dyld_lazy_load"),
+    slot!(150132, 0x438, "_dyld_get_dyld_header"),
+    slot!(150153, 0x440, "_dyld_shared_cache_will_check_for_image_overrides"),
+    slot!(149832, 0x448, "_dyld_get_lib_msg_send_offsets"),
+    slot!(149787, 0x450, "_dyld_register_dlsym_notifier_with_handle"),
+];
+
 /// Where `p` belongs in the file of `len` bytes. A patch with [`FIND`] is searched, in its old or its new form; anything
 /// but one hit is an error, so another cache is never patched in a wrong place.
 fn place(p: &Patch, rel: &str, len: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>) -> Result<u64> {
@@ -139,6 +160,9 @@ fn place(p: &Patch, rel: &str, len: u64, read: &mut dyn FnMut(u64, &mut [u8]) ->
 
 /// The patches of the cache file `rel`.
 fn patches(rel: &str) -> Vec<&'static Patch> {
+    if rel == DRIVERKIT {
+        return DRIVERKIT_PATCHES.iter().collect();
+    }
     PATCHES.iter().filter(|p| format!("{MAIN}{}", p.file) == rel).collect()
 }
 
@@ -684,6 +708,20 @@ mod tests {
         super::metal_layer(&out, &assets).unwrap();
         assert_eq!(out.join("gpu/hasvk.tar").exists(), crate::kexts::linkable().any(|k| k.name == "AnathemaHSW"), "with the kext or not at all");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Every call DriverKit's libdyld makes behind the slot it lacks goes exactly one slot further, none is left out.
+    #[test]
+    fn driverkit_calls_move_one_slot() {
+        let p = super::patches(super::DRIVERKIT);
+        let n = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+        assert_eq!(p.iter().map(|p| n(p.old)).collect::<Vec<_>>(), (0x418..=0x450).step_by(8).collect::<Vec<u32>>());
+        assert!(p.iter().all(|p| n(p.new) == n(p.old) + 8));
+        assert!(super::patches(&format!("{}.symbols", super::DRIVERKIT)).is_empty());
+        // gen_cache.py patches the same calls
+        let py = include_str!("../../../tools/m27/r273/pipeline/gen_cache.py").split_once("\nDRIVERKIT_SLOTS = [\n").unwrap().1.split_once("\n]").unwrap().0;
+        let ours: Vec<String> = p.iter().map(|p| format!("    ({}, {:#x}, '{}'),", p.at, n(p.old), p.what.rsplit(' ').next().unwrap())).collect();
+        assert_eq!(py.lines().collect::<Vec<_>>(), ours);
     }
 
     /// CoreDisplay's own code answers whether WindowServer presents through a display pipe (no patch at its place), and an
