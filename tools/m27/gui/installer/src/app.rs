@@ -1176,7 +1176,7 @@ impl App {
                         w::para(ui, Type::Body, INK2, "Erasing the unfinished installation… This takes a few seconds. Don’t switch the PC off.");
                     }
                     StartOver::Done(id) if mine(id) => {
-                        w::para(ui, Type::Body, INK, if disk.stopped_beside() { "Done. The unfinished installation is gone and its room is free again. Everything else on the drive is as it was." } else { "Done. The drive is empty again and ready for a new installation." });
+                        w::para(ui, Type::Body, INK, if disk.stopped_beside() && !disk.stopped_alone() { "Done. The unfinished installation is gone and its room is free again. Everything else on the drive is as it was." } else { "Done. The drive is empty again and ready for a new installation." });
                         buttons(ui, &mut |ui| {
                             let r = w::button(ui, Btn::Primary, "Close", true);
                             if self.take_focus("Close") {
@@ -1201,7 +1201,10 @@ impl App {
                     }
                     _ => {
                         w::notice(ui, Tone::Warn, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
-                        if disk.stopped_beside() {
+                        if disk.stopped_alone() {
+                            w::para(ui, Type::Body, INK2, "macOS was started more than once on this drive and never finished. Those sections are removed and the drive is left empty.");
+                            w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
+                        } else if disk.stopped_beside() {
                             w::para(ui, Type::Body, INK2, "macOS was started next to other things on this drive and never finished. Those sections are removed and their room is free again. Everything else on the drive stays exactly as it is.");
                             w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
                         } else {

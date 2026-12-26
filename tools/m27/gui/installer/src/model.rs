@@ -702,6 +702,11 @@ impl Disk {
         self.unfinished_parts().is_some() && !self.is_unfinished()
     }
 
+    /// Unfinished installations and nothing else (two of them, say): removing them leaves the drive empty.
+    pub fn stopped_alone(&self) -> bool {
+        self.stopped_beside() && self.unfinished_parts().is_some_and(|u| u.len() == self.parts.len())
+    }
+
     pub fn is_unfinished(&self) -> bool {
         if self.table != "GPT" {
             return false;
@@ -1417,6 +1422,14 @@ pub(crate) mod place_tests {
         p.extend(ours3());
         p[4].fs = "ext4".into();
         assert!(!gpt_disk(p, 600 * GIB).stopped_beside());
+        assert!(!gpt_disk(windows().into_iter().chain(ours3()).collect(), 600 * GIB).stopped_alone());
+        let mut two = ours3();
+        two.extend(ours3().into_iter().map(|mut x| {
+            x.number += 3;
+            x.start += 300 * GIB;
+            x
+        }));
+        assert!(gpt_disk(two, 600 * GIB).stopped_alone());
         let mut p = windows();
         p.extend(ours3());
         let mut d = gpt_disk(p, 600 * GIB);
