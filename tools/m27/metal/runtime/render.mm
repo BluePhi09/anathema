@@ -304,7 +304,7 @@ static_assert(sizeof(ana_args) == 26 * 64 && ANA_ARGS_OFF_ZEROS % 64 == 0 && ANA
 	BOOL _dynStrides;                                                // a layout with MTLBufferLayoutStrideDynamic
 	std::set<uint32_t> _dynStrideSet;                                // those bindings
 	std::vector<uint32_t> _vertexBindings;
-	std::vector<uint32_t> _sampledIdx[2];
+	std::vector<uint32_t> _sampledIdx[2], _writtenIdx[2];
 	uint32_t _argLines[2], _usedBuffers[2];
 	std::mutex _lock;
 	std::map<AnaRenderVariantKey, VkPipeline> _variants;
@@ -435,6 +435,8 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 	for (int s = 0; s < 2; s++)
 		for (auto &t : (s ? _fsInfo : _vsInfo).textures)
 			for (uint32_t k = 0; !t.unused && k < t.count && t.index + k < ANA_MAX_TEXTURES; k++) _sampledIdx[s].push_back(t.index + k);
+	_writtenIdx[0] = anaWrittenIndices(_vsInfo);
+	_writtenIdx[1] = anaWrittenIndices(_fsInfo);
 	_targetCount = 0;
 	for (uint32_t i = 0; i < 8; i++) {
 		MTLRenderPipelineColorAttachmentDescriptor *c = desc.colorAttachments[i];
@@ -588,6 +590,7 @@ static uint64_t airOf(const std::vector<uint8_t> &air, const std::string &name, 
 }
 - (const std::vector<uint32_t> &)sampledIndices:(int)stage { return _sampledIdx[stage]; }
 - (bool)stencilByBits { return _fsInfo.stencilByBits; }
+- (const std::vector<uint32_t> &)writtenIndices:(int)stage { return _writtenIdx[stage]; }
 - (uint32_t)fetchedTargets { return _fsInfo.fetchedTargets; }
 - (BOOL)dynamicStrides { return _dynStrides; }
 - (uint32_t)staticStrideOf:(uint32_t)binding // UINT32_MAX: dynamic
@@ -849,6 +852,7 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 	BOOL _loop;         // the pass samples a colour target: targets in the feedback-loop layout from here on
 	BOOL _needBarrier;  // textureBarrier since the last split: the next draw that samples a target must see earlier draws
 	BOOL _loopReported;
+	BOOL _surfaces; // a texture over an IOSurface was bound
 	// visibility results (occlusion queries): one query per setVisibilityResultMode span, summed per offset at completion
 	AnaBuffer *_visBuf;
 	VkQueryPool _qpool;
@@ -1090,8 +1094,7 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 		[_cb keepObject:x];
 		if (x.hasSurface) {
 			[_cb useTexture:x];
-			if (x.usage & MTLTextureUsageShaderWrite)
-				[_cb wroteTexture:x]; // shader writes reach the surface at completion
+			_surfaces = YES;
 		}
 	}
 }
@@ -1550,6 +1553,10 @@ static MTLRenderPassColorAttachmentDescriptor *colorAttachment(MTLRenderPassColo
 	[self flushState:prim];
 	if (_pipe.fetchedTargets && ![self prepareFetch])
 		return NO;
+	if (_surfaces) { // shader writes reach the surface at completion
+		[_cb wroteBound:_stage[0].texObj at:[_pipe writtenIndices:0]];
+		[_cb wroteBound:_stage[1].texObj at:[_pipe writtenIndices:1]];
+	}
 	uint64_t pc[2] = {[self argsFor:0], [self argsFor:1]};
 	if (!pc[0] || !pc[1])
 		return NO;

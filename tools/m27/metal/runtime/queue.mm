@@ -57,7 +57,8 @@ struct AnaSlot {
 	uint32_t _tgmem[ANA_MAX_TG_ARGS];
 	uint32_t _tex[ANA_MAX_TEXTURES], _texStorage[ANA_MAX_TEXTURES], _smp[ANA_MAX_SAMPLERS]; // bindless indices (0: none)
 	VkPipeline _bound;
-	BOOL _ended, _setBound;
+	__unsafe_unretained AnaTexture *_texObj[ANA_MAX_TEXTURES]; // kept alive by the command buffer
+	BOOL _ended, _setBound, _surfaces; // _surfaces: a texture over an IOSurface was bound
 }
 
 - (instancetype)initWithCommandBuffer:(AnaCommandBuffer *)cb dispatchType:(MTLDispatchType)t
@@ -79,12 +80,12 @@ struct AnaSlot {
 	AnaTexture *x = (AnaTexture *)t;
 	_tex[i] = x ? x.sampledSlot : 0;
 	_texStorage[i] = x ? x.storageSlot : 0;
+	_texObj[i] = x;
 	if (x) {
 		[_cb keepObject:x];
 		if (x.hasSurface) {
 			[_cb useTexture:x];
-			if (x.usage & MTLTextureUsageShaderWrite)
-				[_cb wroteTexture:x];
+			_surfaces = YES;
 		}
 	}
 }
@@ -191,6 +192,7 @@ struct AnaSlot {
 			if (x.index < ANA_MAX_BUFFERS) anaTraceRes("  buffer(%u)%s 0x%llx + 0x%x", x.index, x.write ? " written" : "", (unsigned long long)_slots[x.index].addr, _slots[x.index].len);
 	for (const air2spv::BufferArg &x : _pipe.bufferArgs)
 		if (x.write && x.index < ANA_MAX_BUFFERS && _slots[x.index].buf) [_cb wroteBuffer:_slots[x.index].buf];
+	if (_surfaces) [_cb wroteBound:_texObj at:_pipe.writtenIndices];
 	ana_args a{};
 	uint64_t zero = _vk->zeroAddr();
 	for (int i = 0; i < ANA_MAX_BUFFERS; i++) {
@@ -987,6 +989,12 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 		return; // one read-back per texture, at the end of the last encoder (below) would do; keep it simple
 	[_writtenSurfaces addObject:t];
 	[self keepObject:t];
+}
+
+- (void)wroteBound:(AnaTexture *__unsafe_unretained const *)bound at:(const std::vector<uint32_t> &)written
+{
+	for (uint32_t i : written)
+		if (AnaTexture *x = bound[i]) [self wroteTexture:x];
 }
 
 - (void *)uploadPointerFor:(uint64_t)addr

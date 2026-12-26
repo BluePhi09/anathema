@@ -298,6 +298,14 @@ void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t
 	else some(0);
 }
 
+// a texture made with usage Unknown (CAMetalLayer's drawables with framebufferOnly off, CVMetalTextureCache without
+// attributes) says it can do everything, whatever its format: 23 on macOS 27.3. Core Image refuses a destination without ShaderWrite
+static MTLTextureUsage anaUsage(MTLTextureUsage asked)
+{
+	return asked != MTLTextureUsageUnknown ? asked : MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget |
+	                                                     MTLTextureUsagePixelFormatView;
+}
+
 @implementation AnaTexture {
 	std::shared_ptr<AnaImage> _img;
 	MTLTextureType _type;
@@ -353,7 +361,7 @@ void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t
 	_levels = desc.mipmapLevelCount;
 	_arrayLength = desc.arrayLength;
 	_samples = desc.sampleCount;
-	_usage = desc.usage;
+	_usage = anaUsage(desc.usage);
 	_swizzle = desc.swizzle;
 	_options = desc.resourceOptions;
 	_sampledSlot = _storageSlot = UINT32_MAX;
@@ -406,7 +414,7 @@ void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t
 	// display surface (CompositorMetal vs CoreDisplay) were two images whose write-backs overwrote each other's
 	// frames (black and partial frames on the display pipe, results/blackpages-1)
 	VkFormat otherStore = VK_FORMAT_UNDEFINED; // shader writes go through a view of this format
-	bool wantAll = _usage == MTLTextureUsageUnknown || surf;
+	bool wantAll = desc.usage == MTLTextureUsageUnknown || surf;
 	if ((wantAll || (_usage & MTLTextureUsageShaderRead)) && (ff & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
 		u |= VK_IMAGE_USAGE_SAMPLED_BIT;
 	if ((wantAll || (_usage & (MTLTextureUsageShaderWrite | MTLTextureUsageShaderAtomic))) && _samples == 1) {
@@ -423,7 +431,7 @@ void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t
 	// a pass may sample its own target (R4.8: with textureBarrier); without this usage NVIDIA reads stale tiles
 	if (vk->feedbackLoop && (u & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && (u & VK_IMAGE_USAGE_SAMPLED_BIT))
 		u |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
-	if ((_usage & MTLTextureUsageShaderWrite) && !(u & VK_IMAGE_USAGE_STORAGE_BIT))
+	if ((desc.usage & MTLTextureUsageShaderWrite) && !(u & VK_IMAGE_USAGE_STORAGE_BIT))
 		anaLog("newTexture: pixel format %lu has no shader writes on this device", (unsigned long)_pf);
 	img->usage = u;
 	// an IOSurface wrapped again (CoreAnimation and WindowServer make a new texture per use) shares the image the
@@ -470,7 +478,8 @@ void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t
 	VkFormat list[3] = {_fmt->vk, VK_FORMAT_UNDEFINED, otherStore};
 	if (otherStore != VK_FORMAT_UNDEFINED) // the image's own format has no storage usage, only its views' (extended usage)
 		ii.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
-	if (_usage & MTLTextureUsagePixelFormatView)
+	// a surface's image is shared, and a later texture of it may ask for views in other formats
+	if ((_usage & MTLTextureUsagePixelFormatView) || surf)
 		ii.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
 	else if (_fmt->sibling != MTLPixelFormatInvalid && anaFormat(_fmt->sibling)) {
 		// sRGB <-> linear views are allowed without PixelFormatView (R4.4.4)
@@ -1187,7 +1196,7 @@ void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t
 	_bpr = bpr;
 	_w = desc.width;
 	_fmtB = desc.pixelFormat;
-	_u = desc.usage;
+	_u = anaUsage(desc.usage);
 	_opt = desc.resourceOptions;
 	uint64_t range = (uint64_t)_w * _fB->bytes;
 	if (off + range > b.length || off % 16) { // Metal's minimum texture buffer alignment here is 16 or more

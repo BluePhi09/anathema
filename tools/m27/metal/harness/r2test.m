@@ -1852,6 +1852,77 @@ static void allocPerfCases(int n)
 	       ok, apart, pzero, (unsigned long long)a.gpuAddress, (unsigned long long)b.gpuAddress);
 }
 
+// a texture made with usage Unknown reports read, write, render target and format view on macOS 27.3, and can do them. Core Image
+// takes only destinations that say write (Photo Booth's preview was black: CAMetalLayer with framebufferOnly off asks for Unknown)
+static uint32_t surfacePixel(IOSurfaceRef s, const uint32_t *fill) // the first pixel; with fill, all are set to it first
+{
+	IOSurfaceLock(s, 0, NULL);
+	uint32_t *p = IOSurfaceGetBaseAddress(s);
+	for (size_t i = 0; fill && i < IOSurfaceGetAllocSize(s) / 4; i++) p[i] = *fill;
+	uint32_t v = p[0];
+	IOSurfaceUnlock(s, 0, NULL);
+	return v;
+}
+static void usageCases(void)
+{
+	const MTLTextureUsage all = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+	NSDictionary *props = @{(id)kIOSurfaceWidth: @64, (id)kIOSurfaceHeight: @64, (id)kIOSurfaceBytesPerElement: @4,
+	                        (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};
+	IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+	MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
+	td.usage = MTLTextureUsageUnknown;
+	id<MTLTexture> plain = [dev newTextureWithDescriptor:td], t = [dev newTextureWithDescriptor:td iosurface:s plane:0];
+	id<MTLTexture> view = [t newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+	NSMutableArray *asked = [NSMutableArray array];
+	for (NSUInteger u = 1; u < 8; u++) {
+		MTLTextureDescriptor *d = [td copy];
+		d.usage = u;
+		NSUInteger got = [dev newTextureWithDescriptor:d].usage;
+		if (got != u) [asked addObject:@(u)];
+	}
+	result("usage-unknown", plain.usage == all && t.usage == all && view.usage == all && td.usage == 0 && !asked.count,
+	       @"plain %lu surface %lu view %lu (want %lu), descriptor %lu, changed although asked: %@", (unsigned long)plain.usage,
+	       (unsigned long)t.usage, (unsigned long)view.usage, (unsigned long)all, (unsigned long)td.usage, [asked componentsJoinedByString:@" "]);
+
+	if (!texLib) texLib = [dev newLibraryWithSource:kTexSource options:[MTLCompileOptions new] error:nil];
+	id<MTLComputePipelineState> w = kernelNamed(@"k_write"), r = kernelNamed(@"k_read");
+	const uint32_t before = 0x12345678, later = 0x9abcdef0;
+	for (int k = 0; k < 2; k++) { // what a shader writes reaches the surface, directly and through a view
+		surfacePixel(s, &before);
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+		[e setComputePipelineState:w];
+		[e setTexture:k ? view : t atIndex:0];
+		[e dispatchThreads:MTLSizeMake(64, 64, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+		[e endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		uint32_t in = 0, sf = surfacePixel(s, NULL);
+		[t getBytes:&in bytesPerRow:256 fromRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0];
+		result(k ? "usage-write-view" : "usage-write", w && sf != before && sf == in, @"surface %08x texture %08x, before %08x", sf, in, before);
+	}
+	// a shader that only reads must not put its copy back over what the surface's producer wrote meanwhile (a camera's next frame)
+	surfacePixel(s, &before);
+	id<MTLBuffer> out = [dev newBufferWithLength:64 * 64 * 16 options:MTLResourceStorageModeShared];
+	id<MTLSharedEvent> ev = [dev newSharedEvent];
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+	[e setComputePipelineState:r];
+	[e setTexture:t atIndex:0];
+	[e setBuffer:out offset:0 atIndex:0];
+	[e dispatchThreads:MTLSizeMake(64, 64, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+	[e endEncoding];
+	[cb encodeWaitForEvent:ev value:1];
+	[cb commit];
+	usleep(200000);
+	surfacePixel(s, &later);
+	ev.signaledValue = 1;
+	[cb waitUntilCompleted];
+	uint32_t now = surfacePixel(s, NULL);
+	result("usage-read-only", r && cb.status == MTLCommandBufferStatusCompleted && now == later, @"surface %08x, written meanwhile %08x", now, later);
+	CFRelease(s);
+}
+
 // queuespi: the command-queue SPI CoreDisplay and WindowServer call on a new queue (gpu-cleanroom spec 03 step 1);
 // signatures from the runtime's protocol descriptions (results/runtime-dump.txt): v@:@, v@:@, c@:Q, Q@:
 static void queueSpiCases(void)
@@ -2761,6 +2832,8 @@ int main(int argc, char **argv)
 			mpsIntCases();
 		if ([only containsObject:@"allocperf"]) // a measurement: only on request
 			allocPerfCases(frames);
+		if (want(only, @"usage"))
+			usageCases();
 		if (want(only, @"queuespi"))
 			queueSpiCases();
 		if ([only containsObject:@"cdlib"]) // Apple's library: only on request

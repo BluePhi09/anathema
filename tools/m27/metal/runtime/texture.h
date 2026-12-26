@@ -116,6 +116,7 @@ struct AnaRenderVariantKey {
 - (AnaVk::StageBindings)stageBindings:(int)stage args:(const ana_args *)a; // fixed bindings (vk.h)
 - (const std::vector<uint32_t> &)sampledIndices:(int)stage; // the texture indices the vertex (0) / fragment (1) function has
 - (bool)stencilByBits; // the fragment function writes stencil values on a device that can't (render.mm, stencilBits)
+- (const std::vector<uint32_t> &)writtenIndices:(int)stage;
 - (uint32_t)fetchedTargets; // [[color(n)]] the fragment function reads (bit n)
 - (BOOL)dynamicStrides;      // vertex layouts with MTLBufferLayoutStrideDynamic: strides bound per draw
 - (uint32_t)staticStrideOf:(uint32_t)binding; // UINT32_MAX for a dynamic one

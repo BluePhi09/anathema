@@ -7,6 +7,7 @@
 #include "shared.h"
 #import "fntable.h"
 #import "texture.h"
+#import "encoders.h"
 #include <atomic>
 #include <map>
 
@@ -119,8 +120,18 @@ static std::vector<uint8_t> bytesOf(id bc)
 
 void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, const std::vector<uint32_t> &spv); // render.mm
 
+std::vector<uint32_t> anaWrittenIndices(const air2spv::KernelInfo &info)
+{
+	std::vector<uint32_t> r;
+	for (auto &t : info.textures)
+		for (uint32_t k = 0; !t.unused && t.access >= 2 && k < t.count && t.index + k < ANA_MAX_TEXTURES; k++) // write, read_write
+			r.push_back(t.index + k);
+	return r;
+}
+
 @implementation AnaComputePipeline {
 	air2spv::KernelInfo _info;
+	std::vector<uint32_t> _written;
 	AnaMemRef _const;
 	VkShaderModule _module;
 	AnaHash _moduleHash;
@@ -179,6 +190,7 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorUnsupported, @"%@: %s", fn.name, err.c_str());
 		return nil;
 	}
+	_written = anaWrittenIndices(_info);
 	anaDumpShader(_entry, air, spv);
 	anaNameless(spv);
 	if (!(_samplers = anaConstSamplers(d, _info, _samplerSlots))) {
@@ -229,6 +241,7 @@ void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, con
 }
 
 - (air2spv::KernelInfo)info { return _info; }
+- (const std::vector<uint32_t> &)writtenIndices { return _written; }
 - (AnaMemRef)constData { return _const; }
 - (const std::vector<air2spv::BufferArg> &)bufferArgs { return _info.buffers; }
 - (VkPipelineLayout)layout { return _layout; }

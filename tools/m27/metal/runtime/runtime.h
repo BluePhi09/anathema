@@ -72,6 +72,7 @@ void anaNoteRecipe(MTLRenderPipelineDescriptor *d);
 - (instancetype)initWithDevice:(AnaDevice *)d function:(id<MTLFunction>)fn descriptor:(MTLComputePipelineDescriptor *)desc
                          error:(NSError **)error;
 @property(nonatomic, readonly) air2spv::KernelInfo info;
+- (const std::vector<uint32_t> &)writtenIndices; // the texture indices the function writes
 @property(nonatomic, readonly) AnaMemRef constData;
 - (const std::vector<air2spv::BufferArg> &)bufferArgs; // without a copy: asked at every dispatch
 // the Vulkan pipeline for a threadgroup size and threadgroup memory lengths (cached; created on first use)

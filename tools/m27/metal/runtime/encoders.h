@@ -55,6 +55,8 @@ struct AnaSegment {
 	uint64_t value = 0;
 };
 
+std::vector<uint32_t> anaWrittenIndices(const air2spv::KernelInfo &info); // the texture indices a function writes
+
 @interface AnaCommandBuffer : AnaObject <MTLCommandBuffer>
 - (instancetype)initWithQueue:(AnaCommandQueue *)q retained:(BOOL)retained errorOptions:(MTLCommandBufferErrorOption)eo;
 - (VkCommandBuffer)vkcb;
@@ -80,6 +82,9 @@ struct AnaSegment {
 - (void)useTexture:(AnaTexture *)t;
 // a texture written by this command buffer: an IOSurface texture is read back at completion
 - (void)wroteTexture:(AnaTexture *)t;
+// before a draw or dispatch: of the bound textures (by index) those at the indices the function writes. What a texture's usage allows
+// says nothing here: writing back a surface that was only sampled would undo what its producer drew meanwhile
+- (void)wroteBound:(AnaTexture *__unsafe_unretained const *)bound at:(const std::vector<uint32_t> &)written;
 // debug (plist DumpTargets = array of "WxH" strings, or "all"): a copy of the texture as it is at this point of the
 // command buffer, written to /var/tmp/anadump/<seq>-<w>x<h>-f<fmt>.ppm (+ .alpha.pgm) when the command buffer completes
 - (void)dumpTexture:(AnaTexture *)t tag:(NSString *)tag;
