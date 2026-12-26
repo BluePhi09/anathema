@@ -110,6 +110,7 @@ dependencies = [
  "anathema-fat",
  "anathema-kc",
  "anathema-media",
+ "anathema-migrate",
  "anathema-update",
  "anathema-xboot",
  "anyhow",
@@ -201,6 +202,16 @@ name = "anathema-mediapack"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "anathema-migrate"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "plist",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
