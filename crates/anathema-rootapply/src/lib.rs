@@ -38,7 +38,7 @@ const NOSOUNDD_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/gues
 const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
 const SUSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.sustub.plist");
 // a boot task is done before the first daemon starts, so it also mounts the Data volume: mds aborts without it
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /usr/local/sbin/anathema-datavol early\nexit 0\n";
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early\nexit 0\n";
 
 // the on-stick disk installer (the app comes with the payload), as tools/m27/r273/usb/fix-usb/pay/apply.sh installs it
 const INSTALL_SH: &str = include_str!("../../../tools/m27/r273/usb/agent/install-to-disk.sh");
@@ -513,7 +513,7 @@ impl Applier {
         // In /System, so that the name is there before WindowServer first asks.
         say("== a stub that answers \"nothing here\" in bluetoothd's place");
         for (p, b, mode) in [
-            ("/usr/local/sbin/anathema-btstub".to_string(), BTSTUB, 0o755),
+            ("/Library/Anathema/anathema-btstub".to_string(), BTSTUB, 0o755),
             (format!("{ld}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
         ] {
             self.t.write_bytes(&p, b, mode, 0, Some(0))?;
@@ -526,7 +526,7 @@ impl Applier {
         for (p, b, mode) in [
             (format!("{hal}/MacOS/AnathemaNoSound"), NOSOUND, 0o755),
             (format!("{hal}/Info.plist"), NOSOUND_INFO.replace("\r\n", "\n").as_bytes(), 0o644),
-            ("/usr/local/sbin/anathema-nosoundd".to_string(), NOSOUNDD, 0o755),
+            ("/Library/Anathema/anathema-nosoundd".to_string(), NOSOUNDD, 0o755),
             (format!("{ld}/com.anathema.nosound.plist"), NOSOUNDD_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
         ] {
             self.t.write_bytes(&p, b, mode, 0, Some(0))?;
@@ -697,11 +697,12 @@ impl Applier {
             self.t.mv(h, &format!("{h}.disabled-by-anathema"))?;
         }
         say("== boot-time fixes (anathema-bootfix)");
+        self.helper_dir()?;
         // a Windows checkout may hold both files with CRLF line ends, and /bin/sh would not run that
-        let np = "/usr/local/sbin/anathema-bootfix";
+        let np = "/Library/Anathema/anathema-bootfix";
         self.t.write_bytes(np, BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
-        let np = "/usr/local/sbin/anathema-datavol";
+        let np = "/Library/Anathema/anathema-datavol";
         self.t.write_bytes(np, DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
         let np = "/Library/LaunchDaemons/com.anathema.bootfix.plist";
@@ -964,7 +965,7 @@ impl Applier {
         // With nobody behind its name, Safari and System Settings ask about 10 times a second how far the scan is, and
         // log every try. The stub can't start an update: see its source.
         for (p, b, mode) in [
-            ("/usr/local/sbin/anathema-sustub".to_string(), SUSTUB, 0o755),
+            ("/Library/Anathema/anathema-sustub".to_string(), SUSTUB, 0o755),
             (format!("{ld}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
         ] {
             self.t.write_bytes(&p, b, mode, 0, Some(0))?;
@@ -1081,8 +1082,8 @@ impl Applier {
         let vm = pay.join("vm");
         if vm.join("nocry-adbd").is_file() {
             say("== test vm: boot marker, nocry-adbd (unauthenticated root shell)");
-            self.t.mkdir_p("/usr/local/sbin")?;
-            self.inst(&vm.join("nocry-adbd"), "/usr/local/sbin/nocry-adbd", 0o755, 0, 0)?;
+            self.helper_dir()?;
+            self.inst(&vm.join("nocry-adbd"), "/Library/Anathema/nocry-adbd", 0o755, 0, 0)?;
             for p in ["com.anathema.bootmark.plist", "com.anathema.nocry-adbd.plist"] {
                 self.inst(&vm.join(p), &format!("/Library/LaunchDaemons/{p}"), 0o644, 0, 0)?;
             }
@@ -1151,6 +1152,16 @@ impl Applier {
         }
 
         say("apply done");
+        Ok(())
+    }
+
+    /// Where root's own programs live: a folder only root can write, its parents too. Not under /usr/local, which
+    /// Homebrew hands to the user.
+    fn helper_dir(&mut self) -> Result<()> {
+        let d = "/Library/Anathema";
+        self.t.mkdir_p(d)?;
+        self.t.chown(d, 0, 0);
+        self.t.chmod(d, 0o755);
         Ok(())
     }
 

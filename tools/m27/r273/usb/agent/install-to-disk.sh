@@ -358,7 +358,7 @@ else
       --exclude ./private/var/vm --exclude ./private/var/run --exclude ./private/tmp \
       --exclude ./private/var/folders --exclude ./Volumes --exclude ./dev \
       --exclude ./.fseventsd --exclude ./.Spotlight-V100 \
-      --exclude ./usr/local/bin/anathema-bootlog --exclude ./Library/LaunchDaemons/com.anathema.bootlog.plist \
+      --exclude ./Library/Anathema/anathema-bootlog --exclude ./Library/LaunchDaemons/com.anathema.bootlog.plist \
       --exclude ./private/var/log/m27-install.log .
     echo $? >"$T/rc1"
   } | /usr/bin/tee "$T/cnt" | {
@@ -399,7 +399,8 @@ run /bin/rm -f "$DST/usr/local/m27/installer-mode"
 [ "$DRY" = 1 ] || [ ! -e "$DST/usr/local/m27/installer-mode" ] || fail "installer-mode marker still present on the copy"
 # the installer app was running while / was copied, so loginwindow would reopen it at the first login (it then
 # shows "only runs from the USB stick"): the installed system gets neither the app nor its saved window state
-run /bin/rm -rf "$DST/usr/local/m27/M27Installer.app"
+# nor its agent: a job root runs at every start from under /usr/local, which Homebrew takes over
+run /bin/rm -rf "$DST/usr/local/m27" "$DST/Library/LaunchDaemons/m27.installer.plist"
 for st in "$DST"/Users/*/Library/Saved\ Application\ State/*M27Installer*; do
   [ -e "$st" ] && run /bin/rm -rf "$st"
 done

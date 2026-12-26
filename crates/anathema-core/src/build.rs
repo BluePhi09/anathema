@@ -508,7 +508,7 @@ pub fn run(a: &Args) -> Result<()> {
     // 11: that and 0.1.3 (the driver manager and the parts of the collection) in one; 12: that and aot/left.tsv, which names what is left out;
     // 13: that and 0.1.3's final state (the icon service draws with our library, the installer draws the apps' icons);
     // 14: DriverKit's half of the shared cache calls dyld one slot further; 15: the silent output, the first account's Public Folder share;
-    // 16: anathema-bootfix turns FileVault's switch off
+    // 16: anathema-bootfix turns FileVault's switch off, the root programs lie in /Library/Anathema
     const ROOT_REV: u32 = 16;
     let installer_stamp = if installed {
         "installed".to_string()

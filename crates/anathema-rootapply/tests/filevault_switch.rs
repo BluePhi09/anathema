@@ -42,7 +42,7 @@ impl Mac {
         let sh = BOOTFIX
             .replace("PATH=/usr/bin:/bin:/usr/sbin:/sbin", &format!("PATH={d}/bin:/usr/bin:/bin"))
             .replace("> /dev/console", &format!(">> {d}/log"))
-            .replace("/usr/local/sbin/anathema-datavol", ":")
+            .replace("/Library/Anathema/anathema-datavol", ":")
             .replace("/var/run/", &format!("{d}/"))
             .replace("/var/db/", &format!("{d}/"));
         fs::write(dir.join("bootfix"), sh).unwrap();

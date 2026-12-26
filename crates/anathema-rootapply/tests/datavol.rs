@@ -83,7 +83,7 @@ impl Mac {
                 .replace("/var/run/", &format!("{d}/"))
                 .replace("/var/db/", &format!("{d}/"))
                 .replace("L=/System/", &format!("L={d}/System/"))
-                .replace("/usr/local/sbin/anathema-datavol", &format!("/bin/sh {d}/datavol"))
+                .replace("/Library/Anathema/anathema-datavol", &format!("/bin/sh {d}/datavol"))
                 .replace("mkdir -p $M", ":");
             fs::write(self.dir.join(name), sh).unwrap();
         }
@@ -226,7 +226,7 @@ fn apply_sh_replaces_an_older_wrapper() {
     fs::write(f.with_extension("real"), "apple").unwrap();
     for _ in 0..2 {
         assert!(Command::new("/bin/sh").args(["-ec", part]).env("MP", &dir).status().unwrap().success());
-        assert!(fs::read_to_string(&f).unwrap().contains("/usr/local/sbin/anathema-datavol early\n"));
+        assert!(fs::read_to_string(&f).unwrap().contains("/Library/Anathema/anathema-datavol early\n"));
         assert_eq!(fs::read_to_string(f.with_extension("real")).unwrap(), "apple");
     }
     fs::remove_dir_all(&dir).unwrap();

@@ -69,6 +69,35 @@ const USER_SERVICES_OFF: [&str; 8] = [
 ];
 
 /// The libraries a 64-bit Mach-O is linked with (LC_LOAD_DYLIB), sorted.
+/// Homebrew hands /usr/local to the user: nothing root runs by itself may be there, nor be named by what it runs.
+/// The installer stick's /usr/local/m27 is left out: install-to-disk.sh takes it off the installed system.
+fn assert_nothing_root_runs_is_under_usr_local(tree: &Path) {
+    let mut files = vec![tree.join("usr/libexec/init_featureflags")];
+    for d in ["Library/LaunchDaemons", "System/Library/LaunchDaemons"] {
+        for e in fs::read_dir(tree.join(d)).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if ["com.anathema.", "net.summyt.anathema.", "m27."].iter().any(|p| n.starts_with(p)) {
+                files.push(e.path());
+            }
+        }
+    }
+    let mut at = 0;
+    while at < files.len() {
+        let text = String::from_utf8_lossy(&fs::read(&files[at]).unwrap()).replace("/usr/local/m27/", "").replace("/usr/local/aot/", "");
+        assert!(!text.contains("/usr/local/"), "{} names a path under /usr/local", files[at].display());
+        // the scripts it runs are read too
+        for (i, _) in text.match_indices("/Library/Anathema/") {
+            let path: String = text[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || "/-_.".contains(*c)).collect();
+            let f = tree.join(path);
+            if f.is_file() && !files.contains(&f) {
+                files.push(f);
+            }
+        }
+        at += 1;
+    }
+    assert!(files.len() > 5, "the check saw only {files:?}");
+}
+
 fn dylibs(b: &[u8]) -> Vec<&str> {
     let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
     let (mut at, mut v) = (32, Vec::new());
@@ -219,11 +248,11 @@ fn applies_like_apply_sh() {
         assert!(tree.join(format!("System/Library/{j}.plist")).exists(), "{j} is off");
     }
     // the stub holds bluetoothd's name: an x86_64 program, the name launchd gives it is the one it listens on, not root
-    let stub = fs::read(tree.join("usr/local/sbin/anathema-btstub")).unwrap();
+    let stub = fs::read(tree.join("Library/Anathema/anathema-btstub")).unwrap();
     assert_eq!(stub[..8], [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
     let job = Value::from_file(tree.join(format!("{ld}/com.anathema.btstub.plist"))).unwrap();
     let job = job.as_dictionary().unwrap();
-    assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/usr/local/sbin/anathema-btstub"));
+    assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/Library/Anathema/anathema-btstub"));
     assert_eq!(job["UserName"].as_string(), Some("nobody"));
     // the two CoreBluetooth names too: IOBluetooth waits for the first state message for ever
     let services: Vec<&String> = job["MachServices"].as_dictionary().unwrap().keys().collect();
@@ -234,7 +263,7 @@ fn applies_like_apply_sh() {
     }
     // so does the one behind softwareupdated, which itself stays off. It must never be able to start an update: it's
     // linked with these four libraries and nothing that installs, downloads or runs anything
-    let stub = fs::read(tree.join("usr/local/sbin/anathema-sustub")).unwrap();
+    let stub = fs::read(tree.join("Library/Anathema/anathema-sustub")).unwrap();
     assert_eq!(stub[..8], [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
     assert_eq!(dylibs(&stub), [
         "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
@@ -244,7 +273,7 @@ fn applies_like_apply_sh() {
     ]);
     let job = Value::from_file(tree.join(format!("{ld}/com.anathema.sustub.plist"))).unwrap();
     let job = job.as_dictionary().unwrap();
-    assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/usr/local/sbin/anathema-sustub"));
+    assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/Library/Anathema/anathema-sustub"));
     assert_eq!(job["UserName"].as_string(), Some("nobody"));
     let services: Vec<&String> = job["MachServices"].as_dictionary().unwrap().keys().collect();
     assert_eq!(services, ["com.apple.softwareupdated", "com.apple.softwareupdated.OSUpdate"]);
@@ -283,7 +312,7 @@ fn applies_like_apply_sh() {
     assert!(!tree.join("private/var/db/com.apple.xpc.launchd/disabled.501.plist").exists());
     assert!(tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver.disabled-by-anathema/Contents/Info.plist").exists());
     assert!(!tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver").exists());
-    let sh = fs::read_to_string(tree.join("usr/local/sbin/anathema-bootfix")).unwrap();
+    let sh = fs::read_to_string(tree.join("Library/Anathema/anathema-bootfix")).unwrap();
     assert!(sh.starts_with("#!/bin/sh\n") && !sh.contains('\r'));
     assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.bootfix.plist")).unwrap().contains("com.anathema.bootfix"));
 
@@ -291,6 +320,8 @@ fn applies_like_apply_sh() {
     let (v, b) = load(&tree.join(format!("{ld}/com.apple.foo.plist")));
     assert!(b);
     assert_eq!(keys(&v), ["Label", "Z"]);
+
+    assert_nothing_root_runs_is_under_usr_local(&tree);
 
     // WindowServer stays XML with its two variables
     let (v, b) = load(&tree.join(format!("{ld}/com.apple.WindowServer.plist")));
@@ -324,7 +355,7 @@ fn applies_like_apply_sh() {
     // the aot step installs the 27.3 build first, then fix273c moves it to .real behind the wrapper
     assert_eq!(fs::read(tree.join("usr/libexec/init_featureflags.real")).unwrap(), b"aot 27.3");
     let ff = fs::read_to_string(tree.join("usr/libexec/init_featureflags")).unwrap();
-    assert!(ff.contains("/usr/local/sbin/anathema-datavol early\n") && ff.ends_with("exit 0\n"));
+    assert!(ff.contains("/Library/Anathema/anathema-datavol early\n") && ff.ends_with("exit 0\n"));
     assert_eq!(fs::read(tree.join("usr/local/aot/foo")).unwrap(), b"aot");
     assert!(tree.join("System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist").exists());
     // the first account and the folder new accounts are copied from get the same still picture
@@ -409,8 +440,8 @@ fn applies_like_apply_sh() {
     }
     assert_eq!(m["/Library/Preferences"].1, 80, "new dirs take the parent's group from the base manifest");
     assert_eq!(m["/usr/libexec/init_featureflags"], (0, 0, 0o755));
-    assert_eq!(m["/usr/local/sbin/anathema-bootfix"], (0, 0, 0o755));
-    assert_eq!(m["/usr/local/sbin/anathema-datavol"], (0, 0, 0o755));
+    assert_eq!(m["/Library/Anathema/anathema-bootfix"], (0, 0, 0o755));
+    assert_eq!(m["/Library/Anathema/anathema-datavol"], (0, 0, 0o755));
     assert_eq!(m["/Library/LaunchDaemons/com.anathema.bootfix.plist"], (0, 0, 0o644));
     assert_eq!(m["/private/etc/kcpassword"], (0, 0, 0o600));
     assert_eq!(m["/Library/Preferences/com.apple.screensaver.plist"], (0, 0, 0o644));
@@ -419,7 +450,7 @@ fn applies_like_apply_sh() {
     assert!(m.contains_key("/System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file"));
     assert!(!m.contains_key("/System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle"));
     assert!(m.contains_key("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off"));
-    assert_eq!(m["/usr/local/sbin/anathema-btstub"], (0, 0, 0o755));
+    assert_eq!(m["/Library/Anathema/anathema-btstub"], (0, 0, 0o755));
     let clcat = "/System/iOSSupport/System/Library/Frameworks/OpenCL.framework";
     for p in [clcat.to_string(), format!("{clcat}/Libraries"), format!("{clcat}/Libraries/libxldcpuengine.dylib")] {
         assert_eq!(m[p.as_str()], (0, 0, 0o755), "{p}");
@@ -430,9 +461,9 @@ fn applies_like_apply_sh() {
     for (p, mode) in [("", 0o755), ("/Contents", 0o755), ("/Contents/MacOS", 0o755), ("/Contents/MacOS/AnathemaNoSound", 0o755), ("/Contents/Info.plist", 0o644)] {
         assert_eq!(m[&format!("{hal}{p}")[..]], (0, 0, mode), "{p}");
     }
-    assert_eq!(m["/usr/local/sbin/anathema-nosoundd"], (0, 0, 0o755));
+    assert_eq!(m["/Library/Anathema/anathema-nosoundd"], (0, 0, 0o755));
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.nosound.plist"], (0, 0, 0o644));
-    assert_eq!(m["/usr/local/sbin/anathema-sustub"], (0, 0, 0o755));
+    assert_eq!(m["/Library/Anathema/anathema-sustub"], (0, 0, 0o755));
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.sustub.plist"], (0, 0, 0o644));
     assert!(!m.contains_key("/private/var/db/.AppleSetupDone"));
     assert_eq!(m["/System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist"].0, 0);

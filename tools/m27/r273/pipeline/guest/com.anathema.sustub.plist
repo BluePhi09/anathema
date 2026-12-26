@@ -6,7 +6,7 @@
 	<string>com.anathema.sustub</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/sbin/anathema-sustub</string>
+		<string>/Library/Anathema/anathema-sustub</string>
 	</array>
 	<key>UserName</key>
 	<string>nobody</string>

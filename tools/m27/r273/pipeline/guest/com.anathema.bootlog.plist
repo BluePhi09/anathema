@@ -5,7 +5,7 @@
     <key>Label</key><string>com.anathema.bootlog</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/anathema-bootlog</string>
+        <string>/Library/Anathema/anathema-bootlog</string>
         <string>record</string>
     </array>
     <key>RunAtLoad</key><true/>

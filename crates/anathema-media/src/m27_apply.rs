@@ -640,7 +640,7 @@ pub const BOOTMARK: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYP
 /// then serves the first device that matches, whatever PCI slot the port is in. Every endpoint is an unauthenticated
 /// root shell for whoever reaches it.
 pub fn adbd_args(on: &str, verbose: bool) -> Result<Vec<String>> {
-    const BIN: &str = "/usr/local/sbin/nocry-adbd";
+    const BIN: &str = "/Library/Anathema/nocry-adbd";
     let mut opts = Vec::new();
     let mut glob = None;
     for e in on.split(',') {
@@ -691,7 +691,7 @@ pub fn headless(t: &mut Tree, adbd: Option<(&Path, &[String])>) -> Result<()> {
     t.put("Library/LaunchDaemons/com.anathema.bootmark.plist", BOOTMARK.as_bytes(), 0o644)?;
     if let Some((bin, args)) = adbd {
         t.say(format!("== headless: nocry-adbd job {:?} (unauthenticated root shell there)", args.join(" ")));
-        t.install(bin, "usr/local/sbin/nocry-adbd", 0o755)?;
+        t.install(bin, "Library/Anathema/nocry-adbd", 0o755)?;
         t.put("Library/LaunchDaemons/com.anathema.nocry-adbd.plist", adbd_plist(args).as_bytes(), 0o644)?;
     }
     Ok(())
@@ -731,7 +731,7 @@ pub const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/gu
 pub fn bluetooth_off(t: &mut Tree) -> Result<()> {
     t.say("== inst.sh: no Bluetooth controller in QEMU");
     t.off(&format!("{LD}/com.apple.bluetoothd.plist"))?;
-    t.put("usr/local/sbin/anathema-btstub", BTSTUB, 0o755)?;
+    t.put("Library/Anathema/anathema-btstub", BTSTUB, 0o755)?;
     t.put(&format!("{LD}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
@@ -747,7 +747,7 @@ pub fn silent_output(t: &mut Tree) -> Result<()> {
     let d = "Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver/Contents";
     t.put(&format!("{d}/MacOS/AnathemaNoSound"), NOSOUND, 0o755)?;
     t.put(&format!("{d}/Info.plist"), NOSOUND_INFO.replace("\r\n", "\n").as_bytes(), 0o644)?;
-    t.put("usr/local/sbin/anathema-nosoundd", NOSOUNDD, 0o755)?;
+    t.put("Library/Anathema/anathema-nosoundd", NOSOUNDD, 0o755)?;
     t.put(&format!("{LD}/com.anathema.nosound.plist"), NOSOUNDD_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
@@ -776,7 +776,7 @@ pub fn updates_off(t: &mut Tree) -> Result<()> {
     for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks"] {
         t.defaults_write(DISABLED, j, Value::Bool(true), 0o644)?;
     }
-    t.put("usr/local/sbin/anathema-sustub", SUSTUB, 0o755)?;
+    t.put("Library/Anathema/anathema-sustub", SUSTUB, 0o755)?;
     t.put(&format!("{LD}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
@@ -802,8 +802,8 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     }
     t.say("== boot-time fixes (anathema-bootfix)");
     // a Windows checkout of this repository may hold both files with CRLF line ends, and /bin/sh would not run that
-    t.put("usr/local/sbin/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("usr/local/sbin/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("Library/Anathema/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("Library/Anathema/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
     t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
@@ -903,7 +903,7 @@ pub fn dock_pin(t: &mut Tree) -> Result<()> {
 /// launchd daemons of Apple silicon hardware a PC does not have (see apply), mirrored in guest/apply.sh.
 pub const AS_HW_DAEMONS: [&str; 6] = ["centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
 
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /usr/local/sbin/anathema-datavol early\nexit 0\n";
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early\nexit 0\n";
 
 /// fix273c: put init_featureflags behind an exit-0 wrapper. A second run must not move the wrapper itself to
 /// `.real`: it would then call itself forever at boot.
@@ -1085,7 +1085,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     // Anathema.app is unpacked before this program runs (81-install-host.sh)
     dock_pin(t)?;
     if pay("anathema-bootlog").is_file() {
-        t.install(&pay("anathema-bootlog"), "usr/local/bin/anathema-bootlog", 0o755)?;
+        t.install(&pay("anathema-bootlog"), "Library/Anathema/anathema-bootlog", 0o755)?;
         t.install(&pay("com.anathema.bootlog.plist"), "Library/LaunchDaemons/com.anathema.bootlog.plist", 0o644)?;
     }
     lock_dslocal(t)?;
@@ -1773,7 +1773,7 @@ mod tests {
         assert!(NOSOUND_INFO.contains("<string>AnathemaNoSoundCreate</string>") && has(NOSOUND, "_AnathemaNoSoundCreate"));
         assert!(matches!(info.get("CFBundleIdentifier"), Some(Value::Str(s)) if has(NOSOUND, s) && has(NOSOUNDD, s)));
         assert_eq!(t.mode_of(&format!("{d}/MacOS/AnathemaNoSound")).unwrap(), 0o755);
-        assert_eq!(t.mode_of("usr/local/sbin/anathema-nosoundd").unwrap(), 0o755);
+        assert_eq!(t.mode_of("Library/Anathema/anathema-nosoundd").unwrap(), 0o755);
         assert_eq!(t.mode_of(&format!("{LD}/com.anathema.nosound.plist")).unwrap(), 0o644);
     }
 
@@ -1786,8 +1786,8 @@ mod tests {
         for _ in 0..2 {
             bluetooth_off(&mut t).unwrap();
             assert!(!t.exists(&bt) && t.exists(&format!("{bt}.off")));
-            assert_eq!(fs::read(t.p("usr/local/sbin/anathema-btstub")).unwrap(), BTSTUB);
-            assert_eq!(t.mode_of("usr/local/sbin/anathema-btstub").unwrap(), 0o755);
+            assert_eq!(fs::read(t.p("Library/Anathema/anathema-btstub")).unwrap(), BTSTUB);
+            assert_eq!(t.mode_of("Library/Anathema/anathema-btstub").unwrap(), 0o755);
             assert_eq!(t.mode_of(&format!("{LD}/com.anathema.btstub.plist")).unwrap(), 0o644);
         }
     }
@@ -1802,8 +1802,8 @@ mod tests {
             // Apple's updater stays off, and so do its settings
             assert!(matches!(pl(&t, DISABLED).get("com.apple.softwareupdated"), Some(Value::Bool(true))));
             assert!(matches!(pl(&t, "Library/Preferences/com.apple.SoftwareUpdate.plist").get("AutomaticDownload"), Some(Value::Bool(false))));
-            assert_eq!(fs::read(t.p("usr/local/sbin/anathema-sustub")).unwrap(), SUSTUB);
-            assert_eq!(t.mode_of("usr/local/sbin/anathema-sustub").unwrap(), 0o755);
+            assert_eq!(fs::read(t.p("Library/Anathema/anathema-sustub")).unwrap(), SUSTUB);
+            assert_eq!(t.mode_of("Library/Anathema/anathema-sustub").unwrap(), 0o755);
             assert_eq!(t.mode_of(&format!("{LD}/com.anathema.sustub.plist")).unwrap(), 0o644);
         }
     }
@@ -1826,13 +1826,13 @@ mod tests {
         assert!(w.get("StartInterval").is_some(), "WebKit's switch follows a driver that gives up after the login");
         let Some(Value::Array(wp)) = w.get("WatchPaths") else { panic!("no WatchPaths") };
         assert!(matches!(&wp[0], Value::Str(s) if s == "/Library/Preferences/com.apple.loginwindow.plist"));
-        let sh = fs::read_to_string(r.join("usr/local/sbin/anathema-bootfix")).unwrap();
+        let sh = fs::read_to_string(r.join("Library/Anathema/anathema-bootfix")).unwrap();
         assert!(sh.starts_with("#!/bin/sh\n") && sh.contains("autoLoginUserScreenLocked"));
         // the volume is mounted by a boot task, before mds can ask for it; bootfix only repeats it
-        assert!(sh.contains("\n/usr/local/sbin/anathema-datavol\n") && FEATUREFLAGS.contains("/usr/local/sbin/anathema-datavol early\n"));
-        assert_eq!(t.mode_of("usr/local/sbin/anathema-datavol").unwrap(), 0o755);
+        assert!(sh.contains("\n/Library/Anathema/anathema-datavol\n") && FEATUREFLAGS.contains("/Library/Anathema/anathema-datavol early\n"));
+        assert_eq!(t.mode_of("Library/Anathema/anathema-datavol").unwrap(), 0o755);
         assert!(!sh.contains('\r'));
-        assert_eq!(t.mode_of("usr/local/sbin/anathema-bootfix").unwrap(), 0o755);
+        assert_eq!(t.mode_of("Library/Anathema/anathema-bootfix").unwrap(), 0o755);
     }
 
     #[test]
@@ -1842,9 +1842,9 @@ mod tests {
         system_fixes(&mut t, false).unwrap();
         // no loginwindow preference is written, so nothing changes what happens at the login window or after a lock
         assert!(!t.exists(LOGINWINDOW));
-        assert!(t.exists("usr/local/sbin/anathema-bootfix") && t.exists("Library/LaunchDaemons/com.anathema.bootfix.plist"));
+        assert!(t.exists("Library/Anathema/anathema-bootfix") && t.exists("Library/LaunchDaemons/com.anathema.bootfix.plist"));
         // and the boot-time script only clears the lock flag of a machine that has an auto-login user
-        let sh = fs::read_to_string(t.p("usr/local/sbin/anathema-bootfix")).unwrap();
+        let sh = fs::read_to_string(t.p("Library/Anathema/anathema-bootfix")).unwrap();
         assert!(sh.contains("read $P autoLoginUser "), "bootfix must check autoLoginUser before it touches the lock flag");
     }
 
@@ -1859,7 +1859,7 @@ mod tests {
         assert_eq!(adbd_args("127.0.0.1:5555", false).unwrap()[1..], ["--tcp", "127.0.0.1:5555"]);
         let g = adbd_args("/dev/cu.pci-serial*,0.0.0.0:5555", false).unwrap();
         assert_eq!(g[..2], ["/bin/sh", "-c"]);
-        assert_eq!(g[2], "for d in /dev/cu.pci-serial*; do [ -e \"$d\" ] && exec /usr/local/sbin/nocry-adbd --tty \"$d\" --tcp 0.0.0.0:5555; done; sleep 10");
+        assert_eq!(g[2], "for d in /dev/cu.pci-serial*; do [ -e \"$d\" ] && exec /Library/Anathema/nocry-adbd --tty \"$d\" --tcp 0.0.0.0:5555; done; sleep 10");
         assert!(adbd_plist(&g).contains("&amp;&amp; exec"));
         assert!(adbd_args("/dev/a*,/dev/b*", false).is_err());
         assert!(adbd_args("cu.serial1", false).is_err());
@@ -1879,7 +1879,7 @@ mod tests {
         assert!(matches!(p.get("KeepAlive"), Some(Value::Bool(true))));
         // shells over adb must not inherit a daemon's utility clamp (timers then run up to 9x long)
         assert!(matches!(p.get("ProcessType"), Some(Value::Str(s)) if s == "Interactive"));
-        assert_eq!(fs::read(r.join("usr/local/sbin/nocry-adbd")).unwrap(), b"\xcf\xfa\xed\xfe");
+        assert_eq!(fs::read(r.join("Library/Anathema/nocry-adbd")).unwrap(), b"\xcf\xfa\xed\xfe");
         assert!(pl("Library/LaunchDaemons/com.anathema.bootmark.plist").get("RunAtLoad").is_some());
     }
 }

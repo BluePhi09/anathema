@@ -6,7 +6,7 @@
 	<string>com.anathema.nosound</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/sbin/anathema-nosoundd</string>
+		<string>/Library/Anathema/anathema-nosoundd</string>
 	</array>
 	<key>UserName</key>
 	<string>nobody</string>
