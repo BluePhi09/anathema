@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// On a PC without a graphics card of ours: who gets a Metal device drawn by the processor. C, for the gate and the host test
-// (kext/AnathemaAccel/test.cpp).
+// On a PC without a graphics card of ours: who gets a Metal device drawn by the processor; on every PC: who goes without a device.
+// C, for the gate and the host test (kext/AnathemaAccel/test.cpp).
 #pragma once
 #include <stdbool.h>
 #include <string.h>
@@ -40,6 +40,14 @@ static inline bool anaProcessorDevice(bool hardware, bool never, const char *me,
 	if (hardware || never) return false;
 	return byUser || (anaListed(kOnProcessor, me) && (processors > kFewProcessors || !anaListed(kNeedsManyProcessors, me)));
 }
+
+// Services that get no device, on a real card neither, unless the user names them. VideoToolbox's decoder decodes on the processor
+// here and hands its pictures on in main memory. When the asker wants another format, or pictures fit for OpenGL (Firefox), it copies
+// each one once more, and with a device it lets Metal do that: up to the card and back, waited for picture by picture. H.264 and
+// HEVC stood still in Firefox (494 of 501 pictures dropped). Without a device VideoToolbox copies them itself, in about 2 ms.
+static const char *const kPicturesInMemory[] = {"VTDecoderXPCService", 0};
+
+static inline bool anaCopiesItself(const char *me, bool byUser) { return !byUser && anaListed(kPicturesInMemory, me); }
 
 // Programs that move by themselves all the time, whether anybody looks or not.
 static const char *const kMovesAlone[] = {"Weather", "Games", 0};
