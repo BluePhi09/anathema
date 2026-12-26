@@ -51,6 +51,7 @@ EXF = '/System/Library/Frameworks/ExtensionFoundation.framework/Versions/A/Exten
 PKIT = '/System/Library/PrivateFrameworks/PlugInKit.framework/Versions/A/PlugInKit'
 RB = '/System/Library/PrivateFrameworks/RenderBox.framework/Versions/A/RenderBox'
 ASI = '/System/Library/PrivateFrameworks/AppleSystemInfo.framework/Versions/A/AppleSystemInfo'
+NATIVE_DISPLAY = '__ZNK12_GLOBAL__N_113VTableDisplay14native_displayEv'
 ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateEPS4_'
 
 # (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
@@ -66,6 +67,12 @@ PATCHES = [
     (SL, DISPLAY_STATE, 0xd1b, '83bdf0fcffff05', '83bdf0fcffff7f', 'fix45 mode gate'),
     (SL, DISPLAY_STATE, 0x1293, '83bdd0fdffff04', '83bdd0fdffff7f', 'fix45 record gate'),
     (QC, ROI, 0x103, '0f847b0f0000', '660f1f440000', 'fix63 ogl prepare_layers_roi assert'),
+    # With Metal on, the microphone, camera and screen indicator and the window share picker ended the session: a colour filter
+    # asks for the real display behind the one it is drawn on, and QuartzCore's stand-in for SkyLight named SkyLight's private
+    # data as one. The stand-in never has a real display behind it, so it answers "none", which every caller accepts.
+    # Old is the whole function; xor eax, eax and a nop take the place of the load. Real displays have their own function.
+    (QC, NATIVE_DISPLAY, 0x0, '554889e5488b47105dc3', '554889e531c066905dc3',
+     'fix273nd QuartzCore: the stand-in display SkyLight draws through has no real display behind it'),
     (TCC, '_TCCAccessLaunchDisclosurePromptIfNeeded', 0x0, '554889e5', 'c34889e5', 'fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret'),
     (XPC, '__xpc_objc_main', 0xe0, '85c07510', '85c0eb10', 'fix273y libxpc _xpc_objc_main sandbox_check trap skipped'),
     (SL, '__XSecureCursorPositionTakeAssertion', 0x5e, '84c0742e', '84c0eb2e', 'fix273cs SkyLight XSecureCursorPositionTakeAssertion always refused (a UserNotificationCenter alert took it and then every app activation was denied)'),

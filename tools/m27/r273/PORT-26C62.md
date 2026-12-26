@@ -287,6 +287,7 @@ Offsets are of the first patched byte; old and new are the bytes that change.
 | fix45 mode gate | main | 96365144 | 96377432 | `get_current_display_system_state+0xd21` | `05` -> `7f` |
 | fix45 record gate | main | 96366544 | 96378832 | `get_current_display_system_state+0x1299` | `04` -> `7f` |
 | fix63 `prepare_layers_roi` assert | main | 287514501 | 287489933 | `CA::OGL::prepare_layers_roi+0x103` | `0f847b0f0000` -> `660f1f440000` |
+| fix273nd stand-in display names no real display | main | - | 288381938 | `VTableDisplay::native_display+0x0` (QuartzCore) | `554889e5488b47105dc3` -> `554889e531c066905dc3` |
 | fix273m libsecinit AppSandbox | `.06` | 545962601 | 546241129 | `_libsecinit_initializer+0x89` | `741c` -> `eb1c` |
 | fix273m `sandbox_init_with_parameters` | main | 355387396 | 355342340 | `_sandbox_init_with_parameters+0x0` | `554889e5` -> `31c0c390` |
 | fix273m `sandbox_apply_bytecode` | main | 355398258 | 355353202 | `_sandbox_apply_bytecode+0x0` | `554889e5` -> `31c0c390` |
