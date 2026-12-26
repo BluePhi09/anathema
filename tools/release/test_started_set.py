@@ -63,6 +63,21 @@ class Started(unittest.TestCase):
         for d in ((fresh, started), (started, fresh), (started, started, fresh)): self.assertIn("never been started", s.never_started(d))
 
 
+class Loader(unittest.TestCase):
+    """An installation beside another system has the start menu at EFI/BOOT and the loader at EFI/Anathema."""
+    OURS, MENU = b"MZ anathema-xboot: " + "\\anathema\\xkernel".encode("utf-16-le"), b"MZ anathema-start-menu 1"
+
+    def boot(self, **at):
+        d = s.Disk("", "disk", os.devnull)
+        d.on_esp = lambda name: {"EFI/BOOT/BOOTX64.EFI": at.get("first"), "EFI/Anathema/BOOTX64.EFI": at.get("own")}.get(name)
+        return d.boot("EFI/BOOT/BOOTX64.EFI")
+
+    def test_the_start_menu_is_not_the_loader(self):
+        self.assertEqual(self.boot(first=self.MENU, own=self.OURS), self.OURS)
+        self.assertEqual(self.boot(first=self.OURS), self.OURS)
+        self.assertIsNone(self.boot(first=self.MENU))
+
+
 class Parts(unittest.TestCase):
     """What the kernel collection is linked from comes with an update, or an updated Mac can add no driver."""
     def test_the_disk_lists_them_and_nothing_else_of_the_driver_manager(self):

@@ -38,7 +38,8 @@ STRINGS = "/System/Library/ExtensionKit/Extensions/SoftwareUpdateSettingsExtensi
 PLACE = {"System/Library/CoreServices/KeyboardSetupAssistant.app/Contents/MacOS/KeyboardSetupAssistant": "System/Library/CoreServices/KeyboardSetupAssistant.app.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant",
          "usr/libexec/init_featureflags": "usr/libexec/init_featureflags.real"}
 # crates/anathema-update/src/system.rs BOOT_FILES
-BOOT = ("EFI/BOOT/BOOTX64.EFI", "anathema/xcp.bin", "anathema/xcp2.bin", "anathema/xcp3.bin", "anathema/xmark.bin", "anathema/xkernel")
+LOADER, OWN_LOADER = "EFI/BOOT/BOOTX64.EFI", "EFI/Anathema/BOOTX64.EFI"  # as in anathema-xboot/src/update.rs
+BOOT = (LOADER, "anathema/xcp.bin", "anathema/xcp2.bin", "anathema/xcp3.bin", "anathema/xmark.bin", "anathema/xkernel")
 KC = "anathema/xkc.bin"
 # only macOS itself writes these
 TRACES = ("/private/var/db/uuidtext/", "/private/var/db/diagnostics/Persist/")
@@ -95,6 +96,11 @@ def with_programs(t, more):
     return o + sha(o, True)
 
 
+def is_ours(efi):
+    """The rule the helper refuses a loader by (is_ours in anathema-xboot/src/update.rs)."""
+    return efi[:2] == b"MZ" and b"anathema-xboot: " in efi and "\\anathema\\xkernel".encode("utf-16-le") in efi
+
+
 class Disk:
     def __init__(self, media, disk, listing):
         self.media, self.disk, self.files, self.folders, self.started, self.prefs, self.layer = media, disk, {}, set(), False, {}, {}
@@ -117,9 +123,15 @@ class Disk:
         if h.hexdigest() != (self.files[path][3] if path in self.files else self.prefs[path][2]): no(f"{path} of {self.disk} is not the one in its list: two installations?")
         return tmp
 
-    def boot(self, name):
+    def on_esp(self, name):
         r = subprocess.run(["mtype", "-i", self.disk + "@@1048576", "::/" + name], capture_output=True)
         return r.stdout if r.returncode == 0 else None
+
+    def boot(self, name):
+        """The loader wherever it is: beside another system EFI/BOOT holds the start menu, and a kit with that as its
+        loader is refused by every Mac after an hour of preparing."""
+        if name != LOADER: return self.on_esp(name)
+        return next((b for b in map(self.on_esp, (LOADER, OWN_LOADER)) if b and is_ours(b)), None)
 
 
 def rules(name=os.path.join(HERE, "settings.txt")):
