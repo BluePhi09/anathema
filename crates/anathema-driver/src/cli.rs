@@ -250,6 +250,11 @@ pub fn run(args: Vec<String>) -> i32 {
                     for r in v["replaces"].as_array().into_iter().flatten() {
                         println!("While you try it, it takes the place of Anathema's own {}.", r["name"].as_str().unwrap_or("?"));
                     }
+                    // no question whose answer can only be refused
+                    if !administrator() {
+                        println!("{}", words::fault(&json!({"code": "not-admin"})));
+                        return Ok(4);
+                    }
                     if !yes(&format!("\nTry {name}?")) {
                         println!("{}", words::fault(&json!({"code": "cancelled"})));
                         return Ok(3);

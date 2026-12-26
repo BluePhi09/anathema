@@ -70,7 +70,8 @@ pub fn fault(v: &Value) -> String {
 /// Said behind the state of a driver that runs. Without it people would call a driver good that did nothing.
 pub fn unused(d: &Value) -> String {
     match d["device_has"]["name"].as_str() {
-        _ if d["running"] != true || d["in_use"] != false => String::new(),
+        // one that is being removed needs no advice any more
+        _ if d["running"] != true || d["in_use"] != false || d["state"] == "removing" => String::new(),
         Some(ours) => format!(" (but it didn't take its device: {ours} runs it)"),
         None => " (but no device of this PC uses it)".into(),
     }

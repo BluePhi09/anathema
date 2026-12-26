@@ -467,6 +467,21 @@ fn two_drivers_of_one_name() {
 }
 
 #[test]
+fn what_the_report_and_the_list_say() {
+    let s = system("says");
+    s.try_it(&s.mine("1.0"));
+    s.restart(false);
+    let text = || line(s.e.report(&ADMIN))["text"].as_str().unwrap().to_string();
+    assert!(text().contains("failed starts 0"), "the running start is no failed one: {}", text());
+    s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
+    s.restart(false);
+    *s.e.world.used.lock().unwrap() = Vec::new();
+    s.e.remove(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
+    let d = s.state()["drivers"][0].clone();
+    assert_eq!((d["state"].clone(), d["in_use"].clone(), anathema_driver::words::unused(&d)), (json!("removing"), json!(false), String::new()));
+}
+
+#[test]
 fn in_place_of_the_built_in_one() {
     let s = system("builtin");
     let k = kext(&s.d.join("t"), "AnathemaRE", "net.summyt.anathema.re", "1.1", "__ZN4Ours10gMetaClassE", vec![1; 0x200], "_kernel_fn");

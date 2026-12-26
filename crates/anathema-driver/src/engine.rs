@@ -632,9 +632,15 @@ impl<W: World> Engine<W> {
             t += &format!("built in: {} {} in use {} replaced by {}\n", d["name"], d["version"], d["in_use"], d["replaced_by"]);
         }
         let boot = self.boot();
+        let args = self.world.boot_args();
+        let running = added::started_with(&args);
         for p in [TRIAL, KEPT] {
             match boot.record(p) {
-                Ok(Some(r)) => t += &format!("{p}: {} {} made for {} failed starts {}\n", r.file, &r.sha256[..16], &r.base[..16], r.tries),
+                // the loader counts a start before it uses the collection: the one that runs now hasn't failed
+                Ok(Some(r)) => {
+                    let failed = r.tries.saturating_sub(running.is_some_and(|(_, sum)| r.sha256.starts_with(sum)).into());
+                    t += &format!("{p}: {} {} made for {} failed starts {failed}\n", r.file, &r.sha256[..16], &r.base[..16]);
+                }
                 Ok(None) => t += &format!("{p}: off\n"),
                 Err(e) => t += &format!("{p}: {e}\n"),
             }
