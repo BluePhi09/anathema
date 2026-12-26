@@ -14,8 +14,9 @@ static inline bool anaFilmDrawn(uint32_t format)
 	return format == ANA_FMT('4', '2', '0', 'v') || format == ANA_FMT('4', '2', '0', 'f') || format == ANA_FMT('B', 'G', 'R', 'A');
 }
 
-// What the layer asks for instead of formats nobody could see: 420v. An app that named one that is drawn keeps its own.
-enum { kAnaFilmFormat = ANA_FMT('4', '2', '0', 'v') };
+// What the layer asks for instead of formats nobody could see. BGRA, not 420v: WindowServer draws it with half the work, so twice as
+// many pictures of a 1080p film reached the screen on the same busy PC. An app that named one that is drawn keeps its own.
+enum { kAnaFilmFormat = ANA_FMT('B', 'G', 'R', 'A') };
 
 // Only where no card draws Metal and WindowServer has no display pipes: with either, the picture goes the way macOS intends.
 static inline bool anaFilmsHelped(bool cardHasMetal, bool displayPipes) { return !cardHasMetal && !displayPipes; }
