@@ -85,6 +85,7 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
 |---|---|---|
 | `cancelled` | password window closed | Cancelled. Nothing was changed. |
 | `password` | wrong three times, or not possible here | The password wasn't accepted. Nothing was changed. |
+| `sandboxed` | the asking program is in a sandbox (every request) | A program in a sandbox can't use the driver manager. |
 | `not-admin` | this account is no administrator | Only an administrator of this PC can add or remove drivers. |
 | `check-first` | no (or too old) check for this sha256 | Check the file again first. |
 | `refused` | + `refused` as above | as above |
@@ -107,6 +108,7 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
   refused (`password`): the user must have seen OUR text.
 - Terminal: instead of `auth` the tool sends `"user"` and `"password"`, read from the terminal without echo. The app must not use this.
 - Accounts that aren't administrators get `not-admin` before any sheet.
+- A program in a sandbox gets `sandboxed` for every request, reading ones included, and what it sends is not read. The service asks the sandbox about the connection's audit token, so a process number that is used again, or a program that has become another one, does not get through.
 
 ## 3. State (`state.json`, and `state` in answers)
 ```

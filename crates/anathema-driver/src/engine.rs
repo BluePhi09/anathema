@@ -24,6 +24,8 @@ const CHECK_LASTS: Duration = Duration::from_secs(3600);
 pub struct Peer {
     pub uid: u32,
     pub admin: bool,
+    /// The process put a sandbox on itself (or could not be asked). It gets nothing.
+    pub sandboxed: bool,
 }
 
 /// How somebody shows that an administrator is there, now.

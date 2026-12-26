@@ -124,7 +124,7 @@ struct Sys {
     power: Arc<AtomicI64>,
 }
 
-const ADMIN: Peer = Peer { uid: 501, admin: true };
+const ADMIN: Peer = Peer { uid: 501, admin: true, sandboxed: false };
 
 fn pw() -> Proof {
     Proof::Password { user: "a".into(), password: "b".into() }
@@ -332,6 +332,37 @@ fn drivers_that_bring_the_pc_down_later() {
     assert_eq!(s.states(), ["1.0 off-bad-starts false"]);
 }
 
+/// A program in a sandbox is answered nothing, and what it sends is not looked at.
+#[cfg(unix)]
+#[test]
+fn a_sandboxed_program_gets_nothing() {
+    use std::os::unix::net::UnixStream;
+    let s = system("sandbox");
+    let (name, files) = ("My Driver.kext", from_folder(&s.mine("1.0")).unwrap());
+    let ask = |sandboxed: bool, what: &str| {
+        let (mut mine, theirs) = UnixStream::pair().unwrap();
+        std::thread::scope(|t| {
+            t.spawn(|| anathema_driver::serve::one(&s.e, &Peer { sandboxed, ..ADMIN }, theirs));
+            let list: Vec<Value> = files.iter().map(|(p, d)| json!({"path": p, "size": d.len()})).collect();
+            writeln!(mine, "{}", json!({"v": 1, "do": what, "id": "x", "sha256": "y", "name": name, "files": list})).unwrap();
+            if what == "check" {
+                // the service may stop listening half way
+                let _ = files.iter().try_for_each(|(_, d)| mine.write_all(d));
+            }
+            let mut all = String::new();
+            mine.shutdown(std::net::Shutdown::Write).ok();
+            mine.read_to_string(&mut all).ok();
+            serde_json::from_str::<Value>(all.lines().last().unwrap()).unwrap()
+        })
+    };
+    for what in ["state", "list", "check", "try", "keep", "remove", "cancel", "report"] {
+        assert_eq!(ask(true, what)["code"], "sandboxed", "{what}");
+    }
+    assert!(!s.d.join("Drivers/work/staged").exists(), "the upload was taken");
+    let c = ask(false, "check");
+    assert!(c["ok"] == true && s.d.join("Drivers/work/staged").exists(), "{c}");
+}
+
 #[test]
 fn nobody_gets_past_the_password() {
     let s = system("pw");
@@ -344,8 +375,8 @@ fn nobody_gets_past_the_password() {
     s.e.world.accepts.store(false, SeqCst);
     assert_eq!(code(s.e.try_it(&ADMIN, sha, &pw(), &mut |_| {})), "password");
     s.e.world.accepts.store(true, SeqCst);
-    assert_eq!(code(s.e.try_it(&Peer { uid: 502, admin: false }, sha, &pw(), &mut |_| {})), "not-admin");
-    assert_eq!(code(s.e.try_it(&Peer { uid: 503, admin: true }, sha, &pw(), &mut |_| {})), "check-first");
+    assert_eq!(code(s.e.try_it(&Peer { uid: 502, admin: false, sandboxed: false }, sha, &pw(), &mut |_| {})), "not-admin");
+    assert_eq!(code(s.e.try_it(&Peer { uid: 503, admin: true, sandboxed: false }, sha, &pw(), &mut |_| {})), "check-first");
     assert_eq!(code(s.e.try_it(&ADMIN, &"../".repeat(22)[..64], &pw(), &mut |_| {})), "check-first");
     // the checked files were changed afterwards
     fs::write(s.d.join(format!("Drivers/work/staged/501-{sha}/My Driver.kext/Contents/x")), "x").unwrap();

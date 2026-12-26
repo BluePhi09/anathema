@@ -38,6 +38,7 @@ pub fn fault(v: &Value) -> String {
     match v["code"].as_str().unwrap_or("") {
         "cancelled" => "Cancelled. Nothing was changed.".into(),
         "password" => "The password wasn't accepted. Nothing was changed.".into(),
+        "sandboxed" => "A program in a sandbox can't use the driver manager.".into(),
         "not-admin" => "Only an administrator of this PC can add or remove drivers.".into(),
         "check-first" => "Check the file again first.".into(),
         "refused" => refused(&v["refused"]),

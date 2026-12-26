@@ -468,11 +468,12 @@ pub fn service() -> i32 {
         if unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) } != 0 {
             continue;
         }
-        let peer = Peer { uid, admin: of_uid(uid).is_some_and(|(n, g)| is_admin(&n, g)) };
+        let admin = of_uid(uid).is_some_and(|(n, g)| is_admin(&n, g));
         busy.fetch_add(1, Ordering::SeqCst);
         let (e, busy2) = (e.clone(), busy.clone());
         // a stranger's Info.plist can be deep
         let t = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+            let peer = Peer { uid, admin, sandboxed: sandboxed(s.as_raw_fd()) };
             serve::one(&e, &peer, s);
             busy2.fetch_sub(1, Ordering::SeqCst);
         });
@@ -480,6 +481,37 @@ pub fn service() -> i32 {
             busy.fetch_sub(1, Ordering::SeqCst);
         }
     }
+}
+
+// ----------------------------------------------------------- is it sandboxed
+
+/// audit_token_t: it names one run of one program, so a process number that is used again cannot stand in for it
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+struct AuditToken([u32; 8]);
+
+extern "C" {
+    fn sandbox_check_by_audit_token(token: AuditToken, operation: *const c_char, filter: c_int, ...) -> c_int;
+}
+
+fn peer_token(fd: c_int) -> Option<AuditToken> {
+    /// sys/un.h
+    const SOL_LOCAL: c_int = 0;
+    const LOCAL_PEERTOKEN: c_int = 6;
+    let mut t = AuditToken([0; 8]);
+    let mut len = std::mem::size_of::<AuditToken>() as libc::socklen_t;
+    // SAFETY: room for one token, and its size
+    let r = unsafe { libc::getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, (&mut t as *mut AuditToken).cast(), &mut len) };
+    (r == 0 && len as usize == std::mem::size_of::<AuditToken>()).then_some(t)
+}
+
+/// Whether the program at the other end is in a sandbox. Yes whenever that can't be told.
+fn sandboxed(fd: c_int) -> bool {
+    let Some(t) = peer_token(fd) else { return true };
+    // SAFETY: no operation, no filter: the question is only whether there is a sandbox
+    let r = unsafe { sandbox_check_by_audit_token(t, std::ptr::null(), 0) };
+    // a program that is gone or has become another one by now reads as free: it must still be the same
+    r != 0 || peer_token(fd) != Some(t)
 }
 
 // -------------------------------------------------------- the window after login
