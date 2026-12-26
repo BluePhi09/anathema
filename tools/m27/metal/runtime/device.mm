@@ -463,7 +463,8 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 - (BOOL)supportsBCTextureCompression { return _vk->features.textureCompressionBC; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
-- (BOOL)supportsShaderBarycentricCoordinates { return NO; }
+// as the translator does (pipeline.mm): Blender creates no graphics context at all where this is NO, and then crashes
+- (BOOL)supportsShaderBarycentricCoordinates { return _vk->barycentric; }
 - (NSUInteger)maxArgumentBufferSamplerCount { return 1024; }
 - (BOOL)shouldMaximizeConcurrentCompilation { return NO; }
 - (void)setShouldMaximizeConcurrentCompilation:(BOOL)v {}
