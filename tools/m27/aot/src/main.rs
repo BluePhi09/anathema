@@ -15,6 +15,8 @@
 //!   --check-apple FILE   is FILE signed by Apple as a program of the system (checked up to the Apple Root CA)? prints why not and
 //!                        fails; what --keep-requirements asks before it adds an entitlement
 //!   --arch FILE          print FILE's architecture: x86_64, arm64, arm64e, fat or other (instead of lipo -archs)
+//!   --rt-same DIR        fail unless building the runtime again gives the bytes in DIR
+//!   --check-rt-release DIR  the same, and fail unless they may go into a release (rtsyms.rs)
 //!   --check-rt DIR       fail unless the runtime objects in DIR define every symbol translated code can use
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
 //!   --keep-requirements  copy the original's requirements set (designated requirement) into the signature; also
@@ -235,6 +237,15 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
                             c.arg("-nostdinc++").arg("-isystem").arg(inc);
                         }
                         c.arg("-isystem").arg(rtdir.join("sdkfree"));
+                        if !RT_FILES[k].ends_with(".s") {
+                            // Apple's clang touches each page of a large frame (___chkstk_darwin), LLVM's only when asked:
+                            // without it a frame can step over the guard page of a small thread stack
+                            c.args(["-Xclang", "-fstack-clash-protection"]);
+                        }
+                        if cxx_inc.is_some() {
+                            // Apple's default, LLVM's changed in 19: else __ZdlPvm is one more import
+                            c.arg("-fno-sized-deallocation");
+                        }
                         c
                     }
                     None => cc_command("clang", &rtdir.join(RT_FILES[k]), &obj, opt, &rtdir, &out, None),
@@ -255,6 +266,17 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
     std::fs::write(out.join("rt.stamp"), rt_stamp(&rtdir)).map_err(|e| e.to_string())?;
     eprintln!("m27aot: runtime objects in {outdir}");
     Ok(())
+}
+
+/// `--rt-same DIR`: builds the runtime again and compares: a release must be one that anybody can build again.
+fn rt_same(dir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), String> {
+    let d = std::env::temp_dir().join(format!("m27aot-same-{}", std::process::id()));
+    let built = build_rt(d.to_str().ok_or("temp folder name")?, opt, jobs, sdkfree);
+    let read = |d: &Path, f: &str| std::fs::read(d.join(format!("{f}.o"))).ok();
+    let differ: Vec<&str> = RT_FILES.into_iter().filter(|f| read(&d, f).is_none() || read(&d, f) != read(Path::new(dir), f)).collect();
+    let _ = std::fs::remove_dir_all(&d);
+    built?;
+    if differ.is_empty() { Ok(()) } else { Err(format!("a second build differs from {dir}: {}", differ.join(", "))) }
 }
 
 #[cfg(test)]
@@ -949,6 +971,9 @@ fn real_main() -> Result<(), String> {
                 }
                 return Ok(());
             }
+            "--check-rt-release" => return rtsyms::check_release(Path::new(args.get(i + 1).ok_or("--check-rt-release needs a folder")?)),
+            "--rt-same" => return rt_same(args.get(i + 1).ok_or("--rt-same needs a folder")?, &opt, jobs, sdkfree),
+            "--rt-contract" => return rtsyms::print_contract(Path::new(args.get(i + 1).ok_or("--rt-contract needs a folder")?)),
             "--check-rt" => return rtsyms::check(Path::new(args.get(i + 1).ok_or("--check-rt needs a folder")?)),
             "--backend" => {
                 backend = args[i + 1].clone();

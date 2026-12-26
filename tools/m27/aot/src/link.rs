@@ -27,6 +27,7 @@ struct OSect {
 struct OSym {
     name: String,
     ty: u8,
+    desc: u16,
     /// 1-based section ordinal (a merged object can hold more than the 255 a symbol table can)
     sect: usize,
     value: u64,
@@ -79,6 +80,7 @@ impl Obj {
                     syms.push(OSym {
                         name: macho::cstr(&data, stro + rd32(&data, e) as usize),
                         ty: data[e + 4],
+                        desc: u16::from_le_bytes([data[e + 6], data[e + 7]]),
                         sect: data[e + 5] as usize,
                         value: rd64(&data, e + 8),
                     });
@@ -88,7 +90,27 @@ impl Obj {
         }
         Ok(Obj { data, sects, syms })
     }
-    /// the external symbols it defines
+    /// Its external symbols with nm's letter: U wanted (w: may be missing), T defined, W defined weakly
+    pub fn externals(&self) -> impl Iterator<Item = (char, &str)> {
+        self.syms.iter().filter(|s| s.ty & 0xe1 == 0x01).map(|s| match (s.ty & 0x0e, s.desc) {
+            (0, d) => (if d & 0x40 != 0 { 'w' } else { 'U' }, s.name.as_str()),
+            (_, d) => (if d & 0x80 != 0 { 'W' } else { 'T' }, s.name.as_str()),
+        })
+    }
+    /// The bytes of its sections that hold instructions
+    pub fn code(&self) -> impl Iterator<Item = &[u8]> {
+        self.sects.iter().filter(|s| s.flags & 0x8000_0400 != 0).map(|s| &self.data[s.offset as usize..][..s.size as usize])
+    }
+    /// The named functions of section `name`, each up to the next one's start
+    pub fn functions(&self, name: &str) -> Vec<(&str, &[u8])> {
+        let Some(k) = self.sects.iter().position(|s| s.name == name) else { return vec![] };
+        let t = &self.sects[k];
+        let mut f: Vec<_> = self.syms.iter().filter(|s| s.ty & 0xe0 == 0 && s.ty & 0x0e == 0x0e && s.sect == k + 1).map(|s| (s.value - t.addr, s.name.as_str())).collect();
+        f.sort();
+        let ends: Vec<u64> = f.iter().skip(1).map(|x| x.0).chain([t.size]).collect();
+        f.iter().zip(ends).map(|(&(a, n), e)| (n, &self.data[t.offset as usize..][a as usize..e as usize])).collect()
+    }
+    /// The external symbols it defines
     pub fn defined(&self) -> impl Iterator<Item = &str> {
         self.syms.iter().filter(|s| s.ty & 0xe0 == 0 && s.ty & 0x01 != 0 && s.ty & 0x0e == 0x0e).map(|s| s.name.as_str())
     }
@@ -160,7 +182,7 @@ impl Obj {
             let mut map = vec![];
             for s in &o.syms {
                 let sect = if s.ty & 0xe0 == 0 && s.ty & 0x0e == 0x0e { sidx[k][s.sect as usize - 1] + 1 } else { s.sect as usize };
-                let mut ns = OSym { name: s.name.clone(), ty: s.ty, sect, value: s.value };
+                let mut ns = OSym { name: s.name.clone(), ty: s.ty, desc: s.desc, sect, value: s.value };
                 let idx = syms.len();
                 let stab = s.ty & 0xe0 != 0;
                 let ext = s.ty & 0x01 != 0;
