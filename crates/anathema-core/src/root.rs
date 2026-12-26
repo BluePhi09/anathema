@@ -27,8 +27,11 @@ pub const INPUT_PARTS: [&str; 4] = ["system", "cryptex-os", "cryptex-app", "cryp
 /// arm64 system cryptex: just these files are taken from it, then translated (aot_targets.txt lists them too).
 /// Without this one launchd logs "Missing executable", and 1Password, waiting for it to say whether it is set up for
 /// AutoFill, never shows a window.
-pub const CRYPTEX_OS_PROGRAMS: [&str; 1] = [
+pub const CRYPTEX_OS_PROGRAMS: [&str; 4] = [
     "System/Library/PrivateFrameworks/SafariFoundation.framework/Versions/A/XPCServices/CredentialProviderExtensionHelper.xpc/Contents/MacOS/CredentialProviderExtensionHelper",
+    "System/Library/PrivateFrameworks/SafariFoundation.framework/Versions/A/XPCServices/SafariConfigurationSubscriber.xpc/Contents/MacOS/SafariConfigurationSubscriber",
+    "System/Library/PrivateFrameworks/SafariShared.framework/Versions/A/XPCServices/com.apple.Safari.CredentialExtractionHelper.xpc/Contents/MacOS/com.apple.Safari.CredentialExtractionHelper",
+    "System/Library/PrivateFrameworks/SafariShared.framework/Versions/A/XPCServices/com.apple.Safari.SearchHelper.xpc/Contents/MacOS/com.apple.Safari.SearchHelper",
 ];
 
 /// What the Rosetta cryptex has that no step reads: the AOT caches of Apple's translator (9.45 GB in 26C62, a
@@ -339,11 +342,17 @@ fn in_app(rel: &str) -> bool {
     rel.rsplit_once('/').is_some_and(|(dirs, _)| dirs.split('/').any(|d| d.ends_with(".app")))
 }
 
+/// Whether `rel` is a program of an app, extension or XPC service: without it the bundle is registered, and fails
+/// when macOS or an app asks for it.
+fn bundle_program(rel: &str) -> bool {
+    rel.rsplit_once("/Contents/MacOS/").is_some_and(|(bundle, name)| !name.contains('/') && [".app", ".appex", ".xpc"].iter().any(|e| bundle.ends_with(e)))
+}
+
 /// Which of Apple's arm64-only programs get translated.
 pub(crate) struct Targets {
     listed: HashSet<String>,
-    /// `--aot all`: also every program inside an app, listed or not. The lists were made from the paths macOS 26 had,
-    /// so an app's frameworks that are new in 27 were on none of them, and the app did not start.
+    /// `--aot all`: also every program inside an app and every program of a bundle, listed or not. The lists were made
+    /// from the paths macOS 26 had, so what is new in 27 was on none of them: apps did not start, services were missing.
     apps: bool,
 }
 
@@ -353,7 +362,7 @@ impl Targets {
     }
 
     pub(crate) fn wants(&self, rel: &str) -> bool {
-        self.listed.contains(rel) || (self.apps && in_app(rel) && kept_out(rel).is_none())
+        self.listed.contains(rel) || (self.apps && (in_app(rel) || bundle_program(rel)) && kept_out(rel).is_none())
     }
 }
 
@@ -444,6 +453,9 @@ impl LeftOut {
     }
 
     /// Writes AOT/left.tsv (path, reason) and says how many were left out for each reason.
+    ///
+    /// With `--aot all` it fails when a bundle lost its program, unless [`kept_out`] names it: such a gap shows up far
+    /// from its cause (without SettingsPlaceholder's the search in System Settings found nothing).
     pub(crate) fn report(mut self, aot_dir: &Path) -> Result<()> {
         self.0.sort();
         let text: String = self.0.iter().map(|(rel, why)| format!("{rel}\t{why}\n")).collect();
@@ -457,9 +469,16 @@ impl LeftOut {
         for (app, n) in self.apps_missing_files() {
             ev::warn(format!("{app} may not open. Some of its files were left out. Count: {n}."));
         }
+        if aot_dir.join(EVERY_PROGRAM).exists() {
+            let gaps: Vec<&str> = self.0.iter().filter(|(rel, why)| *why != KEPT && bundle_program(rel)).map(|(rel, _)| rel.as_str()).collect();
+            ensure!(gaps.is_empty(), "programs of macOS are missing from their bundles (see aot/left.tsv and the logs in aot/): {}", gaps.join(", "));
+        }
         Ok(())
     }
 }
+
+/// In the aot folder when it was made with `--aot all`.
+const EVERY_PROGRAM: &str = "every-program";
 
 /// What [`aot`] tried and could not build, as it left it for the root step.
 pub(crate) fn failed_programs(aot_dir: &Path) -> HashSet<String> {
@@ -665,6 +684,11 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     let mut left: Vec<&str> = failed.iter().map(String::as_str).collect();
     left.sort();
     fs::write(out.join("failed.tsv"), left.iter().map(|r| format!("{r}\n")).collect::<String>())?;
+    if mode == "all" {
+        fs::write(out.join(EVERY_PROGRAM), "")?;
+    } else {
+        let _ = fs::remove_file(out.join(EVERY_PROGRAM));
+    }
     let mut list = fs::File::create(out.join("list.tsv"))?;
     for (rel, _) in &queue {
         if !failed.contains(rel) {
@@ -1186,6 +1210,39 @@ mod tests {
         for name in CRYPTEX_OS_PROGRAMS {
             assert!(aot_list("converted").contains(name), "{name} is not in aot_targets.txt");
         }
+    }
+
+    #[test]
+    fn the_services_apple_ships_only_in_the_arm_cryptex_are_taken() {
+        let x = "System/Library/PrivateFrameworks";
+        for name in ["SafariConfigurationSubscriber", "com.apple.Safari.CredentialExtractionHelper", "com.apple.Safari.SearchHelper", "CredentialProviderExtensionHelper"] {
+            let end = format!("/{name}.xpc/Contents/MacOS/{name}");
+            assert!(CRYPTEX_OS_PROGRAMS.iter().any(|p| p.starts_with(x) && p.ends_with(&end)), "{name} is not on the system");
+        }
+    }
+
+    /// A bundle whose program Apple's system has must not lose it, whether no rule asked for it or it did not translate.
+    #[test]
+    fn a_bundle_without_its_program_fails_the_build() {
+        let d = std::env::temp_dir().join(format!("anathema-gaps-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(EVERY_PROGRAM), "").unwrap();
+        let xpc = "System/Library/PrivateFrameworks/F.framework/Versions/A/XPCServices/S.xpc/Contents/MacOS/S";
+        let appex = "System/Library/ExtensionKit/Extensions/E.appex/Contents/MacOS/E";
+        let scanner = "Library/Apple/System/Library/CoreServices/XProtect.app/Contents/XPCServices/XProtectPluginService.xpc/Contents/MacOS/XProtectPluginService";
+        let all = Targets::new("all");
+        assert!(all.wants(xpc) && all.wants(appex) && !all.wants(scanner));
+        assert!(!all.wants("System/Library/PrivateFrameworks/F.framework/Versions/A/F"));
+
+        let mut left = LeftOut::default();
+        left.add(scanner, &HashSet::new());
+        left.report(&d).unwrap();
+        for (rel, failed) in [(xpc, HashSet::new()), (appex, HashSet::from([appex.to_string()]))] {
+            let mut left = LeftOut::default();
+            left.add(rel, &failed);
+            assert!(left.report(&d).unwrap_err().to_string().contains(rel));
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -3,7 +3,11 @@ kind ridiff
 build 26C62
 member AssetData/payloadv2/image_patches/cryptex-system-arm64e
 size 1561627650
+skip System/Library/dyld/aot_shared_cache
 only System/Library/PrivateFrameworks/SafariFoundation.framework/Versions/A/XPCServices/CredentialProviderExtensionHelper.xpc/Contents/MacOS/CredentialProviderExtensionHelper
+only System/Library/PrivateFrameworks/SafariFoundation.framework/Versions/A/XPCServices/SafariConfigurationSubscriber.xpc/Contents/MacOS/SafariConfigurationSubscriber
+only System/Library/PrivateFrameworks/SafariShared.framework/Versions/A/XPCServices/com.apple.Safari.CredentialExtractionHelper.xpc/Contents/MacOS/com.apple.Safari.CredentialExtractionHelper
+only System/Library/PrivateFrameworks/SafariShared.framework/Versions/A/XPCServices/com.apple.Safari.SearchHelper.xpc/Contents/MacOS/com.apple.Safari.SearchHelper
 chunks 7532
 517286	152036	1048576	0	886b16173b14f617a2a087d1dc92801f90719d47dc8b42546ca95194d4c350d7
 669338	122544	1048576	0	f32e84350312f0a48c19e025d9b313837af4598fd84d029f59c30626e4ac4ccd
@@ -417,7 +421,7 @@ chunks 7532
 59862814	103056	1048576	0	5e14ad2bfd33a932f61cf4c7abba205909344d85b3c8f7b9e4e0827a5dc8491b
 59965886	175692	1048576	1	a9172567b82ef358cfe486c6ec9aa44cc01a373c9e553f328759cfecc09bc6dc
 60141594	136840	1048576	0	34edfa5a8186e5a27099bd3f0b1812c69332f92b3a52161a7a7f08d0aa1557c9
-60278450	153888	1048576	0	f9cf377983dbed32b9f7709a7d44d583cd32f7696eecad8faa2ba01ad591ce45
+60278450	153888	1048576	1	f9cf377983dbed32b9f7709a7d44d583cd32f7696eecad8faa2ba01ad591ce45
 60432354	149540	1048576	0	e21159ddc5931342a31225256c04b33e4c83c3c8678a021e40569498f9cb7200
 60581910	135848	1048576	0	59fb404f07c1f3fa0e00bb69d4484152b5de2b7149f4e8884391501a73718d52
 60717774	206624	1048576	0	810da6ee65f43db09d582d7d873790fe0b9b6ad8ccd6257e19503817381e67aa

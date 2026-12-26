@@ -484,8 +484,8 @@ pub fn run(a: &Args) -> Result<()> {
     // AOT_REV: bumped when importcheck's output changes for the same inputs (2: re-signing keeps the identifier and
     // the entitlements; before, every weakened build lost them) or the programs it takes change for the same lists
     // (3: every program inside an app; 4: that and 0.1.3's final state in one; 5: a name the named library lacks is
-    // bound to the one other linked library that has it)
-    const AOT_REV: u32 = 5;
+    // bound to the one other linked library that has it; 6: every program of an app, extension or XPC service)
+    const AOT_REV: u32 = 6;
     let aot_params = format!("r{AOT_REV} {aot_mode} {} {} {} {} {} {:?}", ctx.aot_backend, ctx.aot_glue, fingerprint(&ctx.assets.join(executable("m27aot"))), fingerprint(&ctx.assets.join("rt")), fingerprint(&companion), aot_from);
     let fma = if root::x86_fma() { " x86-fma" } else { "" };
     let aot_params = format!("{aot_params}{fma}");
