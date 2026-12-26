@@ -194,7 +194,7 @@ impl Program {
             starts.remove(l);
         }
         p.starts = starts;
-        p.resolve_indirect(m);
+        let mut reads = p.resolve_indirect(m);
         // a label whose function still has a jump to somewhere unknown may be where it goes
         let back: Vec<u64> = bases
             .into_iter()
@@ -206,8 +206,12 @@ impl Program {
         if !back.is_empty() {
             p.starts.extend(back);
             p.data.retain(|&(s, e)| m.data_in_code.iter().any(|d| d.0 == s && d.0 + d.1 == e));
-            p.resolve_indirect(m);
+            reads = p.resolve_indirect(m);
         }
+        // (after the last pass: it takes the constants out of the code, and a second pass did not find them again. They
+        // stayed functions without an instruction: Blender's .Lcoeffs_it8 of FFmpeg)
+        p.constants_in_code(m, reads.0, reads.1);
+        p.data.sort();
         // jump tables and data-in-code are read at run time: never treat them as functions
         // (an entry jmp patched there would corrupt the data)
         let data = p.data.clone();
@@ -437,7 +441,8 @@ impl Program {
     /// branch target, where another path with other register values may arrive (ionodecache
     /// loads kIOMasterPortDefault's GOT slot into x8, branches over a block, and the
     /// branch-only block it skipped calls through a different x8: it resolved to the data import).
-    fn resolve_indirect(&mut self, m: &Macho) {
+    /// Returns what loads read from the code and where branches go, for constants_in_code.
+    fn resolve_indirect(&mut self, m: &Macho) -> (Vec<(u64, u64)>, BTreeSet<u64>) {
         let starts: Vec<u64> = self.starts.iter().copied().collect();
         let mut res: HashMap<u64, Resolved> = HashMap::new();
         let mut tabs: Vec<(u64, u64)> = vec![];
@@ -481,8 +486,11 @@ impl Program {
             }
         }
         joins.extend(self.eh.pads.iter().copied());
-        let mut reads: Vec<(u64, u64)> = vec![];
-        for &s in &starts {
+        // The cases of a jump table may lie in another range (hand-written code): jumps from another range like `external`,
+        // but only the scans find them. A range that got a new one is scanned again.
+        let mut ranges: BTreeMap<u64, (HashMap<u64, Resolved>, Vec<(u64, u64)>, Vec<(u64, u64)>)> = BTreeMap::new();
+        let mut todo = starts;
+        while let Some(s) = todo.pop() {
             let e = self.range_end(s);
             // Which paths reach a join depends on where the range's jump tables go, and those are what the scan finds.
             // The first scan assumes a table dispatch it has not resolved yet goes nowhere; the scan runs again,
@@ -503,7 +511,7 @@ impl Program {
             let mut now = vec![]; // what the scan's loads read from the code
             for round in 0.. {
                 let mut passed = std::collections::HashSet::new();
-                let (r, t, vals, retry) = self.scan_range(m, s, e, &joins, &known, &stops, &mut passed, &same, &calls, &mut now);
+                let (r, t, vals, retry) = self.scan_range(m, s, e, &joins, &external, &formed, &known, &stops, &mut passed, &same, &calls, &mut now);
                 same = vals;
                 let n = stops.len();
                 stops.extend(t.iter().map(|&(tab, _)| tab));
@@ -512,7 +520,8 @@ impl Program {
                 for (&a, v) in &r {
                     if let Resolved::Table(ts) = v {
                         if known.get(&a) != Some(ts) {
-                            again |= passed.contains(&a);
+                            // (also when no path into a join went through it: the case before a case may run into it)
+                            again = true;
                             known.insert(a, ts.clone());
                         }
                     }
@@ -534,17 +543,31 @@ impl Program {
                             t.push((tab, end));
                         }
                     }
-                    res.extend(r);
-                    tabs.extend(t);
-                    reads.append(&mut now);
+                    for v in r.values() {
+                        let Resolved::Table(ts) = v else { continue };
+                        for &c in ts.iter().filter(|&&c| c < s || c >= e) {
+                            if external.insert(c) {
+                                let to = self.starts.range(..=c).next_back().copied().unwrap_or(c);
+                                if ranges.remove(&to).is_some() {
+                                    todo.push(to);
+                                }
+                            }
+                        }
+                    }
+                    ranges.insert(s, (r, t, std::mem::take(&mut now)));
                     break;
                 }
             }
         }
+        let mut reads: Vec<(u64, u64)> = vec![];
+        for (r, t, n) in ranges.into_values() {
+            res.extend(r);
+            tabs.extend(t);
+            reads.extend(n);
+        }
         self.resolved = res;
         self.data.extend(tabs);
-        self.constants_in_code(m, reads, joins);
-        self.data.sort();
+        (reads, joins)
     }
 
     /// Constants between functions that hand-written assembly loads by address (`adr x2, coeffs; ld1 {v0.4s-v3.4s}, [x2]`),
@@ -588,7 +611,7 @@ impl Program {
     }
 
     /// One scan of [s, e) for resolve_indirect. `known`: jump tables of the range (br address -> targets) whose cases
-    /// the paths into a join follow; `stops`: where tables of the range begin (no table reads past one). `passed` gets
+    /// the paths into a join follow; `external`: where other ranges jump into this one; `stops`: where tables of the range begin (no table reads past one). `passed` gets
     /// the `br`s a path into a join went through. `same`: the values the writes left in the previous scan. Returns
     /// the resolved branches, the tables, the values the writes left in this scan, and whether to scan again.
     fn scan_range(
@@ -597,6 +620,8 @@ impl Program {
         s: u64,
         e: u64,
         joins: &BTreeSet<u64>,
+        external: &BTreeSet<u64>,
+        formed: &BTreeSet<u64>,
         known: &HashMap<u64, Vec<u64>>,
         stops: &BTreeSet<u64>,
         passed: &mut std::collections::HashSet<u64>,
@@ -622,7 +647,10 @@ impl Program {
             }
         }
         let mut lastdef: [Option<u64>; 33] = [None; 33];
-        let mut bad: HashMap<(usize, u64), std::collections::HashSet<u64>> = HashMap::new();
+        // where paths begin: nothing is known there. A case is a join like the target of a branch.
+        let begin: Vec<u64> = std::iter::once(s).chain(external.range(s..e).copied()).collect();
+        let cases: std::collections::HashSet<u64> = known.values().flatten().copied().collect();
+        let mut bad: HashMap<(usize, u64), Reach> = HashMap::new();
         // the table bases of the range's dispatches (`ldrb/ldrh/ldrsw ..., [base, index]` just before a `br`): the only
         // registers a join tries to recover (trying every register at every join tripled the scan's time)
         let mut want = 0u64;
@@ -641,7 +669,7 @@ impl Program {
         let get = |r: &[V; 33], n: u8| if n == ZR { V::Const(0) } else { r[n as usize] };
         let mut prev: Option<(u64, bool)> = None; // previous instruction: address, falls through
         for (&a, (_, ins)) in self.insns.range(s..e) {
-            if joins.contains(&a) || prev.map_or(false, |(p, falls)| !falls || p + 4 != a) {
+            if joins.contains(&a) || cases.contains(&a) || external.contains(&a) || prev.map_or(false, |(p, falls)| !falls || p + 4 != a) {
                 for k in 0..33 {
                     let v = r[k];
                     let keep = v != V::Unk
@@ -654,11 +682,11 @@ impl Program {
                                         assumed.push((w, k as u8, v));
                                     }
                                 }
-                                let mut seeds = vec![s];
+                                let mut seeds = begin.clone();
                                 seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
                                 self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
                             });
-                            let ok = !set.contains(&a);
+                            let ok = !set.contains(a);
                             if !ok {
                                 lost.push((k, d, v));
                             }
@@ -685,13 +713,13 @@ impl Program {
                         for (c, w0) in cands {
                             let set = bad.entry((k, w0 | 1 << 63)).or_insert_with(|| {
                                 let avoid: Vec<u64> = wrote[k].iter().copied().filter(|&w| same.get(&(w, k as u8)) == Some(&V::Const(c))).collect();
-                                let mut seeds = vec![s];
+                                let mut seeds = begin.clone();
                                 seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).flat_map(|&w| self.after(w)));
                                 self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
                             });
                             // and that value gets there at all (not a place no path reaches, case 0 of the
                             // dispatch itself, or what a later write to the same register changes)
-                            let flows = (!set.contains(&a))
+                            let flows = (!set.contains(a))
                                 && bad
                                     .entry((k, w0 | 1 << 62))
                                     .or_insert_with(|| {
@@ -699,7 +727,7 @@ impl Program {
                                         let from: Vec<u64> = giving.iter().flat_map(|&w| self.after(w)).collect();
                                         self.reach_avoiding(&from, s, e, &others, known, passed, calls)
                                     })
-                                    .contains(&a);
+                                    .contains(a);
                             if flows {
                                 for &w in &wrote[k] {
                                     if same.get(&(w, k as u8)) == Some(&V::Const(c)) {
@@ -727,7 +755,7 @@ impl Program {
                         }
                         V::Tgt { base, tab, lg, signed, sh } if matches!(ins, Insn::Br { .. }) => {
                             let stop = stops.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
-                            let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop);
+                            let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop, formed);
                             if !ts.is_empty() {
                                 tabs.push((tab, tab + ((ts.len() as u64) << lg)));
                                 res.insert(a, Resolved::Table(ts));
@@ -911,7 +939,7 @@ impl Program {
                 if let Some(n) = self.index_bound(a) {
                     stop = stop.min(tab + (n << lg));
                 }
-                let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop);
+                let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop, formed);
                 if !ts.is_empty() {
                     now.insert(a, (tab, ts.clone(), tab + ((ts.len() as u64) << lg)));
                 }
@@ -1098,8 +1126,8 @@ impl Program {
         known: &HashMap<u64, Vec<u64>>,
         passed: &mut std::collections::HashSet<u64>,
         calls: &Calls,
-    ) -> std::collections::HashSet<u64> {
-        let mut seen = std::collections::HashSet::new();
+    ) -> Reach {
+        let mut seen = Reach::new(s, e);
         let mut todo = from.to_vec();
         while let Some(a) = todo.pop() {
             if avoid.contains(&a) || a < s || a >= e || !seen.insert(a) {
@@ -1117,7 +1145,7 @@ impl Program {
                     match known.get(&a) {
                         Some(ts) => todo.extend(ts),
                         None if self.table_dispatch(a) || self.tail_call(a) => {}
-                        None => return self.insns.range(s..e).map(|(&a, _)| a).collect(),
+                        None => return Reach::all(s, e),
                     }
                 }
                 Insn::Ret { .. } | Insn::Eret => {}
@@ -1213,19 +1241,29 @@ impl Program {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn read_table(&self, m: &Macho, base: u64, tab: u64, lg: u8, signed: bool, sh: u8, fstart: u64, stop: u64) -> Vec<u64> {
+    fn read_table(&self, m: &Macho, base: u64, tab: u64, lg: u8, signed: bool, sh: u8, fstart: u64, stop: u64, formed: &BTreeSet<u64>) -> Vec<u64> {
         let sect = match m.sect_at(tab) {
             Some(s) => s.clone(),
             None => return vec![],
         };
         let mut out = vec![];
         let esz = 1u64 << lg;
-        let fend = self.range_end(fstart);
+        // The function LC_FUNCTION_STARTS lists around an address: hand-written code calls local functions in the middle of
+        // one, and what is called is a start (dav1d's put_8tap_neon has its cases behind them).
+        let listed = |x: u64, or: (u64, u64)| {
+            let i = m.func_starts.partition_point(|&f| f <= x);
+            let lo = if i > 0 { m.func_starts[i - 1] } else { return or };
+            let sect = self.code.iter().find(|c| x >= c.0 && x < c.1).map_or(or, |c| *c);
+            (lo.max(sect.0), m.func_starts.get(i).map_or(sect.1, |&n| n.min(sect.1)))
+        };
+        let own = (fstart, self.range_end(fstart));
+        let mut func = listed(fstart, own);
+        func = (func.0.min(own.0), func.1.max(own.1));
         let mut a = tab;
         // A table never spans more than 64k entries; stop at the first entry that does not
         // land on an instruction near this function.
         // A table also ends at the next function start after it.
-        let end = self.starts.range(tab + 1..).next().copied().unwrap_or(u64::MAX).min(sect.addr + sect.size).min(stop);
+        let mut end = self.starts.range(tab + 1..).next().copied().unwrap_or(u64::MAX).min(sect.addr + sect.size).min(stop);
         while a + esz <= end && out.len() < 65536 {
             let off = match m.off_of(a) {
                 Some(o) => o,
@@ -1246,13 +1284,19 @@ impl Program {
                 raw as i64
             };
             let t = (base as i64).wrapping_add(v << sh) as u64;
+            // All cases in one other function: dav1d's fgy_32x32_8bpc_neon ends in the dispatch and the cases are in
+            // fgy_loop_neon behind it, a symbol of its own. Such a table ends at the next address the code forms, too.
+            if a == tab && self.in_code(t) && (t < func.0 || t >= func.1) {
+                func = listed(t, func);
+                end = end.min(formed.range(tab + 1..).next().copied().unwrap_or(u64::MAX));
+            }
             // a target inside the table read so far means we already ran past its end
             if !self.insns.contains_key(&t)
                 || (t >= tab && t < a + esz)
                 // the cases are in the function: reading on past the table's end otherwise found "targets" in the next
                 // functions, which joined thousands of them into one unit (KeyEcho: 702k instructions in one, 12 GB)
-                || t < fstart
-                || t >= fend
+                || t < func.0
+                || t >= func.1
             {
                 break;
             }
@@ -1859,6 +1903,33 @@ fn defs_of(a: u64, ins: &Insn, calls: &Calls, out: &mut Vec<u8>) {
     out.retain(|&d| d != ZR);
 }
 
+/// Which instructions of a range a walk reached, one bit each (a hash set took most of the time of Blender's analysis).
+struct Reach {
+    s: u64,
+    e: u64,
+    bits: Vec<u64>,
+}
+
+impl Reach {
+    fn new(s: u64, e: u64) -> Reach {
+        Reach { s, e, bits: vec![0; ((e - s) / 256 + 1) as usize] }
+    }
+    fn all(s: u64, e: u64) -> Reach {
+        Reach { bits: vec![u64::MAX; ((e - s) / 256 + 1) as usize], ..Reach::new(s, e) }
+    }
+    fn contains(&self, a: u64) -> bool {
+        let i = (a.wrapping_sub(self.s) / 4) as usize;
+        a >= self.s && a < self.e && self.bits[i / 64] >> (i % 64) & 1 != 0
+    }
+    /// Whether it is new.
+    fn insert(&mut self, a: u64) -> bool {
+        let new = !self.contains(a);
+        let i = ((a - self.s) / 4) as usize;
+        self.bits[i / 64] |= 1 << (i % 64);
+        new
+    }
+}
+
 /// What resolve_indirect knows about the image's direct calls to its own functions, by call address. `clobbers`: the
 /// registers a short callee that only falls through to its `ret` may write (LLVM's outlined helpers, which the caller
 /// counts on to keep the rest: Chiri keeps a table target in x12 across `bl OUTLINED_FUNCTION`). `helpers`: the calls to
@@ -2165,6 +2236,70 @@ pub(crate) mod tests {
         assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 32)]);
     }
 
+    /// The dispatch of the tests below: adrp x8, table page; add x8, x8, #0x100; ldrb w9, [x8, x1]; adr x10, <7 words on>;
+    /// add x10, x10, x9, lsl #2; br x10
+    const FAR: [u32; 6] = [0x9000_0028, 0x9104_0108, 0x3861_6909, 0x1000_00ea, 0x8b09_094a, 0xd61f_0140];
+
+    fn cases(p: &Program, br: u64) -> Option<Vec<u64>> {
+        match p.resolved.get(&(CODE + 4 * br)) {
+            Some(Resolved::Table(t)) => Some(t.iter().map(|t| (t - CODE) / 4).collect()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn jump_table_cases_behind_a_local_function() {
+        // dav1d's put_8tap_neon: hand-written code calls short local functions that lie in the middle of it. What a `bl`
+        // calls is a start and cut the function in two, and the cases behind it counted as another function's.
+        //   0: bl 10  1..6: dispatch  7: ret  8: ret  9: ret  10: ret (called)  11: ret (case)  12: ret (case)   13: another function
+        let mut code = vec![0x9400_000a];
+        code.extend(FAR);
+        code.extend([RET; 7]);
+        let p = with_table(&code, &[CODE, CODE + 52], &[0, 1, 2]);
+        assert_eq!(cases(&p, 6), Some(vec![11, 12]));
+        assert_eq!(p.unit_of[&CODE], p.unit_of[&(CODE + 44)]);
+        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 52)]);
+        // some of the cases before the local function: the rest was lost without a word
+        let p = with_table(&code, &[CODE, CODE + 52], &[0, 1]);
+        assert!(p.unresolved_tables().is_empty());
+        code[4] = 0x1000_008a; // adr x10, 8
+        let p = with_table(&code, &[CODE, CODE + 52], &[0, 1, 3, 4]);
+        assert_eq!(cases(&p, 6), Some(vec![8, 9, 11, 12]));
+    }
+
+    #[test]
+    fn jump_table_cases_in_another_function() {
+        // dav1d's fgy_32x32_8bpc_neon ends in the dispatch, and its cases are in fgy_loop_neon, which has a symbol of its own
+        let mut code = vec![0xd503_201f];
+        code.extend(FAR);
+        code.extend([RET; 7]);
+        let p = with_table(&code, &[CODE, CODE + 40, CODE + 52], &[0, 1, 2]);
+        assert_eq!(cases(&p, 6), Some(vec![11, 12]), "the cases of one function");
+        assert_eq!(p.unit_of[&CODE], p.unit_of[&(CODE + 48)]);
+        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 52)]);
+    }
+
+    #[test]
+    fn a_case_another_case_runs_into_has_both_values() {
+        //   0: mov x21, x0  1..6: dispatch (adr x10, 7)  7: adrp x21, GOT page  8: ldr x21, [x21, #0x10]  9: blr x21  10: ret
+        // case 1 is 9: x21 is the argument there or the import
+        let mut code = vec![0xaa00_03f5];
+        code.extend(FAR);
+        code[4] = 0x1000_006a;
+        code.extend([0x9000_0035, 0xf940_0ab5, 0xd63f_02a0, RET]);
+        let p = with_table(&code, &[CODE], &[0, 2]);
+        assert_eq!(cases(&p, 6), Some(vec![7, 9]));
+        assert!(!p.resolved.contains_key(&(CODE + 36)), "blr x21 taken for a call of the import");
+    }
+
+    #[test]
+    fn a_jump_from_another_function_brings_its_own_values() {
+        //   0: adrp x21, GOT page  1: ldr x21, [x21, #0x10]  2: blr x21  3: ret   4 (another function): mov x21, x0  5: b 2
+        let mut m = image(&[0x9000_0035, 0xf940_0ab5, 0xd63f_02a0, RET, 0xaa00_03f5, b(-3)]);
+        m.func_starts = vec![CODE, CODE + 16];
+        assert!(!Program::build(&m).resolved.contains_key(&(CODE + 8)), "blr x21 taken for a call of the import");
+    }
+
     #[test]
     fn constants_a_load_reads_are_no_function() {
         // tract's sigmoid: 0: adr x2, 4  1: ld1 {v0.4s-v3.4s}, [x2]  2: ret  3: nop  4..: 16 floats, listed as a function
@@ -2183,6 +2318,39 @@ pub(crate) mod tests {
         let mut m = image(&code);
         m.func_starts.push(CODE + 16);
         assert!(Program::build(&m).starts.contains(&(CODE + 16)));
+    }
+
+    #[test]
+    fn constants_stay_constants_when_a_label_comes_back() {
+        // Blender: FFmpeg's coefficients, listed as a function, and somewhere else a label that is back among the starts,
+        // so the branches are resolved a second time.
+        //   0: adr x2, 8  1: ld1 {v0.4s-v3.4s}, [x2]  2: ret   3: adrp x9, 1_0000_4000  4: ldr x9, [x9, #0x120] (&&7)
+        //   5: add x8, x9, x8  6: br x8  7: the label: ret  8..: 16 floats  24: ret
+        let mut code = vec![0x1000_0102, 0x4c40_2840, RET, 0x9000_0029, 0xf940_9129, 0x8b08_0128, 0xd61f_0100, RET];
+        code.extend([0xc194_cccd; 16]);
+        code.push(RET);
+        let mut m = image(&code);
+        let label = CODE + 28;
+        m.func_starts.extend([CODE + 12, CODE + 32, CODE + 96]);
+        m.fixups.insert(0x1_0000_4120, Fixup::Rebase { target: label, high8: 0 });
+        m.data[0x4120..0x4128].copy_from_slice(&label.to_le_bytes());
+        m.segs[1].sects.push(Sect {
+            seg: "__DATA_CONST".into(),
+            name: "__const".into(),
+            addr: 0x1_0000_4100,
+            size: 0x28,
+            offset: 0x4100,
+            align: 0,
+            flags: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        });
+        let p = Program::build(&m);
+        assert!(p.starts.contains(&label), "the label is not back: the test tests nothing");
+        assert!(p.data.contains(&(CODE + 32, CODE + 96)), "{:x?}", p.data);
+        assert!(!p.starts.contains(&(CODE + 32)));
+        assert!(p.units.iter().flat_map(|u| &u.entries).all(|e| p.insns.contains_key(e)), "an entry without an instruction");
     }
 
     #[test]
