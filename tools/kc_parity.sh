@@ -31,7 +31,7 @@ OPTS=(--kernel "$KERNEL" --ext "$EXT1" --ext "$EXT2"
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot
   --base 0xffffff8002000000)
 python3 -I "$OUT/kcbuild_sorted.py" "${OPTS[@]}" --out "$OUT/python/xkc.bin" $ROOTS > "$OUT/python/stdout.txt"
-cargo run -q --release -p anathema-kc --manifest-path "$HERE/../Cargo.toml" -- "${OPTS[@]}" --out "$OUT/rust/xkc.bin" $ROOTS > "$OUT/rust/stdout.txt"
+cargo run -q --release -p anathema-kc --bin anathema-kc --manifest-path "$HERE/../Cargo.toml" -- "${OPTS[@]}" --out "$OUT/rust/xkc.bin" $ROOTS > "$OUT/rust/stdout.txt"
 status=0
 for f in xkc.bin xkc.bin.map stdout.txt; do
   if cmp -s "$OUT/python/$f" "$OUT/rust/$f"; then echo "same: $f"; else echo "DIFFERENT: $f"; status=1; fi
