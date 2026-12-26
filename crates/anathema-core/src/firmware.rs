@@ -356,7 +356,10 @@ mod tests {
         let l = List::ours();
         let usb = |u: &[(u16, u16, bool)]| names(&wanted(&l, Some(&Pc { usb: u.to_vec(), ..Pc::default() }), &|_| true));
         assert!(usb(&[(0x0bda, 0x0129, false), (0x0a12, 0x0001, true), (0x046d, 0xc52b, false)]).is_empty(), "a card reader, CSR, a mouse");
-        assert!(usb(&[(0x0e8d, 0x0616, true)]).is_empty(), "MediaTek");
+        let mediatek = usb(&[(0x0e8d, 0x0616, true)]);
+        assert!(mediatek.contains(&"BT_RAM_CODE_MT7922_1_1_hdr.bin".to_string()) && mediatek.iter().all(|f| f.starts_with("BT_RAM_CODE_MT79")), "{mediatek:?}");
+        assert_eq!(usb(&[(0x0489, 0xe0d8, false)]), mediatek, "a card maker's own number");
+        assert!(usb(&[(0x0e8d, 0x7961, false)]).is_empty(), "MediaTek without Bluetooth");
         let ax200 = usb(&[(0x8087, 0x0029, true)]);
         assert!(ax200.contains(&"ibt-20-1-3.sfi".to_string()) && ax200.iter().all(|f| f.starts_with("ibt-1") || f.starts_with("ibt-2")), "{ax200:?}");
         let ax210 = usb(&[(0x8087, 0x0032, false)]);
