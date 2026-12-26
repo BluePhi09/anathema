@@ -16,11 +16,14 @@ const SCRIPT: &str = "Library/Anathema/anathema-battery-empty";
 /// Writes `text` at `to` unless a plain file with that content and mode is there. True if it wrote.
 pub(crate) fn put(to: &Path, text: &str, mode: u32) -> io::Result<bool> {
     // a Windows checkout may hold CRLF line ends, and /bin/sh would not run that
-    let data = text.replace("\r\n", "\n");
+    put_bytes(to, text.replace("\r\n", "\n").as_bytes(), mode)
+}
+
+pub(crate) fn put_bytes(to: &Path, data: &[u8], mode: u32) -> io::Result<bool> {
     let same = fs::symlink_metadata(to).is_ok_and(|m| m.is_file() && m.mode() & 0o7777 == mode)
-        && fs::read(to).is_ok_and(|d| d == data.as_bytes());
+        && fs::read(to).is_ok_and(|d| d == data);
     if !same {
-        write_atomic(to, data.as_bytes(), mode)?;
+        write_atomic(to, data, mode)?;
     }
     Ok(!same)
 }

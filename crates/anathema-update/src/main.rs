@@ -184,16 +184,15 @@ fn every_start(root: &std::path::Path) {
         // the job for an empty laptop battery, on systems installed before it (battery.rs). Before the requests: a system
         // update among them may bring the driver.
         match anathema_update::battery::write_job(root) {
-            // a test root has no launchd
-            Ok(true) if real => {
-                let run = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).status();
-                let _ = run(&["bootout", &format!("system/{}", anathema_update::battery::LABEL)]);
-                if !run(&["bootstrap", "system", &format!("/{}", anathema_update::battery::PLIST)]).is_ok_and(|s| s.success()) {
-                    eprintln!("{}: not loaded, the next start loads it", anathema_update::battery::LABEL);
-                }
-            }
-            Ok(_) => {}
+            Ok(true) => load_again(root, anathema_update::battery::LABEL, anathema_update::battery::PLIST),
+            Ok(false) => {}
             Err(e) => eprintln!("writing the empty battery's job: {e}"),
+        }
+        // the job that brings Wi-Fi back after a card has left and returned (wifi_return.rs)
+        match anathema_update::wifi_return::write_job(root) {
+            Ok(true) => load_again(root, anathema_update::wifi_return::LABEL, anathema_update::wifi_return::PLIST),
+            Ok(false) => {}
+            Err(e) => eprintln!("writing the job for a returning Wi-Fi card: {e}"),
         }
         // the login job that gives Settings the wallpaper's name and preview (wallpaper.rs): each account's next login runs it
         if let Err(e) = anathema_update::wallpaper::write_job(root) {
@@ -230,6 +229,20 @@ fn look() -> trial::Seen {
         trial::output_within(std::process::Command::new(me).args(["--windows", server]), std::time::Duration::from_secs(20))
     });
     trial::Seen { session: Some(ids), sight: trial::sight(console, windows.as_deref()), ssh, idle }
+}
+
+/// Has launchd read a job's file that was written just now.
+#[cfg(unix)]
+fn load_again(root: &std::path::Path, label: &str, plist: &str) {
+    // a test root has no launchd
+    if root != std::path::Path::new("/") {
+        return;
+    }
+    let run = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).status();
+    let _ = run(&["bootout", &format!("system/{label}")]);
+    if !run(&["bootstrap", "system", &format!("/{plist}")]).is_ok_and(|s| s.success()) {
+        eprintln!("{label}: not loaded, the next start loads it");
+    }
 }
 
 fn usage() -> ! {

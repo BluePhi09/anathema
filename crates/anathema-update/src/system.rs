@@ -84,7 +84,7 @@ const MORE_PLACES: [&str; 3] = ["/Library/LaunchDaemons/", "/Library/LaunchAgent
 /// back moves them back. Everything else in that folder is somebody else's.
 const OLD_JOBS: &str = "/Library/LaunchDaemons/";
 const JOBS: &str = "/System/Library/LaunchDaemons/";
-pub const OUR_JOBS: [&str; 8] = [
+pub const OUR_JOBS: [&str; 9] = [
     "com.anathema.bootfix",
     "com.anathema.bootlog",
     "com.anathema.necp",
@@ -93,6 +93,7 @@ pub const OUR_JOBS: [&str; 8] = [
     "net.summyt.anathema.driver",
     "net.summyt.anathema.metalshaders",
     "net.summyt.anathema.updater",
+    "net.summyt.anathema.wifi-return",
 ];
 
 /// The label, when this is the file of one of our jobs in `folder`. APFS ignores case.

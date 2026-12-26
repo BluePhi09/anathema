@@ -33,6 +33,7 @@ files/System/Library/LaunchDaemons/com.anathema.sustub.plist	repo tools/m27/r273
 files/System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist	repo tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist
 files/System/Library/LaunchDaemons/net.summyt.anathema.driver.plist	repo crates/anathema-rootapply/data/net.summyt.anathema.driver.plist
 files/System/Library/LaunchDaemons/net.summyt.anathema.updater.plist	repo crates/anathema-rootapply/data/net.summyt.anathema.updater.plist
+files/System/Library/LaunchDaemons/net.summyt.anathema.wifi-return.plist	repo tools/m27/r273/pipeline/guest/net.summyt.anathema.wifi-return.plist
 files/System/Library/LaunchAgents/com.anathema.cltnote.plist	repo tools/m27/r273/pipeline/guest/com.anathema.cltnote.plist
 files/System/Library/LaunchAgents/net.summyt.anathema.wallpaper.plist	repo tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist
 files/System/Library/LaunchDaemons/net.summyt.anathema.metalshaders.plist	built tools/m27/metal

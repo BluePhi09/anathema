@@ -29,6 +29,9 @@ const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest
 // Shuts the PC down in order when the battery driver says the battery is empty; launchd starts it on that and never without a battery.
 pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
 pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
+// Starts airportd anew when our Wi-Fi interface has come back; launchd starts it when there is one (tools/m27/r273/wifireturn).
+pub const WIFI_RETURN: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-wifi-return");
+pub const WIFI_RETURN_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wifi-return.plist");
 /// At login, once per account: Apple's own call chooses the default picture, so that Settings shows its name and preview.
 /// The picture the login window shows, before a login and after a logout: Apple's link names a HEIC with full colour
 /// resolution (4:4:4). Without Metal WindowServer draws only 4:2:0 video surfaces and leaves a hole for every other one, so
@@ -723,6 +726,13 @@ impl Applier {
         say(&format!("installed {}", rel(np)));
         let np = "/System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist";
         self.t.write_bytes(np, BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        say("== Wi-Fi joins again when a card comes back");
+        let np = "/Library/Anathema/anathema-wifi-return";
+        self.t.write_bytes(np, WIFI_RETURN, 0o755, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        let np = "/System/Library/LaunchDaemons/net.summyt.anathema.wifi-return.plist";
+        self.t.write_bytes(np, WIFI_RETURN_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
 
         say("== no SMC: PerfPowerServices spins");
