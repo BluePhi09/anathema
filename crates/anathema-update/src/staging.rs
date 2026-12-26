@@ -131,14 +131,16 @@ mod tests {
         assert!(!clear(t.path()).unwrap());
     }
 
-    /// The state the loop ends in: paths no call takes any more. Linux takes 4096 bytes, so more levels than macOS makes.
+    /// The state the loop ends in: paths no call takes any more (1024 bytes on macOS, 4096 on Linux). Two halves, as no
+    /// test could write there by path either.
     #[test]
     fn paths_over_the_limit_go_too() {
+        let half = if cfg!(target_os = "macos") { 21 } else { 90 };
         let (t, u) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        levels(t.path(), 100);
-        levels(u.path(), 100);
+        levels(t.path(), half);
+        levels(u.path(), half);
         let mut deep = t.path().to_path_buf();
-        deep.extend(std::iter::repeat_n("Library/StagedExtensions", 100));
+        deep.extend(std::iter::repeat_n("Library/StagedExtensions", half));
         fs::rename(u.path().join("Library/StagedExtensions"), deep.join("Library/StagedExtensions")).unwrap();
         assert!(clear(t.path()).unwrap());
         assert!(!t.path().join("Library/StagedExtensions/Library/StagedExtensions").exists());
@@ -167,7 +169,9 @@ mod tests {
 
         fs::remove_file(&nested).unwrap();
         file(&nested.join(KEXT));
-        let _socket = std::os::unix::net::UnixListener::bind(nested.join("s")).unwrap();
+        let pipe = std::ffi::CString::new(nested.join("p").to_str().unwrap()).unwrap();
+        // SAFETY: a path with its zero byte
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         assert!(clear(t.path()).is_err());
         assert!(nested.join(KEXT).is_file());
     }
