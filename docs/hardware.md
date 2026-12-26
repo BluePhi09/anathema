@@ -76,6 +76,7 @@ Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolli
 
 | Parts | Driver | State | What we know |
 | --- | --- | --- | --- |
+| SD card readers: Realtek PCI Express readers (RTS5209, 5227, 5229, 522A, 5249, 525A, 5286, 5287, 5289) and standard ones (SDHCI) | AnathemaSD | Tried on a model only | Marked "New". Emulated readers only; of Realtek's, the RTS522A and RTS525A. |
 | Screens of virtual machines (virtio-gpu and others) | AnathemaFB | Tried on a model only | Virtual machines only. |
 | Network card of VMware's virtual machines (vmxnet3) | AnathemaVMX | Not supported | In development. |
 | Disk controller of VMware's virtual machines (PVSCSI) | AnathemaPVSCSI | Not supported | In development. |

@@ -29,6 +29,7 @@
     {"kext": "AnathemaMSK", "id": "net.summyt.anathema.msk", "ship": "always", "net": true, "for": "Marvell Yukon 2 gigabit Ethernet", "tested": "model", "new": true},
     {"kext": "AnathemaAXEN", "id": "net.summyt.anathema.axen", "ship": "no", "net": true, "for": "USB Ethernet adapters with an ASIX AX88178A or AX88179", "tested": "model", "why": "overwrites kernel memory on 26C62 with the emulated adapter: a panic within 91 s of power on in 15 of 15 VMs (2026-12-23)"},
     {"kext": "AnathemaHDA", "id": "net.summyt.anathema.hda", "ship": "always", "for": "sound on the mainboard (HD Audio)", "tested": "pc"},
+    {"kext": "AnathemaSD", "id": "net.summyt.anathema.sd", "ship": "always", "for": "SD card readers: Realtek PCI Express readers and standard ones (SDHCI)", "tested": "model", "new": true},
     {"kext": "AnathemaFB", "id": "net.summyt.anathema.fb", "ship": "always", "for": "displays of virtual machines", "tested": "model"},
     {"kext": "AnathemaPS2", "id": "net.summyt.anathema.ps2", "ship": "always", "for": "laptop keyboards and PS/2 touchpads", "tested": "pc"},
     {"kext": "AnathemaI2CHID", "id": "net.summyt.anathema.i2chid", "ship": "always", "for": "laptop touchpads on I2C", "tested": "pc"},

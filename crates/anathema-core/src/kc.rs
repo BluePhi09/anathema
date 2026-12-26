@@ -496,6 +496,7 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
         test_vm: false,
         // the loader starts it once and goes back by itself: no second collection without the new drivers
         pci: Some(Vec::new()),
+        classes: Vec::new(),
     };
     fs::create_dir_all(&out)?;
     let held = out.join(crate::build::TRUST_CACHE);
@@ -655,7 +656,7 @@ pub fn parts(ctx: &Ctx, out: &Path) -> Result<()> {
     };
     ev::log("linking the kernel collection");
     // this PC has the card of a new driver: `build` makes a second collection without the new ones, and the record knows it
-    let untried = kexts::untried(&ctx.assets, ctx.pci.as_deref());
+    let untried = kexts::untried(&ctx.assets, ctx.pci.as_deref(), &ctx.classes);
     let new = if untried.is_empty() { Vec::new() } else { new_drivers(&have) };
     let (record, linked) = parts::pack_with_new(&cfg, &new, out).context("linking the kexts")?;
     for l in &linked.report.lines {
@@ -690,7 +691,7 @@ pub fn build(ctx: &Ctx, made: &Path, out: &Path) -> Result<()> {
     fs::write(out.join("xkc.bin"), xkc)?;
     // a new driver whose card this PC has: the same collection once more without the new drivers, for `esp`
     let _ = fs::remove_file(out.join(TRIED_COLLECTION));
-    let untried = kexts::untried(&ctx.assets, ctx.pci.as_deref());
+    let untried = kexts::untried(&ctx.assets, ctx.pci.as_deref(), &ctx.classes);
     if !untried.is_empty() {
         ev::log(format!("not on a real PC yet: {}. A second collection goes along without the new drivers", untried.join(", ")));
         // the way the installed system's driver manager makes it, should the loader have gone back to it

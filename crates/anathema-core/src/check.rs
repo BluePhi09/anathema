@@ -87,6 +87,17 @@ pub fn gpu(vendor: u16, device: u16) -> (String, String) {
     judge(&serde_json::from_str(COMPAT).unwrap(), "gpu", &json!({"class": 0x300, "vendor": vendor, "device": device}))
 }
 
+/// The verdict on an SD card reader.
+#[cfg(test)]
+pub fn card_reader(class: u32, vendor: u16, device: u16) -> (String, String) {
+    judge(&serde_json::from_str(COMPAT).unwrap(), "card_reader", &json!({"class": class, "vendor": vendor, "device": device}))
+}
+
+/// The class (class, subclass, interface) of every PCI function of the PC this runs on, for drivers that go by it.
+pub fn pci_classes() -> Vec<u32> {
+    probe().map(|h| h.pci.iter().map(|p| p.class).collect()).unwrap_or_default()
+}
+
 /// (vendor, device) of every PCI function of the PC this runs on, None where this system can't be asked. Every PC has
 /// some: an empty list is a list that could not be read.
 pub fn pci() -> Option<Vec<(u16, u16)>> {
@@ -118,6 +129,9 @@ pub fn run() -> Result<()> {
             0x0300 | 0x0302 | 0x0380 => "gpu",
             0x0403 => "audio",
             0x0C03 => "usb",
+            0x0805 => "card_reader",
+            0xFF00 if p.vendor == 0x10ec && p.device >> 8 == 0x52 => "card_reader", // Realtek's own readers have no class
+            _ if p.vendor == 0x1180 && matches!(p.device, 0xe822 | 0xe823) => "card_reader", // Ricoh's come with other classes too
             _ => continue,
         };
         let facts = json!({"class": p.class >> 8, "progif": p.class & 0xFF, "vendor": p.vendor, "device": p.device});
@@ -238,6 +252,15 @@ mod tests {
         let here = kexts::linkable().any(|k| k.name == "NVClean");
         for (device, driver) in [(0x2488, here), (0x25a2, here), (0x2d04, here), (0x2206, false), (0x1f82, false), (0x1c82, false)] {
             assert_eq!(gpu(0x10de, device).1.contains("(NVClean)"), driver, "{device:04x}");
+        }
+    }
+
+    #[test]
+    fn a_card_reader_is_judged_by_class_or_as_realteks() {
+        let here = kexts::linkable().any(|k| k.name == "AnathemaSD");
+        for (class, vendor, device, driven) in [(0x805, 0x1217, 0x8621, true), (0xff00, 0x10ec, 0x522a, true), (0x880, 0x1180, 0xe823, true), (0xff00, 0x10ec, 0x5260, false)] {
+            let (status, detail) = card_reader(class, vendor, device);
+            assert_eq!((status == "partial", detail.contains("(AnathemaSD): new, ")), (driven && here, driven && here), "{vendor:04x}:{device:04x} {status} {detail}");
         }
     }
 

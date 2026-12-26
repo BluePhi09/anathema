@@ -2041,6 +2041,7 @@ pub fn describe(i: &CheckItem) -> Row {
         "network" => ("Network", "the wired network", named("Ethernet")),
         "gpu" => ("Graphics", "graphics", named("Graphics")),
         "audio" => ("Sound", "sound", named("Sound")),
+        "card_reader" => ("Card reader", "the card reader", if v.is_empty() { "SD card reader".to_string() } else { format!("{v} SD card reader") }),
         "usb" => ("USB", "USB", if v.is_empty() { "USB ports".to_string() } else { format!("{v} USB ports") }),
         _ => ("Other", "a device", plain.to_string()),
     };
@@ -2079,6 +2080,9 @@ pub fn describe(i: &CheckItem) -> Row {
         ("audio", Partial, _) => "Sound should work in macOS, with limits.",
         ("audio", Unsupported, _) => "No sound in macOS on this PC for now.",
         ("audio", Unknown, _) => "We don’t know yet whether sound works in macOS on this PC.",
+        ("card_reader", Partial, _) if new => "New: nobody has tried this one on a real PC yet. Please tell us whether it works.",
+        ("card_reader", Supported | Partial, _) => "SD cards should work in macOS.",
+        ("card_reader", _, _) => "SD cards won’t work in this reader yet.",
         ("usb", Supported, _) => "USB works in macOS.",
         ("usb", Partial, _) => "USB works in macOS. On a PC with very many ports, a few may stay off.",
         ("usb", Unknown, _) => "These are older USB ports that haven’t been tried. Use a USB 3 port (often blue) if something isn’t found.",
@@ -2090,7 +2094,7 @@ pub fn describe(i: &CheckItem) -> Row {
         ("cpu", Supported) => Some("Expected"),
         ("secure-boot", Supported) => Some("Good"),
         ("secure-boot", Partial | Unsupported) => Some("Turn off"),
-        ("network", Partial) if new => Some("New"),
+        ("network" | "card_reader", Partial) if new => Some("New"),
         _ => None,
     };
     let technical = if matches!(i.item.as_str(), "ram" | "firmware" | "secure-boot") { String::new() } else { format!("{}\n{}: {}", i.name, i.item, if i.detail.is_empty() { "-" } else { &i.detail }) };

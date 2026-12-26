@@ -115,14 +115,31 @@ fn cards(assets: &Path, k: &Kext) -> Vec<(u16, u16)> {
         .collect()
 }
 
-/// The new drivers that will start on this PC, whose cards are `pci`; on a PC nobody could ask (None) that is all of
-/// them. Only cards count: a USB adapter that stops the start can be pulled out.
-pub fn untried(assets: &Path, pci: Option<&[(u16, u16)]>) -> Vec<&'static str> {
-    untried_of(linkable(), assets, pci)
+/// What a kext in the assets matches by class, for any maker's card (an SD card reader): value and mask of the class register,
+/// which has the class above the revision.
+fn class_matches(assets: &Path, k: &Kext) -> Vec<(u32, u32)> {
+    let Ok(p) = plist::Value::from_file(assets.join(k.folder()).join("Contents/Info.plist")) else { return Vec::new() };
+    let hex = |x: &str| u32::from_str_radix(x.trim_start_matches("0x"), 16).ok();
+    let people = p.as_dictionary().and_then(|d| d.get("IOKitPersonalities")).and_then(|v| v.as_dictionary());
+    people
+        .into_iter()
+        .flat_map(|d| d.values())
+        .filter_map(|q| q.as_dictionary()?.get("IOPCIClassMatch")?.as_string())
+        .flat_map(|m| m.split_whitespace())
+        .filter_map(|m| m.split_once('&').map_or_else(|| Some((hex(m)?, u32::MAX)), |(id, mask)| Some((hex(id)?, hex(mask)?))))
+        .collect()
 }
 
-fn untried_of<'a>(list: impl Iterator<Item = &'a Kext>, assets: &Path, pci: Option<&[(u16, u16)]>) -> Vec<&'a str> {
-    let here = |k: &Kext| cards(assets, k).iter().any(|c| pci.is_none_or(|p| p.contains(c)));
+/// The new drivers that will start on this PC, whose cards are `pci` and `classes`; on a PC nobody could ask (None) that is all of
+/// them. Only cards count: a USB adapter that stops the start can be pulled out.
+pub fn untried(assets: &Path, pci: Option<&[(u16, u16)]>, classes: &[u32]) -> Vec<&'static str> {
+    untried_of(linkable(), assets, pci, classes)
+}
+
+fn untried_of<'a>(list: impl Iterator<Item = &'a Kext>, assets: &Path, pci: Option<&[(u16, u16)]>, classes: &[u32]) -> Vec<&'a str> {
+    let here = |k: &Kext| {
+        cards(assets, k).iter().any(|c| pci.is_none_or(|p| p.contains(c))) || pci.is_some() && class_matches(assets, k).iter().any(|(want, mask)| classes.iter().any(|c| (c << 8) & mask == want & mask))
+    };
     list.filter(|k| k.new && has(assets, &k.name) && here(k)).map(|k| k.name.as_str()).collect()
 }
 
@@ -316,13 +333,17 @@ mod tests {
     #[test]
     fn a_new_driver_counts_only_where_its_card_is() {
         let d = std::env::temp_dir().join(format!("anathema-untried-{}", std::process::id()));
-        for k in ["AnathemaMSK", "AnathemaIX", "AnathemaEM"] {
+        for k in ["AnathemaMSK", "AnathemaIX", "AnathemaEM", "AnathemaSD"] {
             fs::create_dir_all(d.join(format!("{k}.kext/Contents"))).unwrap();
             fs::copy(repo().join(k).join("Info.plist"), d.join(format!("{k}.kext/Contents/Info.plist"))).unwrap();
         }
-        assert_eq!(untried_of(all().iter(), &d, Some(&[(0x8086, 0x15bc), (0x11ab, 0x4380)])), ["AnathemaMSK"]);
-        assert!(untried_of(all().iter(), &d, Some(&[(0x8086, 0x15bc)])).is_empty(), "EM has run on a real card");
-        assert_eq!(untried_of(all().iter(), &d, None), ["AnathemaIX", "AnathemaMSK"], "an unknown PC");
+        assert_eq!(untried_of(all().iter(), &d, Some(&[(0x8086, 0x15bc), (0x11ab, 0x4380)]), &[]), ["AnathemaMSK"]);
+        assert!(untried_of(all().iter(), &d, Some(&[(0x8086, 0x15bc)]), &[0x020000]).is_empty(), "EM has run on a real card");
+        assert_eq!(untried_of(all().iter(), &d, None, &[]), ["AnathemaIX", "AnathemaMSK", "AnathemaSD"], "an unknown PC");
+        // a card reader is known by its class, whoever made it; Realtek's own ones (class ff00) by their ids
+        assert_eq!(untried_of(all().iter(), &d, Some(&[(0x1217, 0x8621)]), &[0x080501]), ["AnathemaSD"]);
+        assert_eq!(untried_of(all().iter(), &d, Some(&[(0x10ec, 0x525a)]), &[0xff0000]), ["AnathemaSD"]);
+        assert!(untried_of(all().iter(), &d, Some(&[(0x1217, 0x8621)]), &[0x088000, 0x058000]).is_empty(), "other classes");
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -341,7 +362,7 @@ mod tests {
             let off = format!("anxOff(\"{}\")", k.id.rsplit('.').next().unwrap());
             assert!(src.contains(&off), "{} doesn't ask {off}", k.name);
             for (vendor, device) in pci_ids(&k.name) {
-                let (_, says) = if k.net { crate::check::network(vendor, device) } else { crate::check::gpu(vendor, device) };
+                let (_, says) = if k.net { crate::check::network(vendor, device) } else if k.name == "AnathemaSD" { crate::check::card_reader(0xff00, vendor, device) } else { crate::check::gpu(vendor, device) };
                 assert!(says.contains(": new, ") || says.contains("is off here"), "{vendor:04x}:{device:04x}: compat.json doesn't say new");
             }
         }
@@ -352,7 +373,7 @@ mod tests {
     fn what_this_version_ships() {
         let of = |s: Ship| all().iter().filter(|k| k.ship == s).map(|k| k.name.trim_start_matches("Anathema")).collect::<Vec<_>>();
         assert_eq!(of(Ship::Required), ["AMFI", "Sandbox", "ACPIPlatform", "Accel"]);
-        assert_eq!(of(Ship::Always), ["DriveGuard", "VMD", "USBMap", "EM", "IGC", "RE", "RGE", "ALC", "BGE", "AQ", "IX", "MSK", "HDA", "FB", "PS2", "I2CHID", "AMDGPIO", "AnxWiFi80211", "NVClean"]);
+        assert_eq!(of(Ship::Always), ["DriveGuard", "VMD", "USBMap", "EM", "IGC", "RE", "RGE", "ALC", "BGE", "AQ", "IX", "MSK", "HDA", "SD", "FB", "PS2", "I2CHID", "AMDGPIO", "AnxWiFi80211", "NVClean"]);
         assert_eq!(of(Ship::Carried), ["GbE", "WiFi"]);
     }
 
