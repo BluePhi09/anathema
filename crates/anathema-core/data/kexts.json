@@ -17,6 +17,7 @@
     {"kext": "AnathemaAccel", "id": "net.summyt.anathema.accel", "ship": "required", "for": "the display pipe without a graphics driver", "tested": "pc"},
     {"kext": "AnathemaDriveGuard", "id": "net.summyt.anathema.driveguard", "ship": "always", "for": "keeps macOS off the drives of a firmware RAID", "tested": "model"},
     {"kext": "AnathemaVMD", "id": "net.summyt.anathema.vmd", "ship": "always", "for": "NVMe drives behind Intel VMD; left out without AnathemaDriveGuard 1.1.0 or newer", "tested": "model", "why": "no real PC has run it, but it isn't marked new: the second collection would lack the driver of the drive macOS may lie on. anx_off=vmd leaves it out of a start"},
+    {"kext": "AnathemaRAID", "id": "net.summyt.anathema.raid", "ship": "always", "for": "a whole Intel RAID (mirror or stripe) as one drive, read only; left out without AnathemaDriveGuard 1.2.0 or newer", "tested": "model", "why": "no real RAID has met it, but it isn't marked new: it has no card of its own, looks at every drive's last sectors and never writes. anraid=0 leaves it out of a start"},
     {"kext": "AnathemaUSBMap", "id": "net.summyt.anathema.usbmap", "ship": "always", "for": "USB ports", "tested": "pc"},
     {"kext": "AnathemaEM", "id": "net.summyt.anathema.em", "ship": "always", "net": true, "for": "Intel gigabit Ethernet: 82540EM to I219, I210, I350", "tested": "pc"},
     {"kext": "AnathemaIGC", "id": "net.summyt.anathema.igc", "ship": "always", "net": true, "for": "Intel 2.5 gigabit Ethernet: I225, I226", "tested": "model"},

@@ -154,7 +154,11 @@ const DRIVE_GUARD: &str = "AnathemaDriveGuard";
 /// Makes the drives behind Intel's VMD visible, the members of an Intel RAID there among them: only together with DRIVE_GUARD,
 /// and only from the version on that lets nothing write to a member. The ones before only kept macOS from mounting it.
 const VMD_DRIVER: &str = "AnathemaVMD";
-const VMD_NEEDS_GUARD: [u32; 3] = [1, 1, 0];
+/// Shows a whole Intel RAID as one drive, read only. A set it refuses goes back to single drives, so it too needs the guard: the
+/// one that locks every member, also behind a dock and also when macOS can't read it.
+const RAID_DRIVER: &str = "AnathemaRAID";
+/// The oldest guard each of the two may be linked with
+const NEED_GUARD: [(&str, [u32; 3]); 2] = [(VMD_DRIVER, [1, 1, 0]), (RAID_DRIVER, [1, 2, 0])];
 /// What the native Wi-Fi driver is linked against; without that driver nothing in the collection needs them.
 const IO80211_ROOTS: [&str; 3] = ["com.apple.iokit.IOSkywalkFamily", "com.apple.driver.corecapture", "com.apple.iokit.IO80211Family"];
 /// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125CP, USB adapters, VirtIO.
@@ -315,9 +319,11 @@ fn kext_version(kext: &Path) -> Option<[u32; 3]> {
 fn drivers(assets: &Path, wifi: bool) -> Vec<&'static kexts::Kext> {
     let mut have: Vec<_> = kexts::linkable().filter(|k| (wifi || k.name != IO80211_DRIVER) && kexts::has(assets, &k.name)).collect();
     let guard = kext_version(&assets.join(format!("{DRIVE_GUARD}.kext")));
-    if guard < Some(VMD_NEEDS_GUARD) && have.iter().any(|k| k.name == VMD_DRIVER) {
-        have.retain(|k| k.name != VMD_DRIVER);
-        ev::warn(format!("{VMD_DRIVER} left out: it needs {DRIVE_GUARD} {VMD_NEEDS_GUARD:?} or newer, the assets have {guard:?}; macOS would write to the members of an Intel RAID behind the VMD"));
+    for (driver, needs) in NEED_GUARD {
+        if guard < Some(needs) && have.iter().any(|k| k.name == driver) {
+            have.retain(|k| k.name != driver);
+            ev::warn(format!("{driver} left out: it needs {DRIVE_GUARD} {needs:?} or newer, the assets have {guard:?}; macOS would write to the members of an Intel RAID"));
+        }
     }
     have
 }
@@ -835,7 +841,7 @@ mod tests {
 
     /// The drives behind Intel's VMD can be members of a RAID: its driver goes in only with the guard that keeps macOS off those
     #[test]
-    fn the_vmd_driver_needs_the_drive_guard() {
+    fn the_vmd_and_raid_drivers_need_the_drive_guard() {
         let d = std::env::temp_dir().join(format!("anathema-kc-vmd-{}", std::process::id()));
         let put = |k: &str, version: &str| {
             fs::create_dir_all(d.join(k).join("Contents")).unwrap();
@@ -854,6 +860,14 @@ mod tests {
             put("AnathemaDriveGuard.kext", good);
             assert_eq!(ids(), [DRIVE_GUARD, VMD_DRIVER, "AnathemaIGC"], "guard {good:?}");
         }
+        put("AnathemaRAID.kext", "1.0.1");
+        for (guard, both) in [("1.1.9", false), ("1.2.0", true), ("1.2.1", true)] {
+            put("AnathemaDriveGuard.kext", guard);
+            assert_eq!(ids().contains(&RAID_DRIVER), both, "guard {guard}");
+            assert!(ids().contains(&VMD_DRIVER), "guard {guard}");
+        }
+        fs::remove_dir_all(d.join("AnathemaDriveGuard.kext")).unwrap();
+        assert_eq!(ids(), ["AnathemaIGC"]);
         fs::remove_dir_all(&d).unwrap();
     }
 
