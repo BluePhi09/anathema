@@ -14,6 +14,7 @@
 #include "aot.h"
 #include "aot_swlayout.h"
 #include "aot_swtypes.h"
+#include <errno.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -232,6 +233,7 @@ static int off(void) {
 static void odd(const void *md, const swl_type *t);
 static int state; // 0 not looked yet, 1 on, -1 off
 static void start(void) {
+    int err = errno; // the program's; off() asks for the boot arguments, which a sandbox can refuse
     env.native_object = dlsym(RTLD_DEFAULT, "$sBoN"), env.unknown_object = dlsym(RTLD_DEFAULT, "$sBON");
     env.bridge_object = dlsym(RTLD_DEFAULT, "$sBbN"), env.raw_pointer = dlsym(RTLD_DEFAULT, "$sBpN");
     *(void **)&env.type_by_name = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInContext");
@@ -240,6 +242,7 @@ static void start(void) {
     env.owner = owner, env.can_wrap = can_wrap, env.knows_nils = knows_nils, env.trial = trial, env.odd = odd, env.wrap = 1;
     int ok = env.native_object && env.unknown_object && env.bridge_object && env.type_by_name && assoc_type && type_name;
     __atomic_store_n(&state, !ok || off() ? -1 : 1, __ATOMIC_RELEASE);
+    errno = err;
 }
 
 static void odd(const void *md, const swl_type *t) {

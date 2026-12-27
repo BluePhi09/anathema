@@ -739,6 +739,7 @@ static u64 aot_sigtramp; /* libsystem's _sigtramp, which calls every signal hand
 
 __attribute__((constructor)) static void aot_install_crash(void) {
     struct sigaction sa;
+    int err = errno; /* the console and the boot arguments can be refused (another user, a sandbox) */
     aot_stay_loaded(); /* before anything below is registered */
     aot_crash_detail_init();
     {
@@ -771,6 +772,7 @@ __attribute__((constructor)) static void aot_install_crash(void) {
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGILL, &sa, NULL);
     if (aot_sw_begin) aot_sw_begin();
+    errno = err;
 }
 
 static void aot_die(void) __attribute__((noreturn));
