@@ -76,6 +76,10 @@ These were in the status table before. They have been tried in QEMU and on the m
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-27
+
+- Safari's "Try Adaptive Dark Mode" no longer freezes the desktop on a PC without Metal. WindowServer drew with Core Image through OpenGL there and waited for itself. riftaway7-code found it and wrote the first fix (b148375f1); with that one alone, applied to every program, Preview's PNG and JPEG windows stayed empty. So now only WindowServer draws with Core Image in software (fix273ci, 207 bytes of our own code in the shared cache, which look once at the path of the running program); every other program, and one whose path can't be read, does as before. The build stops if a patched byte is not the expected one, if the spare room is taken, or if anything in Core Image refers to the byte we keep the answer in. No security check is changed. 26C62 in QEMU, standard VGA, no Metal, the installed 0.1.3 with the shared cache built from this commit, two full starts: 3 of 3 presses of "Try" left the desktop answering and the page turned dark, without the fix 2 of 2 froze; Preview draws PNG, JPEG and PDF before and after, Quick Look, folder icons, a new wallpaper, and logging out and in work. Not tested: a real PC or a graphics card, a fresh installation of main, Metal. Spotlight was off.
+
 ### 2026-12-25
 
 - 0.1.3 is one image with built-in Wi-Fi and with the start fixes (branch local/cpu-newer-release): a PC without a serial port starts all its processors, and Intel 11th to 14th generation get the loader's start patches. Loader only in QEMU: processor models of the 11th to 14th generation reach the start of macOS' drivers, an 11th-generation model reached the desktop once; no real PC. The new loader patches check the expected bytes and relax no security check. Wi-Fi drivers: AnxWiFi80211 in the installation when the PC has a listed card, firmware downloaded after its maker's licence is accepted, legacy rates only (at most 54 Mbit/s).
