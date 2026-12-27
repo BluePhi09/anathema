@@ -54,7 +54,7 @@ public struct GraphicsRecord: Equatable, Sendable {
     static let retryReady = "Restart your PC to try the graphics card again. The start can take up to 100 seconds longer, and the picture stands still meanwhile."
     static let retryBuiltInReady = "Restart your PC to try its graphics again. If they fail again, the screen can stay black for up to 3 minutes after you log in before basic graphics take over."
     public var ready: String { builtIn ? Self.retryBuiltInReady : Self.retryReady }
-    public static let retryFailed = "Anathema could not set that up. Restart your PC and press Try again once more."
+    public static let retryFailed = "Anathema could not set that up. Restart your PC and press Try Again once more."
 
     public var message: String {
         if builtIn { return builtInMessage }
@@ -68,7 +68,7 @@ public struct GraphicsRecord: Equatable, Sendable {
         case .off where leftAlone:
             return "Your graphics card did not answer while your PC started, twice in a row, so Anathema leaves it alone and uses basic graphics. Everything still works, but moving windows may look less smooth."
         case .off where stopped:
-            return "The graphics card stopped responding again, so your PC restarted. It now draws with the processor. Changes you hadn't saved may be missing. Everything still works, but moving windows may look less smooth. Anathema leaves the card off until you press Try again here. If this keeps happening, switch your PC off and check that the card and its power cable sit firmly."
+            return "The graphics card stopped responding again, so your PC restarted. It now draws with the processor. Changes you hadn't saved may be missing. Everything still works, but moving windows may look less smooth. Anathema leaves the card off until you press Try Again here. If this keeps happening, switch your PC off and check that the card and its power cable sit firmly."
         case .off:
             return "Your graphics card had problems twice in a row, so Anathema is using basic graphics. Everything still works, but moving windows may look less smooth."
         }

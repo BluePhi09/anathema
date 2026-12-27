@@ -52,7 +52,7 @@ final class GraphicsRecordTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(GraphicsRecord(contentsOf: try record("failed", hung: 1))).leftAlone)
         // off because it was lost: only the person turns it on again, so nothing may promise that an update does
         let lost = try XCTUnwrap(GraphicsRecord(contentsOf: try record("off", more: "lostoff 1\n")))
-        XCTAssertTrue(lost.stopped && lost.message.contains("Try again"))
+        XCTAssertTrue(lost.stopped && lost.message.contains("Try Again"))
         XCTAssertFalse(lost.hint.contains("update"))
     }
 

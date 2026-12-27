@@ -60,6 +60,9 @@ public struct PCUpdates: Sendable {
 
     /// `app` is this app's version, `system` the installed system's as install.json has it, nil without Anathema.
     /// The app is asked about first: a new app may be what knows how to install the rest.
+    /// The version of the system on this PC, without reading anything else about it.
+    public static var installedSystem: String? { InstallInfo.load(from: HelperPaths.system.installJSON).map { InstallInfo.shown($0.system) } }
+
     public func check(app: String, system: String?) async -> UpdateAnswer {
         var answer = UpdateAnswer()
         let mine = Self.three(app)
