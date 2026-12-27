@@ -10,6 +10,7 @@ Notes on the native-boot work for macOS 27.3 on real PCs and QEMU, newest areas 
   build it in. Checked in QEMU with the stick on an AHCI disk.
 - Partition installs: `install-to-disk.sh diskNsM` erases only that partition; the EFI partition right before it
   (not the stick's ESP, at least as big) becomes the target ESP. The stick and the install can share one disk.
+  Refused when the drive holds any other partition (r273/usb/README.md, "Not next to another system").
   Target partitions should have a plain data type (0700): the APFS driver claims an empty Apple_APFS-typed partition
   and diskutil refuses to erase or reuse it. A container from an earlier install is deleted first (deleteContainer
   with a name, which keeps the partition). The copy drops M27Installer.app and its saved state, since loginwindow

@@ -5,7 +5,8 @@
 #   diskN:   whole-disk mode, erases the entire disk (GPT + new ESP + APFS).
 #   diskNsM: partition mode, erases only that partition and uses the EFI partition right before it as the ESP;
 #            that ESP is overwritten, so it is read first and refused if it holds other boot loaders;
-#            the rest of the disk (including the stick and its ESP) is left alone.
+#            the rest of the disk is to stay as it is, so a disk with any partition that is not ours to erase or the
+#            stick's own is refused (see others_on).
 # Every step logs "m27inst: ..." to stdout and appends to $M27_LOG (default /var/log/m27-install.log).
 # --dry-run: validation (read-only diskutil queries) still runs; everything that would change a disk
 # is only printed as "m27inst: + <command>". Ends with "m27inst: DONE" or "m27inst: FAIL <reason>".
@@ -125,6 +126,22 @@ root_stores() {
   done
 }
 
+# others_on <diskN>: names every partition of that disk that is neither the target ($TARGET), nor the EFI partition
+# before it ($PREV), nor the stick's own. Non-zero when the list can't be read for certain.
+# Why it matters: erasing ONE partition with diskutil makes macOS write the disk's whole partition table anew, and with it
+# goes the entry of a Windows recovery partition (type DE94BBA4-...) that follows a Linux or an HFS+ partition. Seen on a
+# real PC and in 27.3 VMs; the partitions of others can also get other numbers, so that a name means another one.
+others_on() {
+  _np=$(lget AllDisksAndPartitions.0.Partitions "$1"); case $_np in ''|0|*[!0-9]*) return 1 ;; esac
+  _mine=" $TARGET $PREV $STICK_ESP $(root_stores | /usr/bin/tr '\n' ' ')"
+  _i=0
+  while [ "$_i" -lt "$_np" ]; do
+    _d=$(lget "AllDisksAndPartitions.0.Partitions.$_i.DeviceIdentifier" "$1"); [ -n "$_d" ] || return 1
+    case $_mine in *" $_d "*) ;; *) printf '%s (%s), ' "$_d" "$(lget "AllDisksAndPartitions.0.Partitions.$_i.Content" "$1")" ;; esac
+    _i=$((_i + 1))
+  done
+}
+
 # apfs_on_target: sets OLDC to the APFS containers that lie on $TARGET, empty when there are none. Erasing the target
 # takes such a container with it, whole: one that also lies on another partition or drive (a Mac's Fusion drive) would
 # lose that part too. Non-zero with the reason in APFS_WHY for those, and when the list can't be read for certain.
@@ -231,6 +248,11 @@ if [ "$MODE" = partition ]; then
   if [ -n "$STICK_SZ" ]; then
     [ -n "$PREV_SZ" ] && [ "$PREV_SZ" -ge "$STICK_SZ" ] || fail "ESP $PREV ($PREV_SZ bytes) is smaller than the stick ESP ($STICK_SZ bytes)"
   elif [ "$DRY" = 0 ]; then fail "cannot read the stick ESP size"; fi
+  OTHERS=$(others_on "$PARENT") || fail "cannot read the list of partitions on $PARENT; nothing was erased"
+  [ -z "$OTHERS" ] || fail "$PARENT also holds other partitions: ${OTHERS%, }. This installer no longer installs next to them," \
+    "because macOS can drop the Windows recovery partition from the drive's partition table while it erases the partition you chose." \
+    "Nothing was erased. To install next to another system, use the Anathema installer from https://anathema.summyt.net," \
+    "which you start from its own USB stick; or choose a drive that holds nothing you want to keep."
   ESP_PART=$PREV
   # that ESP gets overwritten with ours: before anything destructive, read it raw (never mounted) and refuse if another
   # system starts from it, or if it cannot be read

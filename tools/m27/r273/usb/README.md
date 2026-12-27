@@ -49,6 +49,10 @@ must be >= 64 GB.
 
 Both the app (`GateFailure`, called first in `applicationDidFinishLaunching`) and `install-to-disk.sh` (top of file, before argument parsing) refuse unless: x86_64, no `hw.optional.arm64`, not Rosetta, build `26C62`, version 27.3, `/usr/local/m27/installer-mode` exists, root volume named `M27`. No flag or env var overrides it; `--dry-run` is gated too, so it only works on the stick or the VM.
 
+## Not next to another system
+
+A single partition (`diskNsM`) is only accepted on a drive that holds nothing but that partition, the EFI partition before it and the stick's own partitions. Next to Windows or Linux the script refuses before it erases anything: `diskutil eraseVolume` makes macOS write the whole partition table anew, and the entry of a Windows recovery partition that follows a Linux or HFS+ partition is lost then (seen on a real PC and in 27.3 VMs). Next to another system use the graphical installer (`tools/m27/gui`), which doesn't use `diskutil`.
+
 ## Dev / dry run
 
 `app/build.sh` builds the x86_64 app. `M27Installer --dry-run` (or `M27_DRYRUN=1`) lists disks (the root disk
