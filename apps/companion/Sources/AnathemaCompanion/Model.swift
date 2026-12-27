@@ -170,7 +170,8 @@ final class CompanionModel {
     /// "Try again" under it: only when the card stays off.
     var graphicsRetry: GraphicsRetry = .none
     var graphicsHint = GraphicsRecord.retryHint
-    @ObservationIgnored var graphicsRecord = GraphicsRecord.file
+    var graphicsReady = GraphicsRecord.retryReady
+    @ObservationIgnored var graphicsRecords = GraphicsRecord.files
     @ObservationIgnored private var readLastResult = false
     let prefs: Preferences
     /// AppKit: SwiftUI has no "show this file in Finder" action (openURL only opens). Replaceable in tests.
@@ -369,12 +370,13 @@ final class CompanionModel {
 
     /// Said once per change, not at every start while basic graphics stay on.
     private func showGraphics() {
-        guard let r = GraphicsRecord(contentsOf: graphicsRecord) else { return }
+        guard let r = GraphicsRecord.worst(of: graphicsRecords) else { return }
         // a card that stays off is a state with a way out, so it is shown as long as it lasts
         guard r.state == .off || prefs.toldGraphics != r.changed else { return }
         prefs.toldGraphics = r.changed
         graphicsNotice = r.message
         graphicsHint = r.hint
+        graphicsReady = r.ready
         if r.state == .off && services != nil { graphicsRetry = .offered }
     }
 

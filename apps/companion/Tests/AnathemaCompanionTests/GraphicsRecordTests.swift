@@ -18,7 +18,7 @@ final class GraphicsRecordTests: XCTestCase {
         let m = CompanionModel(appVersion: "0.1.0", provider: FixedInfo(install: InstallInfo(system: "0.1.0")),
                                compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
                                checker: nil, prefs: Preferences(defaults: defaults))
-        m.graphicsRecord = url
+        m.graphicsRecords = [url]
         await m.launch()
         return m
     }
@@ -28,6 +28,20 @@ final class GraphicsRecordTests: XCTestCase {
         for s in ["failed", "rest", "off"] { XCTAssertEqual(GraphicsRecord(contentsOf: try record(s))?.state.rawValue, s) }
         XCTAssertNil(GraphicsRecord(contentsOf: try record("off", first: "nvclean-accel 2")))
         XCTAssertNil(GraphicsRecord(contentsOf: URL(fileURLWithPath: "/nonexistent/accel")))
+    }
+
+    func testEveryDriversRecordIsRead() throws {
+        XCTAssertEqual(GraphicsRecord.files.map(\.path), ["/private/var/db/nvclean.accel", "/private/var/db/anathema-hsw.accel"])
+        let intel = try record("off", first: "anathema-hsw-accel 1"), nvidia = try record("failed"), missing = URL(fileURLWithPath: "/nonexistent/accel")
+        XCTAssertEqual(GraphicsRecord(contentsOf: intel)?.state, .off)
+        XCTAssertEqual(GraphicsRecord(contentsOf: intel)?.builtIn, true)
+        XCTAssertTrue(try XCTUnwrap(GraphicsRecord(contentsOf: intel)).message.contains("logged out"))
+        XCTAssertEqual(GraphicsRecord(contentsOf: nvidia)?.builtIn, false)
+        // the one that stays off has a button, whichever is newer
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: nvidia.path)
+        XCTAssertEqual(GraphicsRecord.worst(of: [nvidia, intel])?.state, .off)
+        XCTAssertEqual(GraphicsRecord.worst(of: [missing, nvidia])?.state, .failed)
+        XCTAssertNil(GraphicsRecord.worst(of: [missing]))
     }
 
     func testToldOncePerChange() async throws {
@@ -63,9 +77,11 @@ final class GraphicsRecordTests: XCTestCase {
     }
 
     func testTheWordsAreForPeople() {
-        for s in [GraphicsRecord.State.failed, .rest, .gone, .off] {
-            let m = GraphicsRecord(state: s, changed: .distantPast).message
+        for s in [GraphicsRecord.State.failed, .rest, .gone, .off] { for builtIn in [false, true] {
+            let r = GraphicsRecord(state: s, changed: .distantPast, builtIn: builtIn), m = r.message
+            // nobody can check the power cable of the graphics in a processor
+            if builtIn { for t in [m, r.hint, r.ready] { XCTAssertFalse(t.contains("card"), t) } }
             for word in ["NVClean", "Metal", "Vulkan", "WindowServer", "GPU", "acceleration", "kext"] { XCTAssertFalse(m.contains(word), "\(s): \(word)") }
-        }
+        } }
     }
 }

@@ -1415,11 +1415,12 @@ impl<'a> Updater<'a> {
         self.system_on_trial()
     }
 
-    /// Removes the driver's note, nothing else: the driver looks at it at the next start.
+    /// Removes the drivers' notes, nothing else: the drivers look at them at the next start.
     fn retry_graphics(&self) -> Outcome {
         self.log("retry-graphics requested");
-        match fs::remove_file(self.paths.graphics_record()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+        let gone = self.paths.graphics_records().map(fs::remove_file);
+        match gone.into_iter().find(|r| matches!(r, Err(e) if e.kind() != std::io::ErrorKind::NotFound)) {
+            Some(Err(e)) => {
                 self.log(&format!("retry-graphics failed: {e}"));
                 self.set("failed", "retry-graphics", "", "swap", 0.0, "The note about your graphics card could not be removed.");
                 Outcome::Failed
