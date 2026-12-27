@@ -24,6 +24,8 @@
 static NSString *const kSource = @"#include <metal_stdlib>\n"
 	"using namespace metal;\n"
 	"struct VOut { float4 pos [[position]]; float3 color; };\n"
+	"struct ClientArgs { const device uint *p; };\n"
+	"fragment float4 client_fs(VOut in [[stage_in]], const device ClientArgs &a [[buffer(0)]]) { return unpack_unorm4x8_to_float(a.p[1]); }\n"
 	"vertex VOut tri_vs(uint vid [[vertex_id]], const device packed_float2 *pos [[buffer(0)]], const device packed_float3 *col [[buffer(1)]]) {\n"
 	"  VOut o; o.pos = float4(pos[vid], 0.0, 1.0); o.color = col[vid]; return o; }\n"
 	"fragment float4 tri_fs(VOut in [[stage_in]]) { return float4(in.color, 1.0); }\n"
@@ -57,6 +59,11 @@ static NSString *const kTexSource = @"#include <metal_stdlib>\n"
 	"kernel void k_dynoffset(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], device float4 *out [[buffer(0)]],\n"
 	"                        const device int2 *off [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
 	"  out[i] = t.sample(s, float2(1.5 / 4.0), level(0), off[i]); }\n"
+	"struct ClientArgs { const device uint *p; };\n"
+	"kernel void k_client(const device ClientArgs &a [[buffer(0)]], device uint *out [[buffer(1)]], uint i [[thread_position_in_grid]]) { out[i] = a.p[i]; }\n"
+	"kernel void k_dynofflod(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], device float4 *out [[buffer(0)]],\n"
+	"                        const device int2 *off [[buffer(1)]], const device float3 *at [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
+	"  out[i] = t.sample(s, at[0].xy, level(at[0].z), off[i]); }\n"
 	"kernel void k_gather(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], device float4 *out [[buffer(0)]]) {\n"
 	"  out[0] = t.gather(s, float2(0.5, 0.5)); out[1] = t.gather(s, float2(0.5, 0.5), int2(0), component::y); }\n"
 	"kernel void k_compare(depth2d<float> d [[texture(0)]], sampler s [[sampler(0)]], device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
@@ -750,6 +757,89 @@ static void t2Cases(void)
 
 // client memory the GPU uses in place (VK_EXT_external_memory_host): what the processor wrote is what the GPU reads and the other way
 // round, a changed surface goes up again, and bytes beside the picture stay
+// The program lets go of a buffer over its own memory while a command buffer still uses it, also one with unretained references: the pages
+// come back (deallocator) only when that is through. Metal leaves this to the program for unretained references; the layer is kinder,
+// because the GPU would read and write pages that are something else by then.
+static void clientLifeCases(void)
+{
+	static const char *const how[] = {"copied by a blit", "bound to a kernel", "kernel, useResource", "drawing, useResource"};
+	const size_t big = 1 << 20, small = 16 << 10; // used in place, copied in and out
+	id<MTLRenderPipelineState> rp = pipeline(@"tri_vs", @"client_fs", MTLPixelFormatRGBA8Unorm, nil, 1, MTLPixelFormatInvalid);
+	id<MTLComputePipelineState> kp = kernelNamed(@"k_client");
+	for (int un = 0; un < 2; un++) {
+		int bad = 0;
+		for (int c = 0; c < 8; c++) {
+			const size_t n = c & 1 ? small : big;
+			const int h = c / 2;
+			uint32_t *mem = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+			const uint32_t want1 = 2654435761u + c, want9 = 9 * 2654435761u + c;
+			__block int freed = 0;
+			int early = 0;
+			id<MTLBuffer> out = [dev newBufferWithLength:big options:MTLResourceStorageModeShared];
+			id<MTLBuffer> args = [dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+			id<MTLTexture> rt = tex2d(MTLPixelFormatRGBA8Unorm, 8, 8, NO, MTLTextureUsageRenderTarget);
+			id<MTLCommandBuffer> cb;
+			@autoreleasepool {
+				id<MTLBuffer> b = [dev newBufferWithBytesNoCopy:mem length:n options:MTLResourceStorageModeShared deallocator:^(void *p, NSUInteger l) {
+					memset(p, 0xee, l); // somebody else's by now
+					freed++;
+				}];
+				*(uint64_t *)args.contents = b.gpuAddress;
+				for (size_t i = 0; i < n / 4; i++) mem[i] = (uint32_t)i * 2654435761u + c; // after the buffer was made: copied memory goes in at the commit
+				cb = un ? [queue commandBufferWithUnretainedReferences] : [queue commandBuffer];
+				if (h == 0) {
+					id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+					[e copyFromBuffer:b sourceOffset:0 toBuffer:out destinationOffset:0 size:n];
+					[e endEncoding];
+				} else if (h < 3) {
+					id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+					[e setComputePipelineState:kp];
+					[e setBuffer:args offset:0 atIndex:0];
+					[e setBuffer:out offset:0 atIndex:1];
+					if (h == 1) [e setBuffer:b offset:0 atIndex:2];
+					else [e useResource:b usage:MTLResourceUsageRead];
+					[e dispatchThreads:MTLSizeMake(16, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];
+					[e endEncoding];
+				} else {
+					MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
+					d.colorAttachments[0].texture = rt;
+					d.colorAttachments[0].loadAction = MTLLoadActionClear;
+					d.colorAttachments[0].storeAction = MTLStoreActionStore;
+					id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:d];
+					static const float all[] = {-1, -1, 3, -1, -1, 3};
+					[e setRenderPipelineState:rp];
+					[e setVertexBytes:all length:sizeof all atIndex:0];
+					[e setVertexBytes:kCol length:sizeof kCol atIndex:1];
+					[e setFragmentBuffer:args offset:0 atIndex:0];
+					[e useResource:b usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+					[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+					[e endEncoding];
+				}
+				b = nil;
+			}
+			early = freed;
+			@autoreleasepool {
+				[cb commit];
+				[cb waitUntilCompleted];
+			}
+			const BOOL done = cb.status == MTLCommandBufferStatusCompleted;
+			cb = nil;
+			for (int w = 0; w < 200 && !freed; w++) usleep(10000);
+			uint32_t got = ((uint32_t *)out.contents)[9], want = want9;
+			if (h == 3) {
+				[rt getBytes:&got bytesPerRow:4 fromRegion:MTLRegionMake2D(4, 4, 1, 1) mipmapLevel:0];
+				want = want1;
+			}
+			if (!done || early || freed != 1 || got != want) {
+				bad++;
+				printf("  %s, %s memory: given back %d times before the commit, %d in all, read %08x want %08x\n", how[h], c & 1 ? "copied" : "in place", early, freed, got, want);
+			}
+			if (freed) munmap(mem, n);
+		}
+		result(un ? "client-life, unretained" : "client-life", !bad, @"8 uses of client memory whose buffer is let go before the commit: %d wrong", bad);
+	}
+}
+
 static void importCases(void)
 {
 	const NSUInteger W = 2880, H = 1800;
@@ -961,6 +1051,34 @@ static void textureCases(void)
 		for (int i = 0; i < 4; i++)
 			if (!near4(o + 4 * i, 10 * (1 + off[2 * i]) / 255.f, 10 * (1 + off[2 * i + 1]) / 255.f, 0, 1, 1e-6f)) bad++;
 		result("tex-dynoffset", ok && !bad, @"4 variable offsets: %d wrong", bad);
+		// the same offsets with a level the texture has not (the last one is read), with coordinates in pixels, and on a smaller level
+		// with and without a mip filter (without: level 0 is read, and a texel is one of level 0)
+		id<MTLTexture> m = tex2d(MTLPixelFormatRGBA8Unorm, 8, 8, YES, MTLTextureUsageShaderRead);
+		uint8_t p0[256];
+		for (int i = 0; i < 64; i++) { p0[4 * i] = 100 + 10 * (i % 8); p0[4 * i + 1] = 100 + 10 * (i / 8); p0[4 * i + 2] = 0; p0[4 * i + 3] = 255; }
+		[m replaceRegion:MTLRegionMake2D(0, 0, 8, 8) mipmapLevel:0 withBytes:p0 bytesPerRow:32];
+		[m replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:1 withBytes:px bytesPerRow:16];
+		id<MTLSamplerState> mip = samplerWith(MTLSamplerMinMagFilterNearest, MTLSamplerMipFilterNearest, MTLSamplerAddressModeClampToEdge, MTLCompareFunctionNever, 0);
+		MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+		sd.normalizedCoordinates = NO;
+		id<MTLSamplerState> pixel = [dev newSamplerStateWithDescriptor:sd];
+		const struct { const char *name; __unsafe_unretained id<MTLTexture> t; __unsafe_unretained id<MTLSamplerState> s; float at, lod; int base, x; } k[] = {
+			{"tex-dynoffset, no such level", t, mip, 1.5 / 4, 3, 0, 1}, {"tex-dynoffset, pixels", t, pixel, 1.5, 0, 0, 1},
+			{"tex-dynoffset, level 1", m, mip, 1.5 / 4, 1, 0, 1}, {"tex-dynoffset, no mip filter", m, nearest, 2.5 / 8, 1, 100, 2}};
+		for (size_t c = 0; c < sizeof k / sizeof *k; c++) {
+			float at[4] = {k[c].at, k[c].at, k[c].lod, 0};
+			memset(out.contents, 0, 64);
+			ok = runKernel(kernelNamed(@"k_dynofflod"), MTLSizeMake(4, 1, 1), @[k[c].t], @[k[c].s], @[out, ob, [dev newBufferWithBytes:at length:sizeof at options:MTLResourceStorageModeShared]]);
+			bad = 0;
+			for (int i = 0; i < 4; i++) {
+				const float x = (k[c].base + 10 * (k[c].x + off[2 * i])) / 255.f, y = (k[c].base + 10 * (k[c].x + off[2 * i + 1])) / 255.f;
+				if (!near4(o + 4 * i, x, y, 0, 1, 1e-6f)) {
+					bad++;
+					printf("  offset %d %d: %.0f %.0f want %.0f %.0f\n", off[2 * i], off[2 * i + 1], o[4 * i] * 255, o[4 * i + 1] * 255, x * 255, y * 255);
+				}
+			}
+			result(k[c].name, ok && !bad, @"4 variable offsets: %d wrong", bad);
+		}
 	}
 	// gather (03 §10.6: the footprint order needs no reordering)
 	{
@@ -1378,6 +1496,79 @@ static void compressedEdgeCases(void)
 		}
 		result(blit ? "edge, blit" : "edge, replaceRegion", !bad, @"%zu copies: %d blocks not as expected", sizeof k / sizeof *k, bad);
 	}
+}
+
+// the same from texture to texture, compressed and not; the copy that reaches past an edge of either side writes the part both have
+static void textureEdgeCases(void)
+{
+	enum { W = 64, H = 16 };
+	static const struct { int sx, sy, sl, dx, dy, dl, w, h, iw, ih; } k[] = { // in units of 4 texels; iw x ih of them arrive
+		{0, 0, 0, 15, 3, 0, 2, 2, 1, 1}, {15, 3, 0, 0, 0, 0, 2, 2, 1, 1}, {0, 0, 0, 16, 0, 0, 1, 1, 0, 0}, {0, 0, 0, 17, 0, 0, 1, 1, 0, 0}, {0, 0, 0, 0, 4, 0, 1, 1, 0, 0},
+		{0, 0, 0, 9, 0, 1, 1, 1, 0, 0}, {9, 0, 1, 0, 0, 0, 1, 1, 0, 0}, {0, 0, 0, 0, 0, 7, 1, 1, 0, 0}, {0, 0, 0, 0, 0, 33, 1, 1, 0, 0}, {0, 0, 7, 0, 0, 0, 1, 1, 0, 0},
+		{0, 0, 33, 0, 0, 0, 1, 1, 0, 0}, {0, 0, 0, 7, 1, 1, 2, 2, 1, 1}, {1, 1, 0, 2, 2, 0, 2, 1, 2, 1}, {7, 0, 1, 3, 0, 0, 3, 1, 1, 1}};
+	for (int plain = 0; plain < 2; plain++) {
+		const MTLPixelFormat f = plain ? MTLPixelFormatR8Unorm : MTLPixelFormatBC1_RGBA;
+		const char *name = plain ? "edge, textures" : "edge, compressed textures";
+		if (!plain && !dev.supportsBCTextureCompression) {
+			result(name, YES, @"the device has none of it");
+			continue;
+		}
+		uint8_t a[16], b[16], fa[W * H], fb[W * H], got[W * H];
+		solidBlock(MTLPixelFormatBC1_RGBA, (uint8_t[]){20, 40, 60, 255}, a);
+		solidBlock(MTLPixelFormatBC1_RGBA, (uint8_t[]){200, 100, 240, 255}, b);
+		for (size_t i = 0; i < sizeof fa; i++) fa[i] = plain ? 11 : a[i % 8], fb[i] = plain ? 77 : b[i % 8];
+		int bad = 0;
+		for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+			id<MTLTexture> s = tex2d(f, W, H, YES, MTLTextureUsageShaderRead), t = tex2d(f, W, H, YES, MTLTextureUsageShaderRead);
+			const int row = plain ? W : W / 4 * 8;
+			for (int l = 0; l < 2; l++) {
+				[s replaceRegion:MTLRegionMake2D(0, 0, W >> l, H >> l) mipmapLevel:l withBytes:fb bytesPerRow:row >> l];
+				[t replaceRegion:MTLRegionMake2D(0, 0, W >> l, H >> l) mipmapLevel:l withBytes:fa bytesPerRow:row >> l];
+			}
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+			[e copyFromTexture:s sourceSlice:0 sourceLevel:k[i].sl sourceOrigin:MTLOriginMake(4 * k[i].sx, 4 * k[i].sy, 0) sourceSize:MTLSizeMake(4 * k[i].w, 4 * k[i].h, 1)
+			         toTexture:t destinationSlice:0 destinationLevel:k[i].dl destinationOrigin:MTLOriginMake(4 * k[i].dx, 4 * k[i].dy, 0)];
+			[e endEncoding];
+			[cb commit];
+			[cb waitUntilCompleted];
+			int other = cb.status != MTLCommandBufferStatusCompleted;
+			for (int l = 0; l < 2; l++) {
+				[t getBytes:got bytesPerRow:row >> l fromRegion:MTLRegionMake2D(0, 0, W >> l, H >> l) mipmapLevel:l];
+				for (int y = 0; y < H >> l; y += 4)
+					for (int x = 0; x < W >> l; x += 4) {
+						const BOOL in = l == k[i].dl && x / 4 >= k[i].dx && x / 4 < k[i].dx + k[i].iw && y / 4 >= k[i].dy && y / 4 < k[i].dy + k[i].ih;
+						if (!plain) other += memcmp(got + y / 4 * (row >> l) + x / 4 * 8, in ? b : a, 8) != 0;
+						else
+							for (int r = 0; r < 4; r++) other += memcmp(got + (y + r) * (row >> l) + x, in ? fb : fa, 4) != 0;
+					}
+			}
+			if (other) printf("  %s: %d,%d level %d to %d,%d level %d: %d not as expected\n", name, 4 * k[i].sx, 4 * k[i].sy, k[i].sl, 4 * k[i].dx, 4 * k[i].dy, k[i].dl, other);
+			bad += other;
+			fflush(stdout);
+		}
+		result(name, !bad, @"%zu copies: %d places not as expected", sizeof k / sizeof *k, bad);
+	}
+	// a compressed level's blocks to texels of the same size and back, past the edge of the side that counts in the other unit
+	if (!dev.supportsBCTextureCompression) return;
+	uint32_t in[4 * 2 * 2], out[4 * 2 * 2];
+	for (int i = 0; i < 16; i++) in[i] = 0x01010101u * (i + 1);
+	id<MTLTexture> c = tex2d(MTLPixelFormatBC1_RGBA, 16, 8, NO, MTLTextureUsageShaderRead), r = tex2d(MTLPixelFormatRG32Uint, 4, 2, NO, MTLTextureUsageShaderRead);
+	uint32_t none[4 * 2 * 2] = {0};
+	[c replaceRegion:MTLRegionMake2D(0, 0, 16, 8) mipmapLevel:0 withBytes:in bytesPerRow:32];
+	[r replaceRegion:MTLRegionMake2D(0, 0, 4, 2) mipmapLevel:0 withBytes:none bytesPerRow:32];
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+	[e copyFromTexture:c sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(16, 8, 1) toTexture:r destinationSlice:0 destinationLevel:0
+	        destinationOrigin:MTLOriginMake(2, 0, 0)];
+	[e endEncoding];
+	[cb commit];
+	[cb waitUntilCompleted];
+	[r getBytes:out bytesPerRow:32 fromRegion:MTLRegionMake2D(0, 0, 4, 2) mipmapLevel:0];
+	int bad = 0;
+	for (int y = 0; y < 2; y++)
+		for (int x = 0; x < 8; x++) bad += out[8 * y + x] != (x < 4 ? 0 : in[8 * y + x - 4]);
+	result("edge, blocks to texels", !bad, @"%d of 16 words not as expected", bad);
 }
 
 // a new compressed texture reads as zero, on every level and slice, also where the memory was another texture's before
@@ -2588,6 +2779,7 @@ int main(int argc, char **argv)
 		}
 
 		if (want(only, @"import")) importCases();
+		if (want(only, @"clientlife")) clientLifeCases();
 		if (want(only, @"surfperf")) { // frames into a 1280x800 IOSurface texture, each waited for (T2-G4 without CoreAnimation)
 			NSDictionary *props = @{(id)kIOSurfaceWidth: @1280, (id)kIOSurfaceHeight: @800, (id)kIOSurfaceBytesPerElement: @4,
 			                        (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};
@@ -2610,6 +2802,7 @@ int main(int argc, char **argv)
 			bc6Cases();
 			compressedFreshCases();
 			compressedEdgeCases();
+			textureEdgeCases();
 		}
 		if (want(only, @"perf")) { // per pass: clear + one triangle, 64x64, many passes in one command buffer; compare with vkdraw -n
 			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
