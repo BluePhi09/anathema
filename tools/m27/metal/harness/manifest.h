@@ -69,6 +69,14 @@ static uint8_t *mf_read(const char *dir, const char *name, size_t *size)
 	return d;
 }
 
+static int mf_known(const char *kind)
+{
+	static const char *const known[] = {"", "f32", "f32r", "f16", "f32u", "f16u", "i32", "u32", "i64", "u64", "bytes"};
+	for (size_t i = 0; i < sizeof known / sizeof *known; i++)
+		if (!strcmp(kind, known[i])) return 1;
+	return 0;
+}
+
 // 0 on success; errors go to stderr
 static int mf_load(struct manifest *m, const char *path)
 {
@@ -124,6 +132,9 @@ static int mf_load(struct manifest *m, const char *path)
 					sscanf(line, "%*s %*d %*s %*s %511s %15s %lf", bf->expect, bf->kind, &bf->tol);
 				} else { fprintf(stderr, "%s: bad buffer line: %s", path, line); fclose(f); return -1; }
 			}
+			// a kind this program doesn't know must not fall through to comparing bits: a runner older than its cases
+			// then calls right results wrong (50 of 260 on an HD 530 that were within tolerance)
+			if (!mf_known(bf->kind)) { fprintf(stderr, "%s: unknown kind %s: %s", path, bf->kind, line); fclose(f); return -1; }
 			if (bf->mode & MF_IN) {
 				bf->data = mf_read(m->dir, bf->in, &bf->size);
 				if (!bf->data) { fprintf(stderr, "%s: cannot read %s\n", path, bf->in); fclose(f); return -1; }

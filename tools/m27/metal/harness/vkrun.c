@@ -289,7 +289,7 @@ int main(int argc, char **argv)
 	smi.pCode = spv;
 	VkShaderModule sm;
 	CK(vkCreateShaderModule(dev, &smi, NULL, &sm));
-	VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
+	VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16}; // the block the translator declares, as in runtime/vk.mm
 	VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 	pli.pushConstantRangeCount = 1;
 	pli.pPushConstantRanges = &pcr;
