@@ -8,6 +8,7 @@
 #include "abi.h"
 #include "internal.h"
 
+#include <llvm/ADT/SetVector.h>
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Dominators.h>
@@ -78,9 +79,15 @@ void Translator::prepare()
 		const bool fast = name.consume_front("fast_");
 		if (!name.consume_front("sincos.")) continue;
 		const std::string pre = fast ? "air.fast_" : "air.", type = name.str();
-		for (User *u : make_early_inc_range(d.users())) {
-			auto *c = dyn_cast<CallInst>(u);
-			if (!c || c->getCalledOperand() != &d || c->arg_size() != 2) continue;
+		// collected first, each call once: the rewrite changes the list of users. A call of another shape stays as it is
+		// and is refused later like any function that isn't known
+		SmallSetVector<CallInst *, 8> calls;
+		for (User *u : d.users())
+			if (auto *c = dyn_cast<CallInst>(u))
+				if (c->getCalledOperand() == &d && c->arg_size() == 2 && c->getArgOperand(1)->getType()->isPointerTy() &&
+				    c->getType() == c->getArgOperand(0)->getType())
+					calls.insert(c);
+		for (CallInst *c : calls) {
 			Value *x = c->getArgOperand(0);
 			auto half = [&](const char *f) {
 				CallInst *r = CallInst::Create(M.getOrInsertFunction(pre + f + "." + type, x->getType(), x->getType()), {x}, f, c->getIterator());
