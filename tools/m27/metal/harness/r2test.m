@@ -1569,6 +1569,26 @@ static void textureEdgeCases(void)
 	for (int y = 0; y < 2; y++)
 		for (int x = 0; x < 8; x++) bad += out[8 * y + x] != (x < 4 ? 0 : in[8 * y + x - 4]);
 	result("edge, blocks to texels", !bad, @"%d of 16 words not as expected", bad);
+	// a whole block into a level lower than one (8x2 texels) and out of it again: given as 4x4, which is what a program that counts blocks says
+	c = tex2d(MTLPixelFormatBC1_RGBA, 64, 16, YES, MTLTextureUsageShaderRead);
+	uint32_t big[16 * 2 * 4] = {0}, tail[4] = {0};
+	big[0] = 0x11111111, big[1] = 0x22222222;
+	[c replaceRegion:MTLRegionMake2D(0, 0, 64, 16) mipmapLevel:0 withBytes:big bytesPerRow:128];
+	[c replaceRegion:MTLRegionMake2D(0, 0, 8, 2) mipmapLevel:3 withBytes:tail bytesPerRow:16];
+	cb = [queue commandBuffer];
+	e = [cb blitCommandEncoder];
+	[e copyFromTexture:c sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(4, 4, 1) toTexture:c destinationSlice:0 destinationLevel:3
+	        destinationOrigin:MTLOriginMake(4, 0, 0)];
+	[e copyFromTexture:c sourceSlice:0 sourceLevel:3 sourceOrigin:MTLOriginMake(4, 0, 0) sourceSize:MTLSizeMake(4, 4, 1) toTexture:c destinationSlice:0 destinationLevel:0
+	        destinationOrigin:MTLOriginMake(8, 8, 0)];
+	[e endEncoding];
+	[cb commit];
+	[cb waitUntilCompleted];
+	[c getBytes:tail bytesPerRow:16 fromRegion:MTLRegionMake2D(0, 0, 8, 2) mipmapLevel:3];
+	[c getBytes:big bytesPerRow:128 fromRegion:MTLRegionMake2D(0, 0, 64, 16) mipmapLevel:0];
+	const uint32_t *back = big + 2 * 32 + 4;
+	result("edge, small level", !tail[0] && !tail[1] && tail[2] == 0x11111111 && tail[3] == 0x22222222 && back[0] == tail[2] && back[1] == tail[3],
+	       @"in %08x %08x, out again %08x %08x", tail[2], tail[3], back[0], back[1]);
 }
 
 // a new compressed texture reads as zero, on every level and slice, also where the memory was another texture's before
