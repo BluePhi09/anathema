@@ -57,6 +57,13 @@ pub struct Program {
     pub fpflags: bool,
     /// per unit, in Go programs: the return sites of its calls that are in the unit (labels the unit can be entered at)
     pub resume: Vec<Vec<u64>>,
+    /// V8's builtins (Node, Electron), first and past the last: code that changes stacks as Go's does. A JS exception that
+    /// is caught sets sp and x29 to the catching frame and branches into the middle of a builtin, a catch block or the
+    /// place behind a call (InterpreterEnterAtBytecode: `add x17, x1, #0x124; br x17`). Their units have `resume` too
+    /// (Cranelift's v8_check, the runtime's aot_v8_after).
+    pub v8: Option<(u64, u64)>,
+    /// the CEntry ones of them: their `br` goes to the handler of an exception
+    pub v8_throws: BTreeSet<u64>,
 }
 
 /// True for a Go program: its build info section is there.
@@ -137,6 +144,8 @@ impl Program {
             go: is_go(m),
             fpflags: reads_fpsr || reads_fpflags(m),
             resume: vec![],
+            v8: None,
+            v8_throws: BTreeSet::new(),
         };
         // Function starts.
         let mut starts: BTreeSet<u64> = BTreeSet::new();
@@ -246,10 +255,18 @@ impl Program {
             eprintln!("m27aot: dropped {} function starts inside code data", before - p.starts.len());
         }
         p.make_units();
-        if p.go {
+        let builtins = || m.syms.iter().filter(|(n, a, _)| n.starts_with("_Builtins_") && p.starts.contains(a)).map(|s| s.1);
+        p.v8 = builtins().min().zip(builtins().max().map(|a| p.range_end(a)));
+        p.v8_throws = m.syms.iter().filter(|(n, a, _)| n.starts_with("_Builtins_CEntry") && p.starts.contains(a)).map(|s| s.1).collect();
+        if p.go || p.v8.is_some() {
             p.resume_sites();
         }
         p
+    }
+
+    /// Is this unit one of V8's builtins (`v8`)?
+    pub fn is_v8(&self, u: usize) -> bool {
+        self.v8.is_some_and(|(lo, hi)| (lo..hi).contains(&self.units[u].entries[0]))
     }
 
     /// Go: every call (bl, blr) and its return site become labels the unit can be entered at (the runtime's resume
@@ -259,7 +276,16 @@ impl Program {
     fn resume_sites(&mut self) {
         let mut resume = vec![vec![]; self.units.len()];
         for u in 0..self.units.len() {
+            if !self.go && !self.is_v8(u) {
+                continue;
+            }
+            let mut ends = false;
             for &a in &self.units[u].addrs {
+                // V8: code that nothing before it runs into and no branch leads to is a catch block
+                if ends && !self.go && !self.units[u].labels.contains(&a) {
+                    resume[u].push(a);
+                }
+                ends = matches!(self.insns[&a].1, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Exc { .. } | Insn::Unsup(_));
                 if matches!(self.insns[&a].1, Insn::Bl { .. } | Insn::Blr { .. }) {
                     resume[u].push(a);
                     if self.unit_of.get(&(a + 4)) == Some(&u) {
@@ -3573,6 +3599,21 @@ pub(crate) mod tests {
             reserved3: 0,
         });
         assert_eq!(m.tlv_descriptors(), [0x4200, 0x4230]);
+    }
+
+    #[test]
+    fn v8_builtins_can_be_entered_at_return_sites_and_catch_blocks() {
+        // 0: bl 4  1: ret  2: mov x0, #1 (the catch block)  3: ret  4: ret
+        let code = [0x9400_0004, RET, 0xd280_0020, RET, RET];
+        let mut m = image(&code);
+        assert_eq!(Program::build(&m).resume, Vec::<Vec<u64>>::new());
+        m.syms.push(("_Builtins_Abort".into(), CODE, 1));
+        let p = Program::build(&m);
+        let u = p.unit_of[&CODE];
+        assert!(p.is_v8(u) && !p.go);
+        assert_eq!(p.resume[u], vec![CODE, CODE + 4, CODE + 8]);
+        // the function it calls is none of them
+        assert!(p.unit_of.get(&(CODE + 16)).is_none_or(|&f| f != u && !p.is_v8(f)));
     }
 
     #[test]

@@ -88,6 +88,10 @@ int aot_eh_unwind(cpu_t *c, u64 key);
  * 1: land on the pad, 2: go on at the return site, 0: return. */
 int aot_go_after(cpu_t *c, u64 key, u64 ret);
 void aot_bad_resume(cpu_t *c);
+/* V8's builtins only (Program::v8). fp: x29 at the call, which tells whose frame this native one is. 0: return, 2: go on
+ * at the return site, 3: go on at CJMP(c), a place of the same unit. */
+int aot_v8_after(cpu_t *c, u64 key, u64 ret, u64 fp);
+void aot_v8_throw(cpu_t *c, u64 handler);
 int aot_is_go(void);
 /* after an x86 -> arm entry's function returned: what is left to run (pending jumps, returns to frames that are gone) */
 void aot_go_leave(cpu_t *c);

@@ -13,7 +13,7 @@ void aot_eh_init(void) {}
 char __aot_img[1];
 const char aot_name[] = "signpost_valist";
 const aot_fent aot_ftab[1];
-const u64 aot_nftab, aot_code_lo, aot_code_hi, aot_tlv_sect[2];
+const u64 aot_nftab, aot_code_lo, aot_code_hi, aot_v8_lo, aot_v8_hi, aot_tlv_sect[2];
 void m_xcall(xframe *f) __asm__("_aot_xcall"); void aot_xcall(xframe *f) { m_xcall(f); }
 void m_enter(eframe *f) __asm__("_aot_enter_c"); void m_enter(eframe *f) { abort(); }
 void m_typed(eframe *f) __asm__("_aot_enter_typed_c"); void m_typed(eframe *f) { abort(); }

@@ -57,6 +57,8 @@ pub struct In<'a> {
     pub noroom: Vec<u64>,
     pub code_lo: u64,
     pub code_hi: u64,
+    /// V8's builtins (Program::v8), offsets as above
+    pub v8: (u64, u64),
     pub name: &'a str,
     pub eh_sect: [u64; 4],
     /// the thread-local variable descriptors: {offset from the image base, end}
@@ -344,6 +346,8 @@ pub fn emit(g: &In) -> Result<Vec<u8>, String> {
     put_u64(&mut c, &mut csyms, "_aot_nftab", &[g.entries.len() as u64]);
     put_u64(&mut c, &mut csyms, "_aot_code_lo", &[g.code_lo]);
     put_u64(&mut c, &mut csyms, "_aot_code_hi", &[g.code_hi]);
+    put_u64(&mut c, &mut csyms, "_aot_v8_lo", &[g.v8.0]);
+    put_u64(&mut c, &mut csyms, "_aot_v8_hi", &[g.v8.1]);
     put_u64(&mut c, &mut csyms, "_aot_eh_sect", &g.eh_sect);
     put_u64(&mut c, &mut csyms, "_aot_tlv_sect", &g.tlv_sect);
     put_u64(&mut c, &mut csyms, "_aot_swdoors", &g.swdoors);

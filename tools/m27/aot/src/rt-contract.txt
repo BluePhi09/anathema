@@ -137,10 +137,13 @@ aot_rt.c T _aot_pthread_stack
 aot_rt.c T _aot_setjmp_c
 aot_rt.c T _aot_sret_callbacks
 aot_rt.c T _aot_svc
+aot_rt.c T _aot_task_info
 aot_rt.c T _aot_thread_get_state
 aot_rt.c T _aot_tlv
 aot_rt.c T _aot_tsd_base
 aot_rt.c T _aot_unsup
+aot_rt.c T _aot_v8_after
+aot_rt.c T _aot_v8_throw
 aot_rt.c T _aot_vinterp
 aot_rt.c T _aot_x_cmpe
 aot_rt.c T _aot_x_d2h
@@ -167,6 +170,7 @@ aot_rt.c U _aot_call_imp
 aot_rt.c U _aot_code_hi
 aot_rt.c U _aot_code_lo
 aot_rt.c U _aot_eh_init
+aot_rt.c U _aot_eh_unwind
 aot_rt.c U _aot_enter
 aot_rt.c U _aot_enter_typed
 aot_rt.c U _aot_ftab
@@ -187,6 +191,8 @@ aot_rt.c U _aot_stubs_lo
 aot_rt.c U _aot_svc_raw
 aot_rt.c U _aot_tlv_sect
 aot_rt.c U _aot_typed_stub_call
+aot_rt.c U _aot_v8_hi
+aot_rt.c U _aot_v8_lo
 aot_rt.c U _aot_xcall
 aot_rt.c U _arc4random
 aot_rt.c U _backtrace

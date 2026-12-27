@@ -1480,6 +1480,9 @@ fn real_main() -> Result<(), String> {
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_nftab = {};", starts.len());
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_code_lo = 0x{lo:x};");
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_code_hi = 0x{hi:x};");
+    // only Cranelift's units have the checks that jumps into V8's builtins need
+    let v8 = p.v8.filter(|_| backend == "cranelift").map_or((0, 0), |(a, b)| (a - m.base, b - m.base));
+    let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_v8_lo = 0x{:x}, aot_v8_hi = 0x{:x};", v8.0, v8.1);
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const char aot_name[] = \"{name}\";");
     // the arm exception tables, for rt/aot_eh.c: the linker drops their section headers (they must not be
     // taken for x86 unwind info) but the bytes stay mapped. {{offset from the image base, size}}
@@ -1616,6 +1619,7 @@ fn real_main() -> Result<(), String> {
             noroom: plan.noroom.iter().copied().collect(),
             code_lo: lo,
             code_hi: hi,
+            v8,
             name: &name,
             eh_sect: [uw.0, uw.1, fr.0, fr.1],
             tlv_sect: m.tlv_descriptors(),

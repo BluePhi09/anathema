@@ -35,6 +35,7 @@ extern const aot_fent aot_ftab[] __attribute__((visibility("hidden")));
 extern const u64 aot_nftab __attribute__((visibility("hidden")));
 extern const u64 aot_code_lo __attribute__((visibility("hidden")));
 extern const u64 aot_code_hi __attribute__((visibility("hidden")));
+extern const u64 aot_v8_lo __attribute__((visibility("hidden"))), aot_v8_hi __attribute__((visibility("hidden")));
 extern const char aot_name[] __attribute__((visibility("hidden")));
 
 void aot_enter_c(eframe *f);
@@ -857,6 +858,13 @@ void aot_pthread_stack(cpu_t *c, u64 target, u32 how) {
         c->x[0] = how ? t->stack_hi - t->stack_lo - 4096 : t->stack_hi;
         return;
     }
+    aot_call_generic(c, target);
+}
+
+/* TASK_BASIC_INFO is flavor 18 (TASK_BASIC_INFO_64_2) on arm64 and 5 on x86_64, whose kernel refuses 18; the structure
+ * is the same (libuv asks so for process.memoryUsage() and aborts on an error). */
+void aot_task_info(cpu_t *c, u64 target) {
+    if (!aot_is_entry(target) && (u32)c->x[1] == 18) c->x[1] = 5;
     aot_call_generic(c, target);
 }
 
@@ -1797,7 +1805,7 @@ void aot_icall(cpu_t *c, u64 target) {
             e->fn(c, (u32)e->entry);
             return;
         }
-        if (aot_is_go()) { /* a saved return site (gobuf.pc): resumed by a frame above, or dispatched by the entry */
+        if (aot_is_go() || (off >= aot_v8_lo && off < aot_v8_hi)) { /* a saved return site (gobuf.pc): resumed by a frame above, or dispatched by the entry */
             CJMP(c) = target;
             CEXC(c) = AOT_JUMP;
             return;
@@ -2005,6 +2013,16 @@ void aot_bad_resume(cpu_t *c) {
     aot_die();
 }
 
+static const aot_fent *holder(u64 off) {
+    u64 lo = 0, hi = aot_nftab; /* the last function start at or before the pc: its unit holds the pc */
+    while (lo < hi) {
+        u64 mid = (lo + hi) / 2;
+        if (aot_ftab[mid].off <= off) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo ? &aot_ftab[lo - 1] : NULL;
+}
+
 /* Run what a pending jump or a `ret` to a pc with no native frame left asks for: the function at the pc, or its unit
  * entered at AOT_RESUME (which continues at the return site in CJMP). */
 static void go_dispatch(cpu_t *c, u64 t) {
@@ -2013,23 +2031,55 @@ static void go_dispatch(cpu_t *c, u64 t) {
         aot_icall(c, t);
         return;
     }
-    u64 lo = 0, hi = aot_nftab; /* the last function start at or before the pc: its unit holds the pc */
-    while (lo < hi) {
-        u64 mid = (lo + hi) / 2;
-        if (aot_ftab[mid].off <= off) lo = mid + 1;
-        else hi = mid;
-    }
-    if (!lo) {
+    const aot_fent *e = holder(off);
+    if (!e) {
         CJMP(c) = t;
         aot_bad_resume(c);
     }
-    const aot_fent *e = &aot_ftab[lo - 1];
     if (e->off == off) {
         e->fn(c, (u32)e->entry);
         return;
     }
     CJMP(c) = t;
     e->fn(c, AOT_RESUME);
+}
+
+void aot_v8_throw(cpu_t *c, u64 handler) {
+    CJMP(c) = handler;
+    CEXC(c) = AOT_JUMP;
+}
+
+/* After a call in one of V8's builtins that left a pending jump or returned elsewhere: a JS exception was caught further
+ * up, and the native frames of the JS frames it left are still there. x29 is the frame the program is in now.
+ * - Deeper than this one's: this native frame is of a JS frame that is gone. Return. (Taking the jump here would work once,
+ *   but a loop around a `try` would keep one more native frame each time round.)
+ * - The same: this is the frame, if the place is in its unit; if not, it is a handler called from that frame. Return.
+ *   So does a function that goes on in this frame (InterpreterEnterAtBytecode after a throw): bytecode handlers have x29
+ *   of their function, so run from here it would leave one of them behind for each exception.
+ * - Further out: the frame it is in now has no native one. Run the place from here, then look again.
+ * x29 = 0: JSEntry's own handler, which belongs to the innermost JSEntry. A place outside the builtins is a return from
+ * JSEntry to C++: x30 says so to every frame on the way, and JSEntry's caller must see no exception. */
+int aot_v8_after(cpu_t *c, u64 key, u64 ret, u64 fp) {
+    for (;;) {
+        if (CEXC(c) > AOT_JUMP) return aot_eh_unwind(c, key);
+        u64 t = CEXC(c) ? CJMP(c) : c->x[30], off = t - IMG(0), now = c->x[29];
+        CEXC(c) = 0;
+        if (off < aot_v8_lo || off >= aot_v8_hi) return 0;
+        const aot_fent *to = holder(off), *me = holder(ret - 4 - IMG(0));
+        int start = to && to->off == off;
+        if (!start && (now == fp || !now) && to && me && to->fn == me->fn) {
+            CJMP(c) = t;
+            return t == ret ? 2 : 3;
+        }
+        if (now < fp && now) {
+            go_dispatch(c, t);
+            if (!CEXC(c) && c->x[30] == ret) return 2;
+            continue;
+        }
+        CJMP(c) = t;
+        CEXC(c) = AOT_JUMP;
+        return 0;
+    }
 }
 
 /* What an x86 -> arm entry does after its function returned, in a Go program: the pending jumps that no frame took,

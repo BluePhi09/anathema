@@ -820,6 +820,7 @@ const RT_FN: &[(&str, &str)] = &[
     ("ffi_closure_alloc", "aot_ffi_closure_alloc"),
     ("ffi_prep_cif", "aot_ffi_prep_cif"),
     ("ffi_prep_cif_var", "aot_ffi_prep_cif_var"),
+    ("task_info", "aot_task_info"),
     ("thread_get_state", "aot_thread_get_state"),
 ];
 

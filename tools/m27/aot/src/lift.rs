@@ -1860,6 +1860,8 @@ mod commpage_tests {
             eh: Default::default(),
             go: false, fpflags: false,
             resume: vec![],
+            v8: None,
+            v8_throws: Default::default(),
         }
     }
     fn at(words: &[u32], labels: &[u64], k: usize) -> Option<String> {
@@ -1968,6 +1970,8 @@ mod eh_tests {
             eh,
             go: false, fpflags: false,
             resume: vec![],
+            v8: None,
+            v8_throws: Default::default(),
         }
     }
 
