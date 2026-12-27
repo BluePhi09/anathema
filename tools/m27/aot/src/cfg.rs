@@ -62,7 +62,7 @@ pub struct Program {
     /// place behind a call (InterpreterEnterAtBytecode: `add x17, x1, #0x124; br x17`). Their units have `resume` too
     /// (Cranelift's v8_check, the runtime's aot_v8_after).
     pub v8: Option<(u64, u64)>,
-    /// the CEntry ones of them: their `br` goes to the handler of an exception
+    /// the `br`s of the CEntry ones: they go to the handler of an exception
     pub v8_throws: BTreeSet<u64>,
 }
 
@@ -257,7 +257,12 @@ impl Program {
         p.make_units();
         let builtins = || m.syms.iter().filter(|(n, a, _)| n.starts_with("_Builtins_") && p.starts.contains(a)).map(|s| s.1);
         p.v8 = builtins().min().zip(builtins().max().map(|a| p.range_end(a)));
-        p.v8_throws = m.syms.iter().filter(|(n, a, _)| n.starts_with("_Builtins_CEntry") && p.starts.contains(a)).map(|s| s.1).collect();
+        // by the symbols, not by unit: one unit can hold several builtins
+        let of: BTreeMap<u64, bool> = m.syms.iter().filter(|(n, ..)| n.starts_with("_Builtins_")).map(|(n, a, _)| (*a, n.starts_with("_Builtins_CEntry"))).collect();
+        if let Some((lo, hi)) = p.v8 {
+            let brs = p.insns.range(lo..hi).filter(|(_, (_, i))| matches!(i, Insn::Br { .. })).map(|(&a, _)| a);
+            p.v8_throws = brs.filter(|a| of.range(..=a).next_back().is_some_and(|(_, &throws)| throws)).collect();
+        }
         if p.go || p.v8.is_some() {
             p.resume_sites();
         }
@@ -407,7 +412,9 @@ impl Program {
             let falls = match last {
                 None => false,
                 Some((a, &Insn::Bl { off })) => starts.get(ri + 1) == Some(&(a + 4)) && self.surely_returns((a as i64 + off) as u64, 0, &mut returns),
-                Some((_, i)) => !matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Exc { .. } | Insn::Eret),
+                // (the runtime ends the program at an instruction it has no translation for. V8 fills up behind each of its
+                // builtins with 0xcccccccc: all 2415 of Node's were one unit, with frames of 816 bytes)
+                Some((_, i)) => !matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Exc { .. } | Insn::Eret | Insn::Unsup(_)),
             };
             if falls && ri + 1 < starts.len() && starts[ri + 1] == e {
                 unions.push((ri, ri + 1));
@@ -3614,6 +3621,20 @@ pub(crate) mod tests {
         assert_eq!(p.resume[u], vec![CODE, CODE + 4, CODE + 8]);
         // the function it calls is none of them
         assert!(p.unit_of.get(&(CODE + 16)).is_none_or(|&f| f != u && !p.is_v8(f)));
+    }
+
+    #[test]
+    fn v8_builtins_are_units_of_their_own_and_centry_throws() {
+        // Abort: 0: br x17  4: padding; CEntry: 8: ldr x17, [x26, #0x80]  c: br x17  10: padding; WasmCEntry: 14: b CEntry + 4
+        let mut m = image(&[0xd61f_0220, 0xcccc_cccc, 0xf940_4351, 0xd61f_0220, 0xcccc_cccc, 0x17ff_fffe]);
+        m.func_starts = vec![CODE, CODE + 8, CODE + 20];
+        for (n, a) in [("_Builtins_Abort", 0), ("_Builtins_CEntry_Return1_ArgvOnStack_NoBuiltinExit", 8), ("_Builtins_WasmCEntry", 20)] {
+            m.syms.push((n.into(), CODE + a, 1));
+        }
+        let p = Program::build(&m);
+        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 8)], "the padding runs on into the next builtin");
+        assert_eq!(p.unit_of[&(CODE + 20)], p.unit_of[&(CODE + 8)], "a branch into the middle");
+        assert_eq!(p.v8_throws, BTreeSet::from([CODE + 12]));
     }
 
     #[test]

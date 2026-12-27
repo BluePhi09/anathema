@@ -143,6 +143,7 @@ aot_rt.c T _aot_tlv
 aot_rt.c T _aot_tsd_base
 aot_rt.c T _aot_unsup
 aot_rt.c T _aot_v8_after
+aot_rt.c T _aot_v8_stacksize
 aot_rt.c T _aot_v8_throw
 aot_rt.c T _aot_vinterp
 aot_rt.c T _aot_x_cmpe

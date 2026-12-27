@@ -2049,6 +2049,15 @@ void aot_v8_throw(cpu_t *c, u64 handler) {
     CEXC(c) = AOT_JUMP;
 }
 
+/* pthread_attr_setstacksize in a program with V8. V8 ends a recursion with a RangeError where sp reaches the limit it
+ * worked out from the size it asked for (Node's workers: 4 MB, less 192 KB). sp is the arm stack's; the native frames of the
+ * same calls are on the thread's own stack and need 9 times as much (0x330 bytes for an interpreted function's frame of
+ * 0x60), so that one ended first, with SIGSEGV. The main thread's: V8_MAIN_STACK in main.rs. */
+void aot_v8_stacksize(cpu_t *c, u64 target) {
+    if (!aot_is_entry(target) && c->x[1] < 1ull << 32) c->x[1] *= 16;
+    aot_call_generic(c, target);
+}
+
 /* After a call in one of V8's builtins that left a pending jump or returned elsewhere: a JS exception was caught further
  * up, and the native frames of the JS frames it left are still there. x29 is the frame the program is in now.
  * - Deeper than this one's: this native frame is of a JS frame that is gone. Return. (Taking the jump here would work once,

@@ -165,6 +165,9 @@ fn resolve_inc_dir(rt_objs_dir: Option<&Path>, baked: &Path) -> Result<PathBuf, 
     ))
 }
 
+/// The main thread's stack in a program with V8, whose limit for JS is 984 KB of the arm stack (the runtime's
+/// aot_v8_stacksize has the threads'); the most `ulimit -s` allows.
+const V8_MAIN_STACK: u64 = 65520 << 10;
 const RT_HEADERS: [&str; 5] = ["aot.h", "aot_pop.h", "aot_swlayout.h", "aot_swsigs.h", "aot_swtypes.h"];
 // aot_swhook.c and aot_addm.c first: they define what the others only have weakly, and the first definition counts (Obj::merge)
 const RT_FILES: [&str; 9] = ["aot_swhook.c", "aot_addm.c", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_swlayout.c", "aot_spatial.s"];
@@ -1706,7 +1709,8 @@ fn real_main() -> Result<(), String> {
 
     tm.mark("merge");
     let stamp = if stamp { Some(xlate_stamp(&backend, &m.data, &report_stamp())) } else { None };
-    let out = link::link(link::LinkInput { m: &m, obj, patch, default_ord: -2, plan, nsites, stamp, redirect })?;
+    let main_stack = if p.v8.is_some() { V8_MAIN_STACK } else { 0 };
+    let out = link::link(link::LinkInput { m: &m, obj, patch, default_ord: -2, plan, nsites, stamp, redirect, main_stack })?;
     tm.mark("link");
     // never a partial -o: the whole output is made and signed in --work, then renamed into place
     let out_name = Path::new(&output).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());

@@ -3075,7 +3075,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 self.branch_if(c, (pc as i64 + off) as u64, pc);
             }
             // V8: to the handler of an exception, once the native frames of the JS frames it ends are gone
-            Br { rn } if self.lf.p.v8_throws.contains(&self.u.entries[0]) => {
+            Br { rn } if self.lf.p.v8_throws.contains(&pc) => {
                 let x = self.x(rn);
                 self.sync();
                 self.fsave();
@@ -3982,7 +3982,10 @@ pub fn bridges(
         let x = crate::x86names::x86_name(name);
         let bname = format!("B_{i}");
         let ts = gl::target_slot(i);
-        let kind = classify(name);
+        let kind = match name.as_str() {
+            "_pthread_attr_setstacksize" if g.v8.1 != 0 => Kind::Rt("aot_v8_stacksize"),
+            _ => classify(name),
+        };
         if std::env::var_os("M27AOT_CL_BRIDGE_LOG").is_some() {
             eprintln!("m27aot-bridge: B_{i} {name} {}", format!("{kind:?}").split(['(', ' ', '{']).next().unwrap_or(""));
         }

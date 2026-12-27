@@ -268,6 +268,8 @@ pub struct LinkInput<'a> {
     pub redirect: Vec<(u64, u64, bool)>,
     /// `--stamp`: the contents of a `__ANATHEMA,__xlate` section in a segment of its own after __XDATA
     pub stamp: Option<Vec<u8>>,
+    /// the main thread's stack has at least this many bytes (0: as the program says)
+    pub main_stack: u64,
 }
 
 /// One LC_LAZY_LOAD_DYLIB_INFO blob: u32 offset of the dylib path (the header size), image offset of the word
@@ -1145,6 +1147,8 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
                 if let Some(&e) = from_base.get(&rd64(&r, 8)) {
                     r[8..16].copy_from_slice(&e.to_le_bytes());
                 }
+                let size = rd64(&r, 16).max(li.main_stack);
+                r[16..24].copy_from_slice(&size.to_le_bytes());
                 cmds.push(r);
             }
             _ => cmds.push(lc.raw.clone()),
