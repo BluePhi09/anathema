@@ -1128,6 +1128,8 @@ static sjrec *sj_find(sjtab *t, u64 env) {
 
 void aot_setjmp_c(cpu_t *c, u32 how, const u64 *regs) {
     u64 *jb = (u64 *)c->x[0], rsp = regs[6], rbp = regs[1];
+    int mask = how == SJ_MASK || (how == SJ_SIG && (int)c->x[1]); /* before a malloc of the program's own runs on this cpu_t */
+    __asm__ volatile("" : "+r"(mask)); /* the compiler takes malloc for one that leaves x1 alone, and would read it later */
     sjtab *t = c->sjtab;
     if (!t && !(t = c->sjtab = calloc(1, sizeof *t))) aot_die();
     sjrec *r = sj_find(t, (u64)jb);
@@ -1164,7 +1166,7 @@ void aot_setjmp_c(cpu_t *c, u32 how, const u64 *regs) {
     r->fsize = fs;
 
     u64 fl = 0;
-    if (how == SJ_MASK || (how == SJ_SIG && (int)c->x[1])) {
+    if (mask) {
         sigset_t m;
         pthread_sigmask(SIG_BLOCK, NULL, &m);
         fl = 1 | (u64)m << 32;
@@ -2458,13 +2460,13 @@ void aot_call_vaint(cpu_t *c, u64 target, u32 nfixed) {
         if (z >= n) n = z < lim ? z + 1 : lim;
     }
     if (n > 16) {
-        u64 *st = malloc((n + 2) * 8);
+        u64 *st = aot_kept_malloc(c, (n + 2) * 8);
         if (!st) abort();
         st[0] = c->x[6];
         st[1] = c->x[7];
         memcpy(&st[2], (void *)sp2, n * 8);
         xcall_words(c, target, st, n + 2);
-        free(st);
+        aot_kept_free(c, st);
         return;
     }
     c->sp = sp2;
