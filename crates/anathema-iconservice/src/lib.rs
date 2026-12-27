@@ -498,12 +498,13 @@ mod tests {
         let curves = "C1024 1024 0 1024 1024 0S0 0 0 0".repeat(5000);
         let zigzag: String = (0..100_000).map(|n| format!("L{} {}", n % 2 * 1024, n % 1024)).collect();
         let shapes = "<path d='M0 0H1024V1024H0Z'/>".repeat(9000);
-        for inner in [format!("<path d='M0 0{curves}'/>"), format!("<path d='M0 0{zigzag}'/>"), shapes] {
+        // No clock: a debug build on a slow or busy PC takes many times as long. The limit counts work (cost.rs), so what each
+        // icon comes to is the same everywhere. Without the limit the first and the last are drawn to the end.
+        let costly = Error::Costly.to_string();
+        for (inner, ends) in [(format!("<path d='M0 0{curves}'/>"), -1), (format!("<path d='M0 0{zigzag}'/>"), 0), (shapes, -1)] {
             let b = entry(&packed(format!("<svg viewBox='0 0 1024 1024'>{inner}</svg>").as_bytes()), 1);
-            let t = std::time::Instant::now();
             let (r, why, _) = run(&b, 1024, 1024 * 1024 * 4, |_, _, _| ());
-            println!("{r} {why} {:?}", t.elapsed());
-            assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+            assert_eq!((r, why.as_str()), (ends, if ends == 0 { "" } else { costly.as_str() }));
         }
     }
 
