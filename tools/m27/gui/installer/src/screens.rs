@@ -431,8 +431,8 @@ impl App {
             WifiGap::NoDriver { chip } => {
                 w::notice(ui, Tone::Note, "This Wi-Fi chip can’t be used here.", &format!("The Wi-Fi chip in this PC ({chip}) only works with its maker’s own closed driver, which we may not include. Connect an Ethernet cable, or tether a phone by USB."), |_| {});
             }
-            WifiGap::MissingFirmware { chip } => {
-                w::notice(ui, Tone::Note, "This Wi-Fi chip can’t be used here.", &format!("The firmware for the Wi-Fi chip in this PC ({chip}) is not on this installer. Connect an Ethernet cable, or tether a phone by USB."), |_| {});
+            WifiGap::NotStarted { chip } => {
+                w::notice(ui, Tone::Note, "The Wi-Fi card didn’t start.", &format!("This PC has a Wi-Fi card ({chip}), but it can’t be used in this installer right now. Connect an Ethernet cable, or tether a phone by USB."), |_| {});
             }
         }
     }

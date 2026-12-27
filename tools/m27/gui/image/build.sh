@@ -138,7 +138,7 @@ grep -v '^#' "$here/board/firmware-extra.txt" | while read -r name commit sha li
 	[ -n "$name" ] || continue
 	f=$work/dl/fwextra/$(basename "$name")
 	[ -f "$f" ] && [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sha" ] && continue
-	curl -sSL -A curl -o "$f" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$name?id=$commit"
+	curl -fsSL -A curl -o "$f" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$name?id=$commit"
 	[ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sha" ] || { echo "build.sh: $name is not the pinned file" >&2; exit 1; }
 done
 

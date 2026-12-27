@@ -187,8 +187,8 @@ pub enum WifiGap {
     NeedsB43Firmware { chip: String, legacy: bool },
     /// only Broadcom's closed driver supports it
     NoDriver { chip: String },
-    /// the driver loaded but its firmware file is not in the image
-    MissingFirmware { chip: String },
+    /// the driver loaded but made no network interface; why is only in the kernel log
+    NotStarted { chip: String },
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

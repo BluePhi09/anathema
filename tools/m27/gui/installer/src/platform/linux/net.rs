@@ -603,7 +603,7 @@ pub fn sync_clock() -> bool {
     moved > 60 + t.elapsed().as_secs()
 }
 
-/// Broadcom Wi-Fi chips that are there but cannot work as shipped, and why.
+/// Wi-Fi chips that are there but do not work in the installer, and why.
 pub fn wifi_gaps(fake: &[(u16, u16)]) -> Vec<WifiGap> {
     let mut found: Vec<(u16, u16, String, bool)> = fake.iter().map(|&(v, d)| (v, d, String::new(), false)).collect();
     for e in fs::read_dir("/sys/bus/pci/devices").into_iter().flatten().flatten() {
@@ -618,15 +618,15 @@ pub fn wifi_gaps(fake: &[(u16, u16)]) -> Vec<WifiGap> {
     let b43_fw = Path::new("/lib/firmware/b43").exists() || Path::new("/lib/firmware/b43legacy").exists();
     found.into_iter().filter(|(_, _, _, has_iface)| !has_iface).filter_map(|(v, d, driver, _)| {
         if v != 0x14e4 {
-            // any other adapter with a driver but no interface: its firmware did not load
-            return (!driver.is_empty()).then(|| WifiGap::MissingFirmware { chip: format!("{v:04x}:{d:04x}") });
+            // any other adapter with a driver but no interface: its firmware, or something else it needs, did not start
+            return (!driver.is_empty()).then(|| WifiGap::NotStarted { chip: format!("{v:04x}:{d:04x}") });
         }
         let (name, class) = broadcom(d);
         let chip = format!("Broadcom {name}");
         match class {
             Bcm::WlOnly => Some(WifiGap::NoDriver { chip }),
             Bcm::B43 | Bcm::B43Legacy if !b43_fw => Some(WifiGap::NeedsB43Firmware { chip, legacy: class == Bcm::B43Legacy }),
-            Bcm::Fullmac | Bcm::Softmac if !driver.is_empty() => Some(WifiGap::MissingFirmware { chip }),
+            Bcm::Fullmac | Bcm::Softmac if !driver.is_empty() => Some(WifiGap::NotStarted { chip }),
             _ => None,
         }
     }).collect()
