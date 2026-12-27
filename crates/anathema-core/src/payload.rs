@@ -68,7 +68,7 @@ macro_rules! patch {
 
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
-const PATCHES: [Patch; 23] = [
+const PATCHES: [Patch; 25] = [
     // CoreDisplay keeps IOPresentment off when no framebuffer's class name is Intel's, AMD's, NVIDIA's or Apple's paravirtual
     // one. The byte is what its classifier answers for "none of them" (1, unknown); 2 is the integrated GPU's answer, without
     // naming our classes after a GPU maker. It only lets CoreDisplay look for display pipes: at every start it goes back to
@@ -123,6 +123,8 @@ const PATCHES: [Patch; 23] = [
     // in the system folders. The code lies in the zeros behind Security, the six bytes are the linker's stub (jmp *slot).
     Patch { file: "", at: 142047808, old: &[0; 628], old_sha256: None, must_fit: true, new: include_bytes!("../../../tools/m27/r273/pipeline/sysfolders.26C62.bin"), what: "fix273rf Security: only the system folders count as the root file system" },
     patch!("", 142046484, [0xff, 0x25, 0x3e, 0xb4, 0x8e, 0x37], [0xe9, 0x27, 0x05, 0x00, 0x00, 0x90], "fix273rf Security: only the system folders count as the root file system (its statfs stub)"),
+    patch!("", 494245156, [0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0x3d, 0x50, 0xa0, 0xba, 0x26, 0xff], [0x31, 0xc0, 0xc3, 0x90, 0x48, 0x83, 0x3d, 0x50, 0xa0, 0xba, 0x26, 0xff], "fix273ci CoreImage CIGLIsAccelerated() -> false"),
+    patch!("", 493337625, [0xe8, 0xea, 0xd8, 0x0d, 0x00, 0x84, 0xc0, 0x0f, 0x84, 0x9d, 0x03, 0x00, 0x00], [0x4c, 0x8b, 0x25, 0x60, 0x98, 0x9d, 0x22, 0x6a, 0x02, 0x58, 0xeb, 0xb3, 0x90], "fix273ci CIContext without Metal and OpenCL -> software context, not OpenGL"),
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
     // no CPU device in OpenCL, as on an arm64 Mac: without Metal, Core Image then draws with its own software renderer
     // instead of libraries that dyld refuses (Preview's pictures were blank). gen_cache.py's opencl_site says it all.
