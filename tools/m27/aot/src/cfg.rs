@@ -319,8 +319,14 @@ impl Program {
             }
             match *ins {
                 Insn::Adrp { rd, imm } if rd < 31 => page[rd as usize] = Some(((a & !0xfff) as i64 + imm) as u64),
-                Insn::Ld { size: 3, sext: 0, rn, addr: Addr::Imm { off, mode: Mode::Offset }, .. } if rn < 31 => {
-                    let Some(slot) = page[rn as usize].map(|b| (b as i64 + off) as u64) else { continue };
+                Insn::Ld { size: 3, sext: 0, rn, addr: addr @ (Addr::Imm { mode: Mode::Offset, .. } | Addr::Lit { .. }), .. } => {
+                    let slot = match addr {
+                        Addr::Imm { off, .. } if rn < 31 => page[rn as usize].map(|b| (b as i64 + off) as u64),
+                        // `nop; ldr x9, slot`: adrp + ldr of a near slot after the linker
+                        Addr::Lit { off } => Some((a as i64 + off) as u64),
+                        _ => None,
+                    };
+                    let Some(slot) = slot else { continue };
                     if !matches!(m.fixups.get(&slot), Some(Fixup::Rebase { .. })) || !m.sect_at(slot).is_some_and(|s| s.name == "__const") {
                         continue;
                     }
@@ -1383,6 +1389,20 @@ impl Program {
         None
     }
 
+    /// What an 8-byte load from `slot` gives, for the scan.
+    fn loaded(&self, m: &Macho, slot: u64) -> V {
+        match m.fixups.get(&slot) {
+            Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
+            // the address of a label out of the constant pool: `goto *(&&x + t[k])` (interpreters, with a table of label
+            // differences) has it for the base its entries are added to
+            Some(Fixup::Rebase { .. }) if m.sect_at(slot).is_some_and(|s| s.name == "__const") => match m.ptr_at(slot) {
+                Some(t) if self.insns.contains_key(&t) => V::Const(t),
+                _ => V::Unk,
+            },
+            _ => V::Unk,
+        }
+    }
+
     /// One instruction's effect on the scan's register values (all but `br`/`blr`, which resolve).
     fn transfer(&self, m: &Macho, a: u64, ins: &Insn, r: &mut [V; 33], calls: &Calls) {
         let get = |r: &[V; 33], n: u8| if n == ZR { V::Const(0) } else { r[n as usize] };
@@ -1407,32 +1427,13 @@ impl Program {
             }
             Insn::Ld { size: 3, sext: 0, rt, rn, addr: Addr::Imm { off, mode: Mode::Offset } } if rn != SP => {
                 let v = match get(r, rn) {
-                    V::Const(c) => {
-                        let slot = (c as i64 + off) as u64;
-                        match m.fixups.get(&slot) {
-                            Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
-                            // the address of a label out of the constant pool: `goto *(&&x + t[k])` (interpreters,
-                            // with a table of label differences) has it for the base its entries are added to
-                            Some(Fixup::Rebase { .. }) if m.sect_at(slot).is_some_and(|s| s.name == "__const") => match m.ptr_at(slot) {
-                                Some(t) if self.insns.contains_key(&t) => V::Const(t),
-                                _ => V::Unk,
-                            },
-                            _ => V::Unk,
-                        }
-                    }
+                    V::Const(c) => self.loaded(m, (c as i64 + off) as u64),
                     _ => V::Unk,
                 };
                 set(r, rt, v)
             }
             // `nop; ldr x16, slot; br x16`: what the linker makes of adrp + ldr when the slot is near
-            Insn::Ld { size: 3, sext: 0, rt, addr: Addr::Lit { off }, .. } => {
-                let slot = (a as i64 + off) as u64;
-                let v = match m.fixups.get(&slot) {
-                    Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
-                    _ => V::Unk,
-                };
-                set(r, rt, v)
-            }
+            Insn::Ld { size: 3, sext: 0, rt, addr: Addr::Lit { off }, .. } => set(r, rt, self.loaded(m, (a as i64 + off) as u64)),
             Insn::Ld { size, sext, rt, rn, addr: Addr::Reg { rm: _, ext: _, amt } } if size <= 2 && amt == size => {
                 let v = match get(r, rn) {
                     V::Const(c) => V::Ent { tab: c, lg: size, signed: sext != 0 },
@@ -3233,6 +3234,14 @@ pub(crate) mod tests {
             reserved2: 0,
             reserved3: 0,
         });
+        let p = Program::build(&m);
+        assert!(matches!(p.resolved.get(&(CODE + 24)), Some(Resolved::Table(t)) if *t == [x, x + 4, x + 8]));
+        assert!(!p.starts.contains(&x));
+        // the slot is near: the linker makes `nop; ldr x9, slot` of the two (every small program)
+        for (i, w) in [(3, 0xd503_201f), (4, 0x5800_0009 | (((slot - CODE - 16) / 4) as u32) << 5)] {
+            let at = (CODE - 0x1_0000_0000) as usize + 4 * i;
+            m.data[at..at + 4].copy_from_slice(&u32::to_le_bytes(w));
+        }
         let p = Program::build(&m);
         assert!(matches!(p.resolved.get(&(CODE + 24)), Some(Resolved::Table(t)) if *t == [x, x + 4, x + 8]));
         assert!(!p.starts.contains(&x));
