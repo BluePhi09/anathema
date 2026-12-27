@@ -836,3 +836,11 @@ OpenBSD's copy (openbsd/src f7752989, `sys/dev/pci/drm/i915`). Files used: `gt/i
 Corporation) and takes command lengths from Mesa's `src/intel/genxml` (MIT, Copyright (C) 2016 Intel Corporation). Licence: MIT, Copyright (c) 2003-2023 Intel Corporation; `i915_reg.h` also Copyright 2003
 Tungsten Graphics, Inc. Each file's own header was checked; the notice is at the
 top of `hgt.cpp`. Nothing was taken from `i915_module.c` or the GVT files.
+
+## OpenBSD uhci(4) and ohci(4) (AnathemaUSB1)
+
+`tools/m27/kext/AnathemaUSB1/usb1.h` and `usb1_dev.h` port the controller parts of OpenBSD `sys/dev/usb/uhci.c` and
+`ohci.c` (start-up, schedules, transfers, port resets); the hub, HID and IOKit sides are Anathema's own.
+`uhcireg.h` (revision 1.16) and `ohcireg.h` (revision 1.14) are OpenBSD's files with their headers kept. All of it is
+BSD-2-Clause, Copyright (c) 1998, 2004, 2005 The NetBSD Foundation, Inc., from code contributed by Lennart
+Augustsson at Carlstedt Research & Technology; the notice is at the top of `uhcireg.h` and `ohcireg.h`.

@@ -88,6 +88,8 @@ assets/AnathemaVMD.kext/Contents/Info.plist	built tools/m27/kext/AnathemaVMD
 assets/AnathemaVMD.kext/Contents/MacOS/AnathemaVMD	built tools/m27/kext/AnathemaVMD
 assets/AnathemaRAID.kext/Contents/Info.plist	built tools/m27/kext/AnathemaRAID
 assets/AnathemaRAID.kext/Contents/MacOS/AnathemaRAID	built tools/m27/kext/AnathemaRAID
+assets/AnathemaUSB1.kext/Contents/Info.plist	built tools/m27/kext/AnathemaUSB1
+assets/AnathemaUSB1.kext/Contents/MacOS/AnathemaUSB1	built tools/m27/kext/AnathemaUSB1
 assets/AnathemaUSB2.kext/Contents/Info.plist	built tools/m27/kext/AnathemaUSB2
 assets/AnathemaUSB2.kext/Contents/MacOS/AnathemaUSB2	built tools/m27/kext/AnathemaUSB2
 assets/AnathemaVMX.kext/Contents/Info.plist	built tools/m27/kext/AnathemaVMX

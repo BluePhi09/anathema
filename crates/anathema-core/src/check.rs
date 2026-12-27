@@ -413,8 +413,8 @@ mod tests {
             (0x010700, 0x1000, 0x0072, None),
             (0x0c0330, 0x8086, 0xa36d, Some("Apple")),
             (0x0c0320, 0x8086, 0x1c26, Some("AnathemaUSB2")),
-            (0x0c0310, 0x1002, 0x4397, None),
-            (0x0c0300, 0x8086, 0x2934, None),
+            (0x0c0310, 0x1002, 0x4397, Some("AnathemaUSB1")),
+            (0x0c0300, 0x8086, 0x2934, Some("AnathemaUSB1")),
             (0x020000, 0x8086, 0x153a, Some("AnathemaEM")),
             (0x020000, 0x8086, 0x15f3, Some("AnathemaIGC")),
             (0x020000, 0x10ec, 0x8168, Some("AnathemaRE")),
@@ -495,9 +495,13 @@ mod tests {
         // another xHCI beside EHCI: those ports are AnathemaUSB2's
         assert_eq!(of(&[usb(0x0c0320, 0x1c26), usb(0x0c0330, 0xa36d)])[0].1, "partial");
         assert_eq!(of(&[usb(0x0c0320, 0x1c26)])[0].1, "partial");
-        // USB 1.1 has no driver: beside USB 3 other sockets do, without it a keyboard is dead
-        assert_eq!(of(&[usb(0x0c0300, 0x2934), usb(0x0c0330, 0xa36d)])[0].1, "partial");
-        assert_eq!(of(&[usb(0x0c0300, 0x2934), usb(0x0c0320, 0x293a)]), [(0x0c0300, "unsupported".to_string()), (0x0c0320, "partial".to_string())]);
+        assert_eq!(of(&[usb(0x0c0300, 0x2934), usb(0x0c0320, 0x293a)]), [(0x0c0300, "partial".to_string()), (0x0c0320, "partial".to_string())]);
         assert_eq!(of(&[usb(0x0c0340, 0x9a1b)]), []);
+        // a version without the USB 1.1 driver: beside USB 3 other sockets do, without it a keyboard is dead
+        let mut without = rules.clone();
+        without["usb"].as_array_mut().unwrap().retain(|r| !r["detail"].as_str().unwrap().contains("(AnathemaUSB1)"));
+        let of = |pci: &[Pci]| judged(&without, pci, false).into_iter().map(|(_, p, s, _)| (p.class, s)).collect::<Vec<_>>();
+        assert_eq!(of(&[usb(0x0c0300, 0x2934), usb(0x0c0330, 0xa36d)])[0].1, "partial");
+        assert_eq!(of(&[usb(0x0c0300, 0x2934), usb(0x0c0320, 0x293a)])[0].1, "unsupported");
     }
 }

@@ -74,6 +74,8 @@
   "usb": [
     {"match": {"class": 3075, "progif": 48}, "status": "supported", "detail": "xHCI works; at most 15 ports"},
     {"match": {"class": 3075, "progif": 32}, "status": "partial", "detail": "USB 2.0 controller (AnathemaUSB2): new, not tested on real hardware, please report"},
+    {"match": {"class": 3075, "progif": 0}, "status": "partial", "detail": "USB 1.1 controller (AnathemaUSB1): keyboards and mice only; new, not tested on real hardware, please report"},
+    {"match": {"class": 3075, "progif": 16}, "status": "partial", "detail": "USB 1.1 controller (AnathemaUSB1): keyboards and mice only; new, not tested on real hardware, please report"},
     {"match": {"class": 3075, "xhci": true}, "status": "partial", "detail": "USB 1.1 controller without a driver: use the USB 3 ports"},
     {"match": {"class": 3075, "xhci": false}, "status": "unsupported", "detail": "USB 1.1: no driver; a keyboard or mouse works on this PC only through a USB 2.0 hub"}
   ],

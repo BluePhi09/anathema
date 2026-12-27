@@ -91,7 +91,8 @@ Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolli
 | A mirror or stripe of Intel RST, as one drive | AnathemaRAID | Tried on a model only | It can only be read. Every drive of it has to be there and healthy. |
 | NVMe drives behind Intel VMD | AnathemaVMD | Tried on a model only | Not with the IOMMU on, and not for drives joined in a RAID. |
 | USB ports | AnathemaUSBMap | Works on a real PC | |
-| USB 2.0 controllers (EHCI, PCs from before about 2013) | AnathemaUSB2 | Tried on a model only | Lets Apple's own driver work with more than 2 GB of memory. No USB 1.1 devices plugged straight into a port yet, only through a USB 2.0 hub. |
+| USB 2.0 controllers (EHCI, PCs from before about 2013) | AnathemaUSB2 | Tried on a model only | Lets Apple's own driver work with more than 2 GB of memory. |
+| USB 1.1 controllers (UHCI, OHCI, old PCs) | AnathemaUSB1 | Tried in QEMU only | Keyboards and mice plugged straight into the PC; other USB 1.1 devices only through a USB 2.0 hub. A broken controller that keeps asking for attention costs a little over one processor as long as it lasts. |
 
 ## Real PCs, December 20 to 23, 2026
 
