@@ -149,7 +149,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.full_name = "Ada Lovelace".into();
         st.app.user = "ada".into();
         if account {
-            st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::guess("gb", None), identity: false }));
+            st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::RegionChoice { zone: "Europe/London".into(), country: "GB".into(), language: "en".into() }, identity: false }));
         }
         Ok(())
     };
@@ -367,18 +367,41 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.go(Screen::Disk);
         st.wait("the disks", |s| s.disks_loaded)
     })?;
-    shot("21b-region", "speed=4,zone=W. Europe Standard Time", &|st| {
+    shot("21b-region", "speed=4,zone=Mountain Standard Time,rtc=-420", &|st| {
         start_install(st, false)?;
         st.app.screen = Screen::Region;
-        st.app.layout_id = "de".into();
+        st.app.layout_id = "us".into();
         st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
+    })?;
+    shot("21d-region-not-chosen", "speed=4", &|st| {
+        start_install(st, false)?;
+        st.app.go(Screen::Region);
+        st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
+    })?;
+    shot("21e-region-list-by-clock", "speed=4,rtc=-420", &|st| {
+        start_install(st, false)?;
+        st.app.screen = Screen::Region;
+        st.settle();
+        st.click("Choose the time zone");
+        Ok(())
     })?;
     shot("21c-region-time-zone", "speed=4", &|st| {
         start_install(st, false)?;
         st.app.screen = Screen::Region;
         st.settle();
-        st.click("Change the time zone");
+        st.click("Choose the time zone");
         Ok(())
+    })?;
+    shot("21f-region-city-chosen", "speed=4", &|st| {
+        start_install(st, false)?;
+        st.app.go(Screen::Region);
+        st.settle();
+        st.click("Choose the time zone");
+        st.settle();
+        st.type_text("seattle");
+        st.key(egui::Key::Enter, 0.05);
+        st.settle();
+        st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
     })?;
     shot("22-account", "speed=4", &|st| {
         start_install(st, false)?;
@@ -585,7 +608,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.backend.send(Cmd::InstallStart { disk: d, licence_sha256: sha, firmware: vec![], macos: None, place: Place::Beside(r) });
         st.app.full_name = "Ada Lovelace".into();
         st.app.user = "ada".into();
-        st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::guess("gb", None), identity: false }));
+        st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::RegionChoice { zone: "Europe/London".into(), country: "GB".into(), language: "en".into() }, identity: false }));
         st.app.screen = Screen::Install;
         st.wait("the end", |s| s.install.phase == Phase::Done)?;
         st.wait("the copy of the log", |s| s.install.log_copy.is_some())

@@ -81,7 +81,7 @@ impl App {
                 let kind = if self.erase_is_a_trap().is_some() { Btn::Plain } else { Btn::Primary };
                 Foot::default().link("Look again", Act::Rescan).back(true).button(kind, "Install…", self.chosen_disk().is_some() && self.may_install() && self.agreed_sha256.is_some(), Act::AskErase)
             }
-            Screen::Region => Foot::default().button(Btn::Primary, "Next", true, Act::Next),
+            Screen::Region => Foot::default().button(Btn::Primary, "Next", !self.region().zone.is_empty(), Act::Next),
             Screen::Account => Foot::default().back(true).button(Btn::Primary, "Install", true, Act::SubmitAccount),
             Screen::Install => match s.install.phase {
                 Phase::Failed => {
@@ -1189,7 +1189,8 @@ impl App {
     // ---- region ----------------------------------------------------------------------------------------------
     /// What the page shows and what is sent: what was chosen by hand, and the guess for the rest.
     pub fn region(&self) -> RegionChoice {
-        let guess = region::guess(&self.layout_id, self.snap.other_zone.as_deref());
+        let clues = region::Clues { other: self.snap.other_zone.as_deref(), clock: self.snap.clock };
+        let guess = region::guess(&self.layout_id, clues, jiff::Timestamp::now());
         let zone = self.zone_chosen.map_or(guess.zone, str::to_string);
         // a zone chosen by hand takes the region with it, until a region is chosen too
         let of_zone = self.zone_chosen.and_then(region::country_of);
@@ -1198,13 +1199,37 @@ impl App {
         RegionChoice { zone, country, language }
     }
 
+    /// The time it is there now; for a city picked by name, also whose time zone it keeps.
+    fn zone_note(&self, r: &RegionChoice) -> Option<String> {
+        let time = region::time_in(&r.zone, &r.country, jiff::Timestamp::now()).filter(|_| self.snap.clock_synced);
+        let own = region::city_of(&r.zone);
+        match (self.city_chosen, time) {
+            (Some(city), Some(t)) => Some(format!("It's {t} in {city}, the same time as in {own}.")),
+            (Some(city), None) => Some(format!("{city} keeps the same time as {own}.")),
+            (None, Some(t)) => Some(format!("It's {t} in {own}.")),
+            (None, None) => None,
+        }
+    }
+
     fn region_page(&mut self, ui: &mut Ui) {
         self.download_line(ui);
         w::para(ui, Type::Title, INK, "Set the clock, units and language of the installed Mac.");
-        w::para(ui, Type::Body, INK2, "We filled these in for you. Change what is wrong, then choose Next. You can also change them later in System Settings.");
         let r = self.region();
+        let open = r.zone.is_empty();
+        w::para(ui, Type::Body, INK2, if open {
+            "Choose your time zone, so that the clock and the weather are right. Check the rest, then choose Next."
+        } else {
+            "Check these, especially the time zone, then choose Next. You can also change them later in System Settings."
+        });
         let rows = [
-            (Pick::Zone, "Time zone", region::zone_name(&r.zone), "Change the time zone", None),
+            (
+                Pick::Zone,
+                "Time zone",
+                if open { "Not chosen yet".to_string() } else { region::zone_name(&r.zone) },
+                if open { "Choose the time zone" } else { "Change the time zone" },
+                // seen at once when the zone is the wrong one
+                self.zone_note(&r),
+            ),
             (Pick::Country, "Region", region::country_name(&r.country).to_string(), "Change the region", Some(region::units_line(&r.country))),
             (Pick::Language, "Language", region::language_name(&r.language).to_string(), "Change the language", (r.language != "en").then(|| "This installer stays in English.".to_string())),
         ];
@@ -1217,7 +1242,12 @@ impl App {
                 let said = w::text_nowrap(ui, Type::SysBodyBold, INK, &value);
                 w::status(ui, &format!("{label}: {value}"), said.rect);
                 ui.add_space(S8);
-                if w::link(ui, change).clicked() {
+                let link = w::link(ui, change);
+                // Next is off until this is chosen: a keyboard alone starts here
+                if self.take_focus(change) {
+                    link.request_focus();
+                }
+                if link.clicked() {
                     self.pick_filter.clear();
                     self.pick_at = None;
                     self.dialog = Dialog::Pick(what);
@@ -1250,10 +1280,21 @@ impl App {
             if self.pick_filter != before {
                 self.pick_at = None;
             }
-            let found: Vec<_> = all.iter().filter(|e| region::matches(e, &self.pick_filter)).collect();
+            let mut found: Vec<_> = all.iter().filter(|e| region::matches(e, &self.pick_filter)).collect();
+            // places where it is as late as this PC's clock says come first
+            if let (Pick::Zone, Some(clock)) = (what, self.snap.clock) {
+                let now_t = jiff::Timestamp::now();
+                let country = region::of_keyboard(&self.layout_id).1;
+                if region::by_clock(&mut found, clock, country, now_t) > 0 && self.pick_filter.is_empty() {
+                    let time = region::time_in(found[0].id, country, now_t).unwrap_or_default();
+                    w::para(ui, Type::Small, INK2, &format!("This PC's clock says {time}. Places with that time are listed first."));
+                }
+            }
             // the arrows walk the list from what is chosen, Return takes the row they are on (else the first that
             // fits what was typed)
-            let start = if self.pick_filter.is_empty() { found.iter().position(|e| e.id == current).unwrap_or(0) } else { 0 };
+            let picked = if matches!(what, Pick::Zone) { self.city_chosen } else { None };
+            let is_current = |e: &region::Entry| e.id == current && e.city == picked;
+            let start = if self.pick_filter.is_empty() { found.iter().position(|e| is_current(e)).unwrap_or(0) } else { 0 };
             let (down, up, enter) = ui.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter)));
             let moved = down || up;
             if moved && !found.is_empty() {
@@ -1261,7 +1302,7 @@ impl App {
                 self.pick_at = Some((from + down as isize - up as isize).clamp(0, found.len() as isize - 1) as usize);
             }
             let asked = self.pick_at.is_some() || !self.pick_filter.trim().is_empty();
-            let mut chosen = found.get(self.pick_at.unwrap_or(0)).filter(|_| enter && r.lost_focus() && asked).map(|e| e.id);
+            let mut chosen = found.get(self.pick_at.unwrap_or(0)).filter(|_| enter && r.lost_focus() && asked).map(|e| (e.id, e.city));
             let (list, _) = ui.allocate_exact_size(vec2(ui.available_width(), 272.0), Sense::hover());
             let list = w::snap_rect(ui, list);
             ui.painter().rect_stroke(list, 0, Stroke::new(w::px(ui, 1.0), INK), StrokeKind::Inside);
@@ -1279,12 +1320,12 @@ impl App {
             scroll.show_rows(&mut lui, 34.0, found.len(), |ui, shown| {
                 for i in shown {
                     let e = found[i];
-                    let row = w::row(ui, &e.name, e.id == current);
+                    let row = w::row(ui, &e.name, is_current(e));
                     if self.pick_at == Some(i) {
                         ui.painter().rect_stroke(row.rect, 0, Stroke::new(w::px(ui, 2.0), INK), StrokeKind::Inside);
                     }
                     if row.clicked() {
-                        chosen = Some(e.id);
+                        chosen = Some((e.id, e.city));
                     }
                 }
             });
@@ -1292,9 +1333,9 @@ impl App {
                 lui.add_space(S24);
                 lui.vertical_centered(|ui| w::text(ui, Type::Small, INK2, none));
             }
-            if let Some(c) = chosen {
+            if let Some((c, city)) = chosen {
                 match what {
-                    Pick::Zone => self.zone_chosen = Some(c),
+                    Pick::Zone => (self.zone_chosen, self.city_chosen) = (Some(c), city),
                     Pick::Country => self.country_chosen = Some(c),
                     Pick::Language => self.language_chosen = Some(c),
                 }

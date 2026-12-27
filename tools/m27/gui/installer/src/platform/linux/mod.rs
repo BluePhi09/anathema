@@ -301,6 +301,9 @@ impl Platform for Linux {
     fn boot_entry(&self) -> Option<BootEntry> {
         target::last_boot_entry()
     }
+    fn pc_clock(&self) -> (Option<i32>, bool) {
+        net::pc_clock()
+    }
     fn other_time_zone(&self, disks: &[Disk]) -> Option<String> {
         target::other_time_zone(disks)
     }

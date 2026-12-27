@@ -77,6 +77,19 @@ fn press_install(st: &mut Stage) {
     assert!(st.click("Install…"));
 }
 
+/// Past the region page. The simulated PC gives no sure time zone, so one is chosen first.
+fn region_next(st: &mut Stage) {
+    assert_eq!(st.app.screen, Screen::Region);
+    if !st.widget("Next").is_some_and(|w| w.enabled) {
+        assert!(st.click("Choose the time zone"));
+        st.settle();
+        st.type_text("new york");
+        st.key(Key::Enter, 0.05);
+        st.settle();
+    }
+    assert!(st.click("Next"));
+}
+
 /// From the disk screen to a filled-in account, without pressing Install.
 fn erase_and_fill_account(st: &mut Stage) {
     assert!(st.click("500 GB Samsung drive"));
@@ -87,8 +100,7 @@ fn erase_and_fill_account(st: &mut Stage) {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
-    assert_eq!(st.app.screen, Screen::Region);
-    assert!(st.click("Next"));
+    region_next(st);
     assert_eq!(st.app.screen, Screen::Account);
     assert!(st.click("Full name"));
     st.type_text("Ada Lovelace");
@@ -516,7 +528,7 @@ fn a_shown_password_is_still_hidden_from_the_debug_port() {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
-    assert!(st.click("Next"));
+    region_next(&mut st);
     assert!(st.click("Password"));
     st.type_text(PASSWORD);
     // the user chooses to see what they type: on their screen it shows
@@ -638,8 +650,7 @@ fn a_login_typed_again_for_another_drive_is_the_one_that_counts() {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
-    assert_eq!(st.app.screen, Screen::Region);
-    assert!(st.click("Next"));
+    region_next(&mut st);
     assert_eq!(st.app.screen, Screen::Account);
     assert!(st.click("User name"));
     st.key(Key::End, 0.05);
@@ -1027,8 +1038,7 @@ fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
-    assert_eq!(st.app.screen, Screen::Region);
-    assert!(st.click("Next"));
+    region_next(&mut st);
     assert_eq!(st.app.screen, Screen::Account);
     assert!(st.click("Full name"));
     // a control character, as a paste could bring one in
@@ -1074,7 +1084,7 @@ fn confirm_and_fill_account_as(st: &mut Stage, user: &str) {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
-    assert!(st.click("Next"));
+    region_next(st);
     assert!(st.click("User name"));
     st.type_text(user);
     assert!(st.click("Full name"));
@@ -1097,8 +1107,7 @@ fn tall_stage(scenario: &str) -> Stage {
 }
 
 fn fill_account(st: &mut Stage) {
-    assert_eq!(st.app.screen, Screen::Region);
-    assert!(st.click("Next"));
+    region_next(st);
     assert_eq!(st.app.screen, Screen::Account);
     assert!(st.click("Full name"));
     st.type_text("Ada Lovelace");
@@ -1393,7 +1402,7 @@ fn the_login_fields_stay_where_they_are_while_the_download_goes_on() {
         st.step_dt(vec![], 2.5);
         st.settle();
         assert!(st.click("Erase and install"));
-        assert!(st.click("Next"));
+        region_next(&mut st);
         let at = |st: &Stage| st.widget("Password").map(|w| (w.x, w.y)).expect("the password field");
         let (first, mut looks) = (at(&st), 0);
         let done = |s: &State| s.install.stages.iter().any(|s| s.id == "download" && s.state == StageState::Done);
@@ -1738,7 +1747,7 @@ fn finish_login(st: &mut Stage) {
 
 #[test]
 fn a_person_can_simply_go_on_and_the_guess_reaches_the_engine() {
-    let mut st = stage("speed=900");
+    let mut st = stage("speed=900,zone=America/New_York");
     to_region_page(&mut st);
     for said in ["Time zone: New York, United States", "Region: United States", "Language: English"] {
         assert!(st.widget(said).is_some(), "{said}");
@@ -1752,19 +1761,53 @@ fn a_person_can_simply_go_on_and_the_guess_reaches_the_engine() {
     assert!(log.contains("--timezone America/New_York --region US --language en"), "{log}");
 }
 
+/// A U.S. keyboard is used all over the world: with nothing else to go by, no time zone is filled in.
 #[test]
-fn the_zone_of_the_other_system_is_the_first_guess() {
-    let mut st = stage("speed=900,zone=W. Europe Standard Time");
+fn without_a_sure_source_the_time_zone_has_to_be_chosen_and_the_keyboard_starts_on_it() {
+    let mut st = stage("speed=900");
     to_region_page(&mut st);
-    assert!(st.widget("Time zone: Berlin, Germany").is_some());
-    assert!(st.widget("Region: Germany").is_some());
+    st.settle();
+    assert!(st.widget("Time zone: Not chosen yet").is_some());
+    assert!(!st.widget("Next").unwrap().enabled);
+    assert!(st.widget("Choose the time zone").unwrap().focused);
+    // Return opens the list, a big city that has no zone of its own leads to its zone
+    st.key(Key::Enter, 0.05);
+    assert_eq!(st.app.screen, Screen::Region);
+    st.settle();
+    st.type_text("seattle");
+    st.key(Key::Enter, 0.05);
+    st.settle();
+    assert!(st.widget("Time zone: Los Angeles, United States").is_some());
+    assert!(st.widget("Next").unwrap().enabled);
+    st.key(Key::Enter, 0.05);
+    assert_eq!(st.app.screen, Screen::Account);
+    finish_login(&mut st);
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert!(log_text(&st).contains("--timezone America/Los_Angeles --region US"), "{}", log_text(&st));
+}
+
+#[test]
+fn the_zone_of_the_other_system_is_taken() {
+    let mut st = stage("speed=900,zone=W. Europe Standard Time,rtc=60");
+    to_region_page(&mut st);
+    // (in summer the clock would be two hours ahead)
+    let winter = anathema_installer::region::offset("Europe/Berlin", jiff::Timestamp::now()) == Some(60);
+    assert_eq!(st.widget("Time zone: Berlin, Germany").is_some(), winter);
+}
+
+#[test]
+fn the_zone_of_a_linux_system_with_its_clock_in_utc_is_taken() {
+    let mut st = stage("speed=900,zone=Asia/Kolkata");
+    to_region_page(&mut st);
+    assert!(st.widget("Time zone: Kolkata, India").is_some());
+    assert!(st.widget("Region: India").is_some());
     // the keyboard is still the U.S. one, so the language is English
     assert!(st.widget("Language: English").is_some());
 }
 
 #[test]
 fn zone_region_and_language_are_searched_and_chosen_by_keyboard() {
-    let mut st = stage("speed=900");
+    let mut st = stage("speed=900,zone=America/New_York");
     to_region_page(&mut st);
     for (link, typed, said) in [
         ("Change the time zone", "sydney", "Time zone: Sydney, Australia"),
@@ -1805,7 +1848,7 @@ fn zone_region_and_language_are_searched_and_chosen_by_keyboard() {
 fn a_zone_chosen_by_hand_takes_the_region_with_it() {
     let mut st = stage("speed=900");
     to_region_page(&mut st);
-    assert!(st.click("Change the time zone"));
+    assert!(st.click("Choose the time zone"));
     st.settle();
     st.type_text("paris");
     st.key(Key::Enter, 0.05);

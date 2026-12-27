@@ -30,6 +30,8 @@ sha2 = "0.10"
 libc = "0.2"
 # the generated hardware identity's format, shared with the loader that reads it
 anathema-xboot = { path = "../../../../crates/anathema-xboot" }
+# the time zone rules (compiled in: the boot image has no zoneinfo), for "what time is it there"
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 [features]
 default = []

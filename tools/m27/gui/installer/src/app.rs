@@ -160,6 +160,8 @@ pub struct Snap {
     pub boot_move: BootMove,
     pub other: OtherSystem,
     pub other_zone: Option<String>,
+    pub clock: Option<i32>,
+    pub clock_synced: bool,
     pub vendor: String,
     pub written: Vec<DriveKey>,
     pub boot_changed: Option<bool>,
@@ -214,6 +216,8 @@ pub struct App {
     pub(crate) kb_test: String,
     // region: what was chosen by hand; anything not chosen follows the guess
     pub zone_chosen: Option<&'static str>,
+    /// the city it was picked by, where that is not the zone's own name
+    pub(crate) city_chosen: Option<&'static str>,
     pub country_chosen: Option<&'static str>,
     pub language_chosen: Option<&'static str>,
     pub(crate) pick_filter: String,
@@ -309,6 +313,7 @@ impl App {
             kb_filter: String::new(),
             kb_test: String::new(),
             zone_chosen: None,
+            city_chosen: None,
             country_chosen: None,
             language_chosen: None,
             pick_filter: String::new(),
@@ -373,6 +378,8 @@ impl App {
             Screen::Licence if matches!(self.snap.licence, Licence::Idle) => self.backend.send(Cmd::LicenceFetch),
             Screen::Disk => self.backend.send(Cmd::Disks),
             Screen::Account => self.focus_request = Some("Full name"),
+            // Next is off until a time zone is chosen: a keyboard alone starts on that choice
+            Screen::Region if self.region().zone.is_empty() => self.focus_request = Some("Choose the time zone"),
             _ => {}
         }
     }
@@ -1637,7 +1644,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone(), start_drive: s.start_drive, firmware: s.firmware.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), clock: s.clock, clock_synced: s.clock_synced, vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone(), start_drive: s.start_drive, firmware: s.firmware.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.
