@@ -35,10 +35,29 @@ enum { kFewProcessors = 2 };
 
 // Programs whose see-through panels become plain ones where the processor draws. WindowServer composites in software there and can't
 // blur what is behind a panel (it shows a grey slab), but it goes on capturing it, picture after picture, though nothing changes:
-// with Weather's seven cards on the screen that took 1.3 to 1.9 processors for as long as the window was open. Panels of this group
-// only: a title bar has to cover what scrolls under it.
+// with Weather's seven cards on the screen that took 1.3 to 1.9 processors for as long as the window was open, with the list of
+// cities (the edge under its search field, the page's own edge, a tip) 1.1 to 1.4 more. A blur of any size costs the same, only
+// switching the capture off helps. A title bar still has to cover what scrolls under it, and a tip what it lies on.
 static const char *const kPlainPanels[] = {"Weather", 0};
-static const char *const kPlainPanelGroup = "DynamicGridView";
+enum AnaPlain {
+	kSeeThrough, // stays as it is
+	kPlainCard,  // a card of the page: a light tint, the sky shows through
+	kPlainEdge,  // under a title bar or a search field: a tint that covers
+	kPlainOwn,   // a tip, a menu: its own colour, made to cover
+};
+static inline enum AnaPlain anaPlainKind(const char *group, bool blurs)
+{
+	if (group && !strcmp(group, "DynamicGridView")) return kPlainCard;
+	if (group && !strncmp(group, "backgroundGroup-", 16)) return kPlainEdge;
+	return blurs ? kPlainOwn : kSeeThrough;
+}
+
+// WindowServer in software: a colour matrix that adds light adds it where the layer is empty too, and "plusL" then puts a light
+// box over the text (the times in Weather's list). The text is white, more light doesn't change it: it goes without the filter.
+static inline bool anaLightBox(const char *compositing, const char *filter)
+{
+	return compositing && filter && !strcmp(compositing, "plusL") && !strcmp(filter, "vibrantColorMatrix");
+}
 
 static inline bool anaPlainPanels(bool processor, const char *me) { return processor && anaListed(kPlainPanels, me); }
 
