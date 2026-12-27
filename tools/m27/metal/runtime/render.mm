@@ -108,11 +108,14 @@ static VkSamplerAddressMode addressMode(MTLSamplerAddressMode m, bool &border)
 {
 	AnaVk::get()->giveSlot(2, _slot); // the VkSamplers stay in the device's cache
 }
-- (uint32_t)slot { return _slot; }
+- (uint32_t)slot // with what the shader must know of the sampler (abi.h)
+{
+	return _slot | (_desc.normalizedCoordinates ? 0 : ANA_SAMPLER_PIXEL) | (_desc.mipFilter == MTLSamplerMipFilterNotMipmapped ? ANA_SAMPLER_NOMIP : 0);
+}
 - (uint32_t)slotWithLodMin:(float)lo max:(float)hi
 {
 	if (lo == _desc.lodMinClamp && hi == _desc.lodMaxClamp)
-		return _slot;
+		return self.slot;
 	@synchronized(self) {
 		if (!_clamped) _clamped = [NSMutableDictionary dictionary];
 		NSArray *key = @[@(lo), @(hi)];
@@ -122,14 +125,14 @@ static VkSamplerAddressMode addressMode(MTLSamplerAddressMode m, bool &border)
 			d.lodMinClamp = lo;
 			d.lodMaxClamp = hi;
 			s = [[AnaSamplerState alloc] initWithDevice:self.anaDevice descriptor:d];
-			if (!s) return _slot;
+			if (!s) return self.slot;
 			_clamped[key] = s;
 		}
 		return s.slot;
 	}
 }
 - (id<MTLDevice>)device { return self.anaDevice; }
-- (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = _slot; return r; }
+- (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = self.slot; return r; }
 @end
 
 // the constexpr samplers of a translated function, as sampler states (the pipeline keeps them) and their slots
@@ -158,7 +161,7 @@ NSArray *anaConstSamplers(AnaDevice *d, const air2spv::KernelInfo &info, std::ve
 		}
 		if (have) {
 			[a addObject:have];
-			slots.push_back(have.slot);
+			slots.push_back(have.slot & ~ANA_SAMPLER_FLAGS);
 			continue;
 		}
 		if (group) slot = group * ANA_SAMPLER_VARIANTS; // none left: an ordinary slot
@@ -180,7 +183,7 @@ NSArray *anaConstSamplers(AnaDevice *d, const air2spv::KernelInfo &info, std::ve
 		if (!s)
 			return nil;
 		[a addObject:s];
-		slots.push_back(s.slot);
+		slots.push_back(s.slot & ~ANA_SAMPLER_FLAGS);
 	}
 	return a;
 }
@@ -1323,11 +1326,15 @@ static void stencilFace(AnaVk *vk, VkCommandBuffer cb, VkStencilFaceFlags face, 
                       beforeStages:(MTLRenderStages)b {}
 - (void)updateFence:(id<MTLFence>)f afterStages:(MTLRenderStages)s { [_cb fenceUpdated:(AnaFence *)f]; }
 - (void)waitForFence:(id<MTLFence>)f beforeStages:(MTLRenderStages)s { [_cb fenceWaited:(AnaFence *)f]; }
-- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u { if (r) [_cb keepObject:r]; }
-- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)s { if (r) [_cb keepObject:r]; }
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u
+{
+	if ([(NSObject *)r isKindOfClass:[AnaBuffer class]]) [_cb keepBuffer:(AnaBuffer *)r]; // client memory goes in and out, and stays, as for a bound one
+	else if (r) [_cb keepObject:r];
+}
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)s { [self useResource:r usage:u]; }
 - (void)useResources:(const id<MTLResource> __unsafe_unretained *)r count:(NSUInteger)n usage:(MTLResourceUsage)u
 {
-	for (NSUInteger i = 0; i < n; i++) if (r[i]) [_cb keepObject:r[i]];
+	for (NSUInteger i = 0; i < n; i++) [self useResource:r[i] usage:u];
 }
 - (void)useResources:(const id<MTLResource> __unsafe_unretained *)r count:(NSUInteger)n usage:(MTLResourceUsage)u stages:(MTLRenderStages)s
 {

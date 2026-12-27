@@ -60,18 +60,16 @@ AnaImage::~AnaImage()
 	if (surface) CFRelease(surface);
 }
 
-// a copy of a block compressed level in whole blocks may reach past the level's edge in Metal, not in Vulkan
-bool anaClampBlocks(AnaTexture *t, NSUInteger level, VkBufferImageCopy *c)
+// the part of a copy that lies inside the level and the slices, in texels (depth: slices, unless 3D). A copy of a block compressed level in
+// whole blocks may reach past the edge in Metal, not in Vulkan; for the others it is the program's mistake, but nothing in Vulkan stops it
+bool anaClampCopy(AnaTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o, MTLSize *s)
 {
-	if (t.format->blockW == 1) return true;
-	if (level >= t.mipmapLevelCount || c->imageOffset.x < 0 || c->imageOffset.y < 0) return false;
-	const uint32_t w = std::max(1u, (uint32_t)t.width >> level), h = std::max(1u, (uint32_t)t.height >> level);
-	const uint32_t x = (uint32_t)c->imageOffset.x, y = (uint32_t)c->imageOffset.y;
-	if (x >= w || y >= h) return false;
-	if (!c->bufferRowLength) c->bufferRowLength = (c->imageExtent.width + t.format->blockW - 1) / t.format->blockW * t.format->blockW;
-	if (!c->bufferImageHeight) c->bufferImageHeight = (c->imageExtent.height + t.format->blockH - 1) / t.format->blockH * t.format->blockH;
-	c->imageExtent.width = std::min(c->imageExtent.width, w - x);
-	c->imageExtent.height = std::min(c->imageExtent.height, h - y);
+	if (level >= t.mipmapLevelCount) return false;
+	const bool is3D = t.textureType == MTLTextureType3D, cube = t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray;
+	const NSUInteger w = MAX(1, t.width >> level), h = MAX(1, t.height >> level);
+	const NSUInteger d = is3D ? MAX(1, t.depth >> level) : t.arrayLength * (cube ? 6 : 1), z = is3D ? o.z : slice;
+	if (o.x >= w || o.y >= h || z >= d) return false;
+	*s = MTLSizeMake(MIN(s->width, w - o.x), MIN(s->height, h - o.y), MIN(s->depth, d - z));
 	return true;
 }
 
@@ -786,7 +784,8 @@ static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
 	const NSUInteger rows = (region.size.height + _fmt->blockH - 1) / _fmt->blockH; // of blocks, as rowBytes counts
 	const NSUInteger rowBytes = (region.size.width + _fmt->blockW - 1) / _fmt->blockW * _fmt->bytes;
 	const NSUInteger tight = rowBytes * rows * region.size.depth;
-	if (!tight)
+	MTLSize inside = region.size;
+	if (!tight || !anaClampCopy(self, slice, level, region.origin, &inside))
 		return YES;
 	if (!bpi)
 		bpi = bpr * rows;
@@ -806,11 +805,9 @@ static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
 	bool is3D = _type == MTLTextureType3D;
 	c.imageSubresource = {asp, (uint32_t)(_baseLevel + level), (uint32_t)(_baseLayer + (is3D ? 0 : slice)), 1};
 	c.imageOffset = {(int32_t)region.origin.x, (int32_t)region.origin.y, (int32_t)(is3D ? region.origin.z : 0)};
-	c.imageExtent = {(uint32_t)region.size.width, (uint32_t)region.size.height, (uint32_t)(is3D ? region.size.depth : 1)};
-	if (!anaClampBlocks(self, level, &c)) {
-		vk->free(st);
-		return YES;
-	}
+	c.bufferRowLength = (uint32_t)(rowBytes / _fmt->bytes * _fmt->blockW); // as the staging buffer is laid out, whatever is left of the region
+	c.bufferImageHeight = (uint32_t)(rows * _fmt->blockH);
+	c.imageExtent = {(uint32_t)inside.width, (uint32_t)inside.height, (uint32_t)(is3D ? inside.depth : 1)};
 	VkImage image = _img->image;
 	VkBuffer sb = st.buf;
 	bool ok = vk->immediate([&](VkCommandBuffer cb) {

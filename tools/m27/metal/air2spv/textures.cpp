@@ -652,12 +652,16 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 	if (tn.op != "sample" && !compare && !gather && tn.op != "calculate_clamped_lod" && tn.op != "calculate_unclamped_lod")
 		throw Unsupported("texture operation " + name);
 	Value *smpV = A(1);
-	Id smp = value(smpV);
+	Id smp = value(smpV), smpFlags = 0; // ANA_SAMPLER_FLAGS of a sampler that isn't a constexpr one
 	bool snu = !uniform(smpV);
 	const ConstSampler *cs = nullptr;
 	if (auto *g = dyn_cast<GlobalVariable>(smpV->stripPointerCasts()))
 		if (constSampler(g))
 			cs = &info.constSamplers[constSamplerIdx.at(g)];
+	if (!cs) {
+		smpFlags = b.op(spv::OpUConvert, tU32, {smp});
+		smp = b.op(spv::OpUConvert, tU64, {b.op(spv::OpBitwiseAnd, tU32, {smpFlags, b.cU32(~ANA_SAMPLER_FLAGS)})});
+	}
 	unsigned i = 2;
 	if (tn.depth && tn.op != "calculate_clamped_lod" && tn.op != "calculate_unclamped_lod") i++; // depth word
 	Value *coordV = A(i++);
@@ -770,11 +774,24 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 		b.capability(spv::CapabilityImageQuery);
 		unsigned n = tn.coords;
 		Id vu = n == 1 ? tU32 : b.tVec(tU32, n), vf = n == 1 ? f32 : b.tVec(f32, n), half = b.cFloatBits(f32, 0x3f000000);
-		Id lvl = b.op(spv::OpConvertFToU, tU32, {fop(spv::OpFAdd, f32, {b.op(spv::OpExtInst, f32, {b.glsl450(), 40 /* FMax */, lod, b.cFloatBits(f32, 0)}), half})});
+		auto flag = [&](uint32_t f) { return b.op(spv::OpINotEqual, b.tBool(), {b.op(spv::OpBitwiseAnd, tU32, {smpFlags, b.cU32(f)}), b.cU32(0)}); };
+		// the level that is read: one the texture has, and level 0 without a mip filter
+		Id lvl = b.cU32(0);
+		if (!(lodV && isZero(lodV) && !minLodV) && !(cs && !cs->mipFilter)) {
+			lvl = b.op(spv::OpConvertFToU, tU32, {fop(spv::OpFAdd, f32, {b.op(spv::OpExtInst, f32, {b.glsl450(), 40 /* FMax */, lod, b.cFloatBits(f32, 0)}), half})});
+			Id last = b.op(spv::OpISub, tU32, {b.op(spv::OpImageQueryLevels, tU32, {img}), b.cU32(1)});
+			lvl = b.op(spv::OpExtInst, tU32, {b.glsl450(), 38 /* UMin */, lvl, last});
+			if (!cs) lvl = b.op(spv::OpSelect, tU32, {flag(ANA_SAMPLER_NOMIP), b.cU32(0), lvl});
+		}
 		Id sz = b.op(spv::OpImageQuerySizeLod, n == 1 && !tn.arrayed ? tU32 : b.tVec(tU32, n + (tn.arrayed ? 1 : 0)), {img, lvl});
 		if (tn.arrayed)
 			sz = n == 1 ? b.op(spv::OpCompositeExtract, tU32, {sz, 0}) : b.op(spv::OpVectorShuffle, vu, {sz, sz, 0, 1});
-		Id d = fop(spv::OpFDiv, vf, {b.op(spv::OpConvertSToF, vf, {offset}), b.op(spv::OpConvertUToF, vf, {sz})});
+		Id by = b.op(spv::OpConvertSToF, vf, {offset}), d = fop(spv::OpFDiv, vf, {by, b.op(spv::OpConvertUToF, vf, {sz})});
+		if (!cs) { // pixel coordinates: the offset as it is
+			Id px = flag(ANA_SAMPLER_PIXEL);
+			if (n > 1) px = b.op(spv::OpCompositeConstruct, b.tVec(b.tBool(), n), std::vector<uint32_t>(n, px));
+			d = b.op(spv::OpSelect, vf, {px, by, d});
+		}
 		if (tn.arrayed) // the layer behind the coordinates stays
 			d = append(d, n, b.cFloatBits(f32, 0), f32);
 		coord = fop(spv::OpFAdd, tn.arrayed ? b.tVec(f32, n + 1) : vf, {coord, d});

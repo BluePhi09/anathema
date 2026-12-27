@@ -2,6 +2,7 @@
 // buffer.mm: MTLBuffer on a Vulkan buffer with a device address (spec 04 §4.3).
 #import "runtime.h"
 #import "texture.h"
+#include <algorithm>
 #include <atomic>
 #include "calltimes.h"
 
@@ -22,7 +23,7 @@ static constexpr NSUInteger kInPlaceMin = 256 << 10;
 	MTLPurgeableState _purgeable;
 	void *_client;
 	BOOL _inPlace; // the client's pages are the buffer
-	void (^_dealloc)(void *, NSUInteger);
+	void (^_dealloc)(void *, NSUInteger); // copied client memory only
 	std::atomic<bool> _needsZero;
 }
 
@@ -45,10 +46,12 @@ static constexpr NSUInteger kInPlaceMin = 256 << 10;
 	bool host = sm != MTLStorageModePrivate || noCopy;
 	AnaAlloc a;
 	uint64_t at = 0;
-	if (noCopy && len >= kInPlaceMin && !((uint64_t)noCopy & 4095) && d.vk->importHost(noCopy, len, a, &at)) {
+	if (noCopy && len >= kInPlaceMin && !((uint64_t)noCopy & (std::max<uint64_t>(4096, d.vk->hostAlign) - 1)) && d.vk->importHost(noCopy, len, a, &at)) {
 		_mem = std::make_shared<AnaMem>(a);
+		// the program gets its pages back when the memory object dies: a command buffer holds that until completion, also one
+		// with unretained references, which does not hold the MTLBuffer
+		if (dealloc) _mem->gone = ^{ dealloc(noCopy, len); };
 		_client = noCopy;
-		_dealloc = dealloc;
 		_inPlace = YES;
 		return self;
 	}
