@@ -151,11 +151,16 @@ impl<W: World> Engine<W> {
     }
 
     fn save(&self, s: &Store) -> Result<(), Bad> {
-        write_atomic(&self.dir.join("store.json"), &serde_json::to_vec_pretty(s).map_err(internal)?, 0o600).map_err(internal)?;
+        self.remember(s)?;
         self.publish(s)
     }
 
-    /// What follows from a saved store: the list everybody reads, and the window after login.
+    fn remember(&self, s: &Store) -> Result<(), Bad> {
+        write_atomic(&self.dir.join("store.json"), &serde_json::to_vec_pretty(s).map_err(internal)?, 0o600).map_err(internal)
+    }
+
+    /// What follows from a saved store: the list everybody reads, and the window after login. It reads the whole
+    /// installed collection, so what runs at every start calls it without [`Self::changing`]: a shutdown waits for that.
     fn publish(&self, s: &Store) -> Result<(), Bad> {
         let state = self.state_of(s);
         write_atomic(&self.dir.join("state.json"), &serde_json::to_vec_pretty(&state).map_err(internal)?, 0o644).map_err(internal)?;
@@ -678,10 +683,15 @@ impl<W: World> Engine<W> {
             session: &session, now: &now, with, base: &base, ended_well: self.ended_well(&s.session.clone()),
             trial: boot.record(TRIAL).map_err(no_esp)?, kept: boot.record(KEPT).map_err(no_esp)?,
         });
+        // all that takes long comes before the changes. Joining unpacks the parts too, which writes this list.
+        if !self.dir.join("builtin.json").exists() && !todo.join_again {
+            let _ = self.unpacked();
+        }
         let mut changes = None;
         if todo != Default::default() {
             // not "quiet": a system update that waits for its restart has nothing to do with these files
             let _held = self.world.hold_boot().ok_or(Bad("busy", json!({})))?;
+            let joined = todo.join_again.then(|| self.joined(&s));
             changes = Some(self.changing());
             if todo.trial_off {
                 boot.off(TRIAL).map_err(no_esp)?;
@@ -689,27 +699,30 @@ impl<W: World> Engine<W> {
             if todo.kept_off {
                 boot.off(KEPT).map_err(no_esp)?;
             }
-            if todo.join_again {
-                self.join_again(&mut s, &now)?;
+            if let Some(joined) = joined {
+                self.join_again(&mut s, joined, &now)?;
             }
             boot.tidy().map_err(no_esp)?;
         }
-        if !self.dir.join("builtin.json").exists() || todo.join_again {
-            let _ = self.unpacked();
-        }
-        let _changes = changes.unwrap_or_else(|| self.changing());
-        self.save(&s)?;
+        let changes = changes.unwrap_or_else(|| self.changing());
+        self.remember(&s)?;
         self.sweep(&s);
+        drop(changes);
+        self.publish(&s)?;
         Ok(with.is_some())
     }
 
-    /// An update brought another xkc.bin: with its parts the kept drivers go into the new one, or they are out.
-    fn join_again(&self, s: &mut Store, now: &str) -> Result<(), Bad> {
-        let first = s.drivers.iter().find(|d| d.state == store::KEPT).cloned();
-        let joined = self.unpacked().and_then(|p| match add::join(&p.dir, &self.kept_kexts(s, None)?).map_err(|e| internal(format!("{e:#}")))? {
+    /// The collection of now with the kept drivers, and the checksum of the one without them. Only reads.
+    fn joined(&self, s: &Store) -> Result<(Vec<u8>, String), Bad> {
+        self.unpacked().and_then(|p| match add::join(&p.dir, &self.kept_kexts(s, None)?).map_err(|e| internal(format!("{e:#}")))? {
             Ok(l) => Ok((Self::collection(l, &p.installed)?, sha256(&p.installed))),
             Err((_, r)) => Err(refused(r.code, r.count, &r.names)),
-        });
+        })
+    }
+
+    /// An update brought another xkc.bin: with its parts the kept drivers go into the new one, or they are out.
+    fn join_again(&self, s: &mut Store, joined: Result<(Vec<u8>, String), Bad>, now: &str) -> Result<(), Bad> {
+        let first = s.drivers.iter().find(|d| d.state == store::KEPT).cloned();
         let names: Vec<&str> = s.drivers.iter().filter(|d| d.state == store::KEPT).map(|d| d.name.as_str()).collect();
         let why = match joined {
             Ok((xkc, base)) => match self.boot().put(KEPT, &xkc, &base, &names.join(", ")) {
@@ -767,10 +780,12 @@ impl<W: World> Engine<W> {
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = self.load();
         let _held = self.world.hold_boot().ok_or(Bad("busy", json!({})))?;
-        let _changes = self.changing();
+        let changes = self.changing();
         self.boot().good_start().map_err(no_esp)?;
         s.good = true;
-        self.save(&s)
+        self.remember(&s)?;
+        drop(changes);
+        self.publish(&s)
     }
 
     /// Files of drivers nobody lists any more.
