@@ -308,6 +308,17 @@ mod tests {
         assert!(fs::read_to_string(root.join(SETTINGS)).unwrap().starts_with("default=other\nname=Earlier macOS"));
     }
 
+    /// The earlier installation's own entry starts its copy at the removable path: it is used, no second one is made.
+    #[test]
+    fn an_earlier_macos_keeps_its_one_boot_entry() {
+        let (root, vars) = beta1("one-entry");
+        let theirs = efi::load_option(efi::EARLIER, 3, 2048, 409_600, [2; 16], "\\EFI\\BOOT\\BOOTX64.EFI");
+        fs::write(vars.join(efi::entry_file(5)), efi::variable(&theirs)).unwrap();
+        let other = efi::Loader { label: "Earlier macOS (100 GB) on a drive".into(), partition: 3, first_lba: 2048, sectors: 409_600, unique: [2; 16], path: "\\EFI\\Anathema\\BOOTX64.EFI".into(), mbr: false };
+        let (done, _) = choose(&root, &vars, ESP, THE_MENU, &other, "Earlier macOS (100 GB) on a drive", false).unwrap();
+        assert_eq!(done.other, 5);
+    }
+
     /// An old update helper writes a new loader over the menu: it is the one that is kept when the choice is made again.
     #[test]
     fn a_name_the_menu_cannot_draw_still_gives_usable_settings() {

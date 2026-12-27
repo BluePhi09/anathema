@@ -493,6 +493,14 @@ pub fn arrange(vars: &Path, ours: &[u8], partition: [u8; 16], other: &Loader, ma
     // the one the PC uses, where there are two for that file: in the boot order first, and not switched off
     let listed = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
     let candidates: Vec<u16> = listed.iter().copied().chain(entry_numbers(vars)).filter(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| other.is_started_by(&v))).collect();
+    // Another macOS of ours has a copy of its loader at the removable path too, and the entry an earlier installer wrote
+    // starts that one. It counts, or the PC's boot menu would list the same system twice.
+    let candidates = if candidates.is_empty() && crate::model::is_macos_of_ours(&other.label) {
+        let copy = Loader { path: LOADER_PATH.into(), ..other.clone() };
+        listed.iter().copied().chain(entry_numbers(vars)).filter(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| copy.is_started_by(&v) && !v.ends_with(&MADE_BY_FIRMWARE))).collect()
+    } else {
+        candidates
+    };
     let on = |n: &&u16| read_value(vars, &entry_file(**n)).is_some_and(|v| v.first().is_some_and(|a| a & 1 != 0));
     let theirs = candidates.iter().find(on).or(candidates.first()).copied();
     let other_n = match theirs {
