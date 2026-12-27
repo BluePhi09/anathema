@@ -999,7 +999,7 @@ impl App {
                             }
                             if d.refusal.is_none() {
                                 let mut on = new_beside.is_none();
-                                if d.stopped_beside() {
+                                if d.stopped_beside() || d.can_replace() {
                                     on &= self.erase_ticked == Some(d.key());
                                 }
                                 if w::tick(ui, &mut on, ERASE_WHOLE).clicked() {
@@ -1079,7 +1079,8 @@ impl App {
                 let all = Some(l.macos) == room;
                 let beside = matches!(place, Place::Beside(_));
                 let erases = !beside && self.chosen_disk().is_some_and(|d| erasing_destroys(&d));
-                let where_ = if beside { "the free space" } else { "this drive" };
+                let replaces = matches!(&place, Place::Beside(r) if !r.replaces.is_empty());
+                let where_ = if replaces { "that room" } else if beside { "the free space" } else { "this drive" };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = S8;
                     let said = if all {
@@ -1879,8 +1880,12 @@ fn erase_warning(d: &Disk) -> (String, String) {
         (true, false) => String::new(),
     };
     let keep = if others.is_empty() { "the rest of the drive".to_string() } else { join_and(&others) };
-    let mut body = if !d.regions().is_empty() {
+    let mut body = if d.regions().iter().any(|r| r.replaces.is_empty()) {
         format!("To keep {keep}, use the free space instead.")
+    } else if d.can_replace() {
+        let others: Vec<&str> = others.iter().copied().filter(|s| !s.contains("Anathema")).collect();
+        let keep = if others.is_empty() { "the rest of the drive".to_string() } else { join_and(&others) };
+        format!("To keep {keep}, choose “Replace the macOS” instead.")
     } else if can_start_over(d) && d.stopped_beside() {
         format!("To keep {keep}, choose “Start over…” first. It removes only what Anathema added.")
     } else if !others.is_empty() {

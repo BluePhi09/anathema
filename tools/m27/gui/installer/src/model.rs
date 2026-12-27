@@ -725,6 +725,14 @@ pub struct Region {
     pub replaces: Vec<Old>,
 }
 
+impl Region {
+    /// As `layout_beside`, but when an installation is replaced and no size was picked, macOS gets all the room: what
+    /// the old one had is not left unused.
+    pub fn layout(&self, macos: Option<u64>) -> Option<Layout> {
+        layout_beside(self.size, macos.or_else(|| macos_room_beside(self.size).filter(|_| !self.replaces.is_empty())))
+    }
+}
+
 /// A partition that is to be deleted, as it was seen when it was offered. All of it is checked again before writing.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Old {
@@ -777,6 +785,11 @@ impl Disk {
             out.extend(mac.map(|j| (i, j)));
         }
         out
+    }
+
+    /// An installation of ours on this drive is offered for replacing.
+    pub fn can_replace(&self) -> bool {
+        self.regions().iter().any(|r| !r.replaces.is_empty())
     }
 
     /// The room each installation of ours gives when it is replaced: its two partitions and the free space that

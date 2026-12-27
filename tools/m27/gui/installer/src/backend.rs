@@ -1422,7 +1422,7 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         let macos = *sh.macos_size.lock().unwrap();
         let layout = match &place {
             Place::Whole => layout_with(disk.size, macos),
-            Place::Beside(r) => layout_beside(r.size, macos),
+            Place::Beside(r) => r.layout(macos),
         }
         .ok_or_else(|| fail("prepare-check", "The drive is too small for the size that was chosen.".into(), ""))?;
         let grows = layout.grows_to().map(|b| format!(", grows to {} at the first start", human_size(b))).unwrap_or_default();

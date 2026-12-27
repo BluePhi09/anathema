@@ -2284,7 +2284,7 @@ fn the_last_page_asks_for_the_installers_drive_and_sees_it_go() {
 /// like erasing, Cancel first.
 #[test]
 fn replacing_our_installation_is_chosen_by_hand_and_says_what_goes() {
-    let mut st = cut_page("speed=900,ours=one", "Samsung");
+    let mut st = cut_page("speed=900,ours=one", "500 GB Samsung drive");
     assert!(matches!(st.app.chosen_place(), Place::Beside(ref r) if r.replaces.is_empty()), "{:?}", st.app.chosen_place());
     let said = page(&st);
     assert!(said.contains("Replace the macOS of"), "{said}");
@@ -2313,7 +2313,7 @@ fn replacing_our_installation_is_chosen_by_hand_and_says_what_goes() {
 /// With no free space the choice is between replacing our macOS and erasing: neither is made for the user.
 #[test]
 fn with_no_free_space_nothing_that_deletes_is_chosen_for_the_user() {
-    let mut st = cut_page("speed=900,ours=full", "Samsung");
+    let mut st = cut_page("speed=900,ours=full", "500 GB Samsung drive");
     assert!(!st.widget("Install…").unwrap().enabled, "{}", page(&st));
     if let Ok(d) = std::env::var("SHOTS") {
         st.save(&d, "replace-nothing-chosen").unwrap();

@@ -562,7 +562,7 @@ impl App {
     /// The chosen drive, when installing as it stands would erase what an installation that stopped was put beside.
     /// There "Start over" is the default answer, and erasing is only taken after it was ticked.
     pub fn erase_is_a_trap(&self) -> Option<Disk> {
-        self.chosen_disk().filter(|d| (d.stopped_beside() || d.regions().iter().any(|r| !r.replaces.is_empty())) && self.chosen_place() == Place::Whole)
+        self.chosen_disk().filter(|d| (d.stopped_beside() || d.can_replace()) && self.chosen_place() == Place::Whole)
     }
 
     /// "Install…" can be pressed for the drive and the place that are chosen.
@@ -632,7 +632,7 @@ impl App {
         let d = self.chosen_disk()?;
         match self.chosen_place() {
             Place::Whole => Some((macos_room(d.size)?, macos_default(d.size)?)),
-            Place::Beside(r) => Some((macos_room_beside(r.size)?, layout_beside(r.size, None)?.macos)),
+            Place::Beside(r) => Some((macos_room_beside(r.size)?, r.layout(None)?.macos)),
         }
     }
 
@@ -658,7 +658,7 @@ impl App {
                     Some(u64::MAX) => macos_room_beside(r.size),
                     other => other,
                 };
-                layout_beside(r.size, want).or_else(|| layout_beside(r.size, None))
+                r.layout(want).or_else(|| r.layout(None))
             }
         }
     }
@@ -1147,7 +1147,7 @@ impl App {
                 if !armed {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                let layout = layout_beside(region.size, self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
+                let layout = region.layout(self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
                 let replaces = !region.replaces.is_empty();
                 let title = if replaces { "Replace this macOS?" } else { "Install next to what is on this drive?" };
                 w::modal(ctx, "beside", title, 540.0, |ui| {
