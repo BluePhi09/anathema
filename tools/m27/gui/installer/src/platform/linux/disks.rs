@@ -269,6 +269,13 @@ fn loader_waits(names: &[String]) -> bool {
     has("ANATHEMA") && (folder_waits || has("EFI/BOOT/BOOTX64.LDR")) && !has("EFI/BOOT/BOOTX64.EFI") && !has("EFI/ANATHEMA/BOOTX64.EFI") && !has(UNREADABLE)
 }
 
+/// A boot partition with a finished Anathema on it and no other system's folder. macOS's own EFI/APPLE may be there.
+fn holds_only_ours(names: &[String]) -> bool {
+    let has = |n: &str| names.iter().any(|x| x == n);
+    let others = names.iter().filter_map(|n| n.strip_prefix("EFI/")).any(|n| !n.contains('/') && !["BOOT", "ANATHEMA", "APPLE"].contains(&n));
+    has("ANATHEMA/XKERNEL") && (has("EFI/BOOT/BOOTX64.EFI") || has("EFI/ANATHEMA/BOOTX64.EFI")) && !others && !has(UNREADABLE)
+}
+
 /// Where a FAT volume keeps what a reader of names needs, in bytes from the start of the drive.
 struct FatPlaces {
     bits: u64,
@@ -550,17 +557,19 @@ fn partitions(name: &str, size: u64) -> (String, Vec<Part>, Vec<String>) {
             let raw_kind = guid(&e[..16]);
             let kind = gpt_kind(&raw_kind).to_string();
             let mut pending = false;
+            let mut our_boot = false;
             if fs == "FAT32" || fs == "FAT" {
                 let names = fat_boot_names(&f, first * 512);
                 // our own boot partition is always FAT32: only there can an installation of ours be waiting
                 pending = fs == "FAT32" && loader_waits(&names);
+                our_boot = fs == "FAT32" && holds_only_ours(&names);
                 boot_names.extend(names);
             }
             let reserved = crate::gpt::KEEP_TYPES.contains(&raw_kind.as_str());
             let size = (last - first + 1) * 512;
             // only worth reading for a partition big enough to hold an installation, and never a reserved one
             let blank = !reserved && size >= REGION_MIN && fs.is_empty() && zero_ends(&f, first * 512, size) && zeros_at(&f, &places_between(size).iter().map(|at| first * 512 + at).collect::<Vec<_>>());
-            parts.push(Part { number: i as u32 + 1, start: first * 512, size, kind, name: pname, fs, label, reserved, blank, pending });
+            parts.push(Part { number: i as u32 + 1, start: first * 512, size, kind, name: pname, fs, label, reserved, blank, pending, unique: e[16..32].try_into().unwrap(), our_boot });
         }
     } else if head[510] == 0x55 && head[511] == 0xAA && head[446..510].chunks_exact(16).any(|e| e[4] != 0) && probe(&f, 0).0.is_empty() {
         table = "MBR".to_string();
@@ -575,7 +584,7 @@ fn partitions(name: &str, size: u64) -> (String, Vec<Part>, Vec<String>) {
             if fs == "FAT32" || fs == "FAT" {
                 boot_names.extend(fat_boot_names(&f, first * 512));
             }
-            parts.push(Part { number: i as u32 + 1, start: first * 512, size: count * 512, kind: mbr_kind(t).to_string(), name: String::new(), fs, label, reserved: false, blank: false, pending: false });
+            parts.push(Part { number: i as u32 + 1, start: first * 512, size: count * 512, kind: mbr_kind(t).to_string(), name: String::new(), fs, label, reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false });
         }
     } else {
         // no table: perhaps one file system on the whole drive
@@ -584,7 +593,7 @@ fn partitions(name: &str, size: u64) -> (String, Vec<Part>, Vec<String>) {
             return (String::new(), vec![], vec![]);
         }
         table = "none".to_string();
-        parts.push(Part { number: 0, start: 0, size, kind: String::new(), name: String::new(), fs, label, reserved: false, blank: false, pending: false });
+        parts.push(Part { number: 0, start: 0, size, kind: String::new(), name: String::new(), fs, label, reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false });
     }
     (table, parts, boot_names)
 }
@@ -886,7 +895,7 @@ mod tests {
 
     #[test]
     fn systems_are_named_the_way_people_name_them() {
-        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending: false };
+        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
         assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("Microsoft reserved", "", 1), p("Microsoft basic data", "NTFS", 400)], &["EFI".into(), "EFI/MICROSOFT".into(), "EFI/BOOT".into()]), vec!["Windows"]);
         assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("Linux filesystem", "ext4", 200)], &["EFI".into(), "EFI/UBUNTU".into()]), vec!["Ubuntu"]);
         assert_eq!(systems(&[p("Linux filesystem", "Btrfs", 200)], &[]), vec!["Linux"]);
@@ -955,7 +964,7 @@ mod tests {
     /// "No loader" only means "unfinished" when our two partitions are all the drive holds (destinal's test from #370).
     #[test]
     fn no_loader_is_unfinished_only_on_a_drive_that_is_all_ours() {
-        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending: false };
+        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
         let named = |kind: &str, fs: &str, gib: u64, name: &str| {
             let mut x = p(kind, fs, gib);
             x.name = name.into();
@@ -1033,7 +1042,7 @@ mod tests {
         f.write_all_at(&[0x5A; 4096], 50 * MIB).unwrap();
         assert!(unrecognised(open(), size, "", &[]) && unrecognised(open(), size, "GPT", &[]));
         // with partitions the drive is described by them
-        let linux = Part { number: 1, start: MIB, size: 100 * MIB, kind: "Linux filesystem".into(), name: String::new(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false };
+        let linux = Part { number: 1, start: MIB, size: 100 * MIB, kind: "Linux filesystem".into(), name: String::new(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
         assert!(!unrecognised(open(), size, "GPT", &[linux]));
         std::fs::remove_file(&path).unwrap();
         assert!(unrecognised(open(), size, "", &[]), "cannot be read");
@@ -1123,7 +1132,7 @@ mod tests {
         fn drive(&self) -> Disk {
             let f = File::open(&self.0).unwrap();
             let (names, (fs, _)) = (fat_boot_names(&f, 0), probe(&f, 0));
-            let part = |number: u32, name: &str, kind: &str, fs: &str, pending: bool| Part { number, start: 0, size: GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending };
+            let part = |number: u32, name: &str, kind: &str, fs: &str, pending: bool| Part { number, start: 0, size: GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending, unique: [0; 16], our_boot: false };
             let parts = vec![part(1, crate::gpt::NAME_ESP, "EFI system", &fs, loader_waits(&names)), part(2, crate::gpt::NAME_MACOS, "APFS", "APFS", false)];
             let loader = names.iter().any(|n| n == "EFI/BOOT/BOOTX64.EFI");
             Disk { id: "x".into(), model: "T".into(), serial: "S".into(), size: 200 * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), systems: systems(&parts, &names), parts, refusal: None, generation: "1".into(), loader, unrecognised: false, guid: String::new() }
@@ -1213,7 +1222,7 @@ mod tests {
                 assert!(names.iter().any(|x| x == n), "FAT{bits}: {n} not in {names:?}");
             }
             assert!(!names.contains(&UNREADABLE.to_string()), "{names:?}");
-            let esp = Part { number: 1, start: 0, size: GIB, kind: "EFI system".into(), name: String::new(), fs: "FAT".into(), label: String::new(), reserved: false, blank: false, pending: false };
+            let esp = Part { number: 1, start: 0, size: GIB, kind: "EFI system".into(), name: String::new(), fs: "FAT".into(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
             let root = Part { kind: "Linux filesystem".into(), fs: "ext4".into(), size: 100 * GIB, ..esp.clone() };
             assert_eq!(systems(&[esp, root], &names), vec!["Debian"]);
         }
@@ -1277,5 +1286,17 @@ mod tests {
         f.write_all_at(&table, e.places().0).unwrap();
         assert!(fat_boot_names(&f, 0).contains(&UNREADABLE.to_string()));
         e.assert_kept(true);
+    }
+
+    #[test]
+    fn only_a_boot_partition_that_is_ours_alone_counts_as_ours() {
+        let v = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ours = ["ANATHEMA", "ANATHEMA/XKERNEL", "EFI", "EFI/BOOT", "EFI/ANATHEMA", "EFI/APPLE", "EFI/BOOT/BOOTX64.EFI", "EFI/ANATHEMA/BOOTX64.EFI"];
+        assert!(super::holds_only_ours(&v(&ours)));
+        for other in ["EFI/MICROSOFT", "EFI/UBUNTU", "EFI/OC", super::UNREADABLE] {
+            assert!(!super::holds_only_ours(&v(&[&ours[..], &[other]].concat())), "{other}");
+        }
+        assert!(!super::holds_only_ours(&v(&ours[2..])), "no kernel of ours");
+        assert!(!super::holds_only_ours(&v(&ours[..5])), "no loader");
     }
 }

@@ -392,7 +392,7 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, n
             [1, 2, 3]
         }
         Place::Beside(region) => {
-            note(&format!("adding three partitions in {} of free room; the {} existing ones are not touched", human_size(region.size), cur.parts.len() - region.partition.map_or(0, |_| 1)));
+            note(&format!("adding three partitions in {} of room; the {} other ones are not touched", human_size(region.size), cur.kept(region).len()));
             let (before, mended) = read_table_repairing(&dev, size / SECTOR)?;
             // up to the new table nothing is written but that repair
             let refused = |text: String| DriveError { text, written: mended };
@@ -406,6 +406,21 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, n
                 }
                 t.remove(n);
                 replaced.push(n);
+            }
+            // the installation the person chose to replace: every entry must still be exactly what was offered
+            let kinds: [(&str, [&str; 2]); 2] = [(ESP_GUID, [NAME_ESP, OLD_NAMES[0]]), (APFS_GUID, [NAME_MACOS, OLD_NAMES[1]])];
+            if !region.replaces.is_empty() && region.replaces.len() != kinds.len() {
+                return Err(refused("the installation that was to be replaced is not a whole one".into()));
+            }
+            for (old, (kind, names)) in region.replaces.iter().zip(kinds) {
+                let same = before.used().into_iter().find(|e| e.number == old.number).is_some_and(|e| {
+                    e.kind == kind && e.unique == old.unique && e.first * SECTOR == old.start && (e.last + 1 - e.first) * SECTOR == old.size && names.contains(&e.name.as_str())
+                });
+                if !same {
+                    return Err(refused("the installation that was to be replaced is not what it was".into()));
+                }
+                t.remove(old.number);
+                replaced.push(old.number);
             }
             let first = region.start / SECTOR;
             let parts = layout_in(first, first + region.size / SECTOR - 1, &layout, unique, false);
@@ -422,6 +437,20 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, n
             let after = read_table(&dev, size / SECTOR)?;
             if !gpt::others_unchanged(&before, &after, &replaced, &nums) {
                 return Err("an existing partition changed while the new ones were added. Stopping".into());
+            }
+            if !region.replaces.is_empty() {
+                // only now, with the new table in place: a power cut before this leaves the old macOS whole, one after
+                // it leaves an unfinished installation that "Start over" knows. Every place is inside the new three.
+                note("removing the old installation");
+                for old in &region.replaces {
+                    zero(&dev, old.start, old.size.min(4 * MIB))?;
+                    zero(&dev, old.start + old.size - MIB, MIB)?;
+                }
+                for p in &parts {
+                    zero(&dev, p.first * SECTOR, ((p.last - p.first + 1) * SECTOR).min(4 * MIB))?;
+                }
+                dev.sync_all().map_err(err("flushing"))?;
+                forget_entries(&[region.replaces[0].unique], note);
             }
             nums
         }
@@ -1292,6 +1321,10 @@ fn loaders_on(all: &[Disk], target: &Disk, place: &Place, open: &dyn Fn(&Disk) -
             }
         }
     }
+    // the menu has one place for another system, so an earlier macOS of ours is only named when it is all there is
+    if found.is_empty() && unclear.is_none() {
+        found = earlier_of_ours(target, place, open, mounted, &name(target));
+    }
     known.seen.sort_unstable();
     known.seen.dedup();
     known.sizes.sort_unstable();
@@ -1300,6 +1333,34 @@ fn loaders_on(all: &[Disk], target: &Disk, place: &Place, open: &dyn Fn(&Disk) -
         known = KnownBy::default();
     }
     (found, unclear.map(|(on, old)| (on, old, known)), left_out)
+}
+
+/// The installations of ours on the drive macOS goes to that stay there. Without one of these in the menu, nothing but the
+/// PC's own boot menu starts them any more. Their size tells them apart from the new one.
+fn earlier_of_ours(target: &Disk, place: &Place, open: &dyn Fn(&Disk) -> Option<File>, mounted: &dyn Fn(&Disk, u32, &mut dyn FnMut(&Path)) -> bool, on: &str) -> Vec<Found> {
+    // (without a size: only the order of starting is changed, nothing is installed)
+    let Some(region) = (match place { Place::Beside(r) if r.size > 0 => Some(r), _ => None }) else { return vec![] };
+    let Some(dev) = open(target) else { return vec![] };
+    let entries = gpt::entries_to_look_at(&dev, target.size / SECTOR);
+    let mut found = vec![];
+    for (boot, mac) in target.installations() {
+        let (boot, mac) = (&target.parts[boot], &target.parts[mac]);
+        if boot.start < region.start + region.size && region.start < mac.start + mac.size {
+            continue;
+        }
+        let Some(e) = entries.iter().find(|e| e.number == boot.number && e.first * SECTOR == boot.start) else { continue };
+        mounted(target, e.number, &mut |at: &Path| {
+            // its loader, not its menu: a menu in a menu would ask twice
+            let path = match crate::bootmove::places(at) {
+                (true, _) => "\\EFI\\BOOT\\BOOTX64.EFI",
+                (_, true) => "\\EFI\\Anathema\\BOOTX64.EFI",
+                _ => return,
+            };
+            let loader = efi::Loader { label: efi::LABEL.to_string(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path: path.to_string(), mbr: false };
+            found.push(Found { name: format!("Earlier macOS ({}) on {on}", human_size(mac.size)), on: on.to_string(), loader, rank: KNOWN.len(), bcd: None, files_on: None, unread: false });
+        });
+    }
+    found
 }
 
 /// What a firmware knows the partitions of a drive by: each one's own id in a GPT, the drive's signature in an MBR.
@@ -1654,7 +1715,7 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     let mine = format!("Anathema on {}.", crate::model::drive_name(&disks::list(), disk));
     let list = with_efivars(efi::boot_list).unwrap_or_default();
     // beside: our drive is not being erased, and our own partition is left out by its name
-    let any = Region { start: 0, size: 0, partition: None };
+    let any = Region { start: 0, size: 0, partition: None, replaces: vec![] };
     match scan(disk, &Place::Beside(any)) {
         Scan::Several(s) => {
             *OFFERED.lock().unwrap() = s.iter().map(Found::key).collect();
@@ -1694,7 +1755,7 @@ pub fn start_macos_once(disk: &Disk, note: Note) -> Result<(), String> {
 
 /// `start`: which system to put first; None is the way back to a drive that starts by itself. Returns what to say.
 pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String, String> {
-    let any = Region { start: 0, size: 0, partition: None };
+    let any = Region { start: 0, size: 0, partition: None, replaces: vec![] };
     let other = match start {
         Some(_) => match scan(disk, &Place::Beside(any)) {
             Scan::None => return Err(format!("The other system’s start-up file was not found. {BY_HAND}")),
@@ -1777,7 +1838,7 @@ mod tests {
         let d = Disk { id: "sdx".into(), model: "T".into(), serial: "S".into(), size: sectors.len() as u64, bus, rotational: false, table: "GPT".into(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
         let other = Disk { id: "nvme0n1".into(), ..d.clone() };
         let target = if is_target { &d } else { &other };
-        let place = Place::Beside(Region { start: 0, size: 0, partition: None });
+        let place = Place::Beside(Region { start: 0, size: 0, partition: None, replaces: vec![] });
         let mounted = |_: &Disk, _: u32, look: &mut dyn FnMut(&Path)| {
             if esp.is_some() {
                 look(&files);
@@ -1787,6 +1848,52 @@ mod tests {
         let (found, unclear, left_out) = loaders_on(std::slice::from_ref(&d), target, &place, &|_| File::open(&image).ok(), &mounted, &|_| vec![]);
         let _ = (fs::remove_file(&image), fs::remove_dir_all(&files));
         (found.into_iter().map(|f| f.name.split(" on ").next().unwrap_or_default().to_string()).collect(), unclear.map(|u| u.1), !left_out.is_empty())
+    }
+
+    #[test]
+    fn an_earlier_macos_that_stays_on_the_drive_is_in_the_menu() {
+        let sectors = 1u64 << 18;
+        let at = |i: u64| (2048 + i * 40960, 2048 + i * 40960 + 4096);
+        let mut table = vec![];
+        for i in 0..2u8 {
+            let (boot, mac) = at(i as u64);
+            table.push(GptPart { kind: ESP_GUID, unique: [10 + i; 16], first: boot, last: mac - 1, name: NAME_ESP });
+            table.push(GptPart { kind: APFS_GUID, unique: [20 + i; 16], first: mac, last: mac + 32767, name: NAME_MACOS });
+        }
+        let (front, back) = gpt(sectors, [7; 16], &table);
+        let mut bytes = vec![0u8; (sectors * SECTOR) as usize];
+        bytes[..front.len()].copy_from_slice(&front);
+        let end = bytes.len() - back.len();
+        bytes[end..].copy_from_slice(&back);
+        let image = std::env::temp_dir().join(format!("anathema-two-of-ours-{}", std::process::id()));
+        fs::write(&image, &bytes).unwrap();
+        let parts = table.iter().enumerate().map(|(i, p)| {
+            let boot = p.name == NAME_ESP;
+            Part { number: i as u32 + 1, start: p.first * SECTOR, size: (p.last + 1 - p.first) * SECTOR, name: p.name.into(), kind: if boot { "EFI system" } else { "APFS" }.into(), fs: if boot { "FAT32" } else { "APFS" }.into(), our_boot: boot, unique: p.unique, label: String::new(), reserved: boot, blank: false, pending: false }
+        }).collect();
+        let d = Disk { id: "sdx".into(), model: "T".into(), serial: "S".into(), size: sectors * SECTOR, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
+        let mut loader = b"MZ anathema-xboot: ".to_vec();
+        loader.extend("\\anathema\\xkernel".encode_utf16().flat_map(u16::to_le_bytes));
+        let look = |region: Region, ours_at: &str, also: &[&str]| {
+            let files = boot_partition(&format!("two-{}", ours_at.len() + also.len()), also);
+            fs::create_dir_all(files.join(ours_at).parent().unwrap()).unwrap();
+            fs::write(files.join(ours_at), &loader).unwrap();
+            let r = loaders_on(std::slice::from_ref(&d), &d, &Place::Beside(region), &|_| File::open(&image).ok(), &|_, _, look| { look(&files); true }, &|_| vec![]);
+            fs::remove_dir_all(&files).unwrap();
+            assert!(r.1.is_none());
+            r.0.into_iter().map(|f| (f.name.split(" on ").next().unwrap().to_string(), f.loader.partition, f.loader.path)).collect::<Vec<_>>()
+        };
+        let place = |i: u64| Region { start: at(i).0 * SECTOR, size: 36864 * SECTOR, partition: None, replaces: vec![] };
+        let (first, own) = ("EFI/BOOT/BOOTX64.EFI", "EFI/Anathema/BOOTX64.EFI");
+        let name = format!("Earlier macOS ({})", human_size(32768 * SECTOR));
+        // the second is replaced: the first is offered, and the other way round
+        assert_eq!(look(place(1), first, &[]), [(name.clone(), 1, "\\EFI\\BOOT\\BOOTX64.EFI".to_string())]);
+        assert_eq!(look(place(0), first, &[]), [(name.clone(), 3, "\\EFI\\BOOT\\BOOTX64.EFI".to_string())]);
+        // its menu is what the firmware starts there: its loader is taken
+        assert_eq!(look(place(1), own, &[first]), [(name, 1, "\\EFI\\Anathema\\BOOTX64.EFI".to_string())]);
+        // nothing is installed: as before
+        assert!(look(Region { start: 0, size: 0, partition: None, replaces: vec![] }, first, &[]).is_empty());
+        fs::remove_file(&image).unwrap();
     }
 
     #[test]
@@ -1839,7 +1946,7 @@ mod tests {
             let d = Disk { id: "sdx".into(), model: "T".into(), serial: "S".into(), size: sectors.len() as u64, bus, rotational: false, table: "GPT".into(), parts: vec![], systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
             let target = Disk { id: "nvme0n1".into(), ..d.clone() };
             let ids = drive_ids(&File::open(&image).unwrap(), sectors.len() as u64 / SECTOR);
-            let unread = loaders_on(&[d], &target, &Place::Beside(Region { start: 0, size: 0, partition: None }), &|_| File::open(&image).ok(), &|_, _, _| false, &|_| vec![]).1;
+            let unread = loaders_on(&[d], &target, &Place::Beside(Region { start: 0, size: 0, partition: None, replaces: vec![] }), &|_| File::open(&image).ok(), &|_, _, _| false, &|_| vec![]).1;
             let _ = fs::remove_file(&image);
             (ids, unread.map(|u| u.2))
         };
@@ -1862,7 +1969,7 @@ mod tests {
         let known = |target: &str| {
             let all = [disk("sdx", size, false), disk("sdy", 4096 * 1024, true)];
             let open = |d: &Disk| if d.id == "sdy" { OpenOptions::new().write(true).open(&image).ok() } else { File::open(&image).ok() };
-            loaders_on(&all, &disk(target, size, false), &Place::Beside(Region { start: 0, size: 0, partition: None }), &open, &|_, _, _| false, &|_| vec![]).1.unwrap().2
+            loaders_on(&all, &disk(target, size, false), &Place::Beside(Region { start: 0, size: 0, partition: None, replaces: vec![] }), &open, &|_, _, _| false, &|_| vec![]).1.unwrap().2
         };
         assert_eq!(known("nvme0n1"), KnownBy { seen: vec![[9; 16]], sizes: vec![4096 * 1024] });
         assert_eq!(known("sdy"), KnownBy::default());
@@ -2220,7 +2327,7 @@ mod tests {
     #[test]
     fn a_failed_start_says_whether_the_drive_may_have_been_written_to() {
         let mut disk = chosen();
-        disk.parts = vec![Part { number: 1, start: MIB, size: GIB, kind: "Linux filesystem".into(), name: "somebody's".into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false }];
+        disk.parts = vec![Part { number: 1, start: MIB, size: GIB, kind: "Linux filesystem".into(), name: "somebody's".into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false }];
         let region = disk.regions().remove(0);
         let beside = Place::Beside(region.clone());
         let other = ("6", SIZE, "S1");
@@ -2244,6 +2351,54 @@ mod tests {
     }
 
     #[test]
+    fn replacing_checks_the_old_partitions_and_leaves_the_others() {
+        let mut disk = chosen();
+        let theirs = GptPart { kind: LINUX_GUID, unique: [7; 16], first: MIB / SECTOR, last: (GIB + MIB) / SECTOR - 1, name: "somebody's" };
+        let boot = GptPart { kind: ESP_GUID, unique: [8; 16], first: theirs.last + 1, last: theirs.last + GIB / SECTOR, name: NAME_ESP };
+        let mac = GptPart { kind: APFS_GUID, unique: [6; 16], first: boot.last + 1, last: boot.last + 2 * GIB / SECTOR, name: NAME_MACOS };
+        let part = |number, p: &GptPart, kind: &str, fs: &str| Part { number, start: p.first * SECTOR, size: (p.last + 1 - p.first) * SECTOR, kind: kind.into(), name: p.name.into(), fs: fs.into(), label: String::new(), reserved: number == 2, blank: false, pending: false, unique: p.unique, our_boot: number == 2 };
+        disk.parts = vec![part(1, &theirs, "Linux filesystem", ""), part(2, &boot, "EFI system", "FAT32"), part(3, &mac, "APFS", "APFS")];
+        let region = disk.regions().into_iter().find(|r| !r.replaces.is_empty()).unwrap();
+        let place = Place::Beside(region);
+        let other = ("6", SIZE, "S1");
+        // what the drive holds when it is written to: as offered, or one thing different
+        type Change = fn(&mut GptPart);
+        let cases: [(&str, Option<(usize, Change)>); 6] = [
+            ("as offered", None),
+            ("another id", Some((1, |p| p.unique = [5; 16]))),
+            ("another type", Some((1, |p| p.kind = LINUX_GUID))),
+            ("smaller", Some((2, |p| p.last -= 2048))),
+            ("moved", Some((2, |p| p.first += 2048))),
+            ("another name", Some((2, |p| p.name = "Mac HD"))),
+        ];
+        for (name, change) in cases {
+            let b = Bench::new(&format!("replace-{}", name.replace(' ', "-")), &disk, other);
+            let mut parts = vec![theirs.clone(), boot.clone(), mac.clone()];
+            if let Some((i, f)) = change {
+                f(&mut parts[i]);
+            }
+            let (front, back) = gpt(SIZE / SECTOR, [9; 16], &parts);
+            let f = OpenOptions::new().read(true).write(true).open(b.dir.join("sdx")).unwrap();
+            f.write_all_at(&front, 0).unwrap();
+            f.write_all_at(&back, (SIZE / SECTOR - 33) * SECTOR).unwrap();
+            f.write_all_at(b"somebody's files", MIB + 5000).unwrap();
+            let before = b.state("sdx");
+            let e = prepare_on(&b, &disk, small(), &place, &|_| {}).err().expect(name);
+            let after = read_table(&f, SIZE / SECTOR).unwrap();
+            let mut said = [0u8; 16];
+            f.read_exact_at(&mut said, MIB + 5000).unwrap();
+            assert_eq!(&said, b"somebody's files", "{name}");
+            if change.is_none() {
+                let used = after.used();
+                assert!(e.written && used.len() == 4 && used.iter().filter(|e| e.name == NAME_MACOS).count() == 1 && !used.iter().any(|e| e.unique == [8; 16] || e.unique == [6; 16]), "{name}: {e:?}");
+                assert_eq!(used.iter().find(|e| e.unique == [7; 16]).map(|e| (e.first, e.last)), Some((theirs.first, theirs.last)));
+            } else {
+                assert!(!e.written && e.text.contains("not what it was") && b.state("sdx") == before, "{name}: {e:?}");
+            }
+        }
+    }
+
+    #[test]
     fn an_error_that_says_nothing_about_it_counts_as_written() {
         assert!(DriveError::from("x").written && DriveError::from("x".to_string()).written);
         assert!(!DriveError::nothing_written("x").written);
@@ -2252,7 +2407,7 @@ mod tests {
     #[test]
     fn start_over_does_not_write_to_a_drive_that_took_the_name() {
         for (name, other) in OTHERS {
-            let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false };
+            let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
             let mut disk = chosen();
             disk.parts = vec![part(1, NAME_ESP, "Linux filesystem"), part(2, NAME_MACOS, "Linux filesystem"), part(3, NAME_BUILD, "Encrypted Linux")];
             assert!(disk.is_unfinished());
@@ -2267,7 +2422,7 @@ mod tests {
 
     #[test]
     fn a_start_over_that_fails_at_its_first_write_counts_as_written() {
-        let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false };
+        let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
         let mut disk = chosen();
         disk.parts = vec![part(1, NAME_ESP, "Linux filesystem"), part(2, NAME_MACOS, "Linux filesystem"), part(3, NAME_BUILD, "Encrypted Linux")];
         let mut b = Bench::new("over-read-only", &disk, ("6", SIZE, "S1"));

@@ -574,7 +574,14 @@ impl App {
     /// The chosen drive, when installing as it stands would erase what an installation that stopped was put beside.
     /// There "Start over" is the default answer, and erasing is only taken after it was ticked.
     pub fn erase_is_a_trap(&self) -> Option<Disk> {
-        self.chosen_disk().filter(|d| d.stopped_beside() && self.chosen_place() == Place::Whole)
+        self.chosen_disk().filter(|d| (d.stopped_beside() || d.can_replace()) && self.chosen_place() == Place::Whole)
+    }
+
+    /// The chosen drive, while "Start over" is what is chosen on it: the answer for a drive with an installation of ours
+    /// that never finished, until the person picks a place to install or ticks erasing. Installing around it would
+    /// leave its pieces behind.
+    pub fn starting_over(&self) -> Option<Disk> {
+        self.chosen_disk().filter(|d| crate::screens::can_start_over(d) && self.beside.is_none() && self.erase_ticked != Some(d.key()))
     }
 
     /// "Install…" can be pressed for the drive and the place that are chosen.
@@ -634,8 +641,10 @@ impl App {
     pub(crate) fn choose_disk(&mut self, d: &Disk) {
         self.erase_ticked = None;
         self.disk_choice = Some(d.id.clone());
-        self.beside = (!d.regions().is_empty()).then_some(0);
-        self.beside_region = d.regions().first().cloned();
+        // never a place that deletes something: replacing an installation is chosen by hand. After an installation
+        // that never finished, no place either: see `starting_over`
+        self.beside = d.regions().iter().position(|r| r.replaces.is_empty()).filter(|_| !crate::screens::can_start_over(d));
+        self.beside_region = self.beside.map(|i| d.regions()[i].clone());
     }
 
     /// The most macOS can get in the chosen place, and what it gets when the person does not say.
@@ -643,7 +652,7 @@ impl App {
         let d = self.chosen_disk()?;
         match self.chosen_place() {
             Place::Whole => Some((macos_room(d.size)?, macos_default(d.size)?)),
-            Place::Beside(r) => Some((macos_room_beside(r.size)?, layout_beside(r.size, None)?.macos)),
+            Place::Beside(r) => Some((macos_room_beside(r.size)?, r.layout(None)?.macos)),
         }
     }
 
@@ -669,7 +678,7 @@ impl App {
                     Some(u64::MAX) => macos_room_beside(r.size),
                     other => other,
                 };
-                layout_beside(r.size, want).or_else(|| layout_beside(r.size, None))
+                r.layout(want).or_else(|| r.layout(None))
             }
         }
     }
@@ -880,7 +889,7 @@ impl App {
             }
             if enter_free && clicked.is_none() {
                 // where installing would be the trap, "Start over" on the page is the screen's main thing
-                clicked = primary.or_else(|| (self.screen == Screen::Disk && self.erase_is_a_trap().is_some()).then_some(Act::StartOver));
+                clicked = primary.or_else(|| (self.screen == Screen::Disk && self.erase_is_a_trap().is_some_and(|d| d.stopped_beside())).then_some(Act::StartOver));
             }
             // Escape is Back where Back exists and is safe
             if escape && !open && clicked.is_none() && f.buttons.iter().any(|b| b.act == Act::Back && b.enabled) {
@@ -1192,12 +1201,20 @@ impl App {
                 if !armed {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                let layout = layout_beside(region.size, self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
-                w::modal(ctx, "beside", "Install next to what is on this drive?", 540.0, |ui| {
+                let layout = region.layout(self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
+                let replaces = !region.replaces.is_empty();
+                let title = if replaces { "Replace this macOS?" } else { "Install next to what is on this drive?" };
+                w::modal(ctx, "beside", title, 540.0, |ui| {
                     w::scroll_body(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = S12;
-                    w::notice(ui, Tone::Note, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
-                    if let Some(n) = region.partition {
+                    w::notice(ui, if replaces { Tone::Warn } else { Tone::Note }, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
+                    if replaces {
+                        w::para(ui, Type::Body, INK, "Deleted for good:");
+                        ui.spacing_mut().item_spacing.y = S4;
+                        bullet(ui, &crate::screens::what_is_replaced(&region));
+                        ui.spacing_mut().item_spacing.y = S12;
+                        w::para(ui, Type::Body, INK, "Everything else on this drive stays exactly as it is:");
+                    } else if let Some(n) = region.partition {
                         let what = disk.parts.iter().find(|p| p.number == n).map(|p| format!("{} ({})", crate::screens::part_label(p).trim_end_matches('.'), human_size(p.size))).unwrap_or_else(|| "an empty section".to_string());
                         w::para(ui, Type::Body, INK, format!("One section is replaced: {what}. It looks empty, and it is the only thing on this drive that goes. Everything else stays exactly as it is:"));
                     } else {
@@ -1205,6 +1222,10 @@ impl App {
                     }
                     ui.spacing_mut().item_spacing.y = S4;
                     let kept = crate::screens::what_is_kept(&disk, &region);
+                    let others: Vec<&str> = disk.systems.iter().map(String::as_str).filter(|s| replaces && !s.contains("Anathema")).collect();
+                    for o in &others {
+                        bullet(ui, &format!("{o}, with everything stored in it."));
+                    }
                     if kept.is_empty() {
                         bullet(ui, "Nothing: this drive has no other sections.");
                     }
@@ -1212,12 +1233,15 @@ impl App {
                         bullet(ui, k);
                     }
                     ui.spacing_mut().item_spacing.y = S12;
-                    let what = if region.partition.is_some() { "the empty section" } else { "free space" };
+                    let what = if replaces { "room on this drive" } else if region.partition.is_some() { "the empty section" } else { "free space" };
                     match layout {
                         Some(l) if l.grows_to().is_some() => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what} and gets {}. Part of that is working space while installing, which macOS takes over when it first starts.", human_size(region.size), human_size(l.macos_after()))),
                         Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and {} behind it is working space while installing, which stays empty afterwards.", human_size(region.size), human_size(l.macos), human_size(SCRATCH_SIZE))),
                         None => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}.", human_size(region.size))),
                     };
+                    if replaces {
+                        w::para(ui, Type::Body, INK2, "This can’t be undone, and it starts as soon as you confirm.");
+                    }
                     if let Some(line) = after_line(&self.snap.other, self.start_choice, &self.snap.disks) {
                         let rect = ui.scope(|ui| w::para(ui, Type::Body, INK2, &line)).response.rect;
                         w::status(ui, &line, rect);
@@ -1234,14 +1258,15 @@ impl App {
                         if r.clicked() {
                             close = true;
                         }
-                        if w::button(ui, Btn::Plain, "Install next to it", armed).clicked() {
+                        let (kind, label) = if replaces { (Btn::Danger, "Delete and install") } else { (Btn::Plain, "Install next to it") };
+                        if w::button(ui, kind, label, armed).clicked() {
                             go = true;
                         }
                     });
                 });
                 if go {
                     let sha = self.agreed_sha256.clone().unwrap_or_default();
-                    self.backend.log("info", format!("installing beside what is on {} ({}), into {} at byte {}, was confirmed on the screen", disk.model, human_size(disk.size), human_size(region.size), region.start));
+                    self.backend.log("info", format!("{} {} ({}), into {} at byte {}, was confirmed on the screen", if replaces { "replacing the installation on" } else { "installing beside what is on" }, disk.model, human_size(disk.size), human_size(region.size), region.start));
                     let macos = layout.map(|l| l.macos);
                     self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, firmware: self.agreed_firmware.clone(), macos, place: Place::Beside(region) });
                     self.dialog = Dialog::None;
