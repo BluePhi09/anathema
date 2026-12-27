@@ -1106,6 +1106,11 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
         for line in efi::snapshot(vars) {
             note(&format!("before the boot entry: {line}"));
         }
+        // an installation of ours that stays is told apart from this one in the PC's boot menu
+        let staying: Vec<[u8; 16]> = present_partitions().into_iter().filter(|p| *p != target.unique[0]).collect();
+        for n in efi::name_earlier(vars, &staying) {
+            note(&format!("UEFI boot entry Boot{n:04X} of an earlier installation is now called \"{}\"", efi::EARLIER));
+        }
         match &other {
             Scan::Several(_) => unreachable!("settled"),
             // an entry for a partition that has just been erased names nothing any more
@@ -1356,7 +1361,7 @@ fn earlier_of_ours(target: &Disk, place: &Place, open: &dyn Fn(&Disk) -> Option<
                 (_, true) => "\\EFI\\Anathema\\BOOTX64.EFI",
                 _ => return,
             };
-            let loader = efi::Loader { label: efi::LABEL.to_string(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path: path.to_string(), mbr: false };
+            let loader = efi::Loader { label: efi::EARLIER.to_string(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path: path.to_string(), mbr: false };
             found.push(Found { name: format!("Earlier macOS ({}) on {on}", human_size(mac.size)), on: on.to_string(), loader, rank: KNOWN.len(), bcd: None, files_on: None, unread: false });
         });
     }
@@ -1881,6 +1886,7 @@ mod tests {
             let r = loaders_on(std::slice::from_ref(&d), &d, &Place::Beside(region), &|_| File::open(&image).ok(), &|_, _, look| { look(&files); true }, &|_| vec![]);
             fs::remove_dir_all(&files).unwrap();
             assert!(r.1.is_none());
+            assert!(r.0.iter().all(|f| f.loader.label == crate::efi::EARLIER), "its boot entry says which one it is");
             r.0.into_iter().map(|f| (f.name.split(" on ").next().unwrap().to_string(), f.loader.partition, f.loader.path)).collect::<Vec<_>>()
         };
         let place = |i: u64| Region { start: at(i).0 * SECTOR, size: 36864 * SECTOR, partition: None, replaces: vec![] };

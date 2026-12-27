@@ -171,6 +171,8 @@ pub fn load_option(label: &str, partition: u32, first_lba: u64, sectors: u64, un
 }
 
 pub const LABEL: &str = "Anathema";
+/// What the entry of an installation that stayed beside a newer one is called, so the two can be told apart.
+pub const EARLIER: &str = "Earlier macOS";
 
 pub fn order_file() -> String {
     format!("BootOrder-{GLOBAL_VARIABLE}")
@@ -210,9 +212,27 @@ pub fn partition_of(nodes: &[(u8, u8, Vec<u8>)]) -> Option<[u8; 16]> {
     nodes.iter().find(|n| n.0 == 4 && n.1 == 1 && n.2.len() == 38 && matches!(n.2[37], 1 | 2)).map(|n| n.2[20..36].try_into().unwrap())
 }
 
-/// Whether a load option is one this installer wrote for one of these partitions: its label and its partition both say so.
+/// Whether a load option is one this installer wrote for one of these partitions: one of our names, the partition and
+/// one of our files all say so.
 pub fn is_ours(value: &[u8], partitions: &[[u8; 16]]) -> bool {
-    parse_option(value).is_some_and(|(label, nodes)| label == LABEL && partition_of(&nodes).is_some_and(|p| partitions.contains(&p)))
+    parse_option(value).is_some_and(|(label, nodes)| {
+        let ours = |f: String| [LOADER_PATH, OWN_PATH, "\\EFI\\Anathema\\BOOTX64.EFI"].iter().any(|o| o.trim_start_matches('\\').eq_ignore_ascii_case(f.trim_start_matches('\\')));
+        (label == LABEL || label == EARLIER) && partition_of(&nodes).is_some_and(|p| partitions.contains(&p)) && file_path(&nodes).is_some_and(ours)
+    })
+}
+
+/// Calls our entries for these partitions, those of installations that stay, `EARLIER`. Only the name changes.
+/// Returns the numbers renamed; one the firmware does not take stays as it is.
+pub fn name_earlier(vars: &Path, partitions: &[[u8; 16]]) -> Vec<u16> {
+    let rename = |n: u16| -> Option<u16> {
+        let value = read_value(vars, &entry_file(n)).filter(|v| is_ours(v, partitions))?;
+        let (label, _) = parse_option(&value).filter(|(l, _)| l != EARLIER)?;
+        let mut new = value[..6].to_vec();
+        new.extend(EARLIER.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        new.extend(&value[6 + (label.encode_utf16().count() + 1) * 2..]);
+        (write_var(vars, &entry_file(n), &variable(&new)).is_ok() && read_value(vars, &entry_file(n)) == Some(new)).then_some(n)
+    };
+    entry_numbers(vars).into_iter().filter_map(rename).collect()
 }
 
 /// Whether a load option names a loader file on a partition (a hard drive node and a file path): what an installed
@@ -853,6 +873,76 @@ mod tests {
         assert!(!d.join(entry_file(2)).exists() && !d.join(next_file()).exists());
         assert_eq!(fs::read(d.join(entry_file(0))).unwrap(), variable(&linux()));
         assert_eq!(fs::read(d.join(entry_file(1))).unwrap(), variable(&drive()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    fn label_of(d: &Path, n: u16) -> String {
+        parse_option(&read_value(d, &entry_file(n)).unwrap()).unwrap().0
+    }
+
+    #[test]
+    fn an_installation_that_stays_gets_a_name_of_its_own_and_nothing_else_changes() {
+        const SECOND_DRIVE: [u8; 16] = [8; 16];
+        let d = folder("earlier");
+        let at = |label: &str, unique, path| load_option(label, 3, 34_170_880, 1_048_576, unique, path);
+        // ours, as 0.1.x and later wrote it: each of the three files, on two drives, with data behind the path
+        let mut with_data = at(LABEL, OURS, LOADER_PATH);
+        with_data.extend([1, 2, 3]);
+        put(&d, &entry_file(0), &with_data);
+        put(&d, &entry_file(1), &at(LABEL, OURS, OWN_PATH));
+        put(&d, &entry_file(2), &at(LABEL, SECOND_DRIVE, "\\efi\\anathema\\bootx64.efi"));
+        // nobody else's: Windows, Linux, our name on a file or a partition that is not ours, a damaged one
+        let damaged = at(LABEL, OURS, LOADER_PATH)[..20].to_vec();
+        let foreign = [windows(), linux(), at(LABEL, OURS, "\\EFI\\ubuntu\\grubx64.efi"), at(LABEL, [9; 16], LOADER_PATH), at("Tahoe", OURS, LOADER_PATH), damaged];
+        for (i, v) in foreign.iter().enumerate() {
+            put(&d, &entry_file(3 + i as u16), v);
+        }
+        set_order(&d, &[3, 0, 4, 1]);
+        assert_eq!(name_earlier(&d, &[OURS, SECOND_DRIVE]), vec![0, 1, 2]);
+        for n in 0..3 {
+            assert_eq!(label_of(&d, n), EARLIER);
+        }
+        let mut renamed = at(EARLIER, OURS, LOADER_PATH);
+        renamed.extend([1, 2, 3]);
+        assert_eq!(fs::read(d.join(entry_file(0))).unwrap(), variable(&renamed), "only the name changes");
+        for (i, v) in foreign.iter().enumerate() {
+            assert_eq!(fs::read(d.join(entry_file(3 + i as u16))).unwrap(), variable(v), "entry {}", 3 + i);
+        }
+        assert_eq!(order_of(&d), vec![3, 0, 4, 1]);
+        assert_eq!(name_earlier(&d, &[OURS, SECOND_DRIVE]), Vec::<u16>::new(), "once is enough");
+        // erasing that installation takes its entries with it, whatever they are called by now
+        assert_eq!(remove_ours(&d, &[OURS]), vec![0, 1]);
+        for (i, v) in foreign.iter().enumerate() {
+            assert_eq!(fs::read(d.join(entry_file(3 + i as u16))).unwrap(), variable(v), "entry {}", 3 + i);
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_firmware_that_takes_no_write_keeps_the_old_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = folder("earlier-full");
+        put(&d, &entry_file(0), &ours());
+        fs::set_permissions(d.join(entry_file(0)), fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(name_earlier(&d, &[OURS]), Vec::<u16>::new());
+        assert_eq!(fs::read(d.join(entry_file(0))).unwrap(), variable(&ours()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn beside_an_earlier_macos_the_two_entries_have_two_names() {
+        let d = folder("earlier-arrange");
+        let old = [5; 16];
+        put(&d, &entry_file(0), &load_option(LABEL, 1, 2048, 1_048_576, old, LOADER_PATH));
+        set_order(&d, &[0]);
+        let other = Loader { label: EARLIER.into(), partition: 1, first_lba: 2048, sectors: 1_048_576, unique: old, path: LOADER_PATH.into(), mbr: false };
+        assert_eq!(name_earlier(&d, &[old]), vec![0]);
+        let done = arrange(&d, &own(), OURS, &other, false).unwrap();
+        assert_eq!((done.other, label_of(&d, done.other).as_str(), label_of(&d, done.ours).as_str()), (0, EARLIER, LABEL));
+        // without an entry from before, the one that is made has the name too
+        fs::remove_file(d.join(entry_file(0))).unwrap();
+        let done = arrange(&d, &own(), OURS, &other, false).unwrap();
+        assert_eq!(label_of(&d, done.other), EARLIER);
         let _ = fs::remove_dir_all(&d);
     }
 
