@@ -596,7 +596,11 @@ static void *aot_watch(void *arg) {
 __attribute__((constructor)) static void aot_watch_init(void) {
     char p[256];
     snprintf(p, sizeof p, "/usr/local/aot/watch.%s", aot_name);
-    if (access(p, F_OK) != 0) return;
+    int err = errno; /* main starts with 0 there */
+    if (access(p, F_OK) != 0) {
+        errno = err;
+        return;
+    }
     /* optional contents: "<samples> <interval ms>" (default 40 1000) */
     FILE *f = fopen(p, "r");
     if (f) {
