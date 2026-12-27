@@ -8,6 +8,8 @@
     "nobody is asked for its firmware, and a bundle may not have it or its Vulkan half. why may stay when a driver goes in.",
     "new: no real PC has run it yet. It reads the boot argument anx_off, the installer calls its card new, and a PC with that card gets a second",
     "collection without the new drivers, which the loader goes back to when three starts do not reach macOS.",
+    "screen: draws the screen with a graphics card. On a PC with that card it is on trial like a new one, but for one start only:",
+    "a start that ends in a panic is followed by one without it, with the desktop drawn by the processor.",
     "tested: pc = ran on somebody's PC; card = a real card in a virtual machine; model = only on an emulated device."
   ],
   "kexts": [
@@ -42,9 +44,9 @@
     {"kext": "AnathemaWiFi", "id": "net.summyt.anathema.wifi", "ship": "carried", "net": true, "for": "Wi-Fi as an Ethernet interface: Intel, MediaTek, Qualcomm, Atheros AR9380 and its relatives, Realtek RTL8852AE, 8852CE, 8821CE, 8822BE, 8822CE, 8723DE", "tested": "model", "why": "for trying a card; AnxWiFi80211 is the one with Wi-Fi in System Settings, and both match the same cards"},
     {"kext": "AnxWiFi80211", "id": "net.summyt.anathema.io80211", "ship": "always", "net": true, "for": "Wi-Fi: Intel, MediaTek, Qualcomm, Atheros AR9380 and its relatives, Realtek RTL8852AE, 8852CE, 8821CE, 8822BE, 8822CE, 8723DE; the firmware is fetched on the person's PC", "tested": "card", "new": true},
     {"kext": "AnathemaBTFirmware", "id": "net.summyt.anathema.btfirmware", "ship": "carried", "for": "gives Intel's, Realtek's, MediaTek's and Qualcomm Atheros's (AR3012) USB Bluetooth controllers their firmware, which is fetched on the person's PC", "tested": "model", "new": true, "why": "no real controller has had its firmware from it yet"},
-    {"kext": "NVClean", "id": "net.summyt.anathema.nvclean", "ship": "always", "for": "NVIDIA graphics: RTX 30 (GA104, GA107) and RTX 50; the firmware is fetched on the person's PC", "tested": "card"},
+    {"kext": "NVClean", "id": "net.summyt.anathema.nvclean", "ship": "always", "for": "NVIDIA graphics: RTX 30 (GA104, GA107) and RTX 50; the firmware is fetched on the person's PC", "tested": "card", "screen": true},
     {"kext": "AnathemaMetalNub", "id": "net.summyt.anathema.metalnub", "ship": "no", "for": "test route from programs to an NVIDIA card", "tested": "pc", "why": "NVClean needs no second route in an installation"},
-    {"kext": "AnathemaHSW", "id": "net.summyt.anathema.hsw", "ship": "no", "for": "graphics of Intel's 4th generation Core processors (HD 4600)", "tested": "card", "new": true, "why": "not in 0.2.0 until its run on a real PC has passed"},
+    {"kext": "AnathemaHSW", "id": "net.summyt.anathema.hsw", "ship": "no", "for": "graphics of Intel's 4th generation Core processors (HD 4600)", "tested": "card", "new": true, "screen": true, "why": "not in 0.2.0 until its run on a real PC has passed"},
     {"kext": "AnathemaPlatform", "id": "net.summyt.anathema.platform", "ship": "always", "for": "laptop battery, lid and brightness", "tested": "model"},
     {"kext": "AnathemaCPPC", "id": "net.summyt.anathema.cppc", "ship": "no", "for": "AMD processors reach their full clock sooner", "tested": "pc", "why": "it ran on one processor, a Ryzen AI 7 350; the laptop stick (M27_LAPTOP=1) has it"},
     {"kext": "AnathemaUSBConsole", "id": "net.summyt.anathema.usbconsole", "ship": "no", "for": "a console on a USB serial adapter", "tested": "model", "why": "a tool for developers"},

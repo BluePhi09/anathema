@@ -35,6 +35,8 @@ pub struct Kext {
     pub net: bool,
     /// no real PC has run it yet
     pub new: bool,
+    /// draws the screen with a graphics card: the PC can do without it, and a person can't see what went wrong
+    pub screen: bool,
     /// why it is not in every installation
     pub why: String,
     /// pc, card or model: the best thing it has run on
@@ -44,6 +46,11 @@ pub struct Kext {
 impl Kext {
     pub fn folder(&self) -> String {
         format!("{}.kext", self.name)
+    }
+
+    /// The first starts with it are on trial: the installer lays a collection without it beside the other one.
+    pub fn on_trial(&self) -> bool {
+        self.new || self.screen
     }
 }
 
@@ -60,7 +67,7 @@ fn parse(text: &str) -> Result<Vec<Kext>> {
             Some("no") => Ship::No,
             o => bail!("{name}: ship is {o:?}"),
         };
-        Ok(Kext { id: s(e, "id"), ship, net: e["net"] == true, new: e["new"] == true, why: s(e, "why"), tested: s(e, "tested"), name })
+        Ok(Kext { id: s(e, "id"), ship, net: e["net"] == true, new: e["new"] == true, screen: e["screen"] == true, why: s(e, "why"), tested: s(e, "tested"), name })
     }).collect()
 }
 
@@ -130,7 +137,7 @@ fn class_matches(assets: &Path, k: &Kext) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// The new drivers that will start on this PC, whose cards are `pci` and `classes`; on a PC nobody could ask (None) that is all of
+/// The drivers on trial ([`Kext::on_trial`]) that will start on this PC, whose cards are `pci` and `classes`; on a PC nobody could ask (None) that is all of
 /// them. Only cards count: a USB adapter that stops the start can be pulled out.
 pub fn untried(assets: &Path, pci: Option<&[(u16, u16)]>, classes: &[u32]) -> Vec<&'static str> {
     untried_of(linkable(), assets, pci, classes)
@@ -140,7 +147,12 @@ fn untried_of<'a>(list: impl Iterator<Item = &'a Kext>, assets: &Path, pci: Opti
     let here = |k: &Kext| {
         cards(assets, k).iter().any(|c| pci.is_none_or(|p| p.contains(c))) || pci.is_some() && class_matches(assets, k).iter().any(|(want, mask)| classes.iter().any(|c| (c << 8) & mask == want & mask))
     };
-    list.filter(|k| k.new && has(assets, &k.name) && here(k)).map(|k| k.name.as_str()).collect()
+    list.filter(|k| k.on_trial() && has(assets, &k.name) && here(k)).map(|k| k.name.as_str()).collect()
+}
+
+/// Is one of these drivers, by name, one that draws the screen?
+pub fn draws_the_screen<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
+    names.any(|n| all().iter().any(|k| k.screen && k.name == n))
 }
 
 /// `assets --assets DIR`: may an installer image be made with these? For the scripts that package one.

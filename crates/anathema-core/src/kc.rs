@@ -180,13 +180,13 @@ const NET_UNDEFER: [&str; 2] = ["com.apple.driver.usb.cdc", "com.apple.driver.us
 /// kernel memory more every minute, and a device tree that stays busy. The kernel does not need that device, it has RDRAND.
 const VIRTIO_PCI_MATCH: &str = "0x10001af4&0xfffcffff 0x10041af4 0x10061af4&0xfffeffff 0x10081af4&0xfff8ffff \
      0x10401af4&0xfffcffff 0x10451af4 0x10461af4&0xfffeffff 0x10481af4&0xfff8ffff 0x10501af4&0xfff0ffff 0x10601af4&0xffe0ffff";
-/// In the kernel step's folder: the collection without the drivers no real PC has run (kexts.json, "new").
+/// In the kernel step's folder: the collection without the drivers no real PC has run (kexts.json, "new") and those that draw the screen ("screen").
 const TRIED_COLLECTION: &str = "xkc-tried.bin";
 const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 13;
+const LINK_REV: u32 = 14;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -706,7 +706,7 @@ pub fn build(ctx: &Ctx, made: &Path, out: &Path) -> Result<()> {
     let _ = fs::remove_file(out.join(TRIED_COLLECTION));
     let untried = kexts::untried(&ctx.assets, ctx.pci.as_deref(), &ctx.classes);
     if !untried.is_empty() {
-        ev::log(format!("not on a real PC yet: {}. A second collection goes along without the new drivers", untried.join(", ")));
+        ev::log(format!("on trial on this PC: {}. A second collection goes along without the drivers on trial", untried.join(", ")));
         // the way the installed system's driver manager makes it, should the loader have gone back to it
         let less = record.without_new.as_ref().context("the parts know no collection without the new drivers")?;
         parts::leave_out(&work, &less.drivers)?;
@@ -722,9 +722,9 @@ pub fn build(ctx: &Ctx, made: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The drivers that the second collection does without: all that no real PC has run, not only those with a card here.
+/// The drivers that the second collection does without: all that are on trial, not only those with a card here.
 fn new_drivers(have: &[&kexts::Kext]) -> Vec<String> {
-    have.iter().filter(|k| k.new).map(|k| k.id.clone()).collect()
+    have.iter().filter(|k| k.on_trial()).map(|k| k.id.clone()).collect()
 }
 
 /// The RAID ids of `overrides` are in both collections, so what keeps a RAID's member drives from being mounted has to be too.
@@ -762,10 +762,13 @@ fn spare_collection(a: &Path) -> Result<()> {
 /// A PC with the card of a new driver: the loader's net under updates (anathema-xboot's update.rs) holds the first starts.
 /// If three of them do not reach macOS, it puts the collection without the new drivers in place. At the first one that
 /// does, the companion's helper turns the file into `update-undo`, and that collection is the spare.
+/// With a driver that draws the screen the count begins at two: one failed start, and the next one is a desktop drawn
+/// without the card. A person in front of a dark screen does not try three times.
 fn way_back(a: &Path, tried: &Path, untried: &str) -> Result<()> {
     fs::copy(tried, a.join("xkc.bin.prev"))?;
     let v = anathema_rootapply::SYSTEM_VERSION;
-    fs::write(a.join("update-pending"), format!("version={v}\nprevious={v}\ntries=0\ntarget=anathema/xkc.bin\nnew-drivers={untried}\nend\n"))?;
+    let tries = if kexts::draws_the_screen(untried.split(',')) { 2 } else { 0 }; // of the loader's MAX_TRIES, 3
+    fs::write(a.join("update-pending"), format!("version={v}\nprevious={v}\ntries={tries}\ntarget=anathema/xkc.bin\nnew-drivers={untried}\nend\n"))?;
     Ok(())
 }
 
@@ -961,6 +964,29 @@ mod tests {
         way_back(&a, &d.join("tried"), "AnathemaMSK").unwrap();
         assert_eq!(undo_damaged(&mut esp, |kc| kc == b"without", &mut log), Outcome::RolledBack, "{log}");
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// NVClean and AnathemaHSW: one start that ends in a panic, and the next one goes on without them
+    #[test]
+    fn a_graphics_driver_that_stops_the_start_is_left_out_at_the_next_one() {
+        use anathema_xboot::update::{check, Outcome};
+        let all: Vec<&kexts::Kext> = kexts::all().iter().collect();
+        for name in ["NVClean", "AnathemaHSW"] {
+            let k = all.iter().find(|k| k.name == name).unwrap();
+            assert!(k.on_trial() && new_drivers(&all).contains(&k.id), "{name}");
+            let d = std::env::temp_dir().join(format!("anx-screen-{name}-{}", std::process::id()));
+            let a = d.join("anathema");
+            fs::create_dir_all(&a).unwrap();
+            fs::write(a.join("xkc.bin"), b"with the graphics driver").unwrap();
+            fs::write(d.join("tried"), b"without").unwrap();
+            way_back(&a, &d.join("tried"), &format!("AnathemaMSK,{name}")).unwrap();
+            let (mut esp, mut log) = (Dir(d.clone()), String::new());
+            assert!(matches!(check(&mut esp, &mut log), Outcome::Counted(_)), "{log}");
+            assert_eq!(fs::read(a.join("xkc.bin")).unwrap(), b"with the graphics driver");
+            assert_eq!(check(&mut esp, &mut log), Outcome::RolledBack, "{log}");
+            assert_eq!(fs::read(a.join("xkc.bin")).unwrap(), b"without");
+            fs::remove_dir_all(&d).unwrap();
+        }
     }
 
     /// AppleKeyStore is linked, and a link that would send its entitlement question to the stub stops the build

@@ -272,7 +272,7 @@ fn roll_back(esp: &mut impl Esp, p: &Pending, text: &str, log: &mut String) -> O
     let _ = if p.damaged {
         writeln!(log, "the kext collection of {} is damaged: going back to {}", p.version, p.previous)
     } else if let Some(d) = p.new_drivers {
-        writeln!(log, "{} did not start {MAX_TRIES} times with new drivers ({d}): going on without them", p.version)
+        writeln!(log, "{} did not start with the drivers on trial ({d}): going on without them", p.version)
     } else {
         writeln!(log, "update {} did not start {MAX_TRIES} times: going back to {}", p.version, p.previous)
     };
