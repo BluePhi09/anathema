@@ -396,15 +396,15 @@ unsigned Translator::pieceOf(unsigned scalarBits, uint64_t align)
 	return n;
 }
 
-// kernels on cards that end the program's channel when a vector isn't aligned to its size (Options::splitUnaligned): whether
+// kernels on cards that end the program's channel or read the wrong bytes when a vector isn't aligned to its size (Options::splitUnaligned): whether
 // the address keeps the alignment the code promises; 0: nothing to ask. unit: the bytes a piece has when it doesn't. The constant
 // address space keeps its promise by Metal's own rule for bind offsets (Metal Feature Set Tables, "minimum constant buffer offset alignment")
 Id Translator::keepsAlign(Type *t, unsigned as, Id addr, uint64_t align, unsigned &unit)
 {
 	const uint64_t size = DL.getTypeStoreSize(t);
 	unit = std::min<unsigned>(4, (unsigned)DL.getTypeStoreSize(t->getScalarType()));
-	const uint64_t need = std::min<uint64_t>({align, 16, PowerOf2Ceil(size)});
-	if (!opt.splitUnaligned || stage != Stage::Kernel || as == 2 || t->isPtrOrPtrVectorTy() || need <= unit)
+	const uint64_t need = std::min<uint64_t>({align, opt.splitUnaligned, PowerOf2Ceil(size)});
+	if (stage != Stage::Kernel || as == 2 || t->isPtrOrPtrVectorTy() || need <= unit)
 		return 0;
 	return b.op(spv::OpIEqual, tBool, {b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpUConvert, tU32, {addr}), b.cU32((uint32_t)need - 1)}), b.cU32(0)});
 }

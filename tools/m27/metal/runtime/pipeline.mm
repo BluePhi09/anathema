@@ -48,7 +48,9 @@ air2spv::Options anaTranslatorOptions(AnaVk *vk)
 	// Apple's and AMD's GPUs read a float4 at any multiple of 4, and programs count on it (llama.cpp's norms of a view, MPSGraph's
 	// reductions). NVIDIA's end the channel instead (Xid 13, "Misaligned Address"), and Mesa's NVK believes the Aligned of
 	// SPIR-V (nak_mem_access_size_align in nak_nir.c)
-	opt.splitUnaligned = vk->props.vendorID == 0x10de;
+	// Intel's read any multiple of 4, but Mesa reads and writes a half4 or uchar4 as whole words when it is promised to begin at one,
+	// and the hardware drops the address's last two bits (get_mem_access_size_align in elk_nir.c and brw_nir.c)
+	opt.splitUnaligned = vk->props.vendorID == 0x10de ? 16 : vk->props.vendorID == 0x8086 ? 4 : 0;
 	opt.minLod = vk->features.shaderResourceMinLod;
 	opt.gatherExtended = vk->features.shaderImageGatherExtended;
 	opt.geometry = vk->features.geometryShader;
@@ -75,7 +77,7 @@ air2spv::Options anaTranslatorOptions(AnaVk *vk)
 	if ([off containsObject:@"int8"]) opt.int8 = false;
 	if ([off containsObject:@"int16"]) opt.int16 = false;
 	if ([off containsObject:@"float64"]) opt.float64 = false;
-	if ([off containsObject:@"unaligned"]) opt.splitUnaligned = !opt.splitUnaligned;
+	if ([off containsObject:@"unaligned"]) opt.splitUnaligned = opt.splitUnaligned ? 0 : 16;
 	if ([off containsObject:@"bounds"]) opt.boundsChecks = false;
 	return opt;
 }

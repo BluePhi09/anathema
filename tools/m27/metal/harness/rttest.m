@@ -1264,6 +1264,8 @@ int main(int argc, char **argv)
 		if (want(only, 66)) { // vectors at addresses that keep only their components' alignment: llama.cpp's norms of a view. NVIDIA's cards end the channel for it
 			id<MTLBuffer> o = buf(25616), a = buf(25616), k = buf(4);
 			int bad = 0, dead = 0;
+			char at[97] = {0}; // which bytes of a row were ever wrong: tells the type
+			memset(at, '.', 96);
 			for (uint32_t off = 0; off < 16; off += 4) {
 				for (int i = 0; i < 6404; i++) ((float *)a.contents)[i] = i + 1;
 				memset(o.contents, 0, 25616);
@@ -1281,9 +1283,11 @@ int main(int argc, char **argv)
 					memset(w + 44, 0, 4);
 					memcpy(w + 48, x + 48, 12), memcpy(w + 60, "\0\0\0", 4), memcpy(w + 64, x + 64, 32);
 					bad += memcmp(w, y, 60) || memcmp(w + 64, y + 64, 32);
+					for (int j = 0; j < 96; j++)
+						if ((j < 60 || j >= 64) && w[j] != y[j]) at[j] = 'x';
 				}
 			}
-			result(66, !bad && !dead, @"%d of 1024 wrong, %d of 4 command buffers failed", bad, dead);
+			result(66, !bad && !dead, @"%d of 1024 wrong, %d of 4 command buffers failed%s%s", bad, dead, bad ? ", bytes " : "", bad ? at : "");
 		}
 		if (want(only, 67)) { // a kernel that needs more private memory than any before it is submitted while an earlier one still works on its own
 			enum { N = 4096 };
