@@ -3,6 +3,7 @@
  * functions are already native x86_64; this only moves arguments between the two ABIs. */
 #include "aot.h"
 #include "aot_pop.h"
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,14 +154,18 @@ static int aot_log_open(void) {
 /* Diagnostics go to stderr and, with crash details on (launchd jobs often have no stderr), are appended to
  * /tmp/m27aot.log as well. */
 void aot_err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void aot_err_(const char *buf, int n);
 void aot_err(const char *fmt, ...) {
     char buf[1024];
+    int err = errno;
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    if (n < 0) return;
-    if (n > (int)sizeof buf - 1) n = sizeof buf - 1;
+    if (n >= 0) aot_err_(buf, n > (int)sizeof buf - 1 ? (int)sizeof buf - 1 : n);
+    errno = err;
+}
+static void aot_err_(const char *buf, int n) {
     write(2, buf, n);
     if (!aot_in_crash && !aot_note[0] && !strncmp(buf, "m27aot[", 7)) {
         int k = n < (int)sizeof aot_note - 1 ? n : (int)sizeof aot_note - 1;
@@ -1268,10 +1273,18 @@ static const char *trace_str(u64 a, char *out, size_t cap) {
     out[i] = 0;
     return out;
 }
+/* errno is the program's: this runs in the first generic call, which can be the __error() that reads it (a refused
+ * mmap(MAP_JIT) read as ENOENT, from the open here, in place of EPERM). The same holds for aot_err. */
+static void trace_init_(void);
 static void trace_init(void) {
     static int done;
     if (done) return;
     done = 1;
+    int err = errno;
+    trace_init_();
+    errno = err;
+}
+static void trace_init_(void) {
     narrow_on = getenv("M27AOT_NARROW_LOG") != NULL;
     const char *e = getenv("M27AOT_TRACE"); /* "lo hi": image offsets of the calling code to trace */
     if (e) {
