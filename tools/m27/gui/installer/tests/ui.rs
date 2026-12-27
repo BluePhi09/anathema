@@ -291,6 +291,8 @@ fn stray_input_during_an_installation_does_not_change_its_outcome() {
         // slow enough that a busy machine (frames take longer, the fake core does not) still gets its input in
         let mut st = stage("speed=160");
         to_disk_screen(&mut st);
+        // the download stands until enough has been thrown at it: a busy PC draws few frames in the time it takes
+        st.sim.hold_download();
         confirm_and_fill_account(&mut st);
         let mut frames = 0u64;
         while st.app.backend.state(|s| s.install.phase) == Phase::Running {
@@ -328,6 +330,9 @@ fn stray_input_during_an_installation_does_not_change_its_outcome() {
                 dialogs_seen += 1;
             }
             frames += 1;
+            if frames == 40 {
+                st.sim.release_download();
+            }
             std::thread::sleep(std::time::Duration::from_millis(1));
             assert!(frames < 200_000, "the installation never ended");
         }
@@ -699,6 +704,7 @@ fn a_phone_that_is_plugged_in_again_is_used_again_and_the_download_goes_on() {
         st.wait("the phone's connection", |s| s.net.ready()).unwrap();
         to_disk_screen(&mut st);
         st.sim.hold_download();
+        st.sim.keep_trying();
         confirm_and_fill_account(&mut st);
         st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.done > 0)).unwrap();
         st.sim.set_internet(false);
@@ -817,6 +823,7 @@ fn settings_by_hand_work_while_wifi_is_still_being_scanned() {
     st.type_text("10.20.0.1");
     assert!(st.app.backend.state(|s| s.net.wifi.scanning), "the scan is still running when the settings are sent");
     assert!(st.click("Use these settings"));
+    st.sim.release_wifi();
     st.wait("the network", |s| s.net.ready()).unwrap();
     assert_eq!(st.app.backend.state(|s| s.net.ip.address.clone()), "10.20.0.57");
 }
@@ -845,6 +852,7 @@ fn settings_by_hand_sent_during_a_wifi_join_are_used_next() {
     st.type_text("10.20.0.1");
     assert!(st.app.backend.state(|s| s.net.wifi.joining.is_some()), "the join is still under way when the settings are sent");
     assert!(st.click("Use these settings"));
+    st.sim.release_wifi();
     st.wait("the network", |s| s.net.ready()).unwrap();
     assert_eq!(st.app.backend.state(|s| s.net.ip.address.clone()), "10.20.0.57");
 }
@@ -1708,6 +1716,7 @@ fn to_region_page(st: &mut Stage) {
     assert!(st.click("500 GB Samsung drive"));
     assert!(st.click("Install…"));
     st.step_dt(vec![], 2.5);
+    st.settle();
     assert!(st.click("Erase and install"));
     assert_eq!(st.app.screen, Screen::Region);
 }
@@ -2023,6 +2032,7 @@ fn after_start_over_the_drive_is_not_left_on_erase() {
     let mut st = cut_page("speed=900,cut=full", CUT);
     assert!(st.click("Start over…"));
     st.step_dt(vec![], 2.5);
+    st.settle();
     assert!(st.click("Erase it"));
     st.wait("our partitions are gone", |s| matches!(s.start_over, StartOver::Done(_))).unwrap();
     assert!(st.click("Close"));
@@ -2275,6 +2285,7 @@ fn the_last_page_asks_for_the_installers_drive_and_sees_it_go() {
     assert!(says(&st, "The installer’s USB drive is out. Choose Restart.") && !says(&st, "Take out the installer"));
     // never in the way: Restart is taken whether the drive is in or not
     st.step_dt(vec![], 2.5);
+    st.settle();
     assert!(st.click("Restart"));
     let st = done("speed=900,netstart");
     assert!(!says(&st, "USB drive now") && !says(&st, "take out its USB drive"));

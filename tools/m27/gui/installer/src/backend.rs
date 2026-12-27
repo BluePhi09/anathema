@@ -1288,7 +1288,7 @@ impl Run<'_> {
                 *unanswered = None;
             } else if away {
                 return true;
-            } else if unanswered.get_or_insert(asked).elapsed() >= real(GIVE_UP) {
+            } else if unanswered.get_or_insert(asked).elapsed() >= real(GIVE_UP) && !self.sh.platform.keeps_trying() {
                 return false;
             } else if asked.elapsed() >= real(ASK_AGAIN) {
                 return true;

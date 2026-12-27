@@ -13,6 +13,10 @@ pub struct Pci {
     pub vendor: u16,
     pub device: u16,
     pub name: String,
+    /// the PCI domain; Linux puts what is behind an Intel VMD in one from 0x10000 up
+    pub domain: u32,
+    /// NVMe drives an Intel AHCI/RAID controller hides behind itself (Linux's `remapped_nvme`)
+    pub remapped: u32,
 }
 
 #[derive(Debug, Default)]
@@ -109,16 +113,22 @@ pub fn pci() -> Option<Vec<(u16, u16)>> {
 const ROUTED_XHCI: [u16; 5] = [0x1e31, 0x8c31, 0x9c31, 0x8cb1, 0x9cb1];
 
 /// The rows of the check for a PC's PCI functions: (kind, function, status, detail).
-fn judged<'a>(rules: &Value, pci: &'a [Pci]) -> Vec<(&'static str, &'a Pci, String, String)> {
+fn judged<'a>(rules: &Value, pci: &'a [Pci], laptop: bool) -> Vec<(&'static str, &'a Pci, String, String)> {
     let xhci = pci.iter().any(|p| p.class == 0x0C0330);
     let routed = pci.iter().any(|p| p.class == 0x0C0330 && p.vendor == 0x8086 && ROUTED_XHCI.contains(&p.device));
+    // What is behind a VMD is judged by the VMD's row: its own NVMe row would call a drive usable that only our driver
+    // lets macOS see.
+    let vmd = pci.iter().any(|p| p.vendor == 0x8086 && p.class >> 8 == 0x0104);
     pci.iter()
+        .filter(|p| !(vmd && p.domain >= 0x10000))
         .filter_map(|p| {
             let kind = match p.class >> 8 {
                 0x0101 | 0x0104 | 0x0106 | 0x0107 | 0x0108 => "storage",
                 0x0200 | 0x0280 => "network",
                 0x0300 | 0x0302 | 0x0380 => "gpu",
                 0x0401 | 0x0403 => "audio",
+                // AMD's audio coprocessor: a desktop's processor has one too, with no microphone behind it
+                0x0480 if laptop && p.vendor == 0x1022 && p.device == 0x15e2 => "audio",
                 0x0805 => "card_reader",
                 0xFF00 if p.vendor == 0x10ec && p.device >> 8 == 0x52 => "card_reader", // Realtek's own readers have no class
                 _ if p.vendor == 0x1180 && matches!(p.device, 0xe822 | 0xe823) => "card_reader", // Ricoh's come with other classes too
@@ -130,7 +140,7 @@ fn judged<'a>(rules: &Value, pci: &'a [Pci]) -> Vec<(&'static str, &'a Pci, Stri
                 },
                 _ => return None,
             };
-            let facts = json!({"class": p.class >> 8, "progif": p.class & 0xFF, "vendor": p.vendor, "device": p.device, "xhci": xhci});
+            let facts = json!({"class": p.class >> 8, "progif": p.class & 0xFF, "vendor": p.vendor, "device": p.device, "xhci": xhci, "remapped": p.remapped > 0});
             let (s, d) = judge(rules, kind, &facts);
             Some((kind, p, s, d))
         })
@@ -183,7 +193,7 @@ pub fn run() -> Result<()> {
         Some(true) => item("secure-boot", "Secure Boot on", "partial", "If Windows uses BitLocker, save its recovery key first. Then turn Secure Boot off in the firmware setup"),
         None => item("secure-boot", "Secure Boot", "unknown", "If Windows uses BitLocker, save its recovery key first. Secure Boot must be off"),
     }
-    for (kind, p, s, d) in judged(&rules, &hw.pci) {
+    for (kind, p, s, d) in judged(&rules, &hw.pci, hw.laptop) {
         let name = if p.name.is_empty() { format!("{:04x}:{:04x}", p.vendor, p.device) } else { format!("{} [{:04x}:{:04x}]", p.name, p.vendor, p.device) };
         item(kind, &name, &s, &d);
     }
@@ -219,7 +229,9 @@ fn probe() -> Result<Hardware> {
     };
     for e in fs::read_dir("/sys/bus/pci/devices").into_iter().flatten().flatten() {
         let hex = |f: &str| fs::read_to_string(e.path().join(f)).ok().and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()).unwrap_or(0);
-        hw.pci.push(Pci { class: hex("class"), vendor: hex("vendor") as u16, device: hex("device") as u16, name: String::new() });
+        let domain = e.file_name().to_str().and_then(|n| u32::from_str_radix(n.split(':').next()?, 16).ok()).unwrap_or(0);
+        let remapped = fs::read_to_string(e.path().join("remapped_nvme")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        hw.pci.push(Pci { class: hex("class"), vendor: hex("vendor") as u16, device: hex("device") as u16, name: String::new(), domain, remapped });
     }
     hw.laptop = fs::read_to_string("/sys/class/dmi/id/chassis_type").ok().and_then(|t| t.trim().parse().ok()).is_some_and(is_laptop);
     hw.pci.sort_by_key(|p| (p.class, p.vendor, p.device));
@@ -426,8 +438,8 @@ mod tests {
             // a driver the list leaves out of installations is no driver
             let kext = driver.filter(|d| *d != "Apple").map(|d| kexts::all().iter().find(|k| k.name == d).unwrap());
             let here = driver.is_some() && kext.is_none_or(|k| kexts::linkable().any(|l| l.name == k.name));
-            let pci = [Pci { class, vendor, device, name: String::new() }];
-            let (_, _, status, detail) = judged(&rules, &pci).pop().unwrap_or_else(|| panic!("no row for {class:06x} {vendor:04x}:{device:04x}"));
+            let pci = [Pci { class, vendor, device, ..Default::default() }];
+            let (_, _, status, detail) = judged(&rules, &pci, false).pop().unwrap_or_else(|| panic!("no row for {class:06x} {vendor:04x}:{device:04x}"));
             let works = matches!(status.as_str(), "supported" | "partial");
             // "we don't know" for hardware nothing drives is as wrong as "works"
             assert!(works == here && (here || status == "unsupported"), "{class:06x} {vendor:04x}:{device:04x}: the page says {status} ({detail}), the driver: {driver:?}, installed: {here}");
@@ -437,11 +449,47 @@ mod tests {
         }
     }
 
+    /// PCs as Linux lists them: a drive macOS can't see is never called usable, and AMD's audio coprocessor has its row.
+    #[test]
+    fn hidden_drives_and_amd_audio_are_said() {
+        let rules: Value = serde_json::from_str(COMPAT).unwrap();
+        let f = |class, vendor, device| Pci { class, vendor, device, ..Default::default() };
+        let rows = |rules: &Value, pci: &[Pci]| judged(rules, pci, true).into_iter().filter(|r| matches!(r.0, "storage" | "audio")).map(|(_, p, s, d)| (p.device, s, d)).collect::<Vec<_>>();
+        // an 11th generation laptop with VMD on: Linux shows the NVMe in VMD's own domain
+        let vmd = [f(0x010400, 0x8086, 0x9a0b), Pci { domain: 0x10000, ..f(0x010802, 0x144d, 0xa809) }];
+        let r = rows(&rules, &vmd);
+        assert!(r.len() == 1 && r[0].0 == 0x9a0b && r[0].1 == "partial" && r[0].2.contains(": new, "), "{r:?}");
+        // a version without the driver (what names_a_left_out_driver does to the row)
+        let mut without = rules.clone();
+        without["storage"].as_array_mut().unwrap().retain(|r| !r["detail"].as_str().unwrap().contains("(AnathemaVMD)"));
+        let r = rows(&without, &vmd);
+        assert!(r.len() == 1 && r[0].1 == "unsupported" && r[0].2.starts_with("RAID mode"), "{r:?}");
+        // an NVMe outside the VMD keeps its row
+        assert_eq!(rows(&rules, &[f(0x010400, 0x8086, 0x9a0b), f(0x010802, 0x144d, 0xa808)]).len(), 2);
+        // Intel RST that swallows the NVMe: nothing but the RAID controller is listed
+        for (class, device) in [(0x010400, 0x2822), (0x010400, 0x282a), (0x010601, 0xa352)] {
+            let r = rows(&rules, &[Pci { remapped: 1, ..f(class, 0x8086, device) }]);
+            assert!(r[0].1 == "unsupported" && r[0].2.starts_with("NVMe drive hidden"), "{device:04x} {r:?}");
+        }
+        assert_eq!(rows(&rules, &[f(0x010400, 0x8086, 0x2822)])[0].1, "supported");
+        // AMD RAID mode: the drives show up as AMD's RAID functions; a card of another maker has no BIOS switch to AHCI
+        for device in [0x7917, 0x43bd, 0xb000] {
+            let r = rows(&rules, &[f(0x010400, 0x1022, device)]);
+            assert!(r[0].1 == "unsupported" && r[0].2.starts_with("RAID mode"), "{device:04x} {r:?}");
+        }
+        assert!(rows(&rules, &[f(0x010400, 0x1000, 0x005d)])[0].2.starts_with("RAID card"));
+        // an AMD laptop: HD Audio for the speakers, the coprocessor beside it for the microphones
+        let r = rows(&rules, &[f(0x040300, 0x1022, 0x15e3), f(0x048000, 0x1022, 0x15e2)]);
+        assert!(r.len() == 2 && r[0].1 == "partial" && r[1].1 == "unsupported" && r[1].2.starts_with("AMD audio coprocessor"), "{r:?}");
+        // a desktop with the same coprocessor has no built-in microphone to lose
+        assert!(judged(&rules, &[f(0x048000, 0x1022, 0x15e2)], false).is_empty());
+    }
+
     #[test]
     fn old_usb_controllers_are_judged_by_what_else_the_pc_has() {
         let rules: Value = serde_json::from_str(COMPAT).unwrap();
-        let usb = |class, device| Pci { class, vendor: 0x8086, device, name: String::new() };
-        let of = |pci: &[Pci]| judged(&rules, pci).into_iter().map(|(_, p, s, _)| (p.class, s)).collect::<Vec<_>>();
+        let usb = |class, device| Pci { class, vendor: 0x8086, device, ..Default::default() };
+        let of = |pci: &[Pci]| judged(&rules, pci, false).into_iter().map(|(_, p, s, _)| (p.class, s)).collect::<Vec<_>>();
         // Haswell: the loader routes the ports away from EHCI
         assert_eq!(of(&[usb(0x0c0320, 0x8c26), usb(0x0c0330, 0x8c31)]), [(0x0c0330, "supported".to_string())]);
         // another xHCI beside EHCI: those ports are AnathemaUSB2's
