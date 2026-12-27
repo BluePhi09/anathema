@@ -191,6 +191,9 @@ const CSIGS: &[(&str, &str)] = &[
     // the token comes first: on the x86_64 stack its place among the arguments can't be seen, but gamed has its address in
     // x0. Read from x2 (the team out-pointer, NULL) it crashed gamed at every new connection.
     ("CPCopyBundleIdentifierAndTeamFromAuditToken", "CK^v^v"), ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
+    // airportd asks this about every client. Untyped, the check read stack leftovers as the token and failed with 100003
+    // (ESRCH) for all of them, so airportd took Apple's own tools and System Settings for foreign programs.
+    ("CWFIsCodesignedByApple", "CK"),
     ("tcc_authorization_check_audit_token_with_indirect_object", "^v^vK^v^v"),
     ("sandbox_container_path_for_audit_token", "iK^v^v"),
     ("sandbox_query_user_intent_for_process_with_audit_token", "iK^vI^v^v"),
@@ -2431,6 +2434,7 @@ mod bundle_csig_tests {
         assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
         assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
         assert_eq!(csig("CPCopyBundleIdentifierAndTeamFromAuditToken").unwrap(), format!("C{k}^v^v"));
+        assert_eq!(csig("CWFIsCodesignedByApple").as_deref(), Some(format!("C{k}").as_str()));
         assert_eq!(csig("TCCCreateIndirectObjectIdentityFromAuditToken").unwrap(), format!("^v{k}"));
         // main's entries win where both branches had one: the token first for the sandbox checks
         assert!(csig("sandbox_check_network").unwrap().starts_with(&format!("i{k}")));
