@@ -36,6 +36,9 @@ pub const SLEEP_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/gue
 // Starts airportd anew when our Wi-Fi interface has come back; launchd starts it when there is one (tools/m27/r273/wifireturn).
 pub const WIFI_RETURN: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-wifi-return");
 pub const WIFI_RETURN_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wifi-return.plist");
+/// Keeps audiomxd from spinning at the login window; the file says why.
+pub const LOGIN_AUDIO_PL: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-login-audio.pl");
+pub const LOGIN_AUDIO_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.login-audio.plist");
 /// At login, once per account: Apple's own call chooses the default picture, so that Settings shows its name and preview.
 /// The picture the login window shows, before a login and after a logout: Apple's link names a HEIC with full colour
 /// resolution (4:4:4). Without Metal WindowServer draws only 4:2:0 video surfaces and leaves a hole for every other one, so
@@ -744,6 +747,13 @@ impl Applier {
         say(&format!("installed {}", rel(np)));
         let np = "/System/Library/LaunchDaemons/net.summyt.anathema.wifi-return.plist";
         self.t.write_bytes(np, WIFI_RETURN_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        say("== a quiet login window: audiomxd spins while nobody is logged in");
+        let np = "/Library/Anathema/anathema-login-audio";
+        self.t.write_bytes(np, LOGIN_AUDIO_PL.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        let np = "/System/Library/LaunchDaemons/net.summyt.anathema.login-audio.plist";
+        self.t.write_bytes(np, LOGIN_AUDIO_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
 
         say("== no SMC: PerfPowerServices spins");

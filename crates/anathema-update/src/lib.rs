@@ -25,6 +25,8 @@ pub mod home;
 #[cfg(unix)]
 pub mod layer;
 pub mod logs;
+#[cfg(unix)]
+pub mod login_audio;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod macho;

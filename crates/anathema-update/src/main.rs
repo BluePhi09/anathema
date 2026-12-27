@@ -199,6 +199,12 @@ fn every_start(root: &std::path::Path) {
             Ok(false) => {}
             Err(e) => eprintln!("writing the sleep switch's job: {e}"),
         }
+        // the job that keeps the login window quiet, on systems installed before it (login_audio.rs)
+        match anathema_update::login_audio::write_job(root) {
+            Ok(true) => load_job(root, anathema_update::login_audio::LABEL, |run| anathema_update::login_audio::load(run)),
+            Ok(false) => {}
+            Err(e) => eprintln!("writing the login window's sound job: {e}"),
+        }
         // the job that brings Wi-Fi back after a card has left and returned (wifi_return.rs)
         match anathema_update::wifi_return::write_job(root) {
             Ok(true) => load_job(root, anathema_update::wifi_return::LABEL, |run| anathema_update::wifi_return::load(run)),

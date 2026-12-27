@@ -774,6 +774,9 @@ pub fn login_picture(t: &mut Tree) -> Result<()> {
     t.say(format!("no symlinks on this platform: {PICTURE} stays"));
     Ok(())
 }
+/// Keeps audiomxd from spinning at the login window; the file says why.
+pub const LOGIN_AUDIO_PL: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-login-audio.pl");
+pub const LOGIN_AUDIO_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.login-audio.plist");
 pub const WALLPAPER_JS: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-wallpaper.js");
 pub const WALLPAPER_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist");
 
@@ -891,7 +894,10 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.put("System/Library/LaunchDaemons/net.summyt.anathema.sleep-switch.plist", SLEEP_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
     t.say("== Wi-Fi joins again when a card comes back");
     t.put("Library/Anathema/anathema-wifi-return", anathema_rootapply::WIFI_RETURN, 0o755)?;
-    t.put(&format!("{LD}/net.summyt.anathema.wifi-return.plist"), anathema_rootapply::WIFI_RETURN_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+    t.put(&format!("{LD}/net.summyt.anathema.wifi-return.plist"), anathema_rootapply::WIFI_RETURN_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    t.say("== a quiet login window: audiomxd spins while nobody is logged in");
+    t.put("Library/Anathema/anathema-login-audio", LOGIN_AUDIO_PL.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("System/Library/LaunchDaemons/net.summyt.anathema.login-audio.plist", LOGIN_AUDIO_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// fix273sb, fix273ksa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
@@ -2013,6 +2019,11 @@ mod tests {
         assert_eq!(fs::read(r.join("Library/Anathema/anathema-wifi-return")).unwrap(), anathema_rootapply::WIFI_RETURN);
         assert_eq!(t.mode_of("Library/Anathema/anathema-wifi-return").unwrap(), 0o755);
         assert_eq!(t.mode_of(f).unwrap(), 0o644);
+        let l = pl("System/Library/LaunchDaemons/net.summyt.anathema.login-audio.plist");
+        assert!(l.get("RunAtLoad").is_some() && l.get("KeepAlive").is_some() && l.get("AbandonProcessGroup").is_some());
+        assert!(LOGIN_AUDIO_PLIST.contains("<string>/Library/Anathema/anathema-login-audio</string>"));
+        assert!(fs::read_to_string(r.join("Library/Anathema/anathema-login-audio")).unwrap().starts_with("#!/usr/bin/perl -T\n"));
+        assert_eq!(t.mode_of("Library/Anathema/anathema-login-audio").unwrap(), 0o755);
     }
 
     #[test]
