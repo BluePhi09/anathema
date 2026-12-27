@@ -48,6 +48,12 @@ pub fn settings(other: &efi::Loader, name: &str, macos_first: bool) -> String {
     format!("default={}\nname={name}\npart={part}\npath=\\{}\n", if macos_first { "macos" } else { "other" }, other.path.trim_start_matches('\\'))
 }
 
+/// Whether our start menu is what the PC starts with: when the person chose macOS, and always when the other system is a
+/// macOS of ours, as both are then chosen there (`macos_first` only says which one the menu goes to by itself).
+pub fn menu_first(other: &str, macos_first: bool) -> bool {
+    macos_first || crate::model::is_macos_of_ours(other)
+}
+
 /// The start menu says who it is.
 pub fn is_menu(bytes: &[u8]) -> bool {
     bytes.windows(19).any(|w| w == b"anathema-start-menu")
@@ -131,7 +137,7 @@ fn set_order(vars: &Path, wanted: &[u16]) -> Result<(), String> {
 pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Loader, name: &str, macos_first: bool) -> Result<(efi::Arranged, Vec<String>), String> {
     let mut arranged = None;
     let said = place(root, vars, menu, settings(other, name, macos_first), |said| {
-        let done = efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, other, macos_first)?;
+        let done = efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, other, menu_first(name, macos_first))?;
         said.push(format!("boot entries: Anathema Boot{:04X}, {} Boot{:04X}; {}", done.ours, other.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
         arranged = Some(done);
         Ok(())
@@ -290,6 +296,16 @@ mod tests {
         assert!(!root.join(MENU).exists() && !root.join("EFI/BOOT/.contentVisibility").exists());
         assert_eq!(order(&vars), Some(vec![1, 0]));
         assert_eq!(fs::read(vars.join(efi::entry_file(1))).unwrap(), efi::variable(&ESP.option(efi::LOADER_PATH)));
+    }
+
+    /// Beside another macOS of ours our menu is first whichever of the two is chosen: the choice is what it counts down to.
+    #[test]
+    fn with_another_macos_of_ours_the_menu_is_what_starts() {
+        let (root, vars) = beta1("two-of-ours");
+        let other = efi::Loader { label: efi::EARLIER.into(), partition: 3, first_lba: 2048, sectors: 409_600, unique: [2; 16], path: efi::LOADER_PATH.into(), mbr: false };
+        let (done, _) = choose(&root, &vars, ESP, THE_MENU, &other, "Earlier macOS (100 GB) on a drive", false).unwrap();
+        assert_eq!(order(&vars).unwrap()[..2], [done.ours, done.other]);
+        assert!(fs::read_to_string(root.join(SETTINGS)).unwrap().starts_with("default=other\nname=Earlier macOS"));
     }
 
     /// An old update helper writes a new loader over the menu: it is the one that is kept when the choice is made again.

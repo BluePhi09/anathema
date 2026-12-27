@@ -585,6 +585,17 @@ pub fn press_key(vendor: &str) -> String {
 
 const FROM_FILE: &str = "Not listed there? Use “boot from file” in the BIOS and pick \\EFI\\Anathema\\BOOTX64.EFI on the “Anathema EFI” partition.";
 
+/// Whether the other system, by the name it is offered with, is another installation of ours. Our start menu then shows
+/// both, and it is what the PC starts.
+pub fn is_macos_of_ours(other: &str) -> bool {
+    other.starts_with("Earlier macOS") || other.starts_with("Other macOS")
+}
+
+/// What is chosen beforehand: the other system stays first, except that the newest macOS goes before another of ours.
+pub fn default_start(other: Option<&str>) -> Start {
+    if other.is_some_and(is_macos_of_ours) { Start::MacOs } else { Start::Other }
+}
+
 /// Said only when macOS is chosen to start: some boards go by their drive list, whatever the boot order says.
 pub fn anyway_line(other: &str) -> String {
     format!("If your PC starts {other} anyway, put the drive with macOS first in the BIOS, or choose it in the boot menu (F12 on most PCs).")
@@ -614,7 +625,7 @@ pub fn system_line(name: &str, files_on: Option<&str>, unread: bool) -> String {
 /// Picking “Anathema” in the boot menu opens our start menu, which goes on to the other system after ten seconds.
 /// None in every other case, where `start_text` is what is said.
 pub fn installed_other_first(o: &Outcome, vendor: &str) -> Option<String> {
-    if o.unread || !o.kept || o.asked != Start::Other {
+    if o.unread || !o.kept || o.asked != Start::Other || is_macos_of_ours(&o.other) {
         return None;
     }
     let key = match boot_menu_key(vendor) {
@@ -648,6 +659,13 @@ pub fn start_text(o: &Outcome, vendor: &str) -> String {
         return format!("{} To open the boot menu, {key}. For macOS choose “Anathema” there; {then}. {FROM_FILE}", unread_line(&o.other, o.old));
     }
     let other = &o.other;
+    if o.kept && is_macos_of_ours(other) {
+        let goes_to = match o.asked {
+            Start::Other => other.as_str(),
+            Start::MacOs => "the newest one",
+        };
+        return format!("When you turn on this PC, a start menu shows both macOS. After ten seconds it starts {goes_to}. {FROM_FILE}");
+    }
     match (o.kept, o.asked) {
         (true, Start::Other) => format!("The boot order is set so that {other} starts when you turn on this PC. For macOS, {key} and choose “Anathema”. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”."),
         (true, Start::MacOs) => format!("The boot order is set so that macOS starts when you turn on this PC. For {other}, {key} and choose it. {FROM_FILE} {}", anyway_line(other)),
@@ -1699,6 +1717,25 @@ pub(crate) mod place_tests {
             let mut d = with_ours();
             change(&mut d);
             assert!(d.regions().iter().all(|r| r.replaces.is_empty()), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod two_of_ours_tests {
+    use super::*;
+
+    #[test]
+    fn with_two_macos_of_ours_the_screens_speak_of_the_start_menu() {
+        let ours = "Earlier macOS (120 GB) on Samsung SSD 870";
+        assert_eq!(default_start(Some(ours)), Start::MacOs);
+        assert_eq!(default_start(Some("Windows on Samsung SSD 870")), Start::Other);
+        assert_eq!(default_start(None), Start::Other);
+        for asked in [Start::Other, Start::MacOs] {
+            let o = Outcome { other: ours.into(), asked, kept: true, unread: false, old: false };
+            assert_eq!(installed_other_first(&o, "HP"), None);
+            let text = start_text(&o, "HP");
+            assert!(text.starts_with("When you turn on this PC, a start menu shows both macOS."), "{text}");
         }
     }
 }

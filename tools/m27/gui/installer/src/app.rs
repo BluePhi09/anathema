@@ -347,6 +347,13 @@ impl App {
         }
     }
 
+    /// The other macOS of ours that is being asked about, if one is.
+    fn other_of_ours(&self) -> Option<String> {
+        let looked = match &self.snap.other { OtherSystem::Named { name, .. } => Some(name), _ => None };
+        let planned = match &self.snap.boot_move { BootMove::Plan(p) => p.other.as_ref(), _ => None };
+        planned.or(looked).filter(|n| is_macos_of_ours(n)).cloned()
+    }
+
     /// The network page is also reached from an installation that lost its connection, and leads back there.
     fn after_network(&self, otherwise: Screen) -> Screen {
         if matches!(self.snap.install.phase, Phase::Running | Phase::Failed) { Screen::Install } else { otherwise }
@@ -445,7 +452,7 @@ impl App {
                 self.sync_place();
                 if let Some(d) = self.chosen_disk().filter(|_| self.may_install()) {
                     if matches!(self.snap.other, OtherSystem::Looking | OtherSystem::Named { .. } | OtherSystem::Several(_)) {
-                        self.start_choice = Start::Other;
+                        self.start_choice = default_start(match &self.snap.other { OtherSystem::Named { name, .. } => Some(name.as_str()), _ => None });
                         self.open(Dialog::Which(Box::new(d)), now);
                     } else {
                         self.confirm(d, now);
@@ -765,7 +772,13 @@ impl App {
     #[allow(deprecated)]
     pub fn ui(&mut self, ctx: &egui::Context) {
         w::track_keyboard_mode(ctx);
+        let before = self.other_of_ours();
         self.snap = snapshot(&self.backend);
+        // the look for other systems answers after the question is up
+        let now = self.other_of_ours();
+        if now.is_some() && now != before {
+            self.start_choice = default_start(now.as_deref());
+        }
         let now = ctx.input(|i| i.time);
         if std::mem::take(&mut self.power_button) && self.dialog == Dialog::None {
             self.open(Dialog::Power, now);
@@ -1564,14 +1577,18 @@ impl App {
 }
 
 /// A list item: a 7 px ink square in a 22 px column, then the sentence.
-/// The two choices, as they are on the page before installing and on the one that changes it later.
+/// The two choices, as they are on the page before installing and on the one that changes it later. With another macOS of
+/// ours both are in our start menu, and the choice is which one it goes to by itself.
 fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
+    let ours = is_macos_of_ours(other);
     let mut first = *start == Start::Other;
-    if w::tick(ui, &mut first, &format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within ten seconds.")).clicked() {
+    let line = if ours { format!("{other}. The start menu shows both and goes to this one after ten seconds.") } else { format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within ten seconds.") };
+    if w::tick(ui, &mut first, &line).clicked() {
         *start = Start::Other;
     }
     let mut mac = *start == Start::MacOs;
-    if w::tick(ui, &mut mac, &format!("macOS. Pick {other} in the boot menu when you want it.")).clicked() {
+    let line = if ours { "The newest macOS. The start menu shows both and goes to this one after ten seconds.".to_string() } else { format!("macOS. Pick {other} in the boot menu when you want it.") };
+    if w::tick(ui, &mut mac, &line).clicked() {
         *start = Start::MacOs;
     }
 }
@@ -1604,6 +1621,10 @@ fn ask_choice(ui: &mut Ui, start: &mut Start) {
 /// What the last confirmation says about which system will start. Nothing when nothing true can be said.
 fn after_line(other: &OtherSystem, start: Start, disks: &[Disk]) -> Option<String> {
     Some(match (other, start) {
+        (OtherSystem::Named { name, .. }, _) if is_macos_of_ours(name) => {
+            let goes_to = if start == Start::MacOs { "the new one" } else { name.as_str() };
+            format!("Afterwards switching on this PC shows both macOS in a start menu. After ten seconds it starts {goes_to}.")
+        }
         (OtherSystem::Named { name, .. }, Start::Other) => format!("Afterwards this PC starts {name}. macOS is in the boot menu."),
         (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu. {}", anyway_line(name)),
         (OtherSystem::Unclear { .. }, Start::Other) => "Anathema’s start menu will ask at every start.".to_string(),
