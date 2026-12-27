@@ -214,6 +214,15 @@ final class WholeUpdateTests: XCTestCase {
         XCTAssertEqual(helper.steps, [.making("Making the system files.", 0.5), .making("Making the system files.", 0.6)])
     }
 
+    func testAGraphicsCardIsTriedAgainOnlyWhenTheHelperSaysSo() async throws {
+        let helper = try Helper(), installer = helper.installer(Feed())
+        helper.answers[.retryGraphics] = [HelperStatus(state: .failed, action: .retryGraphics), HelperStatus(state: .done, action: .retryGraphics)]
+        let first = await installer.retryGraphics(), second = await installer.retryGraphics()
+        XCTAssertFalse(first)
+        XCTAssertTrue(second)
+        XCTAssertEqual(helper.requests.map(\.action), [.retryGraphics, .retryGraphics])
+    }
+
     func testAPCSwitchedOffInTheMiddleDoesNotWaitForever() async throws {
         let helper = try Helper(), installer = helper.installer(Feed())
         helper.begun = "0.3.0"

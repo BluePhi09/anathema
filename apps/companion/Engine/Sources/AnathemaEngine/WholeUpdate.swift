@@ -119,3 +119,11 @@ extension PCInstaller {
         }
     }
 }
+
+extension PCInstaller {
+    /// Lets a graphics card that was switched off be tried again at the next start. False: it couldn't be set up.
+    public func retryGraphics() async -> Bool {
+        guard ready, let at = try? channel.write(HelperRequest(action: .retryGraphics)).at else { return false }
+        return (try? await channel.wait(for: .retryGraphics, since: at) { _ in })?.state == .done
+    }
+}
