@@ -90,6 +90,9 @@ class LooksLike(unittest.TestCase):
         for back, ink in (((170, 170, 170), (40, 40, 40)), ((228, 228, 228), (40, 40, 40)), ((0, 0, 0), (70, 70, 70))):
             self.assertEqual(Screen(colour=back).login(ink).look(), "login window")
 
+    def test_login_window_over_a_picture(self):
+        self.assertEqual(Screen().wallpaper().login((250, 250, 250)).look(), "login window")
+
 
 class CardDrew(unittest.TestCase):
     SHOW = "2026-12-24T22:00:00.000000Z virtio_gpu_cmd_res_flush res 0x1, w 1280, h 800, x 0, y 0\n"

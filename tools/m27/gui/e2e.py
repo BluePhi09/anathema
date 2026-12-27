@@ -141,7 +141,7 @@ def looks_like(path):
     """What a screen picture shows. The colours of wallpaper, windows and menu bar say little (a dark window over the
     desktop, a black or white wallpaper that is drawn late, a login window in grey, white or black), so this looks for
     shapes: "dock" is a row of equally wide icons along the bottom, "menu_bar" is text at the left of the top rows,
-    "login" is the clock and the password field in the middle with nothing beside them, "dark" is a black screen."""
+    "login" is the clock and the password field in the middle with nothing beside one of them, "dark" is a black screen."""
     w, h, px = ppm(path)
     step = max(1, (w * h) // 20000)
     n = bright = colour = 0
@@ -181,9 +181,11 @@ def looks_like(path):
         return sum(d) / len(d)
     field, clock = rough(0.42, 0.58, 0.78, 0.93), rough(0.4, 0.6, 0.03, 0.28)
     beside = max(rough(0.05, 0.38, 0.78, 0.93), rough(0.62, 0.95, 0.78, 0.93))
+    # a picture behind the login window has rocks beside the field: there the clock must stand out against the sky on one side
+    sky = min(rough(0.05, 0.38, 0.05, 0.28), rough(0.62, 0.95, 0.05, 0.28))
     dock, menu_bar = period > 0.28, 0.2 < text < 0.9
     m = {"brightness": bright / (3 * n), "colour": colour / n, "top": sum(top) / len(top), "size": (w, h), "dock_period": period, "menu_text": text,
-         "dock": dock, "menu_bar": menu_bar, "login": not dock and not menu_bar and field > 0.015 and clock > 0.025 and beside < 0.01}
+         "dock": dock, "menu_bar": menu_bar, "login": not dock and not menu_bar and field > 0.015 and clock > 0.025 and min(beside, sky) < 0.01}
     m["dark"] = m["brightness"] < 4 and not (dock or menu_bar or m["login"])
     return m
 
