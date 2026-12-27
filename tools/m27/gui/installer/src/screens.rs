@@ -981,7 +981,13 @@ impl App {
                             w::text(ui, Type::Small, INK2, "How to install on this drive:");
                             for (i, reg) in regions.iter().enumerate() {
                                 let mut on = new_beside == Some(i);
-                                let label = if reg.partition.is_some() {
+                                let label = if !reg.replaces.is_empty() {
+                                    let same = |r: &Region| r.replaces.get(1).map(|o| human_size(o.size)) == reg.replaces.get(1).map(|o| human_size(o.size));
+                                    let which = regions.iter().filter(|r| same(r)).count() > 1;
+                                    let nth = regions.iter().take(i).filter(|r| same(r)).count();
+                                    let which = if which { format!(", the {} on the drive", ["first", "second", "third"].get(nth).unwrap_or(&"next")) } else { String::new() };
+                                    format!("Replace the macOS of {}{which}: it and the files in it are deleted. Everything else on the drive stays.", human_size(reg.replaces[1].size))
+                                } else if reg.partition.is_some() {
                                     format!("Use the empty section of {}. Everything else on the drive stays as it is.", human_size(reg.size))
                                 } else {
                                     format!("Use {} of free space. Everything on the drive stays as it is.", human_size(reg.size))
@@ -1906,6 +1912,12 @@ pub fn what_is_kept(d: &Disk, region: &Region) -> Vec<String> {
         v.push(format!("{} more sections of the drive.", parts.len() - 5));
     }
     v
+}
+
+/// What replacing an installation of ours destroys.
+pub fn what_is_replaced(region: &Region) -> String {
+    let size = region.replaces.get(1).map_or(0, |o| o.size);
+    format!("The macOS of {} installed by Anathema, with its apps, accounts and all files in it, and its start-up files.", human_size(size))
 }
 
 /// What erasing this drive destroys, in the user's terms.

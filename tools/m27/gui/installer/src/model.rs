@@ -423,6 +423,10 @@ pub struct Part {
     /// a boot partition that still holds the loader's folder under its waiting name: the last second of an
     /// installation never happened (target.rs, `name_loader`)
     pub pending: bool,
+    /// the partition's own id in a GPT, zeros where there is none
+    pub unique: [u8; 16],
+    /// a boot partition that holds a finished Anathema's start-up files and nothing of another system
+    pub our_boot: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -717,6 +721,17 @@ pub struct Region {
     pub size: u64,
     /// the number of an empty partition that is replaced; None for free space
     pub partition: Option<u32>,
+    /// the two partitions of an installation of ours that this one replaces (boot, then macOS); empty otherwise
+    pub replaces: Vec<Old>,
+}
+
+/// A partition that is to be deleted, as it was seen when it was offered. All of it is checked again before writing.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Old {
+    pub number: u32,
+    pub start: u64,
+    pub size: u64,
+    pub unique: [u8; 16],
 }
 
 /// The smallest stretch of free space an installation fits in: boot partition, the smallest macOS, the build area and
@@ -740,8 +755,53 @@ impl Disk {
 
     /// Stretches of this drive an installation can go in without touching anything: free space, and empty
     /// partitions of installable size. Empty unless the drive is internal, has a plain GPT and nothing refuses it.
+    /// After those, one for each finished installation of ours that can be replaced: see `replacements`.
     pub fn regions(&self) -> Vec<Region> {
-        self.stretches(REGION_MIN)
+        let mut out = self.stretches(REGION_MIN);
+        out.extend(self.replacements());
+        out
+    }
+
+    /// The finished installations of ours that are certainly ours: a boot partition and, right behind it, a macOS
+    /// partition, both with our names and final types, and our start-up files on the first. Anything else, a boot
+    /// partition shared with another system included, is not recognised.
+    pub fn installations(&self) -> Vec<(usize, usize)> {
+        if self.table != "GPT" {
+            return vec![];
+        }
+        let names = [(crate::gpt::NAME_ESP, crate::gpt::NAME_MACOS), (crate::gpt::OLD_NAMES[0], crate::gpt::OLD_NAMES[1])];
+        let mut out = vec![];
+        for (i, e) in self.parts.iter().enumerate().filter(|(_, p)| p.our_boot && !p.pending && p.kind == "EFI system" && p.fs == "FAT32") {
+            let end = e.start + e.size;
+            let mac = self.parts.iter().position(|m| names.iter().any(|n| e.name == n.0 && m.name == n.1) && m.kind == "APFS" && m.fs == "APFS" && m.start >= end && m.start - end < MIB);
+            out.extend(mac.map(|j| (i, j)));
+        }
+        out
+    }
+
+    /// The room each installation of ours gives when it is replaced: its two partitions and the free space that
+    /// touches them.
+    fn replacements(&self) -> Vec<Region> {
+        if self.beside_refusal().is_some() || !matches!(self.bus, Bus::Nvme | Bus::Sata) {
+            return vec![];
+        }
+        let (lo_limit, hi_limit) = usable_bytes(self.size);
+        let mut out = vec![];
+        for (e, m) in self.installations() {
+            let (e, m) = (&self.parts[e], &self.parts[m]);
+            let others = || self.parts.iter().filter(|p| p.number != e.number && p.number != m.number);
+            // somebody's partition inside the span: a table we don't understand
+            if others().any(|p| p.start < m.start + m.size && p.start + p.size > e.start) {
+                continue;
+            }
+            let lo = others().map(|p| p.start + p.size).filter(|&x| x <= e.start).max().unwrap_or(lo_limit).max(lo_limit).div_ceil(MIB) * MIB;
+            let hi = others().map(|p| p.start).filter(|&x| x >= m.start + m.size).min().unwrap_or(hi_limit).min(hi_limit) / MIB * MIB;
+            if hi > lo && hi - lo >= REGION_MIN {
+                let old = |p: &Part| Old { number: p.number, start: p.start, size: p.size, unique: p.unique };
+                out.push(Region { start: lo, size: hi - lo, partition: None, replaces: vec![old(e), old(m)] });
+            }
+        }
+        out
     }
 
     /// The largest free stretch of a drive that has one worth naming and none big enough to install into.
@@ -759,18 +819,18 @@ impl Disk {
         parts.sort_by_key(|p| p.start);
         let mut out = vec![];
         let mut cur = lo_limit;
-        let end_mark = Part { number: 0, start: hi_limit, size: 0, kind: String::new(), name: String::new(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false };
+        let end_mark = Part { number: 0, start: hi_limit, size: 0, kind: String::new(), name: String::new(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
         for p in parts.iter().copied().chain(std::iter::once(&end_mark)) {
             let lo = cur.div_ceil(MIB) * MIB;
             let hi = p.start.min(hi_limit) / MIB * MIB;
             if hi > lo && hi - lo >= min {
-                out.push(Region { start: lo, size: hi - lo, partition: None });
+                out.push(Region { start: lo, size: hi - lo, partition: None, replaces: vec![] });
             }
             cur = cur.max(p.start + p.size);
         }
         for p in &self.parts {
             if !p.reserved && p.blank && p.size >= min && p.number > 0 {
-                out.push(Region { start: p.start, size: p.size, partition: Some(p.number) });
+                out.push(Region { start: p.start, size: p.size, partition: Some(p.number), replaces: vec![] });
             }
         }
         out
@@ -778,7 +838,7 @@ impl Disk {
 
     /// What stays exactly as it is when installing into `region`: every partition but the one being replaced.
     pub fn kept(&self, region: &Region) -> Vec<&Part> {
-        self.parts.iter().filter(|p| Some(p.number) != region.partition).collect()
+        self.parts.iter().filter(|p| Some(p.number) != region.partition && !region.replaces.iter().any(|o| o.number == p.number)).collect()
     }
 
     /// An installation that was started on this drive and never finished: its table is exactly the partitions this
@@ -1347,7 +1407,7 @@ pub(crate) mod place_tests {
         Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() }
     }
     fn part(number: u32, start_gib: u64, gib: u64, kind: &str, name: &str, fs: &str) -> Part {
-        Part { number, start: start_gib * GIB, size: gib * GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: kind == "EFI system" || kind == "Microsoft reserved" || kind == "Windows recovery", blank: false, pending: false }
+        Part { number, start: start_gib * GIB, size: gib * GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: kind == "EFI system" || kind == "Microsoft reserved" || kind == "Windows recovery", blank: false, pending: false, unique: [0; 16], our_boot: false }
     }
 
     #[test]
@@ -1590,5 +1650,42 @@ pub(crate) mod place_tests {
         assert_eq!(log_file_name(0, "done"), "anathema-19700101-000000-done.log");
         assert_eq!(log_file_name(1_797_000_000, "stopped"), "anathema-20261211-144000-stopped.log");
         assert_eq!(log_file_name(1_582_934_400 + 3661, "po/wer off"), "anathema-20200229-010101-poweroff.log");
+    }
+
+    /// Windows, one installation of ours and free space behind it.
+    fn with_ours() -> Disk {
+        let mut boot = part(3, 101, 1, "EFI system", "Anathema EFI", "FAT32");
+        (boot.our_boot, boot.unique) = (true, [3; 16]);
+        gpt_disk(vec![part(1, 1, 1, "EFI system", "EFI system partition", "FAT32"), part(2, 2, 99, "Microsoft basic data", "Basic data partition", "NTFS"), boot, part(4, 102, 100, "APFS", "Anathema macOS", "APFS")], 300 * GIB)
+    }
+
+    #[test]
+    fn a_finished_installation_of_ours_can_be_replaced_with_the_free_space_that_touches_it() {
+        let d = with_ours();
+        assert_eq!(d.installations(), vec![(2, 3)]);
+        let r: Vec<Region> = d.regions().into_iter().filter(|r| !r.replaces.is_empty()).collect();
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].start, r[0].start + r[0].size), (101 * GIB, (300 * GIB - 34 * 512) / MIB * MIB));
+        assert_eq!(r[0].replaces.iter().map(|o| o.number).collect::<Vec<_>>(), vec![3, 4]);
+        assert_eq!(d.kept(&r[0]).iter().map(|p| p.number).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
+    fn anything_unclear_is_not_replaced() {
+        type Change = fn(&mut Disk);
+        let cases: [(&str, Change); 7] = [
+            ("boot partition shared or without our files", |d| d.parts[2].our_boot = false),
+            ("somebody's name", |d| d.parts[3].name = "Macintosh".into()),
+            ("another type", |d| d.parts[3].kind = "Linux filesystem".into()),
+            ("not APFS any more", |d| d.parts[3].fs = "ext4".into()),
+            ("loader still waiting", |d| d.parts[2].pending = true),
+            ("apart", |d| d.parts[3].start += GIB),
+            ("member of an array", |d| d.refusal = Some(Refusal::Group)),
+        ];
+        for (name, change) in cases {
+            let mut d = with_ours();
+            change(&mut d);
+            assert!(d.regions().iter().all(|r| r.replaces.is_empty()), "{name}");
+        }
     }
 }

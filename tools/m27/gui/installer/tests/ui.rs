@@ -1169,7 +1169,7 @@ fn a_place_that_is_gone_after_looking_again_is_never_turned_into_erasing_the_dri
 }
 
 fn moved(r: &anathema_installer::model::Region) -> anathema_installer::model::Region {
-    anathema_installer::model::Region { start: r.start + (1 << 30), size: r.size, partition: r.partition }
+    anathema_installer::model::Region { start: r.start + (1 << 30), size: r.size, partition: r.partition, replaces: r.replaces.clone() }
 }
 
 #[test]
@@ -2278,4 +2278,44 @@ fn the_last_page_asks_for_the_installers_drive_and_sees_it_go() {
     assert!(st.click("Restart"));
     let st = done("speed=900,netstart");
     assert!(!says(&st, "USB drive now") && !says(&st, "take out its USB drive"));
+}
+
+/// Windows, an installation of ours and free space: free space is the default, replacing is chosen by hand and asked
+/// like erasing, Cancel first.
+#[test]
+fn replacing_our_installation_is_chosen_by_hand_and_says_what_goes() {
+    let mut st = cut_page("speed=900,ours=one", "Samsung");
+    assert!(matches!(st.app.chosen_place(), Place::Beside(ref r) if r.replaces.is_empty()), "{:?}", st.app.chosen_place());
+    let said = page(&st);
+    assert!(said.contains("Replace the macOS of"), "{said}");
+    let dir = std::env::var("SHOTS").ok();
+    if let Some(d) = &dir {
+        st.save(d, "replace-list").unwrap();
+    }
+    assert!(st.click(&format!("Replace the macOS of {}: it and the files in it are deleted. Everything else on the drive stays.", human_size(120_000 * MIB))), "{said}");
+    st.settle();
+    assert!(matches!(st.app.chosen_place(), Place::Beside(ref r) if !r.replaces.is_empty()));
+    assert!(st.click("Install…"));
+    st.settle();
+    let said = page(&st);
+    assert!(said.contains("Replace this macOS?") && said.contains("Deleted for good:") && said.contains("Windows, with everything stored in it."), "{said}");
+    assert!(st.widget("Delete and install").is_some(), "{said}");
+    if let Some(d) = &dir {
+        st.save(d, "replace-dialog").unwrap();
+    }
+    // Return answers "Cancel"
+    st.key(Key::Enter, 1.0);
+    st.settle();
+    assert!(matches!(st.app.dialog, Dialog::None), "{:?}", st.app.dialog);
+    assert_eq!(st.sim.beside.load(Ordering::SeqCst) + st.sim.erased.load(Ordering::SeqCst), 0);
+}
+
+/// With no free space the choice is between replacing our macOS and erasing: neither is made for the user.
+#[test]
+fn with_no_free_space_nothing_that_deletes_is_chosen_for_the_user() {
+    let mut st = cut_page("speed=900,ours=full", "Samsung");
+    assert!(!st.widget("Install…").unwrap().enabled, "{}", page(&st));
+    if let Ok(d) = std::env::var("SHOTS") {
+        st.save(&d, "replace-nothing-chosen").unwrap();
+    }
 }

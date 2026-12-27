@@ -72,6 +72,7 @@ pub struct Scenario {
     pub net_start: bool,
     /// the Windows drive has 220 GiB of free space after its Windows partition (installing beside it is offered)
     pub room: bool,
+    pub ours: Option<String>,
     /// the second drive holds an unfinished installation of ours, and a blank USB drive is plugged in
     pub unfinished: bool,
     /// like `room`, but the free space is just too small
@@ -148,6 +149,7 @@ impl Scenario {
                 "privateca" => sc.private_ca = true,
                 "nopack" => sc.no_pack = true,
                 "room" => sc.room = true,
+                "ours" => sc.ours = Some(v.to_string()),
                 "unfinished" => sc.unfinished = true,
                 "tight" => sc.tight = true,
                 "cut" => sc.cut = Some(v.to_string()),
@@ -267,7 +269,7 @@ impl Drop for Sim {
 }
 
 fn part(number: u32, start_mib: u64, size_mib: u64, kind: &str, name: &str, fs: &str, label: &str) -> Part {
-    Part { number, start: start_mib * MIB, size: size_mib * MIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: label.into(), reserved: matches!(kind, "EFI system" | "Microsoft reserved" | "Windows recovery"), blank: false, pending: false }
+    Part { number, start: start_mib * MIB, size: size_mib * MIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: label.into(), reserved: matches!(kind, "EFI system" | "Microsoft reserved" | "Windows recovery"), blank: false, pending: false, unique: [0; 16], our_boot: false }
 }
 
 pub fn demo_disks() -> Vec<Disk> {
@@ -532,6 +534,22 @@ impl Platform for Sim {
         if self.sc.tight {
             // the same, with 4 MiB less between than an installation needs
             d[0].parts[2].size = 392_048 * MIB;
+        }
+        if let Some(kind) = &self.sc.ours {
+            // Windows, then one or two installations of ours, the first with free space behind it
+            d[0].parts[2].size = 150_000 * MIB;
+            let ours = |d: &mut Disk, n: u32, start: u64, size: u64| {
+                for (i, (start, size, type_, name, fs)) in [(start, 512, "EFI system", "Anathema EFI", "FAT32"), (start + 512, size, "APFS", "Anathema macOS", "APFS")].into_iter().enumerate() {
+                    let mut p = part(n + i as u32, start, size, type_, name, fs, "");
+                    (p.our_boot, p.unique) = (i == 0, [(n + i as u32) as u8; 16]);
+                    d.parts.push(p);
+                }
+            };
+            ours(&mut d[0], 5, 150_117, 120_000);
+            if kind == "two" {
+                ours(&mut d[0], 7, 340_000, 100_000);
+            }
+            d[0].systems = vec!["Windows".into(), "macOS (Anathema)".into()];
         }
         if self.sc.unfinished {
             let ours = |n, start_mib, size_mib, kind: &str, name: &str, fs: &str| part(n, start_mib, size_mib, kind, name, fs, "");
