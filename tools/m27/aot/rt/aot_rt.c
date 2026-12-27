@@ -2417,14 +2417,47 @@ const u32 aot_cp_zero = 0;
 
 void aot_dczva(u64 a) { memset((void *)(a & ~63ull), 0, 64); }
 
-u32 aot_crc32(u32 crc, u64 v, u32 sz, u32 castagnoli) {
-    u32 poly = castagnoli ? 0x82F63B78u : 0xEDB88320u;
+/* One arm crc32 instruction. The bits below k = 8 << sz of crc ^ v, seen as a polynomial with its lowest power in the highest
+ * bit, times x^32 mod P. crc32c has its own instruction (SSE4.2). For the other one: q = m / P mod x^64 makes the low half of
+ * q * P equal m, so what stands above it is the remainder (Montgomery's way; no table, two carry-less products).
+ * The loop is for processors without them. */
+#define CRC_CLMUL 2
+#define CRC_SSE42 4
+static u32 crc_cpu;
+static u32 crc_bits(u32 crc, u64 v, u32 sz, u32 poly) {
     for (u32 i = 0; i < (1u << sz); i++) {
         crc ^= (u8)(v >> (8 * i));
         for (int k = 0; k < 8; k++)
             crc = (crc >> 1) ^ (poly & (0u - (crc & 1)));
     }
     return crc;
+}
+u32 aot_crc32(u32 crc, u64 v, u32 sz, u32 castagnoli) {
+    typedef u64 v2q __attribute__((vector_size(16)));
+    static const v2q ieee = {0xb4e5b025f7011641ull, 0x1db710641ull}; /* 1/P mod x^64, P */
+    u32 has = __atomic_load_n(&crc_cpu, __ATOMIC_RELAXED), k = 8u << sz;
+    if (__builtin_expect(!has, 0)) {
+        u32 a = 1, b, c = 0, d;
+        __asm__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+        has = 1 | (c & 2 ? CRC_CLMUL : 0) | (c & 1u << 20 ? CRC_SSE42 : 0);
+        __atomic_store_n(&crc_cpu, has, __ATOMIC_RELAXED);
+    }
+    if (castagnoli && has & CRC_SSE42) {
+        u64 r = crc;
+        switch (sz) {
+        case 0: __asm__("crc32b %b1, %k0" : "+r"(r) : "q"(v)); break;
+        case 1: __asm__("crc32w %w1, %k0" : "+r"(r) : "r"(v)); break;
+        case 2: __asm__("crc32l %k1, %k0" : "+r"(r) : "r"(v)); break;
+        default: __asm__("crc32q %1, %0" : "+r"(r) : "r"(v));
+        }
+        return (u32)r;
+    }
+    if (!castagnoli && has & CRC_CLMUL) {
+        v2q q = {(crc ^ v) << (64 - k), 0};
+        __asm__("pclmulqdq $0x00, %1, %0\n\tpclmulqdq $0x10, %1, %0" : "+x"(q) : "x"(ieee));
+        return (u32)q[1] ^ (u32)((u64)crc >> k / 2 >> k / 2);
+    }
+    return crc_bits(crc, v, sz, castagnoli ? 0x82F63B78u : 0xEDB88320u);
 }
 
 u64 aot_pacga(u64 a, u64 b) {
