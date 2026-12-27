@@ -11,8 +11,11 @@ enum Start {
             Handover.confirmLaunch(version: RealSource.appVersion)
             exit(0)
         }
-        // launchd runs this once a day
-        if CommandLine.arguments.contains(DailyCheck.argument) { CheckProgram.run() }
+        // launchd runs this at login and every two hours. Mostly there is nothing to do, and then it ends before the screen knows of it
+        if CommandLine.arguments.contains(DailyCheck.argument) {
+            guard UpdateNotes(.standard).wantsLook(at: .now) else { exit(0) }
+            CheckProgram.run()
+        }
         AnathemaApp.main()
     }
 }

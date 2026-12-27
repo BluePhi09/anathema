@@ -33,6 +33,9 @@ public struct UpdateNotes {
         return now.timeIntervalSince(last) >= (defaults.bool(forKey: "lastUpdateTryFailed") ? Self.retry : Self.day)
     }
 
+    /// Whether the daily check has anything to do now. launchd starts it far more often than once a day.
+    public func wantsLook(at now: Date) -> Bool { automatic && tells && isDue(at: now) }
+
     /// "app-0.1.4": the person saw this one, on the Updates page or in a message.
     public func told(_ name: String) -> Bool { (defaults.stringArray(forKey: "toldVersions") ?? []).contains(name) }
 
@@ -68,7 +71,7 @@ public extension UpdateAnswer {
     }
 
     public func run() async {
-        guard notes.automatic, notes.tells, notes.isDue(at: now()) else { return }
+        guard notes.wantsLook(at: now()) else { return }
         // noted before the first request: a look that crashes must not come back every time launchd starts it
         notes.looked(at: now(), failed: true)
         let answer = await ask()

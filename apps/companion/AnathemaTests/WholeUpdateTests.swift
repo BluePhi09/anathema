@@ -256,6 +256,14 @@ import Testing
         #expect(state.covered)
     }
 
+    /// The daily check is no second Anathema in the Dock.
+    @Test @MainActor func theDailyCheckStaysOutOfTheDock() {
+        let info = NSMutableDictionary(dictionary: ["CFBundleIdentifier": "net.summyt.anathema"])
+        CheckProgram.stayOutOfTheDock(info as CFDictionary)
+        #expect(info["LSUIElement"] as? Bool == true)
+        #expect((CFBundleGetInfoDictionary(CFBundleGetMainBundle()) as NSDictionary)["LSUIElement"] == nil)
+    }
+
     @Test func itWaitsForTheDesktopButNotForEver() async {
         var slept = 0.0
         let never = ScreenState(desktop: false, presenting: false, windows: [], screens: [screen])

@@ -216,7 +216,14 @@ final class CheckProgram: NSObject, NSApplicationDelegate {
         return false
     }
 
+    /// Without this macOS takes the process for a second Anathema until `setActivationPolicy` runs. If the app is open then, the Dock
+    /// gives it an icon of its own and keeps that among the recent apps. The app's Info.plist can't say it, as the app wants its icon.
+    static func stayOutOfTheDock(_ info: CFDictionary? = CFBundleGetInfoDictionary(CFBundleGetMainBundle())) {
+        (info as NSDictionary? as? NSMutableDictionary)?["LSUIElement"] = true
+    }
+
     static func run() -> Never {
+        stayOutOfTheDock()
         let app = NSApplication.shared, program = CheckProgram()
         app.setActivationPolicy(.accessory)
         app.delegate = program

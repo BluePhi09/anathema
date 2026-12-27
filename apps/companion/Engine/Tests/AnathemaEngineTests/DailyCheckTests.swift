@@ -56,6 +56,18 @@ final class DailyCheckTests: XCTestCase {
         }
     }
 
+    /// launchd starts it every two hours. The app asks this before it touches the screen, so it must agree with what the check does.
+    func testMostStartsHaveNothingToDo() async {
+        let d = Desk()
+        XCTAssertTrue(d.notes.wantsLook(at: d.now))
+        await d.check()
+        for _ in 0..<11 { d.now += 7200; XCTAssertFalse(d.notes.wantsLook(at: d.now)) }
+        d.now += 7200
+        XCTAssertTrue(d.notes.wantsLook(at: d.now))
+        d.defaults.set(false, forKey: "tellAboutUpdates")
+        XCTAssertFalse(d.notes.wantsLook(at: d.now))
+    }
+
     func testAFailedLookIsTriedAgainAfterSixHoursNotAtEveryStart() async {
         let d = Desk()
         d.down = true
