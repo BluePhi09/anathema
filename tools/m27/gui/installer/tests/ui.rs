@@ -557,6 +557,25 @@ fn a_shown_password_is_still_hidden_from_the_debug_port() {
 }
 
 #[test]
+fn a_cable_that_leads_nowhere_still_offers_wifi() {
+    // the cable gives an address, but Apple can't be reached over it: the page said "No Wi-Fi adapter was found in this PC."
+    for net in ["nodns", "blocked"] {
+        let mut st = stage(&format!("net={net},speed=900"));
+        st.wait("the scan", |s| !s.net.wifi.nets.is_empty()).unwrap();
+        assert!(st.click("Begin"));
+        assert_eq!(st.app.screen, Screen::Network);
+        // the list is below what this screen shows at once
+        for _ in 0..3 {
+            st.key(egui::Key::PageDown, 0.1);
+            st.settle();
+        }
+        assert!(st.click("FRITZ!Box 7590 KL"));
+        st.settle();
+        assert!(st.widget("Password").is_some());
+    }
+}
+
+#[test]
 fn the_network_wizard_appears_only_when_the_cable_fails() {
     // a cable that works: never asked
     let mut st = stage("net=wired,speed=900");

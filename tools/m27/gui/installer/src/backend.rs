@@ -847,13 +847,15 @@ fn net_watch(sh: &Arc<Shared>) {
             sh.platform.link_up(&i.name);
         }
         let ifs = refresh_ifaces(sh);
-        let (phase, active, index, ip, manual, wifi_known, had_phone) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.active_index, s.net.ip.clone(), s.net.manual, s.net.wifi.iface.is_some(), s.net.phone) };
+        let (phase, stuck, active, index, ip, manual, wifi_known, had_phone) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.phase == NetPhase::Online && !matches!(s.net.apple, Reach::Unknown | Reach::Checking | Reach::Ok), s.net.active.clone(), s.net.active_index, s.net.ip.clone(), s.net.manual, s.net.wifi.iface.is_some(), s.net.phone) };
         let phone = sh.platform.phone();
         if phone != had_phone {
             sh.set(|s| s.net.phone = phone);
         }
-        // a Wi-Fi adapter that appears later (a USB one plugged in, a driver that took its time) is scanned at once
-        if phase == NetPhase::Offline && !wifi_known && ifs.iter().any(|i| i.kind == IfKind::Wifi) {
+        // a Wi-Fi adapter that appears later (a USB one plugged in, a driver that took its time) is scanned at once. So is
+        // one nobody looked at because the cable gave an address, when Apple can't be reached over it: the page then
+        // offers Wi-Fi as the way out, and said there was no adapter
+        if (phase == NetPhase::Offline || stuck) && !wifi_known && ifs.iter().any(|i| i.kind == IfKind::Wifi) {
             sh.log("info", "network: a Wi-Fi adapter appeared");
             let sh = sh.clone();
             std::thread::spawn(move || wifi_prepare(&sh));
