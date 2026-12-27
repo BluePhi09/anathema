@@ -19,6 +19,7 @@ import hashlib, mmap, os, re, shutil, struct, subprocess, sys, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # python3 -I leaves it out
+import cisoft
 import sysfolders
 
 RESIGN = os.path.normpath(os.path.join(HERE, '..', '..', 'resign_cache.py'))
@@ -57,7 +58,8 @@ ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateE
 # (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
 # old covers the patched instruction, for short patches also a neighbour, so a changed function can't match by chance.
 # unwind273 and opencl273 are not in this list: they are data, located by cie_site() and opencl_site(). fix273rf neither:
-# sysfolders.py puts our own code behind Security.framework and leads Security's import of statfs to it.
+# sysfolders.py puts our own code behind Security.framework and leads Security's import of statfs to it. Nor fix273ci:
+# cisoft.py puts our own code behind CoreImage.framework.
 PATCHES = [
     # An unknown framebuffer counts as an integrated GPU's, so CoreDisplay looks for display pipes; where no driver of ours
     # offers one it goes back to the framebuffer by itself, at every start.
@@ -179,6 +181,16 @@ class Cache:
         _rel, off, m = self.loc(va)
         return m[off:off + n]
 
+    def stays_writable(self, va):
+        """Is this address in a mapping that programs may write to, also after dyld has set the pointers?"""
+        for _base, _size, _off, _rel, m in self.maps:
+            table, n = struct.unpack_from('<II', m, 0x138)  # mappingWithSlideOffset/Count
+            for i in range(n):
+                base, size, _o, _so, _ss, flags, _max, prot = struct.unpack_from('<QQQQQQII', m, table + 56 * i)
+                if base <= va < base + size:
+                    return prot & 2 != 0 and not flags & 4  # 4: const data
+        sys.exit(f'address {va:#x} is not in the cache')
+
     def load_commands(self, image):
         if image not in self.images:
             sys.exit(f'{image} is not in the cache')
@@ -241,8 +253,9 @@ def opencl_site(cache):
     Without Metal, Core Image draws with that device: Apple's CVMServer compiles each filter into a library. It writes
     section __compact_unwind of segment __LD into __TEXT and marks the file as made for SDK 27.3; dyld refuses that from
     SDK 27.0 on. Before that the library's signature is refused, because nothing here registers it. So Preview's
-    pictures stayed blank on a PC without Metal. Without the device Core Image takes its own software renderer. With
-    Metal it asks for neither. One letter of the path is changed; OpenCL handles an engine it can't load itself.
+    pictures stayed blank on a PC without Metal. Without the device Core Image draws with OpenGL's software renderer
+    (in WindowServer with its own, see cisoft.py). With Metal it asks for neither. One letter of the path is changed;
+    OpenCL handles an engine it can't load itself.
     Found by its text in OpenCL's strings, not by an address: another text or a second copy stops the build."""
     what = "opencl273 OpenCL finds no CPU engine -> Core Image's software renderer without Metal"
     va, size = cache.section(OPENCL, b'__cstring')
@@ -281,7 +294,7 @@ def main():
     sites = [(cache.symbol(image, func) + off, old, new, what) for image, func, off, old, new, what in PATCHES]
     todo = {DRIVERKIT: [(at, struct.pack('<I', slot).hex(), struct.pack('<I', slot + 8).hex(), f'dext dyld slot of {what}')
                         for at, slot, what in DRIVERKIT_SLOTS]}
-    for va, old, new, what in sites + [cie_site(cache), opencl_site(cache)] + sysfolders.sites(cache):
+    for va, old, new, what in sites + [cie_site(cache), opencl_site(cache)] + sysfolders.sites(cache) + cisoft.sites(cache):
         rel, off, _m = cache.loc(va)
         todo.setdefault(rel, []).append((off, old, new, what))
     for rel in CACHES:

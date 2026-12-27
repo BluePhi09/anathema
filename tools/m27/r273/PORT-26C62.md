@@ -296,6 +296,8 @@ Offsets are of the first patched byte; old and new are the bytes that change.
 | fix273cs secure cursor assertion | main | 99416983 | 99429319 | `_XSecureCursorPositionTakeAssertion+0x60` | `742e` -> `eb2e` |
 | fix273pdf refused PDF ends the program | main | - | 84627536 | `_CGPDFDocumentCreateWithProvider+0xf4e` | `4c89f7e8b61d9700` -> `0f1f840000000000` |
 | fix273gl empty OpenGL surface ends the program | main | - | 95102949 | `_SLSGetWindowBackingStoreInformation+0x111` | 82 bytes, SHA-256 `2fb06c88...1b9e65` -> see `gen_cache.py`; other code stops the build |
+| fix273ci CoreImage draws in software inside WindowServer (code) | main | - | 499878720 | zeros behind Core Image's last section | 207 zeros -> `cisoft.26C62.bin` |
+| fix273ci the call that leads there | main | - | 493337625 | `-[CIContext initWithOptions:]+0xc0` | `e8ead80d00` -> `e822cf6300` |
 | unwind273 libdispatch CIE | main | 144165337 | 144140761 | `__eh_frame`, the `zPR` CIE `+0x11` | `9b04000000` -> `1b481bbcfa` |
 
 The DriverKit cache (`System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64`) has eight patches of its own,
