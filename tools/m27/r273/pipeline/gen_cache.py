@@ -181,6 +181,16 @@ class Cache:
         _rel, off, m = self.loc(va)
         return m[off:off + n]
 
+    def stays_writable(self, va):
+        """Is this address in a mapping that programs may write to, also after dyld has set the pointers?"""
+        for _base, _size, _off, _rel, m in self.maps:
+            table, n = struct.unpack_from('<II', m, 0x138)  # mappingWithSlideOffset/Count
+            for i in range(n):
+                base, size, _o, _so, _ss, flags, _max, prot = struct.unpack_from('<QQQQQQII', m, table + 56 * i)
+                if base <= va < base + size:
+                    return prot & 2 != 0 and not flags & 4  # 4: const data
+        sys.exit(f'address {va:#x} is not in the cache')
+
     def load_commands(self, image):
         if image not in self.images:
             sys.exit(f'{image} is not in the cache')

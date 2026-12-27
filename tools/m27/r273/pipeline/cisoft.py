@@ -12,7 +12,7 @@ Only WindowServer takes it: in Preview the software context left the windows of 
 last section and the next library. The program is told by the file it runs from, which the kernel sets at its start. The
 answer is kept in a spare byte of Core Image's data, so it is worked out once. Any other program, or no answer: on to
 _CIGLIsUsable, as before."""
-import os, struct, sys
+import array, os, struct, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CI = '/System/Library/Frameworks/CoreImage.framework/Versions/A/CoreImage'
@@ -80,10 +80,37 @@ def sections(cache, image):
     return sorted(secs), segs
 
 
+def regions(cache, image):
+    """[(start, end)] of the segments but __LINKEDIT, which all libraries of the cache share."""
+    for cmd, c in cache.load_commands(image):
+        if cmd == 0x19 and c[8:24].rstrip(b'\0') != b'__LINKEDIT':
+            yield struct.unpack_from('<Q', c, 24)[0], sum(struct.unpack_from('<QQ', c, 24))
+
+
 def spare(cache, start, size, what):
     if any(cache.read(start, size)):
         sys.exit(f'{CI}: the space for {what} at {start:#x} is not empty ({WHAT})')
     return start
+
+
+def unused(cache, state, segs):
+    """Stops the build if anything in Core Image leads to the 8 bytes at `state`: its code (a 4-byte distance, counted
+    from the end of the instruction, up to 4 bytes further on) or a pointer in its data (the low 32 bits). No other
+    library can know the place: it is in no section, so it has no name."""
+    if not cache.stays_writable(state):
+        sys.exit(f'{CI}: the space for the answer at {state:#x} cannot be written ({WHAT})')
+    for start, end, code in segs:
+        have = cache.read(start, end - start)
+        for shift in range(4) if code else (0,):
+            words = array.array('i' if code else 'I', have[shift:shift + (len(have) - shift) // 4 * 4])
+            if code:
+                low = state - start - shift - 8
+                hits = (i for i, v in enumerate(words) if low <= v + 4 * i < low + 12)
+            else:
+                low = state - cache.maps[0][0]
+                hits = (i for i, v in enumerate(words) if low <= v < low + 8)
+            for i in hits:
+                sys.exit(f'{CI}: {start + shift + 4 * i:#x} refers to the space for the answer at {state:#x} ({WHAT})')
 
 
 def sites(cache):
@@ -101,6 +128,7 @@ def sites(cache):
     if not gaps:
         sys.exit(f"{CI}: no spare byte in its data ({WHAT})")
     state = spare(cache, gaps[0], 8, 'the answer')
+    unused(cache, state, [(s, t, s == text[0]) for s, t in regions(cache, CI)])
     # a pointer in the file: the low 32 bits are the distance from the start of the cache
     if struct.unpack('<I', cache.read(init + MSGSEND, 4))[0] != cache.symbol(OBJC, '_objc_msgSend') - cache.maps[0][0]:
         sys.exit(f'{CI}: the pointer to objc_msgSend is not where it was ({WHAT})')

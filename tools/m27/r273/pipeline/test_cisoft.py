@@ -85,7 +85,7 @@ class Made:
 
     def __init__(self):
         self.maps, self.images = [(self.BASE, 0, 0, '', None)], {cisoft.CI: 0x11000, 'next': 0x12000}
-        self.mem = bytearray(0x5000)
+        self.mem, self.writable = bytearray(0x5000), True
         cisoft_slot, self.saved = 0x300, cisoft.MSGSEND
         cisoft.MSGSEND = 0x13000 + cisoft_slot - self.INIT
         self.put(self.INIT + cisoft.CALL, bytes.fromhex('e8') + struct.pack('<i', self.USABLE - self.INIT - cisoft.CALL - 5) + bytes.fromhex(cisoft.SITE[10:]))
@@ -103,6 +103,9 @@ class Made:
 
     def symbol(self, image, name):
         return {cisoft.INIT: self.INIT, '_CIGLIsUsable': self.USABLE, '__NSGetExecutablePath': 0x14000, '_objc_msgSend': 0x10100}[name]
+
+    def stays_writable(self, va):
+        return self.writable
 
     def load_commands(self, image):
         for va, size, prot, flags, secs in ((0x11000, 0x800, 5, 0, [(0x11080, 0x780)]), (0x12800, 0x100, 3, 0x10, [(0x12800, 8), (0x12880, 8)]),
@@ -143,6 +146,20 @@ class Checks(unittest.TestCase):
     def test_a_used_spare_byte_stops_the_build(self):
         self.cache.put(0x13404, b'\1')
         self.stops('the space for the answer at 0x13404 is not empty')
+
+    def test_a_reference_to_the_spare_byte_stops_the_build(self):
+        for at in (0x11300, 0x11301, 0x11302, 0x11303):     # code: lea rax, [state + 3] and cmp dword [state], 1
+            for text, end, to in (('488d05', 4, 0x13407), ('813d', 8, 0x13404)):
+                field = at + len(text) // 2
+                self.cache.put(field, struct.pack('<i', to - field - end) + b'\1\0\0\0')
+                self.stops(f'{field:#x} refers to the space for the answer')
+                self.cache.put(field, bytes(8))
+        self.cache.put(0x13600, struct.pack('<Q', 0x13404 - self.cache.BASE))   # data: a pointer to it
+        self.stops('0x13600 refers to the space for the answer')
+
+    def test_a_read_only_mapping_stops_the_build(self):
+        self.cache.writable = False
+        self.stops('cannot be written')
 
     def test_too_little_space_stops_the_build(self):
         self.cache.images['next'] = 0x11880
