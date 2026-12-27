@@ -40,7 +40,8 @@ final class TestAppRelease: @unchecked Sendable {
 struct FakeSwitcher: AppSwitcher {
     var works = true
     let calls = Hits()
-    func openNewInstance() async -> Bool { calls.add("open"); return works }
+    func openAfterQuit() async -> Bool { calls.add("open"); return works }
+    func confirmNewApp() async { calls.add("confirm") }
     @MainActor func quit() { calls.add("quit") }
 }
 
@@ -214,6 +215,28 @@ final class AppUpdateTests: XCTestCase {
         let staged = r.dir.appendingPathComponent("updates/app-0.2.0").path
         XCTAssertEqual(String(decoding: try Data(contentsOf: files[0]), as: UTF8.self), #"{"action":"apply-app","staged":"\#(staged)"}"#)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staged).sorted(), ["Anathema.app.tar", "manifest.json", "manifest.json.sig", "revoked.json", "revoked.json.sig"])
+    }
+
+    func testAQuitDuringTheUpdateIsHeldAndNothingIsOpened() async {
+        let r = rig()
+        let ended = Hits()
+        r.model.endHeldQuit = { ended.add("end") }
+        await r.model.checkForAppUpdate(manual: true)
+        XCTAssertFalse(r.model.holdQuitForUpdate(), "nothing to wait for before the update starts")
+        r.model.appInstall = .installing(step: nil, progress: 0)
+        XCTAssertTrue(r.model.holdQuitForUpdate())
+        r.model.appInstall = .idle
+        await r.model.installAppUpdate()
+        XCTAssertEqual(r.switcher.calls.all, ["confirm"], "no window, no second quit")
+        XCTAssertEqual(ended.all, ["end"])
+        XCTAssertFalse(r.model.quitWaiting)
+    }
+
+    func testTheAppsOwnQuitAfterTheUpdateIsNotHeld() async {
+        let r = rig()
+        await r.model.checkForAppUpdate(manual: true)
+        await r.model.installAppUpdate()
+        XCTAssertFalse(r.model.holdQuitForUpdate())
     }
 
     func testAFailedStatusShowsItsMessageAndTheAppStays() async {

@@ -37,6 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.appearance = NSAppearance(named: .aqua)
     }
 
+    /// Quit or log out while the app is being replaced: finish that first. Nothing new is opened then.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        AppContext.model?.holdQuitForUpdate() == true ? .terminateLater : .terminateNow
+    }
+
     /// Closing the window must not cut an update off halfway.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         let model = AppContext.model

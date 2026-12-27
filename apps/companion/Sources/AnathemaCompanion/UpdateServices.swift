@@ -68,19 +68,38 @@ struct LoginWindowRestarter: Restarter {
 
 /// Swapping the running app for the one just installed.
 protocol AppSwitcher: Sendable {
-    func openNewInstance() async -> Bool
+    /// Opens the app once this process has ended. Two copies running at once leave a second icon in the Dock.
+    func openAfterQuit() async -> Bool
+    /// Starts the new app without a window so that it can report to the helper. For when the person is quitting.
+    func confirmNewApp() async
     @MainActor func quit()
 }
 
 struct WorkspaceAppSwitcher: AppSwitcher {
     var app = URL(fileURLWithPath: "/Applications/Anathema.app")
 
-    func openNewInstance() async -> Bool {
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        return await withCheckedContinuation { done in
-            NSWorkspace.shared.openApplication(at: app, configuration: config) { _, error in done.resume(returning: error == nil) }
-        }
+    /// $1 is the process to wait for, at most a minute, and $2 the app.
+    static let waitThenOpen = """
+    n=0; while kill -0 "$1" 2>/dev/null; do n=$((n+1)); [ $n -lt 300 ] || exit 0; sleep 0.2; done
+    /usr/bin/open "$2" || { sleep 2; /usr/bin/open "$2"; }
+    """
+
+    func openAfterQuit() async -> Bool {
+        guard FileManager.default.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/Anathema").path) else { return false }
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", Self.waitThenOpen, "sh", String(ProcessInfo.processInfo.processIdentifier), app.path]
+        return (try? shell.run()) != nil
+    }
+
+    func confirmNewApp() async {
+        let new = Process()
+        new.executableURL = app.appendingPathComponent("Contents/MacOS/Anathema")
+        new.arguments = [ConfirmUpdate.argument]
+        guard (try? new.run()) != nil else { return }
+        // a copy that does not know the argument would open a window and stay
+        for _ in 0..<150 where new.isRunning { try? await Task.sleep(for: .milliseconds(200)) }
+        if new.isRunning { new.terminate() }
     }
 
     @MainActor func quit() { NSApplication.shared.terminate(nil) }

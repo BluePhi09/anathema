@@ -146,6 +146,10 @@ final class CompanionModel {
     var appInstall: AppInstallPhase = .idle
     /// The new app could not be opened: the helper is about to put the old one back, so there is no second try yet.
     var appRetryHeld = false
+    /// A quit held back until the app update is finished, and what lets it go on. Replaceable in tests.
+    @ObservationIgnored var quitWaiting = false
+    @ObservationIgnored var handingOver = false
+    @ObservationIgnored var endHeldQuit: () -> Void = { NSApp.reply(toApplicationShouldTerminate: true) }
     let driversChecker: UpdateChecker?
     var driversStatus: DriversStatus = .unchecked
     var driversPhase: HandoffPhase = .idle
