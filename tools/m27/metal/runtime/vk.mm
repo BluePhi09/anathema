@@ -350,6 +350,9 @@ bool AnaVk::init(std::string &why)
 		if (prioExt && gp.globalPriority != VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR) qci.pNext = &gp;
 	}
 	VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2};
+	// the program's own pages, only where the "card" is this process itself: a real card would keep them wired, and no kernel part of
+	// ours counts such pages or watches how long they are used
+	if (props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) hostImport = false;
 	{
 		NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
 		if (!hostAlign || ([pl[@"HostImport"] isKindOfClass:[NSNumber class]] && ![pl[@"HostImport"] boolValue])) hostImport = false;
