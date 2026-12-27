@@ -109,6 +109,7 @@ layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/V
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/lib/libVkLayer_MESA_device_select.dylib	built tools/m27/virtio3d
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/lib/libvulkan_lvp.dylib	built tools/m27/virtio3d
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/lib/libvulkan_nouveau.dylib	built tools/m27/virtio3d
+layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/lib/libvulkan_intel_hasvk.dylib	built tools/m27/hasvk
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/icd.d/anathema_venus_icd.x86_64.json	built tools/m27/virtio3d
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/icd.d/anathema_lvp_icd.x86_64.json	built tools/m27/virtio3d
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/LICENSES/	built tools/m27/virtio3d
