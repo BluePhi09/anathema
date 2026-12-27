@@ -137,6 +137,34 @@ fn judged<'a>(rules: &Value, pci: &'a [Pci]) -> Vec<(&'static str, &'a Pci, Stri
         .collect()
 }
 
+/// (vendor, product, a Bluetooth controller) of every USB device of the PC this runs on; empty where nobody can tell.
+#[cfg(target_os = "linux")]
+pub fn usb() -> Vec<(u16, u16, bool)> {
+    usb_in(std::path::Path::new("/sys/bus/usb/devices"))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn usb() -> Vec<(u16, u16, bool)> {
+    Vec::new()
+}
+
+/// The class is the device's own or, where that says "see the interfaces", its first interface's (N-N.N:1.0).
+#[cfg(any(target_os = "linux", test))]
+fn usb_in(devices: &std::path::Path) -> Vec<(u16, u16, bool)> {
+    use std::fs;
+    let mut all = Vec::new();
+    for e in fs::read_dir(devices).into_iter().flatten().flatten() {
+        let hex = |f: String| fs::read_to_string(e.path().join(f)).ok().and_then(|s| u16::from_str_radix(s.trim(), 16).ok());
+        let (Some(v), Some(p)) = (hex("idVendor".into()), hex("idProduct".into())) else { continue };
+        let first = format!("{}:1.0/", e.file_name().to_string_lossy());
+        let class = |at: &str, k: &str| ["Class", "SubClass", "Protocol"].map(|n| hex(format!("{at}{k}{n}")));
+        let bluetooth = [Some(0xe0), Some(1), Some(1)];
+        all.push((v, p, class("", "bDevice") == bluetooth || class(&first, "bInterface") == bluetooth));
+    }
+    all.sort();
+    all
+}
+
 pub fn run() -> Result<()> {
     let hw = probe()?;
     let rules: Value = serde_json::from_str(COMPAT).context("compat.json")?;
@@ -206,6 +234,27 @@ fn probe() -> Result<Hardware> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the kernel shows an adapter of the Bluetooth class, one that names it in its interface only, and a card reader.
+    #[test]
+    fn usb_devices_are_told_apart_by_their_class() {
+        let d = std::env::temp_dir().join(format!("anathema-usb-{}", std::process::id()));
+        let put = |dir: &str, files: &[(&str, &str)]| {
+            std::fs::create_dir_all(d.join(dir)).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(dir).join(f), format!("{v}\n")).unwrap();
+            }
+        };
+        let id = |v, p, c, s, q| [("idVendor", v), ("idProduct", p), ("bDeviceClass", c), ("bDeviceSubClass", s), ("bDeviceProtocol", q)];
+        put("1-4", &id("2357", "0604", "e0", "01", "01"));
+        put("1-7", &id("0bda", "b85b", "ef", "02", "01"));
+        put("1-7/1-7:1.0", &[("bInterfaceClass", "e0"), ("bInterfaceSubClass", "01"), ("bInterfaceProtocol", "01")]);
+        put("1-9", &id("0bda", "0129", "ff", "ff", "ff"));
+        put("1-4:1.0", &[("bInterfaceClass", "e0")]);
+        let all = usb_in(&d);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(all, [(0x0bda, 0x0129, false), (0x0bda, 0xb85b, true), (0x2357, 0x0604, true)]);
+    }
 
     fn cpu(vendor: &str, family: u32, model: u32) -> String {
         let rules: Value = serde_json::from_str(COMPAT).unwrap();

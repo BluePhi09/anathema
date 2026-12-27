@@ -581,6 +581,39 @@ Schmidt <sos@FreeBSD.org> (md_intel.c). All rights reserved.
 A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the header of `imsm.h`) in
 its documentation. No code from mdadm or Linux's md was used.
 
+## FreeBSD iwmbtfw(8), rtlbtfw(8) and ath3kfw(8) (AnathemaBTFirmware)
+
+`tools/m27/kext/AnathemaBTFirmware/btfw.c`, `btfw_intel.c` and `btfw_rtl.c` follow FreeBSD's
+`usr.sbin/bluetooth/iwmbtfw` and `usr.sbin/bluetooth/rtlbtfw` at revision cf678cafceedbc4029c506edec5c6f793ea26655
+(BSD-2-Clause, Copyright (c) 2013 Adrian Chadd, 2019 Vladimir Kondratyev, 2023 Future Crew LLC). The notices are kept
+at the top of the files. The IOKit side is Anathema's own.
+`btfw_mtk.c` is a port of `drivers/bluetooth/btmtk.c` and `btmtk.h` of Linux 7.4 (both `SPDX-License-Identifier: ISC`,
+Copyright (c) 2021 MediaTek Inc.; sha256 b748e802744cfe79374260fd8422aee86324c7ddf6f13a7bc7e1949273f8fc9a and
+5366c461f575ed88dd2bd8aae317e11134fd1720067e751dd4189b578d6b266b); the notice is at the top of the file. No GPL file of
+that folder was used. `btfw_qca.c` follows FreeBSD's `usr.sbin/bluetooth/ath3kfw`: `ath3k_hw.c` (sha256
+2475722476d62d4d625f90da92eab784c6f25d684ed92028a789bd5bb43ad5e4), whose notice (Copyright (c) 2013 Adrian
+Chadd) is at the top of the file, and `main.c` (sha256 d4398bc3ad606b908e5be3d7bf5c86458be42f30abdfae3167d6c0737e3eb392)
+with its list of USB ids. Its licence asks for more than BSD-2-Clause does; for programs without their source:
+
+> Redistributions in binary form must reproduce at minimum a disclaimer similar to the "NO WARRANTY" disclaimer below
+> ("Disclaimer") and any redistribution must be conditioned upon including a substantially similar Disclaimer requirement
+> for further binary redistribution.
+
+> NO WARRANTY
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS ``AS IS'' AND ANY EXPRESS OR IMPLIED
+> WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF NONINFRINGEMENT, MERCHANTIBILITY AND FITNESS
+> FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR
+> SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+> WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+> USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+So whoever passes AnathemaBTFirmware.kext on passes this section on with it.
+MediaTek's USB ids are from usb.ids 2026.12.25 (GPL-2+ or BSD-3-Clause) and FreeBSD's `ng_ubt.c` (BSD-2-Clause, Copyright (c)
+2001-2009 Maksim Yevmenkin). The firmware files are in no build: the person's PC fetches
+them from linux-firmware after the question about their licence (`crates/anathema-core/data/firmware.json`).
+
 ## Cranelift (m27aot's experimental backend)
 
 `tools/m27/aot` can be built with the cargo feature `cranelift` (off by default). It then links Cranelift 0.138

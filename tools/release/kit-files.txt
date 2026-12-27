@@ -51,6 +51,8 @@ assets/AnathemaAQ.kext/Contents/Info.plist	built tools/m27/kext/AnathemaAQ
 assets/AnathemaAQ.kext/Contents/MacOS/AnathemaAQ	built tools/m27/kext/AnathemaAQ
 assets/AnathemaBGE.kext/Contents/Info.plist	built tools/m27/kext/AnathemaBGE
 assets/AnathemaBGE.kext/Contents/MacOS/AnathemaBGE	built tools/m27/kext/AnathemaBGE
+assets/AnathemaBTFirmware.kext/Contents/Info.plist	built tools/m27/kext/AnathemaBTFirmware
+assets/AnathemaBTFirmware.kext/Contents/MacOS/AnathemaBTFirmware	built tools/m27/kext/AnathemaBTFirmware
 assets/AnathemaDriveGuard.kext/Contents/Info.plist	built tools/m27/kext/AnathemaDriveGuard
 assets/AnathemaDriveGuard.kext/Contents/MacOS/AnathemaDriveGuard	built tools/m27/kext/AnathemaDriveGuard
 assets/AnathemaEM.kext/Contents/Info.plist	built tools/m27/kext/AnathemaEM
