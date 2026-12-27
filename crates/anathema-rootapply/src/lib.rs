@@ -1181,10 +1181,12 @@ impl Applier {
             let n = self.untar_root(&gpu.join("vulkan.tar"), &mark)?;
             say(&format!("metal: {n} entries of the Vulkan package"));
             // the drivers of real cards, where the collection has their kext: beside the others, each with a manifest of its own
-            for (tar, what) in [("nvk.tar", "NVIDIA's Vulkan driver (NVK)"), ("hasvk.tar", "the HD 4600's Vulkan driver (hasvk)")] {
+            let mut drivers = vec!["virtio", "lvp"];
+            for (tar, driver, what) in [("nvk.tar", "nouveau", "NVIDIA's Vulkan driver (NVK)"), ("hasvk.tar", "intel_hasvk", "the HD 4600's Vulkan driver (hasvk)")] {
                 if gpu.join(tar).is_file() {
                     let n = self.untar_root(&gpu.join(tar), &mark)?;
                     say(&format!("metal: {n} entries of {what}"));
+                    drivers.push(driver);
                 }
             }
             let dir = &metal_bundle(&mark);
@@ -1207,7 +1209,7 @@ impl Applier {
                 self.t.chmod(&d, 0o755);
                 self.t.chown(&d, 0, 0);
             }
-            self.metal_check(&mark)?;
+            self.metal_check(&mark, &drivers)?;
         }
 
         // firmware the person fetched under its maker's licence (anathema-core firmware): the drivers read it from there
@@ -1244,11 +1246,14 @@ impl Applier {
     /// The Metal layer takes a driver only from a place that nobody but root can write, and AnathemaAccel turns Metal
     /// off when a part is missing: a wrong owner or mode here would be a system that draws in software and says so
     /// only in its log.
-    fn metal_check(&self, mark: &str) -> Result<()> {
+    fn metal_check(&self, mark: &str, drivers: &[&str]) -> Result<()> {
         let lib = format!("{}/lib", vulkan_folder(mark));
         let bundle = format!("{}/Contents", metal_bundle(mark));
         let mut files = vec![format!("{bundle}/MacOS/AnathemaMetalGate"), format!("{bundle}/Frameworks/libanametal.dylib")];
-        files.extend(["virtio", "lvp"].map(|d| format!("{lib}/libvulkan_{d}.dylib")));
+        files.extend(drivers.iter().map(|d| format!("{lib}/libvulkan_{d}.dylib")));
+        // the layer looks into the one folder built into it: drivers anywhere else are as good as none
+        let layer = self.t.read(&files[1]).with_context(|| format!("the Metal layer is not whole: {} is missing", files[1]))?;
+        ensure!(layer.windows(lib.len()).any(|w| w == lib.as_bytes()), "the Metal layer doesn't look for its Vulkan drivers in {lib}, where they are: it is of another build");
         files.extend(self.t.list(&lib).into_iter().filter(|n| n.starts_with("libvulkan_") && n.ends_with(".dylib")).map(|n| format!("{lib}/{n}")));
         let shaders = format!("/Library/Anathema/Shaders-{mark}");
         ensure!(self.t.is_dir(&shaders) && self.t.list(&shaders).is_empty(), "{shaders} is not an empty folder");

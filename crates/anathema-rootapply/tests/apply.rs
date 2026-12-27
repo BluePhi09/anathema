@@ -674,7 +674,7 @@ fn metal_layer_in_every_build_and_no_coredisplay_setting() {
         fs::set_permissions(hasvk.join("Library/Anathema/Vulkan/lib/libvulkan_intel_hasvk.dylib"), fs::Permissions::from_mode(0o755)).unwrap();
     }
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/Info.plist", b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>AnathemaMetalMark</key><string>0123456789abcdef</string></dict></plist>");
-    put(&pay, "gpu/AnathemaMetal.bundle/Contents/Frameworks/libanametal.dylib", b"runtime");
+    put(&pay, "gpu/AnathemaMetal.bundle/Contents/Frameworks/libanametal.dylib", format!("..\0{}/lib\0", anathema_rootapply::vulkan_folder("0123456789abcdef")).as_bytes());
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate", b"gate");
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/Resources/Metal/metalshaders", b"job");
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/Resources/Metal/pipelines.txt", b"list");
@@ -776,7 +776,19 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
         assert!(std::process::Command::new("tar").arg("-C").arg(&pkg).args(["--format=ustar", "--owner=0", "--group=0", "-cf"]).arg(pay.join("gpu/vulkan.tar")).arg(".").status().unwrap().success());
         put(&pay, "gpu/AnathemaMetal.bundle/Contents/Info.plist", format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>AnathemaMetalMark</key><string>{mark}</string></dict></plist>").as_bytes());
         put(&pay, "gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate", b"gate");
-        put(&pay, "gpu/AnathemaMetal.bundle/Contents/Frameworks/libanametal.dylib", b"runtime");
+        // where the layer looks: up to 12-24 it was a folder of /Library
+        let looks = if name == "old-layer" { format!("/Library/Anathema/Vulkan-{mark}/lib") } else { format!("{}/lib", anathema_rootapply::vulkan_folder(mark)) };
+        put(&pay, "gpu/AnathemaMetal.bundle/Contents/Frameworks/libanametal.dylib", format!("..\0{looks}\0").as_bytes());
+        if name.starts_with("nvk") {
+            let nvk = work.join(name).join("nvk");
+            put(&nvk, "Library/Anathema/Vulkan/LICENSES/nvk/mesa-MIT", b"mit");
+            if name == "nvk" {
+                put(&nvk, "Library/Anathema/Vulkan/lib/libvulkan_nouveau.dylib", b"driver");
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(nvk.join("Library/Anathema/Vulkan/lib/libvulkan_nouveau.dylib"), fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            assert!(std::process::Command::new("tar").arg("-C").arg(&nvk).args(["--format=ustar", "--owner=0", "--group=0", "-cf"]).arg(pay.join("gpu/nvk.tar")).arg(".").status().unwrap().success());
+        }
         for f in ["metalshaders", "pipelines.txt", "net.summyt.anathema.metalshaders.plist"].iter().filter(|f| name != "no-job" || **f != "metalshaders") {
             put(&pay, &format!("gpu/AnathemaMetal.bundle/Contents/Resources/Metal/{f}"), b"job");
         }
@@ -799,6 +811,9 @@ fn a_metal_layer_that_would_not_be_used_stops_the_build() {
     const GOOD: &str = "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0,\"extra\":1}\n";
     const M: &str = "0123456789abcdef";
     run("good", &["virtio", "lvp"], GOOD, M).unwrap();
+    run("nvk", &["virtio", "lvp"], GOOD, M).unwrap();
+    assert!(run("nvk-empty", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("libvulkan_nouveau.dylib is missing"));
+    assert!(run("old-layer", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("doesn't look for its Vulkan drivers in /System/Library/Extensions"));
     assert!(run("no-job", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("metalshaders is missing"));
     assert!(run("planted-shaders", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("Shaders-0123456789abcdef is already there"));
     assert!(run("loose-file", &["virtio", "lvp"], GOOD, M).unwrap_err().contains("LICENSES/mit.txt (owner 0, mode 666) must be root's alone"));
