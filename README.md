@@ -116,4 +116,4 @@ See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY.md). Stela 
 </p>
 
 
-wow you see that huge jump ^^^? thats all cuz of r/hackintosh!! wow!!
+wow you see that huge jump ^^^? thats all cuz of r/hackintosh and the videos!! thanks!!
