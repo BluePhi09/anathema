@@ -47,6 +47,20 @@ fn the_copy_does_not_name_the_sticks_data_volume() {
 /// the stand-in has no new volume to show. `stores` is what `diskutil apfs list` says, one slice per container, and
 /// `later` what it says from the second time on. Returns the calls that change a drive, and what the script printed.
 fn erase(name: &str, target: &str, stores: Option<&[&[&str]]>, later: Option<&[&[&str]]>) -> (String, String) {
+    erase_on(&table("disk1", &["EFI", "Apple_APFS"]), name, target, stores, later)
+}
+
+/// `diskutil list` of a drive whose partitions have these types, slot by slot.
+fn table(disk: &str, kinds: &[&str]) -> String {
+    let mut t = format!("AllDisksAndPartitions.0.Partitions={}\n", kinds.len());
+    for (i, k) in kinds.iter().enumerate() {
+        t += &format!("AllDisksAndPartitions.0.Partitions.{i}.DeviceIdentifier={disk}s{}\nAllDisksAndPartitions.0.Partitions.{i}.Content={k}\n", i + 1);
+    }
+    t
+}
+
+/// `erase` with the table of disk1 as given: its target is the partition called `target`, the EFI partition before it 100 GB.
+fn erase_on(disk1: &str, name: &str, target: &str, stores: Option<&[&[&str]]>, later: Option<&[&[&str]]>) -> (String, String) {
     let d = scratch(name);
     let p = d.display().to_string();
     fs::create_dir_all(d.join("private/var/tmp")).unwrap();
@@ -72,8 +86,8 @@ fn erase(name: &str, target: &str, stores: Option<&[&[&str]]>, later: Option<&[&
         ("info-disk1s2", part("disk1", "Apple_APFS")),
         ("info-disk9s1", part("disk9", "EFI")),
         ("info-disk9s2", part("disk9", "Apple_APFS")),
-        ("list-disk1", TABLE.replace("diskN", "disk1")),
-        ("list-disk9", TABLE.replace("diskN", "disk9")),
+        ("list-disk1", disk1.to_string()),
+        ("list-disk9", table("disk9", &["EFI", "Apple_APFS"])),
     ] {
         fs::write(d.join(f), t).unwrap();
     }
@@ -109,9 +123,6 @@ fn erase(name: &str, target: &str, stores: Option<&[&[&str]]>, later: Option<&[&
     r
 }
 
-const TABLE: &str = "AllDisksAndPartitions.0.Partitions.0.DeviceIdentifier=diskNs1\nAllDisksAndPartitions.0.Partitions.0.Content=EFI\n\
-    AllDisksAndPartitions.0.Partitions.1.DeviceIdentifier=diskNs2\nAllDisksAndPartitions.0.Partitions.1.Content=Apple_APFS\n";
-
 #[test]
 fn erases_a_container_that_lies_on_the_chosen_target_alone() {
     let c: &[&[&str]] = &[&["disk9s2"], &["disk1s2"], &["disk10s2", "disk11s2"]];
@@ -142,4 +153,31 @@ fn refuses_when_the_list_is_unreadable_or_changes_before_the_erase() {
             assert!(out.contains("nothing was erased"), "{out}");
         }
     }
+}
+
+#[test]
+fn a_partition_beside_others_is_refused_before_anything_is_erased() {
+    let none: &[&[&str]] = &[&["disk9s2"]];
+    let data = "Microsoft Basic Data";
+    for (what, kinds, named) in [
+        ("recovery behind", &["EFI", data, "Windows Recovery"][..], "disk1s3 (Windows Recovery)"),
+        ("linux and recovery", &["EFI", data, "Linux Filesystem", "Windows Recovery"], "disk1s3 (Linux Filesystem), disk1s4 (Windows Recovery)"),
+        ("one more, of whatever kind", &["EFI", data, "Apple_HFS"], "disk1s3 (Apple_HFS)"),
+    ] {
+        let (calls, out) = erase_on(&table("disk1", kinds), "beside", "disk1s2", Some(none), Some(none));
+        assert_eq!(calls, "", "{what}: {out}");
+        assert!(out.contains(&format!("other partitions: {named}. ")) && out.contains("Nothing was erased") && !out.contains("erasing now"), "{what}: {out}");
+    }
+    // a list that can't be read for certain
+    for bad in [table("disk1", &["EFI", data]).replace("Partitions=2\n", "Partitions=3\n"), table("disk1", &["EFI", data]).replace("AllDisksAndPartitions.0.Partitions=2\n", "")] {
+        let (calls, out) = erase_on(&bad, "beside-bad", "disk1s2", Some(none), Some(none));
+        assert!(calls.is_empty() && out.contains("cannot read the list of partitions") && !out.contains("erasing now"), "{out}");
+    }
+    // the drive holds nothing else: as before
+    let old: &[&[&str]] = &[&["disk9s2"], &["disk1s2"]];
+    let (calls, out) = erase_on(&table("disk1", &["EFI", data]), "alone", "disk1s2", Some(old), Some(old));
+    assert_eq!(calls, "apfs deleteContainer disk21 M27TMP\neraseVolume APFS M27 /dev/disk1s2\n", "{out}");
+    // and the whole drive is still the user's to give
+    let (calls, out) = erase_on(&table("disk1", &["EFI", data, "Windows Recovery"]), "whole", "disk1", Some(none), Some(none));
+    assert_eq!(calls, "eraseDisk APFS M27 GPT /dev/disk1\n", "{out}");
 }
