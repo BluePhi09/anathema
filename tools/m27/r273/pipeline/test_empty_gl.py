@@ -95,6 +95,8 @@ def build(code):
             s.enter_context(mock.patch.object(gen_cache, name, value))
         for name in ('cie_site', 'opencl_site'):
             s.enter_context(mock.patch.object(gen_cache, name, lambda _c: other))
+        s.enter_context(mock.patch.object(gen_cache.sysfolders, 'sites', lambda _c: [other]))  # test_sysfolders.py has its own
+        s.enter_context(mock.patch.object(gen_cache.cisoft, 'sites', lambda _c: []))  # test_cisoft.py has its own
         s.enter_context(mock.patch.object(gen_cache.subprocess, 'run', sign))
         s.enter_context(mock.patch.object(sys, 'argv', ['gen_cache.py', f'{d}/out', f'{d}/in']))
         said = s.enter_context(contextlib.redirect_stdout(io.StringIO()))

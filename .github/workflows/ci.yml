@@ -379,6 +379,8 @@ jobs:
         run: python3 -B tools/m27/r273/pipeline/test_gen_cache.py
       - name: Test the shared cache's rule for system folders
         run: python3 -B tools/m27/r273/pipeline/test_sysfolders.py
+      - name: Core Image in WindowServer (its code, run here)
+        run: python3 -B tools/m27/r273/pipeline/test_cisoft.py
       - name: python scripts
         shell: python
         run: |
