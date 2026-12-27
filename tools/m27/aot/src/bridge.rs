@@ -2569,7 +2569,7 @@ mod aggregate_tests {
             .arg(root.join("tests/linux_rt"))
             .arg("-I")
             .arg(root.join("rt"))
-            .args([root.join("tests/aggregates/main.c"), root.join("rt/aot_x86.s")])
+            .args([root.join("tests/aggregates/main.c"), root.join("tests/aggregates/zone.c"), root.join("rt/aot_x86.s")])
             .args(["-lm", "-o"])
             .arg(&bin)
             .output()
