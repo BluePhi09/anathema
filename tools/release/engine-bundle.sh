@@ -13,6 +13,9 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 t=x86_64-unknown-linux-musl
 [ -z "$(git -C "$repo" status --porcelain)" ] || { echo "engine-bundle.sh: the checkout has changes" >&2; exit 1; }
 commit=$(git -C "$repo" rev-parse HEAD)
+version=$(sed -n 's/^pub const SYSTEM_VERSION: &str = "\(.*\)";$/\1/p' "$repo/crates/anathema-rootapply/src/lib.rs")
+branch=$(git -C "$repo" branch --show-current)
+[ -n "$version" ] && [ -n "$branch" ] || { echo "engine-bundle.sh: no version in the source, or the checkout is on no branch" >&2; exit 1; }
 [ -f "$repo/tools/m27/kext/README.md" ] || { echo "The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init" >&2; exit 1; }
 rm -rf "$out/old" "$out/new"
 mkdir -p "$out/old" "$out/new"
@@ -52,7 +55,7 @@ PY
 
 sums=$(cd "$b" && { echo anathema-core; find assets -type f | sort; } | xargs sha256sum)
 {
-    echo "Anathema beta1 core bundle, $name, cut from release/0.1.1 $commit (from $(basename "$old"): anathema-core and the boot loader built again). Not yet published."
+    echo "Anathema $version core bundle, $name, cut from $branch $commit (from $(basename "$old"): anathema-core and the boot loader built again). Not yet published."
     echo "Built with path remapping, $(rustc -V). Files that differ are listed in CHANGED.txt; all others are the old bundle's, byte for byte."
     echo
     echo "$sums"
