@@ -207,7 +207,9 @@ final class CompanionModel {
     var openLog: String?
     @ObservationIgnored var crashFolders: [URL]?
     /// How long to wait for the helper. Mock mode has nobody to answer.
-    @ObservationIgnored var logTimeout: TimeInterval = 30
+    /// The helper cleans up to 2 MB of each log before it hands them over, which takes a slow PC a while: at 30
+    /// seconds the app gave up on a helper that was still at work, and the zip had no logs.
+    @ObservationIgnored var logTimeout: TimeInterval = 300
     /// "Stop" was pressed and the helper hasn't stopped yet.
     var stopping = false
     /// This start is the one after an update of the app: what an earlier version remembers of its checks doesn't count.
