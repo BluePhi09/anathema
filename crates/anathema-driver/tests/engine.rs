@@ -77,6 +77,9 @@ struct Fake {
     /// drivers of ours for the same device, and who runs devices
     shared: Mutex<Vec<String>>,
     used: Mutex<Vec<String>>,
+    /// set: who asks which drivers run gets no answer, and says here that it asked
+    stuck: AtomicBool,
+    asking: AtomicBool,
 }
 
 impl World for Fake {
@@ -105,6 +108,10 @@ impl World for Fake {
         Device { fits: "unknown", name: None, shared }
     }
     fn in_use(&self) -> Option<Vec<String>> {
+        while self.stuck.load(SeqCst) {
+            self.asking.store(true, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         Some(self.used.lock().unwrap().clone())
     }
     fn login_window(&self, on: bool) {
@@ -196,7 +203,7 @@ fn system(tag: &str) -> Sys {
     fatfs::FileSystem::new(f, fatfs::FsOptions::new()).unwrap().root_dir().create_dir("anathema").unwrap();
     put_file(&img, USUAL, &xkc);
     let power = Arc::new(AtomicI64::new(i64::MAX));
-    let world = Fake { esp: Image(img, power.clone()), session: AtomicU32::new(1), args: Mutex::new(String::new()), accepts: AtomicBool::new(true), asked: AtomicU32::new(0), window: AtomicBool::new(false), shared: Mutex::default(), used: Mutex::new(vec!["net.summyt.anathema.re".into()]) };
+    let world = Fake { esp: Image(img, power.clone()), session: AtomicU32::new(1), args: Mutex::new(String::new()), accepts: AtomicBool::new(true), asked: AtomicU32::new(0), window: AtomicBool::new(false), shared: Mutex::default(), used: Mutex::new(vec!["net.summyt.anathema.re".into()]), stuck: AtomicBool::new(false), asking: AtomicBool::new(false) };
     let e = Engine { dir: d.join("Drivers"), update_pending: d.join("none"), world, work: Mutex::new(()), changes: Mutex::new(()) };
     e.new_start().unwrap();
     Sys { d, e, power }
@@ -878,6 +885,38 @@ fn a_shutdown_during_the_look_at_a_start() {
         SLOW.store(false, SeqCst);
         assert!(gone.is_ok(), "the shutdown waited for the look");
     });
+}
+
+/// The list everybody reads takes long too. A shutdown comes while it is made: after the look, and when macOS is up.
+#[test]
+fn a_shutdown_while_the_list_is_made() {
+    let s = system("slow-list");
+    let e = &s.e;
+    let leaves = |what: &str, work: &(dyn Fn() + Sync)| {
+        e.world.asking.store(false, SeqCst);
+        e.world.stuck.store(true, SeqCst);
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::scope(|t| {
+            t.spawn(work);
+            while !e.world.asking.load(SeqCst) {
+                std::thread::yield_now();
+            }
+            t.spawn(move || {
+                drop(e.stop());
+                let _ = tell.send(());
+            });
+            let gone = told.recv_timeout(std::time::Duration::from_secs(5));
+            e.world.stuck.store(false, SeqCst);
+            assert!(gone.is_ok(), "the shutdown waited for the list {what}");
+        });
+    };
+    e.world.session.fetch_add(1, SeqCst);
+    leaves("after the look", &|| {
+        let _ = e.new_start().unwrap();
+    });
+    leaves("of a good start", &|| e.good_start().unwrap());
+    // the list was made in the end, from what was saved
+    assert_eq!(e.state().unwrap()["state"]["session"], e.world.session().as_str());
 }
 
 /// Starts that are over before the look at them was done are no sudden ends: the kept driver stays.
