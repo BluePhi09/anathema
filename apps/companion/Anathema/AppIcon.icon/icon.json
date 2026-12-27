@@ -1,0 +1,100 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "srgb:0.0667,0.0667,0.0667,1"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "srgb:0.0667,0.0667,0.0667,1"
+      }
+    },
+    {
+      "appearance": "tinted",
+      "value": {
+        "solid": "srgb:0.0667,0.0667,0.0667,1"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "slash",
+      "layers": [
+        {
+          "image-name": "slash.svg",
+          "name": "slash",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.8431,0.0980,0.1216,1"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.8431,0.0980,0.1216,1"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.0000,1.0000,1.0000,1"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "ring",
+      "layers": [
+        {
+          "image-name": "ring.svg",
+          "name": "ring",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.9608,0.9608,0.9608,1"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.9608,0.9608,0.9608,1"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.62,0.62,0.64,1"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
