@@ -113,4 +113,4 @@ struct AnaRenderVariantKey {
 @property(nonatomic, readonly) MTLPixelFormat depthFormat, stencilFormat;
 @property(nonatomic, readonly) BOOL rasterizes;
 @end
-bool anaClampBlocks(AnaTexture *t, NSUInteger level, VkBufferImageCopy *c); // false: nothing of it is inside the level
+bool anaClampCopy(AnaTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o, MTLSize *s); // false: nothing of it is inside
