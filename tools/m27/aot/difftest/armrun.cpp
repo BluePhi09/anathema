@@ -33,6 +33,14 @@ struct Args { u64 *a; u64 i() { return *a++; } double d() { double d; memcpy(&d,
 #else
 struct Args { va_list a; u64 i() { return va_arg(a, u64); } double d() { return va_arg(a, double); } };
 #endif
+// Apple's %g keeps the zeros behind the point when a whole number lies exactly between two results and the lower
+// one is taken: 2033505 is 2.03350e+06 there, 2.0335e+06 elsewhere (seen in macOS 27.3, both processors).
+static void tie(char *b, double d) {
+    if (fabs(d) < 1e6 || fabs(d) >= 1e15) return;
+    u64 n = (u64)fabs(d), p = 10; while (n / p >= 1000000) p *= 10;
+    if (n != fabs(d) || n % p != p / 2 || n / p % 2) return;
+    char e[40]; snprintf(e, sizeof e, "%.5e", d); strcpy(b, e);
+}
 static std::string fmt(const char *f, Args &a) {
     std::string r;
     while (*f) {
@@ -40,7 +48,7 @@ static std::string fmt(const char *f, Args &a) {
         std::string s = "%"; f++; while (strchr("0123456789.-+ #lhz", *f)) s += *f++;
         char c = *f++, b[600]; s += c; if (c == '%') { r += '%'; continue; }
         bool l = s.find('l') != s.npos || s.find('z') != s.npos;
-        if (strchr("gfeGFEaA", c)) { double d = a.d(); if (d != d) d = NAN; snprintf(b, sizeof b, s.c_str(), d); }
+        if (strchr("gfeGFEaA", c)) { double d = a.d(); if (d != d) d = NAN; snprintf(b, sizeof b, s.c_str(), d); if (s == "%g") tie(b, d); }
         else if (c == 's') snprintf(b, sizeof b, s.c_str(), (char *)a.i());
         else if (l || c == 'p') snprintf(b, sizeof b, s.c_str(), a.i());
         else if (strchr("dixXuco", c)) snprintf(b, sizeof b, s.c_str(), (int)a.i());
