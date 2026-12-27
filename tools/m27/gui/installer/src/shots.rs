@@ -149,7 +149,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.full_name = "Ada Lovelace".into();
         st.app.user = "ada".into();
         if account {
-            st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::guess("gb", None) }));
+            st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::guess("gb", None), identity: false }));
         }
         Ok(())
     };
@@ -395,6 +395,26 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.password2 = "a<b>c^".into();
         st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
     })?;
+    shot("22c-account-identity-warning", "speed=4", &|st| {
+        start_install(st, false)?;
+        st.app.screen = Screen::Account;
+        st.settle();
+        st.click(IDENTITY_TICK);
+        st.step_dt(vec![], 2.5);
+        Ok(())
+    })?;
+    shot("22d-account-identity-on", "speed=4", &|st| {
+        start_install(st, false)?;
+        st.app.screen = Screen::Account;
+        st.app.password = "analytical".into();
+        st.app.password2 = "analytical".into();
+        st.settle();
+        st.click(IDENTITY_TICK);
+        st.step_dt(vec![], 2.5);
+        st.click(IDENTITY_CONFIRM);
+        st.settle();
+        Ok(())
+    })?;
     shot("23-account-errors", "speed=4", &|st| {
         start_install(st, false)?;
         st.app.screen = Screen::Account;
@@ -565,7 +585,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.backend.send(Cmd::InstallStart { disk: d, licence_sha256: sha, firmware: vec![], macos: None, place: Place::Beside(r) });
         st.app.full_name = "Ada Lovelace".into();
         st.app.user = "ada".into();
-        st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::guess("gb", None) }));
+        st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::guess("gb", None), identity: false }));
         st.app.screen = Screen::Install;
         st.wait("the end", |s| s.install.phase == Phase::Done)?;
         st.wait("the copy of the log", |s| s.install.log_copy.is_some())

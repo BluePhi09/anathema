@@ -363,6 +363,31 @@ def without_firmware(d, shot):
     return pages
 
 
+def identity_tick(d, shot):
+    """The account screen's generated serial number: Cancel on its warning must leave it off, then the warning is
+    confirmed (its confirm button is armed only after a moment)."""
+    tick, confirm = "Give this Mac a generated serial number", "I understand, turn it on"
+    labels = lambda: [w["label"] for w in d.widgets()]
+    d.click(tick); time.sleep(1)
+    shot("identity-warning")
+    words = " ".join(labels())
+    if confirm not in words or "lock the account" not in words or "break Apple" not in words or "real Mac" not in words:
+        raise SystemExit(f"the identity warning is not as expected: {words[:400]}")
+    d.click("Cancel", kind="button"); time.sleep(1)
+    if confirm in labels():
+        raise SystemExit("Cancel did not close the identity warning")
+    d.click(tick); time.sleep(1)
+    for _ in range(50):
+        w = next(w for w in d.widgets() if w["label"] == confirm)
+        if w["enabled"]:
+            break
+        time.sleep(0.2)
+    d.click(confirm); time.sleep(1)
+    if confirm in labels():
+        raise SystemExit("the identity warning did not close on confirm")
+    shot("identity-on")
+
+
 def install(a, out):
     dbg = client()
     token = secrets.token_urlsafe(18)
@@ -469,6 +494,8 @@ def install(a, out):
         d.click("Full name"); d.type("Ada Lovelace")
         d.click("Password"); d.type(password)
         d.click("Repeat password"); d.type(password)
+        if a.identity:
+            identity_tick(d, shot)
         time.sleep(1)
         shot("account")
         d.click("Install")
@@ -644,6 +671,7 @@ def main():
     ap.add_argument("--render-node", help="the host's card for --card, such as /dev/dri/renderD128 (default: the first AMD or Intel one)")
     ap.add_argument("--stop-test", action="store_true", help="stop the installation during the download instead of finishing it")
     ap.add_argument("--boot-only", action="store_true", help="the target is already installed (DIR/password has its password)")
+    ap.add_argument("--identity", action="store_true", help="tick the generated serial number on the account screen (through its warning)")
     ap.add_argument("--no-slot-check", action="store_true", help="start although another QEMU is running")
     ap.add_argument("--ovmf-code")
     ap.add_argument("--ovmf-vars")

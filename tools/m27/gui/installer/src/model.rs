@@ -1056,6 +1056,18 @@ impl Versions {
 }
 
 // ---- account ---------------------------------------------------------------------------------------------
+/// The tick on the account screen, and the warning it opens.
+pub const IDENTITY_TICK: &str = "Give this Mac a generated serial number";
+pub const IDENTITY_CAPTION: &str = "Use a generated serial number?";
+pub const IDENTITY_RISK: &str = "Apple may lock your account.";
+pub const IDENTITY_WARNING: [&str; 4] = [
+    "The installer generates a Mac model, a serial number, a board serial number and a ROM value on this PC. Every program on the installed Mac can read them, and Apple’s services see them.",
+    "Apple’s services may refuse the generated number or lock the account you sign in with. Using it can break Apple’s terms. The number is random, but it can’t be ruled out that it belongs to somebody’s real Mac.",
+    "It doesn’t mean that signing in will work. If you turn it on, you do so at your own risk.",
+    "Without it, macOS works and has no serial number.",
+];
+pub const IDENTITY_CONFIRM: &str = "I understand, turn it on";
+
 #[derive(Clone, Debug, Default)]
 pub struct Account {
     pub full_name: String,
@@ -1063,6 +1075,8 @@ pub struct Account {
     pub password: String,
     pub keyboard: String,
     pub region: crate::region::RegionChoice,
+    /// generate a hardware identity for the installed system (off unless ticked and the warning confirmed)
+    pub identity: bool,
 }
 
 // ---- installation ----------------------------------------------------------------------------------------
