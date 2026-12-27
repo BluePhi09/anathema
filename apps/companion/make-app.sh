@@ -37,13 +37,16 @@ STAGE="${STAGE:-stage}"
 VERSION="${VERSION:-$(sed -n 's/^pub const SYSTEM_VERSION: &str = "\(.*\)";$/\1/p' ../../crates/anathema-rootapply/src/lib.rs)}"
 [ -n "$VERSION" ] || { echo "no SYSTEM_VERSION in anathema-rootapply" >&2; exit 1; }
 
-xcodebuild -project Anathema.xcodeproj -scheme Anathema -configuration Release \
+# Not "Anathema": the installer's package, which the engine depends on, has a program of that name, and on GitHub's Mac
+# xcodebuild built something without an app in it ("BUILD SUCCEEDED", no Anathema.app).
+xcodebuild -project Anathema.xcodeproj -scheme Companion -configuration Release \
   -destination 'generic/platform=macOS' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
   MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$VERSION" \
   -derivedDataPath "$SCRATCH" build | tail -n 3
 
 BUILT="$SCRATCH/Build/Products/Release/Anathema.app"
 APP="$OUT/Anathema.app"
+[ -d "$BUILT" ] || { echo "xcodebuild made no $BUILT" >&2; exit 1; }
 rm -rf "$APP"
 mkdir -p "$OUT"
 cp -R "$BUILT" "$APP"

@@ -8,6 +8,7 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Operator.h>
+#include <algorithm>
 #include <cmath>
 #include "abi.h"
 
@@ -386,10 +387,16 @@ Id Translator::checked(Id addr, uint64_t size, bool isStore, Id *inside)
 	return b.op(spv::OpSelect, tU64, {ok, addr, isStore ? b.op(spv::OpIAdd, tU64, {argsAddr, b.cU64(ANA_ARGS_OFF_SINK)}) : zerosAddr});
 }
 
+// AIR's alignment as an Aligned operand: LLVM says 2^32 for a null pointer, which does not fit
+static uint32_t alignedOperand(uint64_t align)
+{
+	return (uint32_t)std::clamp<uint64_t>(align, 1, 1u << 16);
+}
+
 // an access whose components are wider than its alignment goes in pieces of this many bytes; 0: whole
 unsigned Translator::pieceOf(unsigned scalarBits, uint64_t align)
 {
-	const unsigned n = (unsigned)std::max<uint64_t>(1, align);
+	const unsigned n = alignedOperand(align);
 	if (n >= scalarBits / 8)
 		return 0;
 	b.capability(n == 1 ? spv::CapabilityStorageBuffer8BitAccess : n == 2 ? spv::CapabilityStorageBuffer16BitAccess : spv::CapabilityShader);
@@ -469,7 +476,7 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 			return vt ? b.op(spv::OpCompositeConstruct, ty, parts) : parts[0];
 		}
 		Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
-		return b.op(spv::OpLoad, ty, {p, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
+		return b.op(spv::OpLoad, ty, {p, spv::MemoryAccessAlignedMask, alignedOperand(align)});
 	};
 	auto doLoad = [&]() -> Id {
 		unsigned unit;
@@ -580,7 +587,7 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 			}
 		} else {
 			Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
-			b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
+			b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, alignedOperand(align)});
 		}
 	};
 	unsigned unit;

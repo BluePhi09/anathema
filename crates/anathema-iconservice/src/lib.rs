@@ -493,36 +493,18 @@ mod tests {
         assert!(r == -1 && why.contains("too large"), "{why}");
     }
 
-    /// The processor time this thread has had, in seconds.
-    fn busy() -> f64 {
-        extern "C" {
-            fn clock_gettime(clock: c_int, to: *mut [std::ffi::c_long; 2]) -> c_int;
-        }
-        let mut t = [0; 2];
-        assert_eq!(unsafe { clock_gettime(if cfg!(target_os = "macos") { 16 } else { 3 }, &mut t) }, 0);
-        t[0] as f64 + t[1] as f64 / 1e9
-    }
-
     #[test]
     fn an_icon_made_to_take_hours_ends_soon() {
         let curves = "C1024 1024 0 1024 1024 0S0 0 0 0".repeat(5000);
         let zigzag: String = (0..100_000).map(|n| format!("L{} {}", n % 2 * 1024, n % 1024)).collect();
         let shapes = "<path d='M0 0H1024V1024H0Z'/>".repeat(9000);
-        // Against a sound icon and in processor time: seconds alone say more about the build (6 without optimizing, 0.4 with it)
-        // and about who else uses the machine.
-        let time = |svg: &[u8]| {
-            let t = busy();
-            let (r, why, _) = run(svg, 1024, 1024 * 1024 * 4, |_, _, _| ());
-            (busy() - t, r, why)
-        };
-        let (sound, r, _) = time(&entry(SVG.as_bytes(), 1));
-        assert_eq!(r, 0);
-        for inner in [format!("<path d='M0 0{curves}'/>"), format!("<path d='M0 0{zigzag}'/>"), shapes] {
+        // No clock: a debug build on a slow or busy PC takes many times as long. The limit counts work (cost.rs), so what each
+        // icon comes to is the same everywhere. Without the limit the first and the last are drawn to the end.
+        let costly = Error::Costly.to_string();
+        for (inner, ends) in [(format!("<path d='M0 0{curves}'/>"), -1), (format!("<path d='M0 0{zigzag}'/>"), 0), (shapes, -1)] {
             let b = entry(&packed(format!("<svg viewBox='0 0 1024 1024'>{inner}</svg>").as_bytes()), 1);
-            let (took, r, why) = time(&b);
-            println!("{r} {why} {took:.2} s, {:.1} times a sound one", took / sound);
-            assert!(r == 0 || why.contains("more work"), "{why}");
-            assert!(took < 10.0 * sound, "{took:.2} s, a sound one {sound:.2} s");
+            let (r, why, _) = run(&b, 1024, 1024 * 1024 * 4, |_, _, _| ());
+            assert_eq!((r, why.as_str()), (ends, if ends == 0 { "" } else { costly.as_str() }));
         }
     }
 

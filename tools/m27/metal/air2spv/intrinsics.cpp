@@ -67,7 +67,7 @@ Id Translator::call(CallInst *ci)
 		case Intrinsic::umin: return ext(UMin, {arg(0), arg(1)});
 		case Intrinsic::umax: return ext(UMax, {arg(0), arg(1)});
 		case Intrinsic::abs: return ext(SAbs, {arg(0)});
-		case Intrinsic::ctpop: return b.op(spv::OpBitCount, mapType(t), {arg(0)});
+		case Intrinsic::ctpop: return bitCount(arg(0), t);
 		case Intrinsic::bitreverse: return b.op(spv::OpBitReverse, mapType(t), {arg(0)});
 		case Intrinsic::fshl: case Intrinsic::fshr: { // (a:b) shifted, the upper or the lower half kept
 			const unsigned w = t->getScalarSizeInBits();

@@ -179,6 +179,7 @@ public:
 		size_t at;
 	};
 	std::vector<PendingPhi> phis;
+	std::map<std::pair<const llvm::BasicBlock *, const llvm::Value *>, Id> edgeVals; // constants a phi takes from a block that need code there
 	std::vector<Id> interface;
 
 	Id tU32 = 0, tU64 = 0, tBool = 0, tV3 = 0;

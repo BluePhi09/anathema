@@ -74,6 +74,22 @@ static Type *boolsLike(Type *t)
 	return b;
 }
 
+// Vulkan's OpBitCount takes 32 bits
+Id Translator::bitCount(Id x, Type *t)
+{
+	unsigned w = t->getScalarSizeInBits();
+	auto *vt = dyn_cast<FixedVectorType>(t);
+	Id u = vt ? b.tVec(tU32, vt->getNumElements()) : tU32;
+	if (w == 32)
+		return b.op(spv::OpBitCount, mapType(t), {x});
+	Id n = b.op(spv::OpBitCount, u, {b.op(spv::OpUConvert, u, {x})});
+	if (w == 64) {
+		Id hi = b.op(spv::OpUConvert, u, {b.op(spv::OpShiftRightLogical, mapType(t), {x, iconst(*this, t, 32)})});
+		n = b.op(spv::OpIAdd, u, {n, b.op(spv::OpBitCount, u, {hi})});
+	}
+	return b.op(spv::OpUConvert, mapType(t), {n});
+}
+
 Id Translator::airCall(CallInst *ci, const std::string &full)
 {
 	Type *t = ci->getType();
@@ -96,6 +112,30 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 		std::string kind = rest.substr(0, rest.find('.'));
 		bool srgb = kind.size() > 5 && kind.compare(kind.size() - 5, 5, "_srgb") == 0;
 		if (srgb) kind = kind.substr(0, kind.size() - 5);
+		if (unpack && rest.rfind("unorm.rg", 0) == 0) { // packed formats that GLSL.std.450 lacks
+			Id f32 = b.tFloat(32), x = value(ci->getArgOperand(0));
+			auto field = [&](uint32_t at, uint32_t bits) { return b.op(spv::OpBitFieldUExtract, tU32, {x, b.cU32(at), b.cU32(bits)}); };
+			std::vector<uint32_t> c;
+			if (kind = rest.substr(6, rest.rfind('.') - 6); kind == "rgb9e5") { // m * 2^(e - 24)
+				// the scale from its exponent bits, e - 24 + 127: always a normal number
+				Id scale = b.op(spv::OpBitcast, f32, {b.op(spv::OpShiftLeftLogical, tU32, {b.op(spv::OpIAdd, tU32, {field(27, 5), b.cU32(103)}), b.cU32(23)})});
+				for (uint32_t k = 0; k < 3; k++)
+					c.push_back(fop(spv::OpFMul, f32, {b.op(spv::OpConvertUToF, f32, {field(9 * k, 9)}), scale}));
+			} else if (kind == "rg11b10f") { // halves without a sign and with a shorter mantissa
+				for (uint32_t k = 0; k < 3; k++) {
+					Id half = b.op(spv::OpShiftLeftLogical, tU32, {field(11 * k, k < 2 ? 11 : 10), b.cU32(k < 2 ? 4 : 5)});
+					c.push_back(b.op(spv::OpCompositeExtract, f32, {b.op(spv::OpExtInst, b.tVec(f32, 2), {b.glsl450(), 62 /* UnpackHalf2x16 */, half}), 0}));
+				}
+			} else if (kind == "rgb10a2") {
+				for (uint32_t k = 0; k < 4; k++)
+					c.push_back(fop(spv::OpFDiv, f32, {b.op(spv::OpConvertUToF, f32, {field(10 * k, k < 3 ? 10 : 2)}), b.cFloatBits(f32, k < 3 ? 0x447fc000 /* 1023 */ : 0x40400000 /* 3 */)}));
+			}
+			auto *vt = dyn_cast<FixedVectorType>(t);
+			if (!vt || c.size() != vt->getNumElements())
+				throw Unsupported("AIR intrinsic " + full);
+			Id r = b.op(spv::OpCompositeConstruct, b.tVec(f32, (unsigned)c.size()), c);
+			return t->getScalarType()->isHalfTy() ? b.op(spv::OpFConvert, mapType(t), {r}) : r;
+		}
 		static const std::map<std::string, std::pair<uint32_t, uint32_t>> ops = {
 			// GLSL.std.450 (pack, unpack) and component count
 			{"snorm4x8", {54, 63}}, {"unorm4x8", {55, 64}}, {"snorm2x16", {56, 60}}, {"unorm2x16", {57, 61}}};
@@ -329,6 +369,7 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 	}
 
 	// ---- SIMD-group and quad-group (03 §8): 32-wide; native subgroups only when they are 32 wide ----
+	if (stage == Stage::Kernel && op == "get_thread_index_in_simdgroup") return fitScalarBuiltin(laneId(), t);
 	if (op.rfind("simd_", 0) == 0 || op.rfind("quad_", 0) == 0)
 		return simdCall(ci, full, op, rest);
 
