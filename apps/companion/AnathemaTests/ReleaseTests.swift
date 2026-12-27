@@ -88,7 +88,8 @@ import Testing
     }
 
     @Test func anOpenedDriverFileGetsAnAnswer() {
-        let (model, _) = real(UpdateAnswer())
+        let (model, source) = real(UpdateAnswer())
+        source.driversOffered = true
         model.look(at: URL(filePath: "/tmp/Something.kext"))
         #expect(model.notAdded?.file == "Something.kext")
         #expect(model.notAdded?.why == "This PC can't add drivers.")

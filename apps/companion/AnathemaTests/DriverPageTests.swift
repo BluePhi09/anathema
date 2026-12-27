@@ -5,7 +5,9 @@ import Testing
 /// What the Drivers page says on a PC that can't add drivers.
 @Suite struct DriverPageTests {
     private func source(_ service: DriverService) -> RealSource {
-        RealSource(defaults: UserDefaults(suiteName: "page-\(UUID().uuidString)")!, drivers: service) { _, _ in UpdateAnswer() }
+        let real = RealSource(defaults: UserDefaults(suiteName: "page-\(UUID().uuidString)")!, drivers: service) { _, _ in UpdateAnswer() }
+        real.driversOffered = true      // the page is switched off until it is offered
+        return real
     }
 
     /// Installing over an installation erases it, so nothing may say that files stay, and no number may go out of date.
