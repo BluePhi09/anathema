@@ -1728,7 +1728,10 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     if !Path::new(EFIVARS).is_dir() {
         return Err("This PC started in BIOS (“legacy”) mode, so its boot settings can’t be reached. Start the installer in UEFI mode.".into());
     }
-    let (at_fallback, at_own) = with_esp(disk, false, |root, _| Ok(crate::bootmove::places(root)))?;
+    let (at_fallback, at_own, earlier) = with_esp(disk, false, |root, esp| {
+        let (a, b) = crate::bootmove::places(root);
+        Ok((a, b, esp.label == efi::EARLIER))
+    })?;
     if !at_fallback && !at_own {
         return Err(format!("This installer can’t be sure the start-up file on {} is Anathema’s. {BY_HAND}", disk.friendly()));
     }
@@ -1739,11 +1742,11 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     match scan(disk, &Place::Beside(any)) {
         Scan::Several(s) => {
             *OFFERED.lock().unwrap() = s.iter().map(Found::key).collect();
-            Ok(BootMovePlan { list, can_go_back: !at_fallback, other: None, unclear: None, several: s.iter().map(Found::line).collect(), found: vec![mine] })
+            Ok(BootMovePlan { earlier, list, can_go_back: !at_fallback, other: None, unclear: None, several: s.iter().map(Found::line).collect(), found: vec![mine] })
         }
-        Scan::Named(f) => Ok(BootMovePlan { several: vec![], list, can_go_back: !at_fallback, other: Some(f.name.clone()), unclear: None, found: vec![mine, format!("Also found: {}.", f.name)] }),
-        Scan::Unclear(on, old, _) => Ok(BootMovePlan { several: vec![], list, can_go_back: !at_fallback, other: None, unclear: Some((on.clone(), old)), found: vec![mine, crate::model::unread_line(&on, old)] }),
-        Scan::None if !at_fallback => Ok(BootMovePlan { several: vec![], list, can_go_back: true, other: None, unclear: None, found: vec![mine, "No other system was found on this PC.".into()] }),
+        Scan::Named(f) => Ok(BootMovePlan { earlier, several: vec![], list, can_go_back: !at_fallback, other: Some(f.name.clone()), unclear: None, found: vec![mine, format!("Also found: {}.", f.name)] }),
+        Scan::Unclear(on, old, _) => Ok(BootMovePlan { earlier, several: vec![], list, can_go_back: !at_fallback, other: None, unclear: Some((on.clone(), old)), found: vec![mine, crate::model::unread_line(&on, old)] }),
+        Scan::None if !at_fallback => Ok(BootMovePlan { earlier, several: vec![], list, can_go_back: true, other: None, unclear: None, found: vec![mine, "No other system was found on this PC.".into()] }),
         Scan::None => Err("No other system was found on this PC, so there is nothing to put first. Nothing was changed.".into()),
     }
 }

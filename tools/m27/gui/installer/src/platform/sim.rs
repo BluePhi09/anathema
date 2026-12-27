@@ -776,7 +776,7 @@ impl Platform for Sim {
         Ok(())
     }
     fn boot_move_plan(&self, disk: &Disk) -> Result<crate::model::BootMovePlan, String> {
-        Ok(crate::model::BootMovePlan { list: vec!["1. UEFI OS (added by your PC)".into(), "2. Windows Boot Manager".into()], can_go_back: false, several: vec![], other: Some("Windows on Samsung SSD 870".into()), unclear: None, found: vec![format!("Anathema on {}.", disk.friendly()), "Also found: Windows on Samsung SSD 870.".into()] })
+        Ok(crate::model::BootMovePlan { list: vec!["1. UEFI OS (added by your PC)".into(), "2. Windows Boot Manager".into()], can_go_back: false, several: vec![], other: Some("Windows on Samsung SSD 870".into()), earlier: false, unclear: None, found: vec![format!("Anathema on {}.", disk.friendly()), "Also found: Windows on Samsung SSD 870.".into()] })
     }
     fn boot_move(&self, _disk: &Disk, start: Option<crate::model::Start>, note: Note) -> Result<String, String> {
         note("the boot order was changed");

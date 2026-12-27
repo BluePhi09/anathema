@@ -1337,7 +1337,7 @@ impl App {
                         w::modal(ctx, "which", title, 640.0, |ui| {
                             match &other {
                                 OtherSystem::Named { name, .. } => {
-                                    start_choice(ui, name, &mut self.start_choice);
+                                    start_choice(ui, name, false, &mut self.start_choice);
                                     if self.start_choice == Start::MacOs {
                                         w::para(ui, Type::Small, INK2, anyway_line(name));
                                     }
@@ -1433,7 +1433,7 @@ impl App {
                             }
                             if let Some(name) = &plan.other {
                                 w::para(ui, Type::Body, INK, "Which system should start when you turn on this PC?");
-                                start_choice(ui, name, &mut self.start_choice);
+                                start_choice(ui, name, plan.earlier, &mut self.start_choice);
                                 if self.start_choice == Start::MacOs {
                                     w::para(ui, Type::Small, INK2, anyway_line(name));
                                 }
@@ -1579,7 +1579,7 @@ impl App {
 /// A list item: a 7 px ink square in a 22 px column, then the sentence.
 /// The two choices, as they are on the page before installing and on the one that changes it later. With another macOS of
 /// ours both are in our start menu, and the choice is which one it goes to by itself.
-fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
+fn start_choice(ui: &mut Ui, other: &str, earlier: bool, start: &mut Start) {
     let ours = is_macos_of_ours(other);
     let mut first = *start == Start::Other;
     let line = if ours { format!("{other}. The start menu shows both and goes to this one after ten seconds.") } else { format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within ten seconds.") };
@@ -1587,10 +1587,16 @@ fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
         *start = Start::Other;
     }
     let mut mac = *start == Start::MacOs;
-    let line = if ours { "The newest macOS. The start menu shows both and goes to this one after ten seconds.".to_string() } else { format!("macOS. Pick {other} in the boot menu when you want it.") };
+    let line = if ours { format!("{}. The start menu shows both and goes to this one after ten seconds.", this_macos(earlier)) } else { format!("macOS. Pick {other} in the boot menu when you want it.") };
     if w::tick(ui, &mut mac, &line).clicked() {
         *start = Start::MacOs;
     }
+}
+
+/// What the macOS the choice was opened for is called beside another of ours. Opened on the drive of the one that was
+/// there first, it is not the newest.
+fn this_macos(earlier: bool) -> &'static str {
+    if earlier { "The earlier macOS" } else { "The newest macOS" }
 }
 
 /// Which of several systems is the one in use. Nothing is chosen beforehand.
@@ -1672,5 +1678,14 @@ mod sidebar_tests {
             assert!(step_height(height) * Screen::STEPS.len() as f32 <= height - SIDEBAR_FOOTER + 0.01, "{height}");
         }
         assert_eq!(step_height(700.0), 37.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_macos_that_was_there_first_is_not_called_the_newest() {
+        assert_eq!(super::this_macos(true), "The earlier macOS");
+        assert_eq!(super::this_macos(false), "The newest macOS");
     }
 }

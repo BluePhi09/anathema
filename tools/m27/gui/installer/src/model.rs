@@ -695,6 +695,8 @@ pub struct BootMovePlan {
     pub can_go_back: bool,
     /// the other system, when there is one to choose against
     pub other: Option<String>,
+    /// the macOS on this drive is the one that was there before a newer installation
+    pub earlier: bool,
     /// more than one could be the one this PC uses: chosen from before anything else
     pub several: Vec<String>,
     /// a drive the menu has nothing to start on, and whether it was read
