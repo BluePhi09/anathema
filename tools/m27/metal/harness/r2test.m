@@ -5,10 +5,13 @@
 //                                     fconst (function constants: types, index vs name, defined(), guarded paths),
 //                                     linked (extern [[visible]] functions from fragmentLinkedFunctions, a null texture),
 //                                     selfread (passes sampling their own colour target, with textureBarrier),
+//                                     compressed (BC and ASTC textures, with replaceRegion and blits),
 //                                     mpsint (MPSImageIntegral, which WindowServer runs for window shadows, vs the CPU),
 //                                     allocperf (newBuffer/release time by size and storage mode),
 //                                     queuespi (setCompletionQueue:/setSubmissionQueue:/setGPUPriority:, SPI CoreDisplay uses),
-//                                     cdlib (CoreDisplay's own metallib, what its MetalDevice builds: gpu-cleanroom spec 01/03)
+//                                     msaa (four samples resolved by store actions, by an empty pass, by shaders),
+//                                     cdlib (CoreDisplay's own metallib, what its MetalDevice builds: gpu-cleanroom spec 01/03),
+//                                     import (IOSurfaces and client memory, used in place where the driver can)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
@@ -16,6 +19,7 @@
 #import <objc/message.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #include <math.h>
+#include <sys/mman.h>
 
 static NSString *const kSource = @"#include <metal_stdlib>\n"
 	"using namespace metal;\n"
@@ -50,6 +54,9 @@ static NSString *const kTexSource = @"#include <metal_stdlib>\n"
 	"  constexpr sampler pix(coord::pixel, filter::nearest);\n"
 	"  constexpr sampler rep(filter::nearest, address::repeat);\n"
 	"  out[3 * i] = t.sample(lin, uv[i], level(0)); out[3 * i + 1] = t.sample(pix, uv[i] * 16.0, level(0)); out[3 * i + 2] = t.sample(rep, uv[i] + 1.0, level(0)); }\n"
+	"kernel void k_dynoffset(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], device float4 *out [[buffer(0)]],\n"
+	"                        const device int2 *off [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+	"  out[i] = t.sample(s, float2(1.5 / 4.0), level(0), off[i]); }\n"
 	"kernel void k_gather(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], device float4 *out [[buffer(0)]]) {\n"
 	"  out[0] = t.gather(s, float2(0.5, 0.5)); out[1] = t.gather(s, float2(0.5, 0.5), int2(0), component::y); }\n"
 	"kernel void k_compare(depth2d<float> d [[texture(0)]], sampler s [[sampler(0)]], device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
@@ -61,6 +68,8 @@ static NSString *const kTexSource = @"#include <metal_stdlib>\n"
 	"  out[0] = a.sample(s, float2(0.5), 1, level(0)); out[1] = a.read(uint2(0), 2); out[2] = v.sample(s, float3(0.5, 0.5, 0.75), level(0));\n"
 	"  out[3] = v.read(uint3(0, 0, 1)); out[4] = c.sample(s, float3(1, 0, 0), level(0)); out[5] = c.sample(s, float3(0, 0, -1), level(0));\n"
 	"  out[6] = c.read(uint2(1, 2), 3); }\n"
+	"kernel void k_cube_write(texturecube<float, access::write> c [[texture(0)]], uint3 g [[thread_position_in_grid]]) {\n"
+	"  c.write(float4(g.x, g.y, g.z, 255) / 255.0, g.xy, g.z); }\n"
 	"kernel void k_half(texture2d<half, access::read> t [[texture(0)]], texture2d<half, access::write> w [[texture(1)]], device half4 *out [[buffer(0)]]) {\n"
 	"  out[0] = t.read(uint2(1, 0)); w.write(half4(0.25h, 0.5h, 0.75h, 1.0h), uint2(0)); }\n"
 	"kernel void k_tbuf(texture_buffer<float, access::read> r [[texture(0)]], texture_buffer<float, access::write> w [[texture(1)]],\n"
@@ -237,6 +246,7 @@ static id<MTLLibrary> texLib;
 static id<MTLComputePipelineState> kernelNamed(NSString *n)
 {
 	NSError *e = nil;
+	if (!texLib) texLib = [dev newLibraryWithSource:kTexSource options:[MTLCompileOptions new] error:nil];
 	id<MTLFunction> f = [texLib newFunctionWithName:n];
 	id<MTLComputePipelineState> p = f ? [dev newComputePipelineStateWithFunction:f error:&e] : nil;
 	if (!p) printf("  kernel %s: %s\n", n.UTF8String, f ? e.description.UTF8String : "not in the library");
@@ -738,6 +748,87 @@ static void t2Cases(void)
 	}
 }
 
+// client memory the GPU uses in place (VK_EXT_external_memory_host): what the processor wrote is what the GPU reads and the other way
+// round, a changed surface goes up again, and bytes beside the picture stay
+static void importCases(void)
+{
+	const NSUInteger W = 2880, H = 1800;
+	IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth: @(W), (id)kIOSurfaceHeight: @(H), (id)kIOSurfaceBytesPerElement: @4,
+	                                                              (id)kIOSurfaceBytesPerRow: @(W * 4 + 256), (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')});
+	MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+	td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+	id<MTLTexture> t = [dev newTextureWithDescriptor:td iosurface:s plane:0];
+	id<MTLBuffer> out = [dev newBufferWithLength:W * H * 4 options:MTLResourceStorageModeShared];
+	const size_t bpr = IOSurfaceGetBytesPerRow(s);
+	uint32_t *px = IOSurfaceGetBaseAddress(s);
+	int badUp = 0, badDown = 0, beside = 0;
+	double up = 0, down = 0;
+	for (uint32_t round = 0; round < 8; round++) {
+		IOSurfaceLock(s, 0, NULL);
+		for (NSUInteger y = 0; y < H; y++)
+			for (NSUInteger x = 0; x < bpr / 4; x++) px[y * bpr / 4 + x] = x < W ? (uint32_t)(y * W + x) * 2654435761u + round : 0xdeadbeef;
+		IOSurfaceUnlock(s, 0, NULL);
+		CFTimeInterval t0 = CACurrentMediaTime();
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+		[b copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(W, H, 1) toBuffer:out
+		        destinationOffset:0 destinationBytesPerRow:W * 4 destinationBytesPerImage:W * H * 4];
+		[b endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		CFTimeInterval t1 = CACurrentMediaTime();
+		const uint32_t *o = out.contents;
+		for (NSUInteger i = 0; i < W * H; i++) badUp += o[i] != (uint32_t)i * 2654435761u + round;
+		const uint32_t seed = IOSurfaceGetSeed(s);
+		uint32_t *w = out.contents;
+		for (NSUInteger i = 0; i < W * H; i++) w[i] = ~w[i];
+		CFTimeInterval t2 = CACurrentMediaTime();
+		cb = [queue commandBuffer];
+		b = [cb blitCommandEncoder];
+		[b copyFromBuffer:out sourceOffset:0 sourceBytesPerRow:W * 4 sourceBytesPerImage:W * H * 4 sourceSize:MTLSizeMake(W, H, 1) toTexture:t
+		        destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+		[b endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		CFTimeInterval t3 = CACurrentMediaTime();
+		badDown += IOSurfaceGetSeed(s) == seed; // the others must see that it changed
+		IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL);
+		for (NSUInteger y = 0; y < H; y++)
+			for (NSUInteger x = 0; x < bpr / 4; x++) {
+				if (x < W) badDown += px[y * bpr / 4 + x] != w[y * W + x];
+				else beside += px[y * bpr / 4 + x] != 0xdeadbeef;
+			}
+		IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+		if (round) up += t1 - t0, down += t3 - t2;
+	}
+	result("import-surface", t && !badUp && !badDown && !beside, @"2880x1800, 8 rounds: %d pixels wrong on the GPU, %d back, %d beside the picture; %.2f ms up, %.2f ms back",
+	       badUp, badDown, beside, up / 7 * 1e3, down / 7 * 1e3);
+	CFRelease(s);
+
+	const size_t n = 3 << 20;
+	int bad = 0;
+	__block int freed = 0;
+	for (int round = 0; round < 32; round++) @autoreleasepool {
+		uint32_t *mem = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		id<MTLBuffer> c = [dev newBufferWithBytesNoCopy:mem length:n options:MTLResourceStorageModeShared deallocator:^(void *p, NSUInteger l) {
+			munmap(p, l);
+			freed++;
+		}];
+		bad += c.contents != mem;
+		for (size_t i = 0; i < n / 4; i++) mem[i] = (uint32_t)i ^ round;
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+		[b copyFromBuffer:c sourceOffset:0 toBuffer:out destinationOffset:0 size:n];
+		[b fillBuffer:c range:NSMakeRange(n / 2, n / 2) value:0x5a];
+		[b endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		const uint32_t *o = out.contents;
+		for (size_t i = 0; i < n / 4; i++) bad += o[i] != ((uint32_t)i ^ round) || mem[i] != (i < n / 8 ? ((uint32_t)i ^ round) : 0x5a5a5a5a);
+	}
+	result("import-buffer", !bad && freed == 32, @"32 buffers over 3 MiB of client memory: %d words wrong, %d given back", bad, freed);
+}
+
 static void textureCases(void)
 {
 	NSError *e = nil;
@@ -854,6 +945,23 @@ static void textureCases(void)
 		}
 		result("tex-constsampler", ok && !bad, @"linear/pixel/repeat constexpr samplers at texel centres: %d of 6 wrong", bad);
 	}
+	// a texel offset that is not a constant (MPSImageLanczosScale samples like this)
+	{
+		id<MTLTexture> t = tex2d(MTLPixelFormatRGBA8Unorm, 4, 4, NO, MTLTextureUsageShaderRead);
+		uint8_t px[64];
+		for (int i = 0; i < 16; i++) { px[4 * i] = 10 * (i % 4); px[4 * i + 1] = 10 * (i / 4); px[4 * i + 2] = 0; px[4 * i + 3] = 255; }
+		[t replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:px bytesPerRow:16];
+		int off[8] = {0, 0, 1, 0, -1, 2, 2, -1}; // from texel (1,1)
+		id<MTLBuffer> ob = [dev newBufferWithBytes:off length:sizeof off options:MTLResourceStorageModeShared];
+		id<MTLBuffer> out = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
+		id<MTLSamplerState> nearest = samplerWith(MTLSamplerMinMagFilterNearest, MTLSamplerMipFilterNotMipmapped, MTLSamplerAddressModeClampToEdge, MTLCompareFunctionNever, 0);
+		BOOL ok = runKernel(kernelNamed(@"k_dynoffset"), MTLSizeMake(4, 1, 1), @[t], @[nearest], @[out, ob]);
+		const float *o = out.contents;
+		int bad = 0;
+		for (int i = 0; i < 4; i++)
+			if (!near4(o + 4 * i, 10 * (1 + off[2 * i]) / 255.f, 10 * (1 + off[2 * i + 1]) / 255.f, 0, 1, 1e-6f)) bad++;
+		result("tex-dynoffset", ok && !bad, @"4 variable offsets: %d wrong", bad);
+	}
 	// gather (03 §10.6: the footprint order needs no reordering)
 	{
 		id<MTLTexture> t = tex2d(MTLPixelFormatRGBA8Unorm, 2, 2, NO, MTLTextureUsageShaderRead);
@@ -937,6 +1045,20 @@ static void textureCases(void)
 		if (fabsf(o[25] * 255 - 77) > 0.01f) bad++;
 		result("tex-dims", ok && !bad, @"2D array sample/read %.0f %.0f, 3D sample/read %.0f %.0f, cube +X %.0f -Z %.0f read(face 3) %.0f/%.0f", o[0] * 255,
 		       o[4] * 255, o[8] * 255, o[12] * 255, o[16] * 255, o[20] * 255, o[24] * 255, o[25] * 255);
+	}
+	// a kernel writes every texel of a cube's six faces (SceneKit makes its environment maps that way)
+	{
+		MTLTextureDescriptor *cd = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:4 mipmapped:NO];
+		cd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+		id<MTLTexture> c = [dev newTextureWithDescriptor:cd];
+		BOOL ok = runKernel(kernelNamed(@"k_cube_write"), MTLSizeMake(4, 4, 6), @[c], @[], @[]);
+		int bad = 0;
+		for (int s = 0; s < 6; s++) {
+			uint8_t px[64];
+			[c getBytes:px bytesPerRow:16 bytesPerImage:64 fromRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 slice:s];
+			for (int i = 0; i < 16; i++) bad += px[4 * i] != i % 4 || px[4 * i + 1] != i / 4 || px[4 * i + 2] != s || px[4 * i + 3] != 255;
+		}
+		result("tex-cube-write", ok && !bad, @"%d of 96 texels wrong", bad);
 	}
 	// half texels: read and write through texture2d<half>
 	{
@@ -1129,6 +1251,203 @@ static void textureCases(void)
 		lib = keep;
 		BOOL ok = got[0] == wantLevel[0] && got[1] == wantLevel[1] && got[2] == wantLevel[2];
 		result("tex-fragment", ok, @"64x64 mipmapped on 16x16: implicit level %d (want 2), level(1) %d (want 1), bias(1) %d (want 3)", got[0], got[1], got[2]);
+	}
+}
+
+// one block of a single colour: the encodings whose endpoints are easy to write down. rgba: 8 bits each, tol: what is lost
+static BOOL solidBlock(MTLPixelFormat f, const uint8_t c[4], uint8_t *b)
+{
+	memset(b, 0, 16);
+	const uint16_t k = (uint16_t)((c[0] >> 3) << 11 | (c[1] >> 2) << 5 | c[2] >> 3);
+	switch (f) {
+	case MTLPixelFormatBC1_RGBA: memcpy(b, &k, 2); memcpy(b + 2, &k, 2); return YES;
+	case MTLPixelFormatBC2_RGBA: memset(b, (c[3] >> 4) * 17, 8); memcpy(b + 8, &k, 2); memcpy(b + 10, &k, 2); return YES;
+	case MTLPixelFormatBC3_RGBA: b[0] = b[1] = c[3]; memcpy(b + 8, &k, 2); memcpy(b + 10, &k, 2); return YES;
+	case MTLPixelFormatBC4_RUnorm: b[0] = b[1] = c[0]; return YES;
+	case MTLPixelFormatBC5_RGUnorm: b[0] = b[1] = c[0]; b[8] = b[9] = c[1]; return YES;
+	case MTLPixelFormatBC7_RGBAUnorm: { // mode 6: 7 bits per endpoint and channel, and a shared lowest bit
+		unsigned __int128 v = 1 << 6;
+		for (int i = 0; i < 8; i++) v |= (unsigned __int128)(c[i / 2] >> 1) << (7 + 7 * i);
+		v |= (unsigned __int128)3 << 63;
+		memcpy(b, &v, 16);
+		return YES;
+	}
+	default: // ASTC: a void-extent block, 16 bits per channel
+		memcpy(b, (uint8_t[]){0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, 8);
+		for (int i = 0; i < 4; i++) b[8 + 2 * i] = b[9 + 2 * i] = c[i];
+		return YES;
+	}
+}
+static void compressedCases(void)
+{
+	static const struct { const char *name; MTLPixelFormat f; int w, h, bytes, channels, tol; } k[] = {
+		{"BC1", MTLPixelFormatBC1_RGBA, 4, 4, 8, 3, 8}, {"BC2", MTLPixelFormatBC2_RGBA, 4, 4, 16, 4, 16}, {"BC3", MTLPixelFormatBC3_RGBA, 4, 4, 16, 4, 8},
+		{"BC4", MTLPixelFormatBC4_RUnorm, 4, 4, 8, 1, 1}, {"BC5", MTLPixelFormatBC5_RGUnorm, 4, 4, 16, 2, 1}, {"BC7", MTLPixelFormatBC7_RGBAUnorm, 4, 4, 16, 4, 1},
+		{"ASTC 4x4", MTLPixelFormatASTC_4x4_LDR, 4, 4, 16, 4, 1}, {"ASTC 6x5", MTLPixelFormatASTC_6x5_LDR, 6, 5, 16, 4, 1},
+		{"ASTC 8x8", MTLPixelFormatASTC_8x8_LDR, 8, 8, 16, 4, 1}, {"ASTC 12x12", MTLPixelFormatASTC_12x12_LDR, 12, 12, 16, 4, 1}};
+	for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+		const int W = 45, H = 34, levels = 4; // edges inside a block at every level
+		id<MTLTexture> t = tex2d(k[i].f, W, H, YES, MTLTextureUsageShaderRead);
+		if (!t) {
+			result(k[i].name, k[i].name[0] == 'A', @"the device has none of it");
+			continue;
+		}
+		int bad = 0, off = 0;
+		for (int l = 0; l < levels; l++) {
+			const int w = W >> l, h = H >> l, bw = (w + k[i].w - 1) / k[i].w, bh = (h + k[i].h - 1) / k[i].h;
+			uint8_t blocks[12 * 9 * 16], colour[12 * 9][4];
+			for (int n = 0; n < bw * bh; n++) {
+				for (int c = 0; c < 4; c++) colour[n][c] = (uint8_t)(17 + 61 * n + 83 * c + 29 * l) | 1;
+				uint8_t b[16];
+				solidBlock(k[i].f, colour[n], b);
+				memcpy(blocks + n * k[i].bytes, b, k[i].bytes);
+			}
+			if (l & 1) { // the blit's way, in whole blocks
+				id<MTLBuffer> src = [dev newBufferWithBytes:blocks length:sizeof blocks options:MTLResourceStorageModeShared];
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+				[e copyFromBuffer:src sourceOffset:0 sourceBytesPerRow:bw * k[i].bytes sourceBytesPerImage:0 sourceSize:MTLSizeMake(bw * k[i].w, bh * k[i].h, 1)
+				        toTexture:t destinationSlice:0 destinationLevel:l destinationOrigin:MTLOriginMake(0, 0, 0)];
+				[e endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+			} else
+				[t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:l withBytes:blocks bytesPerRow:bw * k[i].bytes];
+			id<MTLTexture> v = [t newTextureViewWithPixelFormat:k[i].f textureType:MTLTextureType2D levels:NSMakeRange(l, 1) slices:NSMakeRange(0, 1)];
+			id<MTLBuffer> out = [dev newBufferWithLength:16 * 16 * 16 options:MTLResourceStorageModeShared];
+			if (!runKernel(kernelNamed(@"k_read"), MTLSizeMake(MIN(16, w), MIN(16, h), 1), @[v], @[], @[out])) bad++;
+			const float *o = out.contents;
+			for (int y = 0; y < MIN(16, h); y++)
+				for (int x = 0; x < MIN(16, w); x++)
+					for (int c = 0; c < k[i].channels; c++) {
+						int d = abs((int)lroundf(o[(y * 16 + x) * 4 + c] * 255) - colour[y / k[i].h * bw + x / k[i].w][c]);
+						bad += d > k[i].tol;
+						off = MAX(off, d);
+					}
+		}
+		result(k[i].name, !bad, @"%dx%d, %d levels: %d components wrong, at most %d of 255 off", W, H, levels, bad, off);
+	}
+}
+
+// a copy that starts at or past a level's edge, or on a level the texture has not, changes nothing; one that starts inside and reaches past
+// it writes the part inside. 64 wide: past the edge of one row of blocks is the start of the next
+static void compressedEdgeCases(void)
+{
+	enum { W = 64, H = 16, ROW = W / 4 * 8 };
+	uint8_t a[16], b[16], fill[ROW * H / 4], got[ROW * H / 4]; // solidBlock clears 16 bytes for every format
+	solidBlock(MTLPixelFormatBC1_RGBA, (uint8_t[]){20, 40, 60, 255}, a);
+	solidBlock(MTLPixelFormatBC1_RGBA, (uint8_t[]){200, 100, 240, 255}, b);
+	for (size_t i = 0; i < sizeof fill; i += 8) memcpy(fill + i, a, 8);
+	static const struct { int x, y, w, h; NSUInteger level; int inside; } k[] = {
+		{60, 12, 8, 8, 0, 1}, {64, 0, 4, 4, 0, 0}, {68, 0, 4, 4, 0, 0}, {0, 16, 4, 4, 0, 0}, {0, 20, 4, 4, 0, 0}, {36, 0, 4, 4, 1, 0}, {0, 0, 4, 4, 7, 0}, {0, 0, 4, 4, 33, 0}};
+	for (int blit = 0; blit < 2; blit++) {
+		int bad = 0;
+		for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+			id<MTLTexture> t = tex2d(MTLPixelFormatBC1_RGBA, W, H, YES, MTLTextureUsageShaderRead);
+			if (!t) {
+				result(blit ? "edge, blit" : "edge, replaceRegion", !dev.supportsBCTextureCompression, @"the device has none of it");
+				return;
+			}
+			for (int l = 0; l < 2; l++) [t replaceRegion:MTLRegionMake2D(0, 0, W >> l, H >> l) mipmapLevel:l withBytes:fill bytesPerRow:ROW >> l];
+			uint8_t blocks[4 * 8];
+			for (int n = 0; n < 4; n++) memcpy(blocks + n * 8, b, 8);
+			const NSUInteger bpr = k[i].w / 4 * 8;
+			if (blit) {
+				id<MTLBuffer> src = [dev newBufferWithBytes:blocks length:sizeof blocks options:MTLResourceStorageModeShared];
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+				[e copyFromBuffer:src sourceOffset:0 sourceBytesPerRow:bpr sourceBytesPerImage:0 sourceSize:MTLSizeMake(k[i].w, k[i].h, 1)
+				        toTexture:t destinationSlice:0 destinationLevel:k[i].level destinationOrigin:MTLOriginMake(k[i].x, k[i].y, 0)];
+				[e endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+			} else
+				[t replaceRegion:MTLRegionMake2D(k[i].x, k[i].y, k[i].w, k[i].h) mipmapLevel:k[i].level withBytes:blocks bytesPerRow:bpr];
+			int other = 0;
+			for (int l = 0; l < 2; l++) {
+				const int n = (ROW >> l) * (H >> l) / 4;
+				[t getBytes:got bytesPerRow:ROW >> l fromRegion:MTLRegionMake2D(0, 0, W >> l, H >> l) mipmapLevel:l];
+				for (int o = 0; o < n; o += 8) {
+					const BOOL written = k[i].inside && !l && o == n - 8;
+					other += memcmp(got + o, written ? b : a, 8) != 0;
+				}
+			}
+			if (other) printf("  %s at %d,%d level %lu: %d blocks not as expected\n", blit ? "blit" : "replaceRegion", k[i].x, k[i].y, (unsigned long)k[i].level, other);
+			bad += other;
+			fflush(stdout);
+		}
+		result(blit ? "edge, blit" : "edge, replaceRegion", !bad, @"%zu copies: %d blocks not as expected", sizeof k / sizeof *k, bad);
+	}
+}
+
+// a new compressed texture reads as zero, on every level and slice, also where the memory was another texture's before
+static void compressedFreshCases(void)
+{
+	static const struct { const char *name; MTLPixelFormat f; int bytes; } k[] = {
+		{"BC1 new", MTLPixelFormatBC1_RGBA, 8}, {"BC3 new", MTLPixelFormatBC3_RGBA, 16}, {"BC7 new", MTLPixelFormatBC7_RGBAUnorm, 16}};
+	for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+		int bad = 0, made = 0;
+		for (int round = 0; round < 16; round++)
+			@autoreleasepool {
+				MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:k[i].f width:64 height:32 mipmapped:YES];
+				td.textureType = MTLTextureType2DArray;
+				td.arrayLength = 2;
+				td.usage = MTLTextureUsageShaderRead;
+				id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+				if (!t) break;
+				made++;
+				uint8_t px[16 * 8 * 16], ones[16 * 8 * 16];
+				memset(ones, 0xa5, sizeof ones);
+				for (NSUInteger s = 0; s < 2; s++)
+					for (NSUInteger l = 0; l < td.mipmapLevelCount; l++) {
+						const NSUInteger w = MAX(1, 64 >> l), h = MAX(1, 32 >> l), bpr = (w + 3) / 4 * k[i].bytes, n = bpr * ((h + 3) / 4);
+						memset(px, 0xff, sizeof px);
+						[t getBytes:px bytesPerRow:bpr bytesPerImage:n fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:l slice:s];
+						for (NSUInteger o = 0; o < n; o++) bad += px[o] != 0;
+						[t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:l slice:s withBytes:ones bytesPerRow:bpr bytesPerImage:n];
+					}
+			}
+		result(k[i].name, made ? !bad : !dev.supportsBCTextureCompression, @"%d textures: %d bytes not zero", made, bad);
+	}
+}
+
+// BC6H, mode 11: one pair of 10-bit endpoints per channel, both the same. Unquantised and scaled by 31/64 (31/32 signed) they are the
+// bits of a half
+static void bc6Cases(void)
+{
+	static const int e[4][3] = {{480, 0, 300}, {1, 77, 511}, {400, 401, 402}, {250, 511, 9}};
+	for (int sign = 0; sign < 2; sign++) {
+		const char *name = sign ? "BC6H signed" : "BC6H";
+		id<MTLTexture> t = tex2d(sign ? MTLPixelFormatBC6H_RGBFloat : MTLPixelFormatBC6H_RGBUfloat, 8, 8, NO, MTLTextureUsageShaderRead);
+		if (!t) {
+			result(name, !dev.supportsBCTextureCompression, @"the device has none of it");
+			continue;
+		}
+		uint8_t blocks[4][16];
+		float want[4][4];
+		for (int n = 0; n < 4; n++) {
+			unsigned __int128 v = 3;
+			for (int c = 0; c < 3; c++) {
+				const int x = sign && (n + c) % 2 ? -e[n][c] : sign ? e[n][c] : e[n][c] * 2, m = abs(x);
+				v |= (unsigned __int128)(x & 1023) << (5 + 10 * c) | (unsigned __int128)(x & 1023) << (35 + 10 * c);
+				const int u = m == 0 ? 0 : sign ? m >= 511 ? 0x7fff : (m << 15 | 0x4000) >> 9 : m == 1023 ? 0xffff : (m << 16 | 0x8000) >> 10;
+				uint16_t h = (uint16_t)(sign ? u * 31 >> 5 | (x < 0 ? 0x8000 : 0) : u * 31 >> 6);
+				__fp16 f;
+				memcpy(&f, &h, 2);
+				want[n][c] = f;
+			}
+			want[n][3] = 1;
+			memcpy(blocks[n], &v, 16);
+		}
+		[t replaceRegion:MTLRegionMake2D(0, 0, 8, 8) mipmapLevel:0 withBytes:blocks bytesPerRow:32];
+		id<MTLBuffer> out = [dev newBufferWithLength:16 * 16 * 16 options:MTLResourceStorageModeShared];
+		BOOL ok = runKernel(kernelNamed(@"k_read"), MTLSizeMake(8, 8, 1), @[t], @[], @[out]);
+		int bad = 0;
+		const float *o = out.contents;
+		for (int y = 0; y < 8; y++)
+			for (int x = 0; x < 8; x++)
+				for (int c = 0; c < 4; c++) bad += o[(y * 16 + x) * 4 + c] != want[y / 4 * 2 + x / 4][c];
+		result(name, ok && !bad, @"four blocks: %d of 256 components wrong; first %g %g %g, want %g %g %g", bad, o[0], o[1], o[2], want[0][0], want[0][1], want[0][2]);
 	}
 }
 
@@ -1979,6 +2298,126 @@ static void cdlibCases(void)
 	if (s) CFRelease(s);
 }
 
+// ---- multisampling: every way a client gets one sample out of four ----
+static NSString *const kMsSource = @"#include <metal_stdlib>\n"
+	"using namespace metal;\n"
+	"vertex float4 ms_vs(uint vid [[vertex_id]]) { return float4(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n"
+	"fragment float4 ms_half(float4 p [[position]]) { if (p.x > 8.0) discard_fragment(); return float4(1.0, 0.5, 0.0, 1.0); }\n"
+	"fragment float4 ms_resolve(float4 p [[position]], texture2d_ms<float> t [[texture(0)]]) {\n"
+	"  uint n = t.get_num_samples(); float4 v = 0.0; for (uint i = 0; i < n; i++) v += t.read(uint2(p.xy), i); return v / float(n); }\n"
+	"kernel void int_bool(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+	"  bool2 b = bool2(i & uint2(2, 1)); uint2 v = select(uint2(0), uint2(2, 1), b); out[i] = (v.x | v.y) + (bool(i & 4) ? 4 : 0); }\n"
+	"kernel void ms_read(texture2d_ms<float> t [[texture(0)]], device float4 *out [[buffer(0)]]) {\n"
+	"  out[0] = float4(t.get_num_samples(), t.get_width(), t.get_height(), 0.0); out[1] = t.read(uint2(2, 2), 0); out[2] = t.read(uint2(12, 2), 3); }\n";
+
+static BOOL msCheck(id<MTLTexture> t, NSString *name, NSString *what)
+{
+	uint8_t px[16 * 16 * 4];
+	memset(px, 0x77, sizeof px);
+	[t getBytes:px bytesPerRow:64 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+	const uint8_t *l = px + (2 * 16 + 2) * 4, *r = px + (2 * 16 + 12) * 4;
+	BOOL ok = l[0] == 255 && abs(l[1] - 128) <= 1 && l[2] == 0 && l[3] == 255 && r[0] == 0 && r[1] == 0 && r[2] == 255 && r[3] == 255;
+	result(name.UTF8String, ok, @"%@: drawn (%d,%d,%d,%d) want (255,128,0,255), cleared (%d,%d,%d,%d) want (0,0,255,255)", what, l[0], l[1], l[2], l[3], r[0], r[1], r[2], r[3]);
+	return ok;
+}
+
+static void msaaCases(void)
+{
+	NSError *e = nil;
+	id<MTLLibrary> l = [dev newLibraryWithSource:kMsSource options:[MTLCompileOptions new] error:&e];
+	if (!l) { result("msaa", NO, @"library: %@", e.localizedDescription); return; }
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = [l newFunctionWithName:@"ms_vs"];
+	d.fragmentFunction = [l newFunctionWithName:@"ms_half"];
+	d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	d.rasterSampleCount = 4;
+	id<MTLRenderPipelineState> draw = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+	d.fragmentFunction = [l newFunctionWithName:@"ms_resolve"];
+	d.rasterSampleCount = 1;
+	id<MTLRenderPipelineState> res = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+	if (!draw || !res) { result("msaa", NO, @"pipelines %d %d: %@", draw != nil, res != nil, e.localizedDescription); return; }
+	id<MTLTexture> (^target)(void) = ^{ return tex2d(MTLPixelFormatRGBA8Unorm, 16, 16, NO, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead); };
+	id<MTLTexture> (^multi)(MTLTextureUsage) = ^(MTLTextureUsage u) {
+		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:16 height:16 mipmapped:NO];
+		td.textureType = MTLTextureType2DMultisample;
+		td.sampleCount = 4;
+		td.usage = u;
+		td.storageMode = MTLStorageModePrivate;
+		return [dev newTextureWithDescriptor:td];
+	};
+	// one pass over m; resolves into t with the store action a, given at the pass or (late) before its end
+	void (^pass)(id<MTLCommandBuffer>, id<MTLTexture>, id<MTLTexture>, MTLLoadAction, MTLStoreAction, BOOL, BOOL) =
+	    ^(id<MTLCommandBuffer> cb, id<MTLTexture> m, id<MTLTexture> t, MTLLoadAction load, MTLStoreAction a, BOOL late, BOOL drawIt) {
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture = m;
+		rp.colorAttachments[0].resolveTexture = t;
+		rp.colorAttachments[0].loadAction = load;
+		rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
+		rp.colorAttachments[0].storeAction = late ? MTLStoreActionUnknown : a;
+		id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+		if (drawIt) {
+			[en setRenderPipelineState:draw];
+			[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		}
+		if (late) [en setColorStoreAction:a atIndex:0];
+		[en endEncoding];
+	};
+	const MTLTextureUsage rt = MTLTextureUsageRenderTarget, all = rt | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+	{
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLTexture> t = target();
+		pass(cb, multi(rt), t, MTLLoadActionClear, MTLStoreActionMultisampleResolve, NO, YES);
+		[cb commit]; [cb waitUntilCompleted];
+		msCheck(t, @"msaa-resolve", @"store action MultisampleResolve");
+	}
+	{
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLTexture> t = target();
+		pass(cb, multi(all), t, MTLLoadActionClear, MTLStoreActionStoreAndMultisampleResolve, YES, YES);
+		[cb commit]; [cb waitUntilCompleted];
+		msCheck(t, @"msaa-late", @"store action set at the end of the pass");
+	}
+	{
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLTexture> t = target(), m = multi(all);
+		pass(cb, m, nil, MTLLoadActionClear, MTLStoreActionStore, NO, YES);
+		pass(cb, m, t, MTLLoadActionLoad, MTLStoreActionMultisampleResolve, NO, NO);
+		[cb commit]; [cb waitUntilCompleted];
+		msCheck(t, @"msaa-empty", @"resolved by a pass that draws nothing");
+	}
+	{ // bool(x) is x != 0, not the lowest bit (ANGLE's blitVS makes its corners so: nothing was drawn)
+		id<MTLBuffer> out = [dev newBufferWithLength:32 options:MTLResourceStorageModeShared];
+		BOOL ok = runKernel([dev newComputePipelineStateWithFunction:[l newFunctionWithName:@"int_bool"] error:&e], MTLSizeMake(8, 1, 1), @[], @[], @[out]);
+		const uint32_t *o = out.contents;
+		for (uint32_t i = 0; i < 8; i++) if (o[i] != i) ok = NO;
+		result("int-bool", ok, @"%u %u %u %u %u %u %u %u want 0 to 7", o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]);
+	}
+	id<MTLTexture> m = multi(all), t = target();
+	{
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		pass(cb, m, nil, MTLLoadActionClear, MTLStoreActionStore, NO, YES);
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture = t;
+		rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+		id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+		[en setRenderPipelineState:res];
+		[en setFragmentTexture:m atIndex:0];
+		[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		[en endEncoding];
+		[cb commit]; [cb waitUntilCompleted];
+		msCheck(t, @"msaa-shader", @"resolved by a fragment function (ANGLE's way: WebGL with antialias)");
+	}
+	{
+		id<MTLBuffer> out = [dev newBufferWithLength:48 options:MTLResourceStorageModeShared];
+		BOOL ok = runKernel([dev newComputePipelineStateWithFunction:[l newFunctionWithName:@"ms_read"] error:&e], MTLSizeMake(1, 1, 1), @[m], @[], @[out]);
+		const float *o = out.contents;
+		ok = ok && o[0] == 4 && o[1] == 16 && o[2] == 16 && near4(o + 4, 1, 0.5, 0, 1, 0.005f) && near4(o + 8, 0, 0, 1, 1, 0.005f);
+		result("msaa-kernel", ok, @"samples %.0f size %.0fx%.0f, drawn (%.2f %.2f %.2f %.2f), cleared (%.2f %.2f %.2f %.2f)", o[0], o[1], o[2], o[4], o[5], o[6], o[7],
+		       o[8], o[9], o[10], o[11]);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
@@ -1996,6 +2435,7 @@ int main(int argc, char **argv)
 		if (!lib) { printf("FAIL library: %s\n", e.description.UTF8String); return 100; }
 		printf("device %s\n", dev.name.UTF8String);
 
+		if (want(only, @"msaa")) msaaCases();
 		if (want(only, @"tri")) { // 03-T2-01: orientation and y-flip, offscreen RGBA8 64x64, read back with getBytes
 			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
 			td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
@@ -2147,6 +2587,7 @@ int main(int argc, char **argv)
 			printf("time %d textured passes %dx%d: %.3f us per pass\n", frames, S, S, us);
 		}
 
+		if (want(only, @"import")) importCases();
 		if (want(only, @"surfperf")) { // frames into a 1280x800 IOSurface texture, each waited for (T2-G4 without CoreAnimation)
 			NSDictionary *props = @{(id)kIOSurfaceWidth: @1280, (id)kIOSurfaceHeight: @800, (id)kIOSurfaceBytesPerElement: @4,
 			                        (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};
@@ -2164,6 +2605,12 @@ int main(int argc, char **argv)
 			CFRelease(s);
 		}
 
+		if (want(only, @"compressed")) {
+			compressedCases();
+			bc6Cases();
+			compressedFreshCases();
+			compressedEdgeCases();
+		}
 		if (want(only, @"perf")) { // per pass: clear + one triangle, 64x64, many passes in one command buffer; compare with vkdraw -n
 			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
 			td.usage = MTLTextureUsageRenderTarget;

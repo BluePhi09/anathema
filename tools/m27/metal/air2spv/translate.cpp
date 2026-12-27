@@ -103,6 +103,7 @@ static const std::map<std::string, int> kArgKeys = {
 	// vertex and fragment interfaces (spec 02 §7.2)
 	{"air.center", 0}, {"air.centroid", 0}, {"air.perspective", 0}, {"air.no_perspective", 0}, {"air.flat", 0},
 	{"air.depth_qualifier", 1}, {"air.invariant", 0},
+	{"air.shared", 0}, // a vertex output that is the same in every amplified view: with one view, any output
 };
 
 ArgRole parseArgNode(const MDNode *n, unsigned first)
@@ -596,7 +597,8 @@ void Translator::emitFunction()
 	emitBlocks(); // cfg.cpp
 	for (auto &p : phis) {
 		for (unsigned i = 0; i < p.phi->getNumIncomingValues(); i++) {
-			b.patch(p.at, 2 * i, value(p.phi->getIncomingValue(i)));
+			auto c = edgeVals.find({p.phi->getIncomingBlock(i), p.phi->getIncomingValue(i)});
+			b.patch(p.at, 2 * i, c != edgeVals.end() ? c->second : value(p.phi->getIncomingValue(i)));
 			auto e = edgeLabel.find({p.phi->getIncomingBlock(i), p.phi->getParent()});
 			b.patch(p.at, 2 * i + 1, e != edgeLabel.end() ? e->second : exitLabel.at(p.phi->getIncomingBlock(i)));
 		}

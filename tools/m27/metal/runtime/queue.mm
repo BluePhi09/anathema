@@ -409,6 +409,7 @@ static VkImageAspectFlags copyAspects(AnaTexture *t, MTLBlitOption o)
 	c.imageSubresource.layerCount = (uint32_t)layers;
 	c.imageOffset = {(int32_t)o.x, (int32_t)o.y, (int32_t)(is3D ? o.z : 0)};
 	c.imageExtent = {(uint32_t)sz.width, (uint32_t)sz.height, (uint32_t)(is3D ? sz.depth : 1)};
+	if (!anaClampBlocks(t, level, &c)) return;
 	VkCommandBuffer cb = [_cb vkcb];
 	if (up)
 		_vk->vkCmdCopyBufferToImage(cb, b.mem->a.buf, t.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
@@ -678,10 +679,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 {
 	if (_needSegment) {
 		AnaSegment s;
-		VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-		ai.commandPool = _pool;
-		ai.commandBufferCount = 1;
-		_vk->vkAllocateCommandBuffers(_vk->dev, &ai, &s.cb);
+		s.cb = _vk->takeCommandBuffer(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		_vk->vkBeginCommandBuffer(s.cb, &bi);
@@ -722,10 +720,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 - (VkCommandBuffer)prologueCb
 {
 	if (!_prologue) {
-		VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-		ai.commandPool = _pool;
-		ai.commandBufferCount = 1;
-		_vk->vkAllocateCommandBuffers(_vk->dev, &ai, &_prologue);
+		_prologue = _vk->takeCommandBuffer(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		_vk->vkBeginCommandBuffer(_prologue, &bi);
