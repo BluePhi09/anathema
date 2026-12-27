@@ -1120,12 +1120,12 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
                 match efi::arrange(vars, &ours.option(efi::OWN_PATH), target.unique[0], &o.loader, crate::bootmove::menu_first(&o.name, asked == Start::MacOs)) {
                     Ok(done) => {
                         note(&format!("boot entries: macOS Boot{:04X}, {} Boot{:04X}; {}", done.ours, o.loader.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
-                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: done.kept, unread: false, old: false });
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: done.kept, unread: false, old: false, earlier: false });
                         Some(BootEntry::Listed { number: done.ours })
                     }
                     Err(why) => {
                         note(&format!("the boot order could not be set: {why}"));
-                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: false, unread: false, old: false });
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: false, unread: false, old: false, earlier: false });
                         Some(BootEntry::None { why })
                     }
                 }
@@ -1134,7 +1134,7 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
             // theirs is moved
             Scan::Unclear(on, old, _) => {
                 let asked = *CHOSEN.lock().unwrap();
-                *OUTCOME.lock().unwrap() = Some(Outcome { other: on.clone(), asked, kept: false, unread: true, old: *old });
+                *OUTCOME.lock().unwrap() = Some(Outcome { other: on.clone(), asked, kept: false, unread: true, old: *old, earlier: false });
                 Some(efi::add_listed(vars, &ours.option(efi::OWN_PATH), target.unique[0]))
             }
         }
@@ -1791,14 +1791,21 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
         None => Scan::None,
     };
     let menu = if start.is_some() { menu_program()? } else { vec![] };
+    let mut other = other;
+    let present = present_partitions();
     let (outcome, said) = with_esp(disk, true, |root, esp| {
-        with_efivars(|vars| match (&other, start) {
+        let earlier = esp.label == efi::EARLIER;
+        with_efivars(|vars| {
+        if let Scan::Named(f) = &mut other {
+            name_of_ours(vars, f, &present);
+        }
+        match (&other, start) {
             (Scan::Named(o), Some(asked)) => crate::bootmove::choose(root, vars, esp, &menu, &o.loader, &o.name, asked == Start::MacOs)
-                .map(|(a, said)| (Some(Outcome { other: o.name.clone(), asked, kept: a.kept, unread: false, old: false }), said)),
+                .map(|(a, said)| (Some(Outcome { other: o.name.clone(), asked, kept: a.kept, unread: false, old: false, earlier }), said)),
             (Scan::Unclear(on, old, seen), Some(asked)) => crate::bootmove::choose_unread(root, vars, esp, &menu, on, *old, asked == Start::MacOs, seen)
-                .map(|said| (Some(Outcome { other: on.clone(), asked, kept: true, unread: true, old: *old }), said)),
+                .map(|said| (Some(Outcome { other: on.clone(), asked, kept: true, unread: true, old: *old, earlier }), said)),
             _ => crate::bootmove::move_back(root, vars, esp).map(|said| (None, said)),
-        })
+        }})
         .ok_or("this PC did not start in UEFI mode".to_string())?
     })?;
     said.iter().for_each(|l| note(l));
@@ -1806,6 +1813,14 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
         Some(o) => crate::model::start_text(&o, &vendor_name()),
         None => "Done. This drive can start macOS by itself again, and your PC may start macOS first.".into(),
     })
+}
+
+/// The scan calls every other macOS of ours "earlier", which is so while installing. Where only the order is changed it
+/// may be the newest one, and the boot entry written for it must not take the older one's name.
+fn name_of_ours(vars: &Path, other: &mut Found, present: &[[u8; 16]]) {
+    if crate::model::is_macos_of_ours(&other.name) {
+        other.loader.label = efi::label_for(vars, other.loader.unique, present).to_string();
+    }
 }
 
 fn vendor_name() -> String {
@@ -2394,6 +2409,30 @@ mod tests {
         assert_eq!(efi::label_for(&vars, [10; 16], &[[10; 16], [11; 16]]), efi::EARLIER);
         // one that only names a partition that is gone does not count
         assert_eq!(efi::label_for(&vars, [10; 16], &[[10; 16]]), efi::LABEL);
+    }
+
+    /// Choosing from the older macOS's drive: the newest one is "the other", and the entry written for it must not be
+    /// called like the older one.
+    #[test]
+    fn the_newest_macos_keeps_its_name_when_chosen_from_the_older_one() {
+        let vars = std::env::temp_dir().join(format!("anathema-newest-other-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&vars);
+        fs::create_dir_all(&vars).unwrap();
+        let entry = |n: u16, name: &str, id: u8| {
+            let v = efi::load_option(name, 1, 2048, 4096, [id; 16], efi::OWN_PATH);
+            fs::write(vars.join(efi::entry_file(n)), efi::variable(&v)).unwrap();
+        };
+        entry(1, efi::EARLIER, 10);
+        entry(2, efi::LABEL, 11);
+        let called = |id: u8| {
+            let loader = efi::Loader { label: efi::EARLIER.into(), partition: 1, first_lba: 2048, sectors: 4096, unique: [id; 16], path: efi::LOADER_PATH.into(), mbr: false };
+            let mut f = Found { name: "Other macOS (86 GB) on a drive".into(), on: "a drive".into(), loader, rank: 0, bcd: None, files_on: None, unread: false };
+            name_of_ours(&vars, &mut f, &[[10; 16], [11; 16]]);
+            f.loader.label
+        };
+        assert_eq!(called(11), efi::LABEL);
+        assert_eq!(called(10), efi::EARLIER);
+        fs::remove_dir_all(&vars).unwrap();
     }
 
     /// Switching the PC on brings up our start menu with both names when there is another macOS of ours, also one on a

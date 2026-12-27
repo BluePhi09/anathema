@@ -769,7 +769,7 @@ impl Platform for Sim {
         *self.chosen.lock().unwrap() = start;
     }
     fn outcome(&self) -> Option<crate::model::Outcome> {
-        self.sc.other.then(|| crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked: *self.chosen.lock().unwrap(), kept: self.sc.boot_entry != "none", unread: false, old: false })
+        self.sc.other.then(|| crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked: *self.chosen.lock().unwrap(), kept: self.sc.boot_entry != "none", unread: false, old: false, earlier: false })
     }
     fn start_macos_once(&self, _disk: &Disk, note: Note) -> Result<(), String> {
         note("macOS starts once");
@@ -781,7 +781,7 @@ impl Platform for Sim {
     fn boot_move(&self, _disk: &Disk, start: Option<crate::model::Start>, note: Note) -> Result<String, String> {
         note("the boot order was changed");
         Ok(match start {
-            Some(asked) => crate::model::start_text(&crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked, kept: true, unread: false, old: false }, "HP"),
+            Some(asked) => crate::model::start_text(&crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked, kept: true, unread: false, old: false, earlier: false }, "HP"),
             None => "Done.".into(),
         })
     }

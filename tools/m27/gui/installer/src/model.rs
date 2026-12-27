@@ -569,6 +569,8 @@ pub struct Outcome {
     /// `other` is a drive, not a system: one that could not be read, or with an old kind of system the menu can't start
     pub unread: bool,
     pub old: bool,
+    /// the macOS the choice was made on is not the newest one
+    pub earlier: bool,
 }
 
 /// The key that opens the boot menu, by the maker the PC names itself.
@@ -667,6 +669,7 @@ pub fn start_text(o: &Outcome, vendor: &str) -> String {
     if o.kept && is_macos_of_ours(other) {
         let goes_to = match o.asked {
             Start::Other => other.as_str(),
+            Start::MacOs if o.earlier => "the earlier one",
             Start::MacOs => "the newest one",
         };
         return format!("When you turn on this PC, a start menu shows both macOS. After ten seconds it starts {goes_to}. {FROM_FILE}");
@@ -1748,9 +1751,13 @@ mod two_of_ours_tests {
         assert_eq!(default_start(Some("Windows on Samsung SSD 870")), Start::Other);
         assert_eq!(default_start(None), Start::Other);
         for asked in [Start::Other, Start::MacOs] {
-            let o = Outcome { other: ours.into(), asked, kept: true, unread: false, old: false };
+            let o = Outcome { other: ours.into(), asked, kept: true, unread: false, old: false, earlier: false };
             assert_eq!(installed_other_first(&o, "HP"), None);
             let text = start_text(&o, "HP");
+            if asked == Start::MacOs {
+                assert!(text.contains("the newest one"));
+                assert!(start_text(&Outcome { earlier: true, ..o.clone() }, "HP").contains("the earlier one"));
+            }
             assert!(text.starts_with("When you turn on this PC, a start menu shows both macOS."), "{text}");
         }
     }
