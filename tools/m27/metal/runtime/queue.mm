@@ -797,12 +797,15 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 
 // A lost Vulkan device never comes back in its process. An app keeps its windows and sees the errors; WebKit's GPU process has nothing
 // but its drawing, and every page's WebGL would stay lost until somebody quits Safari. WebKit starts a new one when it ends, tells the
-// pages that their contexts were lost and gives them new ones; when that happens too often it ends the page instead
+// pages that their contexts were lost and gives them new ones; when that happens too often it ends the page instead.
+// WindowServer has nothing but its drawing either: it went on recording for nobody, and the desktop stood still until the power button
+// (HD 4600, 2026-12-26). launchd starts a new one, as after a graphics panic on a Mac: the session is over, but the PC can be used. The
+// driver's record says whether the new one draws on the chip or in software
 static void anaLeaveAfterLoss(void)
 {
-	static const bool webkit = !strcmp(getprogname(), "com.apple.WebKit.GPU");
-	if (!webkit) return;
-	NSLog(@"anametal: the graphics card ended this process's work: leaving, WebKit starts a new one");
+	static const bool webkit = !strcmp(getprogname(), "com.apple.WebKit.GPU"), desk = !strcmp(getprogname(), "WindowServer");
+	if (!webkit && !desk) return;
+	NSLog(@"anametal: the graphics card ended this process's work: leaving, %s starts a new one", desk ? "launchd" : "WebKit");
 	_exit(1);
 }
 
