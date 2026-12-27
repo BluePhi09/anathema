@@ -108,11 +108,14 @@ static VkSamplerAddressMode addressMode(MTLSamplerAddressMode m, bool &border)
 {
 	AnaVk::get()->giveSlot(2, _slot); // the VkSamplers stay in the device's cache
 }
-- (uint32_t)slot { return _slot; }
+- (uint32_t)slot // with what the shader must know of the sampler (abi.h)
+{
+	return _slot | (_desc.normalizedCoordinates ? 0 : ANA_SAMPLER_PIXEL) | (_desc.mipFilter == MTLSamplerMipFilterNotMipmapped ? ANA_SAMPLER_NOMIP : 0);
+}
 - (uint32_t)slotWithLodMin:(float)lo max:(float)hi
 {
 	if (lo == _desc.lodMinClamp && hi == _desc.lodMaxClamp)
-		return _slot;
+		return self.slot;
 	@synchronized(self) {
 		if (!_clamped) _clamped = [NSMutableDictionary dictionary];
 		NSArray *key = @[@(lo), @(hi)];
@@ -122,14 +125,14 @@ static VkSamplerAddressMode addressMode(MTLSamplerAddressMode m, bool &border)
 			d.lodMinClamp = lo;
 			d.lodMaxClamp = hi;
 			s = [[AnaSamplerState alloc] initWithDevice:self.anaDevice descriptor:d];
-			if (!s) return _slot;
+			if (!s) return self.slot;
 			_clamped[key] = s;
 		}
 		return s.slot;
 	}
 }
 - (id<MTLDevice>)device { return self.anaDevice; }
-- (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = _slot; return r; }
+- (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = self.slot; return r; }
 @end
 
 // the constexpr samplers of a translated function, as sampler states (the pipeline keeps them) and their slots
@@ -158,7 +161,7 @@ NSArray *anaConstSamplers(AnaDevice *d, const air2spv::KernelInfo &info, std::ve
 		}
 		if (have) {
 			[a addObject:have];
-			slots.push_back(have.slot);
+			slots.push_back(have.slot & ~ANA_SAMPLER_FLAGS);
 			continue;
 		}
 		if (group) slot = group * ANA_SAMPLER_VARIANTS; // none left: an ordinary slot
@@ -180,7 +183,7 @@ NSArray *anaConstSamplers(AnaDevice *d, const air2spv::KernelInfo &info, std::ve
 		if (!s)
 			return nil;
 		[a addObject:s];
-		slots.push_back(s.slot);
+		slots.push_back(s.slot & ~ANA_SAMPLER_FLAGS);
 	}
 	return a;
 }

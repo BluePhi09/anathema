@@ -78,6 +78,11 @@ struct ana_args {
 // views a texture does not have are 0, so every access to them is harmless (03 §10.4).
 // Samplers are the base index of a group of ANA_SAMPLER_VARIANTS consecutive VkSamplers made from one Metal sampler
 // (03 §10.6): the shader adds the variant it needs. Group 0 is the default sampler (nearest, clamp to edge; 03 §11.4).
+// A sampler with pixel coordinates has ANA_SAMPLER_PIXEL set, one without a mip filter ANA_SAMPLER_NOMIP: a variable texel offset
+// is added to the coordinates in the shader, and what a texel is there depends on both.
+#define ANA_SAMPLER_PIXEL 0x80000000u
+#define ANA_SAMPLER_NOMIP 0x40000000u
+#define ANA_SAMPLER_FLAGS (ANA_SAMPLER_PIXEL | ANA_SAMPLER_NOMIP)
 #define ANA_SAMPLER_VARIANTS 6
 #define ANA_SAMPLER_PLAIN 0     // the client's sampler, compare disabled
 #define ANA_SAMPLER_COMPARE 1   // with the client's compare function
