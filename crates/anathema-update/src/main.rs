@@ -128,6 +128,11 @@ fn main() {
         }
     };
     u.login_list = &login_list;
+    let pmset = move |args: &[&str]| {
+        let o = std::process::Command::new("/usr/bin/pmset").args(args).output().ok().filter(|o| real && o.status.success())?;
+        Some(String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    u.pmset = &pmset;
     #[cfg(unix)]
     let forget = move |uid: u32, keychain: &std::path::Path| {
         if real {
@@ -187,6 +192,12 @@ fn every_start(root: &std::path::Path) {
             Ok(true) => load_job(root, anathema_update::battery::LABEL, |run| anathema_update::battery::load(run)),
             Ok(false) => {}
             Err(e) => eprintln!("writing the empty battery's job: {e}"),
+        }
+        // the job that greys Sleep out where the display cannot come back from it (sleep_switch.rs)
+        match anathema_update::sleep_switch::write_job(root) {
+            Ok(true) => load_job(root, anathema_update::sleep_switch::LABEL, |run| anathema_update::sleep_switch::load(run)),
+            Ok(false) => {}
+            Err(e) => eprintln!("writing the sleep switch's job: {e}"),
         }
         // the job that brings Wi-Fi back after a card has left and returned (wifi_return.rs)
         match anathema_update::wifi_return::write_job(root) {

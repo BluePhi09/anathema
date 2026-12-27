@@ -229,7 +229,7 @@ impl Pc {
         self.helper("one", power, |u| u.apply(dir.to_str().unwrap())).0
     }
     fn stage_now(&self) -> Option<Stage> {
-        let s = System { paths: Paths::new(self.env.root()), session: String::new(), first_uid: 501, before_write: &|| (), forget_items: &|_, _| (), login_list: &|| (), apps: anathema_update::system::NO_BOXES };
+        let s = System { paths: Paths::new(self.env.root()), session: String::new(), first_uid: 501, before_write: &|| (), forget_items: &|_, _| (), login_list: &|| (), pmset: &|_| None, apps: anathema_update::system::NO_BOXES };
         s.stage().unwrap().map(|x| x.1)
     }
     /// The loader, with what it is about to start looked at. False: it went back and resets.

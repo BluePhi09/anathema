@@ -22,6 +22,7 @@ fn main() {
         before_write: &pause,
         forget_items: &|_, _| (),
         login_list: &|| (),
+        pmset: &|_| None,
         apps: AppSide { boxed: &anathema_update::boxes::in_use, folders: &anathema_update::boxes::folders, running: &anathema_update::boxes::running, ..anathema_update::system::NO_BOXES },
     };
     let t = Instant::now();

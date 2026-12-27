@@ -30,6 +30,9 @@ const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest
 // Shuts the PC down in order when the battery driver says the battery is empty; launchd starts it on that and never without a battery.
 pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
 pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
+// Switches sleep off where the display could not come back from it, and on again where it can
+pub const SLEEP_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-sleep-switch.sh");
+pub const SLEEP_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.sleep-switch.plist");
 // Starts airportd anew when our Wi-Fi interface has come back; launchd starts it when there is one (tools/m27/r273/wifireturn).
 pub const WIFI_RETURN: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-wifi-return");
 pub const WIFI_RETURN_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wifi-return.plist");
@@ -727,6 +730,13 @@ impl Applier {
         say(&format!("installed {}", rel(np)));
         let np = "/System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist";
         self.t.write_bytes(np, BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        say("== grey Sleep out where the display cannot come back from it");
+        let np = "/Library/Anathema/anathema-sleep-switch";
+        self.t.write_bytes(np, SLEEP_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        let np = "/System/Library/LaunchDaemons/net.summyt.anathema.sleep-switch.plist";
+        self.t.write_bytes(np, SLEEP_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
         say("== Wi-Fi joins again when a card comes back");
         let np = "/Library/Anathema/anathema-wifi-return";

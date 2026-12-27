@@ -31,7 +31,7 @@ LAYER_JOB = "/System/Library/LaunchDaemons/net.summyt.anathema.metalshaders.plis
 # crates/anathema-update/src/system.rs, the only ones the updater moves; the tests hold the two lists against each other)
 OLD_JOBS, JOBS = "/Library/LaunchDaemons/", "/System/Library/LaunchDaemons/"
 OUR_JOBS = ("com.anathema.bootfix", "com.anathema.bootlog", "com.anathema.necp", "com.anathema.netdetect",
-            "net.summyt.anathema.battery-empty", "net.summyt.anathema.driver", "net.summyt.anathema.metalshaders", "net.summyt.anathema.updater",
+            "net.summyt.anathema.battery-empty", "net.summyt.anathema.driver", "net.summyt.anathema.metalshaders", "net.summyt.anathema.sleep-switch", "net.summyt.anathema.updater",
             "net.summyt.anathema.wifi-return")
 # the one link of Apple's that is another one since 0.2.0. No update brings it: the helper sets it at each start, on every
 # system (login_picture in crates/anathema-update/src/wallpaper.rs; the names are anathema-rootapply's, the tests compare)

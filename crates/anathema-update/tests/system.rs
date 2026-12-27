@@ -143,10 +143,20 @@ impl Mac {
         let s = System { paths: Paths::new(self.root()), session: session.into(), first_uid: uid, before_write: &step, forget_items: &|u, k| {
             assert_eq!(u, uid);
             fs::write(k, fs::read_to_string(k).unwrap().replace("old", "old, less")).unwrap();
-        }, login_list: &|| fs::write(self.root().join("login-list"), "").unwrap(), apps: AppSide { boxed: &|| self.version_now() == "new", ..NO_BOXES } };
+        }, login_list: &|| fs::write(self.root().join("login-list"), "").unwrap(), pmset: &|a| self.pmset(a), apps: AppSide { boxed: &|| self.version_now() == "new", ..NO_BOXES } };
         let done = catch_unwind(AssertUnwindSafe(|| f(&s))).ok();
         self.each_job_once(before);
         (done, n.get())
+    }
+    /// SleepDisabled as pmset lists it, kept in the file "sleep-disabled"; no answer while "pmset-dead" is there
+    fn pmset(&self, args: &[&str]) -> Option<String> {
+        let (at, dead) = (self.root().join("sleep-disabled"), self.root().join("pmset-dead").exists());
+        match args {
+            _ if dead => None,
+            ["-g"] => Some(format!("System-wide power settings:\n SleepDisabled\t\t{}\n", fs::read_to_string(at).unwrap_or("0".into()))),
+            ["-a", "disablesleep", v] => fs::write(at, v).ok().map(|()| String::new()),
+            _ => panic!("pmset {args:?}"),
+        }
     }
     /// is each job in the old folder, is it in the new one
     fn job_places(&self) -> [[bool; 2]; JOBS.len()] {
@@ -578,6 +588,50 @@ fn the_way_back_leaves_a_login_window_that_comes() {
         assert!(!m.root().join("login-list").exists());
         m.run("b", None, |s| s.undo()).0.unwrap().unwrap();
         assert_eq!(m.root().join("login-list").exists(), new);
+    }
+}
+
+/// The job that switched sleep off goes with the update: the way back switches it on again, but never the person's own setting.
+#[test]
+fn the_way_back_switches_sleep_on_again_only_where_the_job_switched_it_off() {
+    const MARK: &str = "Library/Anathema/anathema-sleep-switch.mark";
+    // (mark, setting, pmset dead) before and (mark, setting) after
+    let cases = [
+        (Some("set 26C62\n"), "1", false, None, "0"),
+        (Some("setting\n"), "1", false, None, "0"),
+        (Some("setting\n"), "0", false, None, "0"),
+        // switched off again by hand: the mark stays, the job tells it from it
+        (Some("set 26C62\n"), "0", false, Some("set 26C62\n"), "0"),
+        (Some("user\n"), "1", false, Some("user\n"), "1"),
+        (None, "1", false, None, "1"),
+        (Some("set 26C62\n"), "1", true, Some("set 26C62\n"), "1"),
+    ];
+    for (mark, on, dead, mark_after, on_after) in cases {
+        // a cut at each change, where there is one
+        let cuts = if on == on_after { 0 } else { usize::MAX };
+        for cut in std::iter::once(None).chain((0..cuts).map(Some)) {
+            let m = Mac::new();
+            m.ready();
+            m.run("a", None, |s| s.begin(true).and_then(|_| s.exchange())).0.unwrap().unwrap();
+            starts(&m, BootFiles::New);
+            let (at, setting) = (m.root().join(MARK), m.root().join("sleep-disabled"));
+            if let Some(t) = mark {
+                fs::write(&at, t).unwrap();
+            }
+            fs::write(&setting, on).unwrap();
+            if dead {
+                fs::write(m.root().join("pmset-dead"), "").unwrap();
+            }
+            let whole = m.run("b", cut, |s| s.undo()).0;
+            if whole.is_none() {
+                m.run("b", None, |s| s.undo()).0.unwrap().unwrap();
+            }
+            assert_eq!(m.stage(), Stage::Old, "{mark:?} {on}: pmset never stops the way back");
+            assert_eq!((fs::read_to_string(&at).ok().as_deref(), fs::read_to_string(&setting).unwrap().as_str()), (mark_after, on_after), "{mark:?} {on} cut {cut:?}");
+            if cut.is_some() && whole.is_some() {
+                break; // the cut came after the last change
+            }
+        }
     }
 }
 

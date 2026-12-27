@@ -68,6 +68,7 @@ pub struct Updater<'a> {
     /// see system.rs
     pub forget_items: &'a dyn Fn(u32, &Path),
     pub login_list: &'a dyn Fn(),
+    pub pmset: &'a dyn Fn(&[&str]) -> Option<String>,
     /// what the helper puts in order at every start (main.rs). It writes files an update of the whole system lists, so it
     /// waits until none of them is changing places
     pub each_start: &'a dyn Fn(),
@@ -381,7 +382,7 @@ fn free_bytes(_: &Path) -> Option<u64> {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, serials: &crate::clean::system_serials, before_write: &|| {}, restart: &|| {}, trial: &|_| Trial::Passed, free: &free_bytes, hold: &|| true, forget_items: &|_, _| {}, login_list: &|| {}, each_start: &|| {}, #[cfg(unix)] apps: crate::system::NO_BOXES }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, serials: &crate::clean::system_serials, before_write: &|| {}, restart: &|| {}, trial: &|_| Trial::Passed, free: &free_bytes, hold: &|| true, forget_items: &|_, _| {}, login_list: &|| {}, pmset: &|_| None, each_start: &|| {}, #[cfg(unix)] apps: crate::system::NO_BOXES }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {

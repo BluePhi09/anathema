@@ -85,7 +85,7 @@ const MORE_PLACES: [&str; 3] = ["/Library/LaunchDaemons/", "/Library/LaunchAgent
 /// back moves them back. Everything else in that folder is somebody else's.
 const OLD_JOBS: &str = "/Library/LaunchDaemons/";
 const JOBS: &str = "/System/Library/LaunchDaemons/";
-pub const OUR_JOBS: [&str; 9] = [
+pub const OUR_JOBS: [&str; 10] = [
     "com.anathema.bootfix",
     "com.anathema.bootlog",
     "com.anathema.necp",
@@ -93,6 +93,7 @@ pub const OUR_JOBS: [&str; 9] = [
     "net.summyt.anathema.battery-empty",
     "net.summyt.anathema.driver",
     "net.summyt.anathema.metalshaders",
+    "net.summyt.anathema.sleep-switch",
     "net.summyt.anathema.updater",
     "net.summyt.anathema.wifi-return",
 ];
@@ -298,6 +299,8 @@ pub struct System<'a> {
     pub forget_items: &'a dyn Fn(u32, &Path),
     /// the login window shows the list of accounts from the next start on
     pub login_list: &'a dyn Fn(),
+    /// runs pmset, see [`crate::sleep_switch::take_back`]
+    pub pmset: &'a dyn Fn(&[&str]) -> Option<String>,
     pub apps: AppSide<'a>,
 }
 
@@ -853,6 +856,14 @@ impl System<'_> {
         if j.files.iter().any(|f| f.path == NAME_AND_PASSWORD && f.old == 0) {
             // switched on since the update, it would lock everybody out
             (self.login_list)();
+        }
+        if !never_ran {
+            match crate::sleep_switch::take_back(self.paths.root(), self.before_write, self.pmset) {
+                Ok(false) => {}
+                Ok(true) => self.note(&j.version, "sleep is switched on again"),
+                // no reason to stop half way
+                Err(e) => self.note(&j.version, &format!("sleep stays switched off: {e}")),
+            }
         }
         j.stage = Stage::Old;
         self.save(j)

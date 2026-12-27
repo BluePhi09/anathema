@@ -37,6 +37,7 @@ files/System/Library/LaunchDaemons/net.summyt.anathema.wifi-return.plist	repo to
 files/System/Library/LaunchAgents/com.anathema.cltnote.plist	repo tools/m27/r273/pipeline/guest/com.anathema.cltnote.plist
 files/System/Library/LaunchAgents/net.summyt.anathema.wallpaper.plist	repo tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist
 files/System/Library/LaunchDaemons/net.summyt.anathema.metalshaders.plist	built tools/m27/metal
+files/System/Library/LaunchDaemons/net.summyt.anathema.sleep-switch.plist	repo tools/m27/r273/pipeline/guest/net.summyt.anathema.sleep-switch.plist
 assets/AnathemaAccel.kext/Contents/Info.plist	built tools/m27/kext/AnathemaAccel
 assets/AnathemaAccel.kext/Contents/MacOS/AnathemaAccel	built tools/m27/kext/AnathemaAccel
 assets/AnathemaACPIPlatform.kext/Contents/Info.plist	built tools/m27/kext/AnathemaACPIPlatform
