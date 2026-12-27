@@ -61,13 +61,50 @@ AnaImage::~AnaImage()
 }
 
 // a copy of a block compressed level in whole blocks may reach past the level's edge in Metal, not in Vulkan
-void anaClampBlocks(AnaTexture *t, NSUInteger level, VkBufferImageCopy *c)
+bool anaClampBlocks(AnaTexture *t, NSUInteger level, VkBufferImageCopy *c)
 {
-	if (t.format->blockW == 1) return;
+	if (t.format->blockW == 1) return true;
+	if (level >= t.mipmapLevelCount || c->imageOffset.x < 0 || c->imageOffset.y < 0) return false;
+	const uint32_t w = std::max(1u, (uint32_t)t.width >> level), h = std::max(1u, (uint32_t)t.height >> level);
+	const uint32_t x = (uint32_t)c->imageOffset.x, y = (uint32_t)c->imageOffset.y;
+	if (x >= w || y >= h) return false;
 	if (!c->bufferRowLength) c->bufferRowLength = (c->imageExtent.width + t.format->blockW - 1) / t.format->blockW * t.format->blockW;
 	if (!c->bufferImageHeight) c->bufferImageHeight = (c->imageExtent.height + t.format->blockH - 1) / t.format->blockH * t.format->blockH;
-	c->imageExtent.width = std::min(c->imageExtent.width, std::max(1u, (uint32_t)t.width >> level) - (uint32_t)c->imageOffset.x);
-	c->imageExtent.height = std::min(c->imageExtent.height, std::max(1u, (uint32_t)t.height >> level) - (uint32_t)c->imageOffset.y);
+	c->imageExtent.width = std::min(c->imageExtent.width, w - x);
+	c->imageExtent.height = std::min(c->imageExtent.height, h - y);
+	return true;
+}
+
+// Vulkan clears no block compressed image: zeros are copied in. The buffer they come from is made once and kept
+static const AnaAlloc *zeroBuffer(AnaVk *vk)
+{
+	static std::mutex lock;
+	static AnaAlloc zero;
+	std::lock_guard<std::mutex> g(lock);
+	if (!zero.map) {
+		if (!vk->alloc(1 << 20, true, zero)) return nullptr;
+		memset(zero.map, 0, zero.size);
+	}
+	return &zero;
+}
+static void zeroBlocks(AnaVk *vk, VkCommandBuffer cb, const AnaImage *im, const AnaAlloc *zero)
+{
+	const uint32_t bw = im->fmt->blockW, bh = im->fmt->blockH;
+	std::vector<VkBufferImageCopy> regions;
+	for (uint32_t l = 0; l < im->levels; l++) {
+		const uint32_t w = std::max(1u, im->extent.width >> l), h = std::max(1u, im->extent.height >> l), d = std::max(1u, im->extent.depth >> l);
+		const uint32_t strip = (uint32_t)(zero->size / ((uint64_t)(w + bw - 1) / bw * im->fmt->bytes)) * bh; // texel rows the buffer covers
+		for (uint32_t a = 0; a < im->layers; a++)
+			for (uint32_t z = 0; z < d; z++)
+				for (uint32_t y = 0; y < h; y += strip) {
+					VkBufferImageCopy c{};
+					c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, a, 1};
+					c.imageOffset = {0, (int32_t)y, (int32_t)z};
+					c.imageExtent = {w, std::min(strip, h - y), 1};
+					regions.push_back(c);
+				}
+	}
+	vk->vkCmdCopyBufferToImage(cb, zero->buf, im->image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)regions.size(), regions.data());
 }
 
 static VkImageViewType viewTypeOf(MTLTextureType t)
@@ -488,6 +525,11 @@ static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
 	// one layout for the image's whole life; new textures read as zero (deterministic, like new buffers). Not waited for: whatever
 	// uses the image is submitted later. A reused one is in that layout already and is overwritten from its buffer before any use
 	AnaStepTimer clearStep(anaStepClear());
+	const AnaAlloc *zero = _fmt->blockW > 1 ? zeroBuffer(vk) : nullptr;
+	if (_fmt->blockW > 1 && !zero) {
+		anaLog("newTexture: no memory to clear it with");
+		return nil;
+	}
 	if (!reused) img->clearedBy = vk->later([&](VkCommandBuffer cb) {
 		VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
 		b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -498,8 +540,9 @@ static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
 		b.subresourceRange = {asp, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
 		vk->vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
 		VkImageSubresourceRange r{asp, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-		if (_fmt->blockW > 1) { // cannot be cleared: undefined until written, as Metal has it
-		} else if (asp & VK_IMAGE_ASPECT_COLOR_BIT) {
+		if (zero)
+			zeroBlocks(vk, cb, img.get(), zero);
+		else if (asp & VK_IMAGE_ASPECT_COLOR_BIT) {
 			VkClearColorValue z{};
 			vk->vkCmdClearColorImage(cb, image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &r);
 		} else {
@@ -764,7 +807,10 @@ static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
 	c.imageSubresource = {asp, (uint32_t)(_baseLevel + level), (uint32_t)(_baseLayer + (is3D ? 0 : slice)), 1};
 	c.imageOffset = {(int32_t)region.origin.x, (int32_t)region.origin.y, (int32_t)(is3D ? region.origin.z : 0)};
 	c.imageExtent = {(uint32_t)region.size.width, (uint32_t)region.size.height, (uint32_t)(is3D ? region.size.depth : 1)};
-	anaClampBlocks(self, level, &c);
+	if (!anaClampBlocks(self, level, &c)) {
+		vk->free(st);
+		return YES;
+	}
 	VkImage image = _img->image;
 	VkBuffer sb = st.buf;
 	bool ok = vk->immediate([&](VkCommandBuffer cb) {

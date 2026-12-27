@@ -1329,6 +1329,88 @@ static void compressedCases(void)
 	}
 }
 
+// a copy that starts at or past a level's edge, or on a level the texture has not, changes nothing; one that starts inside and reaches past
+// it writes the part inside. 64 wide: past the edge of one row of blocks is the start of the next
+static void compressedEdgeCases(void)
+{
+	enum { W = 64, H = 16, ROW = W / 4 * 8 };
+	uint8_t a[16], b[16], fill[ROW * H / 4], got[ROW * H / 4]; // solidBlock clears 16 bytes for every format
+	solidBlock(MTLPixelFormatBC1_RGBA, (uint8_t[]){20, 40, 60, 255}, a);
+	solidBlock(MTLPixelFormatBC1_RGBA, (uint8_t[]){200, 100, 240, 255}, b);
+	for (size_t i = 0; i < sizeof fill; i += 8) memcpy(fill + i, a, 8);
+	static const struct { int x, y, w, h; NSUInteger level; int inside; } k[] = {
+		{60, 12, 8, 8, 0, 1}, {64, 0, 4, 4, 0, 0}, {68, 0, 4, 4, 0, 0}, {0, 16, 4, 4, 0, 0}, {0, 20, 4, 4, 0, 0}, {36, 0, 4, 4, 1, 0}, {0, 0, 4, 4, 7, 0}, {0, 0, 4, 4, 33, 0}};
+	for (int blit = 0; blit < 2; blit++) {
+		int bad = 0;
+		for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+			id<MTLTexture> t = tex2d(MTLPixelFormatBC1_RGBA, W, H, YES, MTLTextureUsageShaderRead);
+			if (!t) {
+				result(blit ? "edge, blit" : "edge, replaceRegion", !dev.supportsBCTextureCompression, @"the device has none of it");
+				return;
+			}
+			for (int l = 0; l < 2; l++) [t replaceRegion:MTLRegionMake2D(0, 0, W >> l, H >> l) mipmapLevel:l withBytes:fill bytesPerRow:ROW >> l];
+			uint8_t blocks[4 * 8];
+			for (int n = 0; n < 4; n++) memcpy(blocks + n * 8, b, 8);
+			const NSUInteger bpr = k[i].w / 4 * 8;
+			if (blit) {
+				id<MTLBuffer> src = [dev newBufferWithBytes:blocks length:sizeof blocks options:MTLResourceStorageModeShared];
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+				[e copyFromBuffer:src sourceOffset:0 sourceBytesPerRow:bpr sourceBytesPerImage:0 sourceSize:MTLSizeMake(k[i].w, k[i].h, 1)
+				        toTexture:t destinationSlice:0 destinationLevel:k[i].level destinationOrigin:MTLOriginMake(k[i].x, k[i].y, 0)];
+				[e endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+			} else
+				[t replaceRegion:MTLRegionMake2D(k[i].x, k[i].y, k[i].w, k[i].h) mipmapLevel:k[i].level withBytes:blocks bytesPerRow:bpr];
+			int other = 0;
+			for (int l = 0; l < 2; l++) {
+				const int n = (ROW >> l) * (H >> l) / 4;
+				[t getBytes:got bytesPerRow:ROW >> l fromRegion:MTLRegionMake2D(0, 0, W >> l, H >> l) mipmapLevel:l];
+				for (int o = 0; o < n; o += 8) {
+					const BOOL written = k[i].inside && !l && o == n - 8;
+					other += memcmp(got + o, written ? b : a, 8) != 0;
+				}
+			}
+			if (other) printf("  %s at %d,%d level %lu: %d blocks not as expected\n", blit ? "blit" : "replaceRegion", k[i].x, k[i].y, (unsigned long)k[i].level, other);
+			bad += other;
+			fflush(stdout);
+		}
+		result(blit ? "edge, blit" : "edge, replaceRegion", !bad, @"%zu copies: %d blocks not as expected", sizeof k / sizeof *k, bad);
+	}
+}
+
+// a new compressed texture reads as zero, on every level and slice, also where the memory was another texture's before
+static void compressedFreshCases(void)
+{
+	static const struct { const char *name; MTLPixelFormat f; int bytes; } k[] = {
+		{"BC1 new", MTLPixelFormatBC1_RGBA, 8}, {"BC3 new", MTLPixelFormatBC3_RGBA, 16}, {"BC7 new", MTLPixelFormatBC7_RGBAUnorm, 16}};
+	for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+		int bad = 0, made = 0;
+		for (int round = 0; round < 16; round++)
+			@autoreleasepool {
+				MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:k[i].f width:64 height:32 mipmapped:YES];
+				td.textureType = MTLTextureType2DArray;
+				td.arrayLength = 2;
+				td.usage = MTLTextureUsageShaderRead;
+				id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+				if (!t) break;
+				made++;
+				uint8_t px[16 * 8 * 16], ones[16 * 8 * 16];
+				memset(ones, 0xa5, sizeof ones);
+				for (NSUInteger s = 0; s < 2; s++)
+					for (NSUInteger l = 0; l < td.mipmapLevelCount; l++) {
+						const NSUInteger w = MAX(1, 64 >> l), h = MAX(1, 32 >> l), bpr = (w + 3) / 4 * k[i].bytes, n = bpr * ((h + 3) / 4);
+						memset(px, 0xff, sizeof px);
+						[t getBytes:px bytesPerRow:bpr bytesPerImage:n fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:l slice:s];
+						for (NSUInteger o = 0; o < n; o++) bad += px[o] != 0;
+						[t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:l slice:s withBytes:ones bytesPerRow:bpr bytesPerImage:n];
+					}
+			}
+		result(k[i].name, made ? !bad : !dev.supportsBCTextureCompression, @"%d textures: %d bytes not zero", made, bad);
+	}
+}
+
 // BC6H, mode 11: one pair of 10-bit endpoints per channel, both the same. Unquantised and scaled by 31/64 (31/32 signed) they are the
 // bits of a half
 static void bc6Cases(void)
@@ -2526,6 +2608,8 @@ int main(int argc, char **argv)
 		if (want(only, @"compressed")) {
 			compressedCases();
 			bc6Cases();
+			compressedFreshCases();
+			compressedEdgeCases();
 		}
 		if (want(only, @"perf")) { // per pass: clear + one triangle, 64x64, many passes in one command buffer; compare with vkdraw -n
 			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
