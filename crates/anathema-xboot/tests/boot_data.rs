@@ -260,6 +260,32 @@ fn drops_only_the_serial_boot_arg() {
 }
 
 #[test]
+fn the_serial_log_is_for_vms_and_for_who_asks() {
+    use anathema_xboot::boot_data::with_serial_log;
+    let installed = "-v keepsyms=1 debug=0x14e serial=3 anxlog=1";
+    let quiet = "-v keepsyms=1 debug=0x146 anxlog=1";
+    // a VM keeps it as it is
+    assert_eq!(with_serial_log(installed, true, true), (installed.into(), None));
+    // a real PC with a COM1 port: off, both ways to the port, and it says how to get it back
+    let (args, note) = with_serial_log(installed, true, false);
+    assert_eq!(args, quiet);
+    assert!(note.unwrap().contains("anxserial=1"));
+    // the switch, with the installed line and with one that has no serial=
+    let on = "-v debug=0x14e serial=3 anxserial=1";
+    assert_eq!(with_serial_log(on, true, false).0, on);
+    assert_eq!(with_serial_log("-v debug=0x14e anxserial=1", true, false).0, "-v debug=0x14e anxserial=1 serial=3");
+    assert_eq!(with_serial_log("-v serial=1 anxserial=1", true, false).0, "-v serial=1 anxserial=1");
+    // off by the switch, in a VM too
+    assert_eq!(with_serial_log("serial=3 debug=0x14e anxserial=0", true, true).0, "debug=0x146 anxserial=0");
+    // no port: nothing brings it back, or the screen would freeze
+    assert_eq!(with_serial_log(on, false, false).0, "-v debug=0x146 anxserial=1");
+    assert!(with_serial_log(installed, false, true).1.unwrap().starts_with("no com1 port"));
+    // nothing to leave out, nothing to say; other forms of debug= stay
+    assert_eq!(with_serial_log("-v debug=0x144", true, false), ("-v debug=0x144".into(), None));
+    assert_eq!(with_serial_log("debug=334 debug=0xzz", true, false).0, "debug=334 debug=0xzz");
+}
+
+#[test]
 fn gives_the_kernel_its_vm_lock_timeout_only_under_a_hypervisor() {
     use anathema_xboot::boot_data::{with_vm_lock_timeout, VM_LOCK_TIMEOUT_US};
     // 0.5 s << 6, what ml_init_lock_timeout gives itself when it sees the hypervisor bit

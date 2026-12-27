@@ -11,6 +11,50 @@ pub fn without_serial_arg(args: &str) -> String {
     args.split_whitespace().filter(|t| !t.starts_with("serial=")).collect::<Vec<_>>().join(" ")
 }
 
+/// The switch for the kernel's log on COM1 on a real PC: 1 puts it there, 0 keeps it off, in a VM too.
+pub const SERIAL_SWITCH: &str = "anxserial=";
+
+/// `args` with or without the kernel's log on COM1, and what to say on the screen about it.
+///
+/// A real port sends 115200 baud, 87 us a character, and whoever writes a log line waits for all of it: two driver
+/// lines every few seconds were a visible stutter (GTX 1650, Ryzen 5 5500). With `serial=` the kernel also stops drawing
+/// its text after "kdp_core zlib memory". So on real hardware `serial=` stays only with `anxserial=1`; a `serial=3`
+/// alone is no wish, every installation has it. In a VM the port costs nothing and the log is wanted: it stays.
+///
+/// Bit 3 of `debug=` (DB_KPRT) opens a second way to the port that doesn't need `serial=`: kprintf then sends its
+/// whole line with interrupts off. It goes and comes with the first.
+pub fn with_serial_log(args: &str, com1: bool, hypervisor: bool) -> (String, Option<&'static str>) {
+    let switch = args.split_whitespace().filter_map(|t| t.strip_prefix(SERIAL_SWITCH)).next();
+    let asked = args.split_whitespace().any(|t| t.starts_with("serial="));
+    let keep = com1 && match switch {
+        Some("0") => false,
+        Some(_) => true,
+        None => hypervisor,
+    };
+    if keep {
+        return match switch {
+            Some(_) if !asked => (alloc::format!("{args} serial=3"), Some("serial log on com1 (anxserial=1)")),
+            _ => (args.into(), None),
+        };
+    }
+    let why = match (com1, asked) {
+        (false, true) => Some("no com1 port: serial= left out of the command line, boot text stays on screen"),
+        (true, true) => Some("serial= left out of the command line, boot text stays on screen (anxserial=1 brings the serial log back)"),
+        _ => None,
+    };
+    let args = without_serial_arg(args);
+    (args.split(' ').map(without_kprintf_bit).collect::<Vec<_>>().join(" "), why)
+}
+
+/// A `debug=0x...` argument without DB_KPRT; anything else as it is.
+fn without_kprintf_bit(arg: &str) -> String {
+    const DB_KPRT: u32 = 8;
+    match arg.strip_prefix("debug=0x").and_then(|v| u32::from_str_radix(v, 16).ok()) {
+        Some(v) if v & DB_KPRT != 0 => alloc::format!("debug={:#x}", v & !DB_KPRT),
+        _ => arg.into(),
+    }
+}
+
 /// The spinlock and TLB-shootdown timeout, in microseconds, the kernel picks for itself under a hypervisor: its
 /// bare-metal 0.5 s shifted left by the default `vti` of 6 (ml_init_lock_timeout).
 pub const VM_LOCK_TIMEOUT_US: u32 = 500_000 << 6;
