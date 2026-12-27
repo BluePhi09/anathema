@@ -16,6 +16,7 @@ aot_swhook.c T _aot_sw_door
 aot_swhook.c T _aot_sw_env
 aot_swhook.c T _aot_sw_next
 aot_swhook.c U ___aot_img
+aot_swhook.c U ___error
 aot_swhook.c U _abort
 aot_swhook.c U _aot_call_generic
 aot_swhook.c U _aot_cpu
@@ -156,6 +157,7 @@ aot_rt.c U __NSGetArgc
 aot_rt.c U __NSGetArgv
 aot_rt.c U ___aot_img
 aot_rt.c U ___bzero
+aot_rt.c U ___error
 aot_rt.c U ___memcpy_chk
 aot_rt.c U ___stderrp
 aot_rt.c U __dyld_get_image_header
@@ -413,7 +415,6 @@ aot_eh.c U _aot_name
 aot_eh.c U _aot_xcall
 aot_eh.c U _aot_xcall_end
 aot_eh.c U _aot_xcall_land
-aot_eh.c U _calloc
 aot_eh.c U _dladdr
 aot_eh.c U _getenv
 aot_eh.c U _memcpy
