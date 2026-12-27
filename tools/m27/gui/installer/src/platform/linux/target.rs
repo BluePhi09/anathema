@@ -1321,6 +1321,10 @@ fn loaders_on(all: &[Disk], target: &Disk, place: &Place, open: &dyn Fn(&Disk) -
             }
         }
     }
+    // the menu has one place for another system, so an earlier macOS of ours is only named when it is all there is
+    if found.is_empty() && unclear.is_none() {
+        found = earlier_of_ours(target, place, open, mounted, &name(target));
+    }
     known.seen.sort_unstable();
     known.seen.dedup();
     known.sizes.sort_unstable();
@@ -1329,6 +1333,34 @@ fn loaders_on(all: &[Disk], target: &Disk, place: &Place, open: &dyn Fn(&Disk) -
         known = KnownBy::default();
     }
     (found, unclear.map(|(on, old)| (on, old, known)), left_out)
+}
+
+/// The installations of ours on the drive macOS goes to that stay there. Without one of these in the menu, nothing but the
+/// PC's own boot menu starts them any more. Their size tells them apart from the new one.
+fn earlier_of_ours(target: &Disk, place: &Place, open: &dyn Fn(&Disk) -> Option<File>, mounted: &dyn Fn(&Disk, u32, &mut dyn FnMut(&Path)) -> bool, on: &str) -> Vec<Found> {
+    // (without a size: only the order of starting is changed, nothing is installed)
+    let Some(region) = (match place { Place::Beside(r) if r.size > 0 => Some(r), _ => None }) else { return vec![] };
+    let Some(dev) = open(target) else { return vec![] };
+    let entries = gpt::entries_to_look_at(&dev, target.size / SECTOR);
+    let mut found = vec![];
+    for (boot, mac) in target.installations() {
+        let (boot, mac) = (&target.parts[boot], &target.parts[mac]);
+        if boot.start < region.start + region.size && region.start < mac.start + mac.size {
+            continue;
+        }
+        let Some(e) = entries.iter().find(|e| e.number == boot.number && e.first * SECTOR == boot.start) else { continue };
+        mounted(target, e.number, &mut |at: &Path| {
+            // its loader, not its menu: a menu in a menu would ask twice
+            let path = match crate::bootmove::places(at) {
+                (true, _) => "\\EFI\\BOOT\\BOOTX64.EFI",
+                (_, true) => "\\EFI\\Anathema\\BOOTX64.EFI",
+                _ => return,
+            };
+            let loader = efi::Loader { label: efi::LABEL.to_string(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path: path.to_string(), mbr: false };
+            found.push(Found { name: format!("Earlier macOS ({}) on {on}", human_size(mac.size)), on: on.to_string(), loader, rank: KNOWN.len(), bcd: None, files_on: None, unread: false });
+        });
+    }
+    found
 }
 
 /// What a firmware knows the partitions of a drive by: each one's own id in a GPT, the drive's signature in an MBR.
@@ -1816,6 +1848,52 @@ mod tests {
         let (found, unclear, left_out) = loaders_on(std::slice::from_ref(&d), target, &place, &|_| File::open(&image).ok(), &mounted, &|_| vec![]);
         let _ = (fs::remove_file(&image), fs::remove_dir_all(&files));
         (found.into_iter().map(|f| f.name.split(" on ").next().unwrap_or_default().to_string()).collect(), unclear.map(|u| u.1), !left_out.is_empty())
+    }
+
+    #[test]
+    fn an_earlier_macos_that_stays_on_the_drive_is_in_the_menu() {
+        let sectors = 1u64 << 18;
+        let at = |i: u64| (2048 + i * 40960, 2048 + i * 40960 + 4096);
+        let mut table = vec![];
+        for i in 0..2u8 {
+            let (boot, mac) = at(i as u64);
+            table.push(GptPart { kind: ESP_GUID, unique: [10 + i; 16], first: boot, last: mac - 1, name: NAME_ESP });
+            table.push(GptPart { kind: APFS_GUID, unique: [20 + i; 16], first: mac, last: mac + 32767, name: NAME_MACOS });
+        }
+        let (front, back) = gpt(sectors, [7; 16], &table);
+        let mut bytes = vec![0u8; (sectors * SECTOR) as usize];
+        bytes[..front.len()].copy_from_slice(&front);
+        let end = bytes.len() - back.len();
+        bytes[end..].copy_from_slice(&back);
+        let image = std::env::temp_dir().join(format!("anathema-two-of-ours-{}", std::process::id()));
+        fs::write(&image, &bytes).unwrap();
+        let parts = table.iter().enumerate().map(|(i, p)| {
+            let boot = p.name == NAME_ESP;
+            Part { number: i as u32 + 1, start: p.first * SECTOR, size: (p.last + 1 - p.first) * SECTOR, name: p.name.into(), kind: if boot { "EFI system" } else { "APFS" }.into(), fs: if boot { "FAT32" } else { "APFS" }.into(), our_boot: boot, unique: p.unique, label: String::new(), reserved: boot, blank: false, pending: false }
+        }).collect();
+        let d = Disk { id: "sdx".into(), model: "T".into(), serial: "S".into(), size: sectors * SECTOR, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
+        let mut loader = b"MZ anathema-xboot: ".to_vec();
+        loader.extend("\\anathema\\xkernel".encode_utf16().flat_map(u16::to_le_bytes));
+        let look = |region: Region, ours_at: &str, also: &[&str]| {
+            let files = boot_partition(&format!("two-{}", ours_at.len() + also.len()), also);
+            fs::create_dir_all(files.join(ours_at).parent().unwrap()).unwrap();
+            fs::write(files.join(ours_at), &loader).unwrap();
+            let r = loaders_on(std::slice::from_ref(&d), &d, &Place::Beside(region), &|_| File::open(&image).ok(), &|_, _, look| { look(&files); true }, &|_| vec![]);
+            fs::remove_dir_all(&files).unwrap();
+            assert!(r.1.is_none());
+            r.0.into_iter().map(|f| (f.name.split(" on ").next().unwrap().to_string(), f.loader.partition, f.loader.path)).collect::<Vec<_>>()
+        };
+        let place = |i: u64| Region { start: at(i).0 * SECTOR, size: 36864 * SECTOR, partition: None, replaces: vec![] };
+        let (first, own) = ("EFI/BOOT/BOOTX64.EFI", "EFI/Anathema/BOOTX64.EFI");
+        let name = format!("Earlier macOS ({})", human_size(32768 * SECTOR));
+        // the second is replaced: the first is offered, and the other way round
+        assert_eq!(look(place(1), first, &[]), [(name.clone(), 1, "\\EFI\\BOOT\\BOOTX64.EFI".to_string())]);
+        assert_eq!(look(place(0), first, &[]), [(name.clone(), 3, "\\EFI\\BOOT\\BOOTX64.EFI".to_string())]);
+        // its menu is what the firmware starts there: its loader is taken
+        assert_eq!(look(place(1), own, &[first]), [(name, 1, "\\EFI\\Anathema\\BOOTX64.EFI".to_string())]);
+        // nothing is installed: as before
+        assert!(look(Region { start: 0, size: 0, partition: None, replaces: vec![] }, first, &[]).is_empty());
+        fs::remove_file(&image).unwrap();
     }
 
     #[test]
