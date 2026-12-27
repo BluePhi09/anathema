@@ -165,6 +165,9 @@ fn resolve_inc_dir(rt_objs_dir: Option<&Path>, baked: &Path) -> Result<PathBuf, 
     ))
 }
 
+/// The main thread's stack in a program with V8, whose limit for JS is 984 KB of the arm stack (the runtime's
+/// aot_v8_stacksize has the threads'); the most `ulimit -s` allows.
+const V8_MAIN_STACK: u64 = 65520 << 10;
 const RT_HEADERS: [&str; 5] = ["aot.h", "aot_pop.h", "aot_swlayout.h", "aot_swsigs.h", "aot_swtypes.h"];
 // aot_swhook.c and aot_addm.c first: they define what the others only have weakly, and the first definition counts (Obj::merge)
 const RT_FILES: [&str; 9] = ["aot_swhook.c", "aot_addm.c", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_swlayout.c", "aot_spatial.s"];
@@ -1480,6 +1483,9 @@ fn real_main() -> Result<(), String> {
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_nftab = {};", starts.len());
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_code_lo = 0x{lo:x};");
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_code_hi = 0x{hi:x};");
+    // only Cranelift's units have the checks that jumps into V8's builtins need
+    let v8 = p.v8.filter(|_| backend == "cranelift").map_or((0, 0), |(a, b)| (a - m.base, b - m.base));
+    let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_v8_lo = 0x{:x}, aot_v8_hi = 0x{:x};", v8.0, v8.1);
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const char aot_name[] = \"{name}\";");
     // the arm exception tables, for rt/aot_eh.c: the linker drops their section headers (they must not be
     // taken for x86 unwind info) but the bytes stay mapped. {{offset from the image base, size}}
@@ -1616,6 +1622,7 @@ fn real_main() -> Result<(), String> {
             noroom: plan.noroom.iter().copied().collect(),
             code_lo: lo,
             code_hi: hi,
+            v8,
             name: &name,
             eh_sect: [uw.0, uw.1, fr.0, fr.1],
             tlv_sect: m.tlv_descriptors(),
@@ -1702,7 +1709,8 @@ fn real_main() -> Result<(), String> {
 
     tm.mark("merge");
     let stamp = if stamp { Some(xlate_stamp(&backend, &m.data, &report_stamp())) } else { None };
-    let out = link::link(link::LinkInput { m: &m, obj, patch, default_ord: -2, plan, nsites, stamp, redirect })?;
+    let main_stack = if p.v8.is_some() { V8_MAIN_STACK } else { 0 };
+    let out = link::link(link::LinkInput { m: &m, obj, patch, default_ord: -2, plan, nsites, stamp, redirect, main_stack })?;
     tm.mark("link");
     // never a partial -o: the whole output is made and signed in --work, then renamed into place
     let out_name = Path::new(&output).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());

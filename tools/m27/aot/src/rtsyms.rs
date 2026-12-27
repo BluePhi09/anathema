@@ -20,6 +20,8 @@ include!(concat!(env!("OUT_DIR"), "/aot_names.rs"));
 const GENERATED: &[&str] = &[
     "aot_code_hi",
     "aot_code_lo",
+    "aot_v8_hi",
+    "aot_v8_lo",
     "aot_eh_sect",
     "aot_fent",
     "aot_ftab",

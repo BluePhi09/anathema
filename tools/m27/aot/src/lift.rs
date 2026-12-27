@@ -1854,11 +1854,14 @@ mod commpage_tests {
             resolved: Default::default(),
             guessed: Default::default(),
             called: vec![],
+            parked: Default::default(),
             tiny: vec![],
             data: vec![],
             eh: Default::default(),
             go: false, fpflags: false,
             resume: vec![],
+            v8: None,
+            v8_throws: Default::default(),
         }
     }
     fn at(words: &[u32], labels: &[u64], k: usize) -> Option<String> {
@@ -1961,11 +1964,14 @@ mod eh_tests {
             resolved: Default::default(),
             guessed: Default::default(),
             called: vec![],
+            parked: Default::default(),
             tiny: vec![],
             data: vec![],
             eh,
             go: false, fpflags: false,
             resume: vec![],
+            v8: None,
+            v8_throws: Default::default(),
         }
     }
 

@@ -10,7 +10,7 @@ void aot_eh_init(void) {}
 char __aot_img[0x8000]; /* the lifted code loads the GOT slot, though it does not need it */
 const char aot_name[] = "stack_words";
 const aot_fent aot_ftab[1];
-const u64 aot_nftab, aot_code_lo, aot_code_hi, aot_tlv_sect[2];
+const u64 aot_nftab, aot_code_lo, aot_code_hi, aot_v8_lo, aot_v8_hi, aot_tlv_sect[2];
 /* the runtime's names as macOS spells them */
 void m_xcall(xframe *f) __asm__("_aot_xcall"); void aot_xcall(xframe *f) { m_xcall(f); }
 void m_bridge(cpu_t *c) __asm__("_B_0"); void B_0(cpu_t *c) { m_bridge(c); }

@@ -3,6 +3,7 @@
  * functions are already native x86_64; this only moves arguments between the two ABIs. */
 #include "aot.h"
 #include "aot_pop.h"
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,7 @@ extern const aot_fent aot_ftab[] __attribute__((visibility("hidden")));
 extern const u64 aot_nftab __attribute__((visibility("hidden")));
 extern const u64 aot_code_lo __attribute__((visibility("hidden")));
 extern const u64 aot_code_hi __attribute__((visibility("hidden")));
+extern const u64 aot_v8_lo __attribute__((visibility("hidden"))), aot_v8_hi __attribute__((visibility("hidden")));
 extern const char aot_name[] __attribute__((visibility("hidden")));
 
 void aot_enter_c(eframe *f);
@@ -152,14 +154,18 @@ static int aot_log_open(void) {
 /* Diagnostics go to stderr and, with crash details on (launchd jobs often have no stderr), are appended to
  * /tmp/m27aot.log as well. */
 void aot_err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void aot_err_(const char *buf, int n);
 void aot_err(const char *fmt, ...) {
     char buf[1024];
+    int err = errno;
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    if (n < 0) return;
-    if (n > (int)sizeof buf - 1) n = sizeof buf - 1;
+    if (n >= 0) aot_err_(buf, n > (int)sizeof buf - 1 ? (int)sizeof buf - 1 : n);
+    errno = err;
+}
+static void aot_err_(const char *buf, int n) {
     write(2, buf, n);
     if (!aot_in_crash && !aot_note[0] && !strncmp(buf, "m27aot[", 7)) {
         int k = n < (int)sizeof aot_note - 1 ? n : (int)sizeof aot_note - 1;
@@ -590,7 +596,11 @@ static void *aot_watch(void *arg) {
 __attribute__((constructor)) static void aot_watch_init(void) {
     char p[256];
     snprintf(p, sizeof p, "/usr/local/aot/watch.%s", aot_name);
-    if (access(p, F_OK) != 0) return;
+    int err = errno; /* main starts with 0 there */
+    if (access(p, F_OK) != 0) {
+        errno = err;
+        return;
+    }
     /* optional contents: "<samples> <interval ms>" (default 40 1000) */
     FILE *f = fopen(p, "r");
     if (f) {
@@ -729,6 +739,7 @@ static u64 aot_sigtramp; /* libsystem's _sigtramp, which calls every signal hand
 
 __attribute__((constructor)) static void aot_install_crash(void) {
     struct sigaction sa;
+    int err = errno; /* the console and the boot arguments can be refused (another user, a sandbox) */
     aot_stay_loaded(); /* before anything below is registered */
     aot_crash_detail_init();
     {
@@ -761,6 +772,7 @@ __attribute__((constructor)) static void aot_install_crash(void) {
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGILL, &sa, NULL);
     if (aot_sw_begin) aot_sw_begin();
+    errno = err;
 }
 
 static void aot_die(void) __attribute__((noreturn));
@@ -857,6 +869,13 @@ void aot_pthread_stack(cpu_t *c, u64 target, u32 how) {
         c->x[0] = how ? t->stack_hi - t->stack_lo - 4096 : t->stack_hi;
         return;
     }
+    aot_call_generic(c, target);
+}
+
+/* TASK_BASIC_INFO is flavor 18 (TASK_BASIC_INFO_64_2) on arm64 and 5 on x86_64, whose kernel refuses 18; the structure
+ * is the same (libuv asks so for process.memoryUsage() and aborts on an error). */
+void aot_task_info(cpu_t *c, u64 target) {
+    if (!aot_is_entry(target) && (u32)c->x[1] == 18) c->x[1] = 5;
     aot_call_generic(c, target);
 }
 
@@ -1109,6 +1128,8 @@ static sjrec *sj_find(sjtab *t, u64 env) {
 
 void aot_setjmp_c(cpu_t *c, u32 how, const u64 *regs) {
     u64 *jb = (u64 *)c->x[0], rsp = regs[6], rbp = regs[1];
+    int mask = how == SJ_MASK || (how == SJ_SIG && (int)c->x[1]); /* before a malloc of the program's own runs on this cpu_t */
+    __asm__ volatile("" : "+r"(mask)); /* the compiler takes malloc for one that leaves x1 alone, and would read it later */
     sjtab *t = c->sjtab;
     if (!t && !(t = c->sjtab = calloc(1, sizeof *t))) aot_die();
     sjrec *r = sj_find(t, (u64)jb);
@@ -1145,7 +1166,7 @@ void aot_setjmp_c(cpu_t *c, u32 how, const u64 *regs) {
     r->fsize = fs;
 
     u64 fl = 0;
-    if (how == SJ_MASK || (how == SJ_SIG && (int)c->x[1])) {
+    if (mask) {
         sigset_t m;
         pthread_sigmask(SIG_BLOCK, NULL, &m);
         fl = 1 | (u64)m << 32;
@@ -1260,10 +1281,18 @@ static const char *trace_str(u64 a, char *out, size_t cap) {
     out[i] = 0;
     return out;
 }
+/* errno is the program's: this runs in the first generic call, which can be the __error() that reads it (a refused
+ * mmap(MAP_JIT) read as ENOENT, from the open here, in place of EPERM). The same holds for aot_err. */
+static void trace_init_(void);
 static void trace_init(void) {
     static int done;
     if (done) return;
     done = 1;
+    int err = errno;
+    trace_init_();
+    errno = err;
+}
+static void trace_init_(void) {
     narrow_on = getenv("M27AOT_NARROW_LOG") != NULL;
     const char *e = getenv("M27AOT_TRACE"); /* "lo hi": image offsets of the calling code to trace */
     if (e) {
@@ -1797,7 +1826,7 @@ void aot_icall(cpu_t *c, u64 target) {
             e->fn(c, (u32)e->entry);
             return;
         }
-        if (aot_is_go()) { /* a saved return site (gobuf.pc): resumed by a frame above, or dispatched by the entry */
+        if (aot_is_go() || (off >= aot_v8_lo && off < aot_v8_hi)) { /* a saved return site (gobuf.pc): resumed by a frame above, or dispatched by the entry */
             CJMP(c) = target;
             CEXC(c) = AOT_JUMP;
             return;
@@ -2005,6 +2034,16 @@ void aot_bad_resume(cpu_t *c) {
     aot_die();
 }
 
+static const aot_fent *holder(u64 off) {
+    u64 lo = 0, hi = aot_nftab; /* the last function start at or before the pc: its unit holds the pc */
+    while (lo < hi) {
+        u64 mid = (lo + hi) / 2;
+        if (aot_ftab[mid].off <= off) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo ? &aot_ftab[lo - 1] : NULL;
+}
+
 /* Run what a pending jump or a `ret` to a pc with no native frame left asks for: the function at the pc, or its unit
  * entered at AOT_RESUME (which continues at the return site in CJMP). */
 static void go_dispatch(cpu_t *c, u64 t) {
@@ -2013,23 +2052,64 @@ static void go_dispatch(cpu_t *c, u64 t) {
         aot_icall(c, t);
         return;
     }
-    u64 lo = 0, hi = aot_nftab; /* the last function start at or before the pc: its unit holds the pc */
-    while (lo < hi) {
-        u64 mid = (lo + hi) / 2;
-        if (aot_ftab[mid].off <= off) lo = mid + 1;
-        else hi = mid;
-    }
-    if (!lo) {
+    const aot_fent *e = holder(off);
+    if (!e) {
         CJMP(c) = t;
         aot_bad_resume(c);
     }
-    const aot_fent *e = &aot_ftab[lo - 1];
     if (e->off == off) {
         e->fn(c, (u32)e->entry);
         return;
     }
     CJMP(c) = t;
     e->fn(c, AOT_RESUME);
+}
+
+void aot_v8_throw(cpu_t *c, u64 handler) {
+    CJMP(c) = handler;
+    CEXC(c) = AOT_JUMP;
+}
+
+/* pthread_attr_setstacksize in a program with V8. V8 ends a recursion with a RangeError where sp reaches the limit it
+ * worked out from the size it asked for (Node's workers: 4 MB, less 192 KB). sp is the arm stack's; the native frames of the
+ * same calls are on the thread's own stack and need 9 times as much (0x330 bytes for an interpreted function's frame of
+ * 0x60), so that one ended first, with SIGSEGV. The main thread's: V8_MAIN_STACK in main.rs. */
+void aot_v8_stacksize(cpu_t *c, u64 target) {
+    if (!aot_is_entry(target) && c->x[1] < 1ull << 32) c->x[1] *= 16;
+    aot_call_generic(c, target);
+}
+
+/* After a call in one of V8's builtins that left a pending jump or returned elsewhere: a JS exception was caught further
+ * up, and the native frames of the JS frames it left are still there. x29 is the frame the program is in now.
+ * - Deeper than this one's: this native frame is of a JS frame that is gone. Return. (Taking the jump here would work once,
+ *   but a loop around a `try` would keep one more native frame each time round.)
+ * - The same: this is the frame, if the place is in its unit; if not, it is a handler called from that frame. Return.
+ *   So does a function that goes on in this frame (InterpreterEnterAtBytecode after a throw): bytecode handlers have x29
+ *   of their function, so run from here it would leave one of them behind for each exception.
+ * - Further out: the frame it is in now has no native one. Run the place from here, then look again.
+ * x29 = 0: JSEntry's own handler, which belongs to the innermost JSEntry. A place outside the builtins is a return from
+ * JSEntry to C++: x30 says so to every frame on the way, and JSEntry's caller must see no exception. */
+int aot_v8_after(cpu_t *c, u64 key, u64 ret, u64 fp) {
+    for (;;) {
+        if (CEXC(c) > AOT_JUMP) return aot_eh_unwind(c, key);
+        u64 t = CEXC(c) ? CJMP(c) : c->x[30], off = t - IMG(0), now = c->x[29];
+        CEXC(c) = 0;
+        if (off < aot_v8_lo || off >= aot_v8_hi) return 0;
+        const aot_fent *to = holder(off), *me = holder(ret - 4 - IMG(0));
+        int start = to && to->off == off;
+        if (!start && (now == fp || !now) && to && me && to->fn == me->fn) {
+            CJMP(c) = t;
+            return t == ret ? 2 : 3;
+        }
+        if (now < fp && now) {
+            go_dispatch(c, t);
+            if (!CEXC(c) && c->x[30] == ret) return 2;
+            continue;
+        }
+        CJMP(c) = t;
+        CEXC(c) = AOT_JUMP;
+        return 0;
+    }
 }
 
 /* What an x86 -> arm entry does after its function returned, in a Go program: the pending jumps that no frame took,
@@ -2380,13 +2460,13 @@ void aot_call_vaint(cpu_t *c, u64 target, u32 nfixed) {
         if (z >= n) n = z < lim ? z + 1 : lim;
     }
     if (n > 16) {
-        u64 *st = malloc((n + 2) * 8);
+        u64 *st = aot_kept_malloc(c, (n + 2) * 8);
         if (!st) abort();
         st[0] = c->x[6];
         st[1] = c->x[7];
         memcpy(&st[2], (void *)sp2, n * 8);
         xcall_words(c, target, st, n + 2);
-        free(st);
+        aot_kept_free(c, st);
         return;
     }
     c->sp = sp2;

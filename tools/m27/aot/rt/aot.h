@@ -88,6 +88,11 @@ int aot_eh_unwind(cpu_t *c, u64 key);
  * 1: land on the pad, 2: go on at the return site, 0: return. */
 int aot_go_after(cpu_t *c, u64 key, u64 ret);
 void aot_bad_resume(cpu_t *c);
+/* V8's builtins only (Program::v8). fp: x29 at the call, which tells whose frame this native one is. 0: return, 2: go on
+ * at the return site, 3: go on at CJMP(c), a place of the same unit. */
+int aot_v8_after(cpu_t *c, u64 key, u64 ret, u64 fp);
+void aot_v8_throw(cpu_t *c, u64 handler);
+void aot_v8_stacksize(cpu_t *c, u64 target);
 int aot_is_go(void);
 /* after an x86 -> arm entry's function returned: what is left to run (pending jumps, returns to frames that are gone) */
 void aot_go_leave(cpu_t *c);
@@ -254,11 +259,45 @@ int aot_sig_entry(const char *enc, int colons);
 int aot_sig_memory(const char *enc); /* whether it returns a struct in memory: 1, 0, or -1 */
 /* aot_get_imp's `how` (bridge.rs GetImp) */
 enum { IMP_GET, IMP_OF, IMP_SET, IMP_REPLACE, IMP_ADD, IMP_ADD_BULK, IMP_REPLACE_BULK };
-/* The arguments of the call being made, kept over a lookup on its way: dyld's and the runtime's malloc can be the
- * program's own, which comes back in on this cpu_t and leaves x0..x18 and v0..v7 as it likes. */
-typedef struct { u64 x[9]; v128 v[8]; } aot_args;
-static inline void aot_args_keep(aot_args *k, const cpu_t *c) { __builtin_memcpy(k->x, c->x, sizeof k->x), __builtin_memcpy(k->v, c->v, sizeof k->v); }
-static inline void aot_args_back(const aot_args *k, cpu_t *c) { __builtin_memcpy(c->x, k->x, sizeof k->x), __builtin_memcpy(c->v, k->v, sizeof k->v); }
+/* The arguments of the call being made, or its results, kept over a lookup or an allocation on the way: dyld's and the
+ * runtime's malloc can be the program's own, which comes back in on this cpu_t and leaves x0..x18 and v0..v7 as it likes.
+ * It would also take the stack word count of the coming call for its own first one, and an exception that waits for this
+ * call's caller for one of its own calls'. The compiler thinks it knows
+ * malloc and calloc: they change nothing it can see, so it dropped both copies around them (VS Code's first
+ * CFStringGetBytes got the new memory for its string). The empty asm tells it that c may have changed. */
+typedef struct { u64 x[9]; v128 v[8]; u64 xwords, exc; } aot_args;
+static inline void aot_args_keep(aot_args *k, cpu_t *c) {
+    __builtin_memcpy(k->x, c->x, sizeof k->x), __builtin_memcpy(k->v, c->v, sizeof k->v);
+    k->xwords = c->xwords, k->exc = CEXC(c), c->xwords = 0, CEXC(c) = 0;
+    __asm__ volatile("" : : "r"(k), "r"(c) : "memory");
+}
+static inline void aot_args_back(const aot_args *k, cpu_t *c) {
+    __asm__ volatile("" : : "r"(k), "r"(c) : "memory");
+    __builtin_memcpy(c->x, k->x, sizeof k->x), __builtin_memcpy(c->v, k->v, sizeof k->v);
+    c->xwords = k->xwords, CEXC(c) = k->exc;
+}
+/* malloc, calloc and free where c holds such arguments or results (builtins: generated C includes this too) */
+static __attribute__((noinline, unused)) void *aot_kept_malloc(cpu_t *c, size_t n) {
+    aot_args k;
+    aot_args_keep(&k, c);
+    void *p = __builtin_malloc(n);
+    aot_args_back(&k, c);
+    return p;
+}
+static __attribute__((noinline, unused)) void *aot_kept_calloc(cpu_t *c, size_t m, size_t n) {
+    aot_args k;
+    aot_args_keep(&k, c);
+    void *p = __builtin_calloc(m, n);
+    aot_args_back(&k, c);
+    return p;
+}
+static __attribute__((noinline, unused)) void aot_kept_free(cpu_t *c, void *p) {
+    if (!p) return;
+    aot_args k;
+    aot_args_keep(&k, c);
+    __builtin_free(p);
+    aot_args_back(&k, c);
+}
 int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry);
 
 /* incoming frame built by aot_enter (offsets used by aot_x86.s) */

@@ -14,6 +14,7 @@
 #include "aot.h"
 #include "aot_swlayout.h"
 #include "aot_swtypes.h"
+#include <errno.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -232,6 +233,7 @@ static int off(void) {
 static void odd(const void *md, const swl_type *t);
 static int state; // 0 not looked yet, 1 on, -1 off
 static void start(void) {
+    int err = errno; // the program's; off() asks for the boot arguments, which a sandbox can refuse
     env.native_object = dlsym(RTLD_DEFAULT, "$sBoN"), env.unknown_object = dlsym(RTLD_DEFAULT, "$sBON");
     env.bridge_object = dlsym(RTLD_DEFAULT, "$sBbN"), env.raw_pointer = dlsym(RTLD_DEFAULT, "$sBpN");
     *(void **)&env.type_by_name = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInContext");
@@ -240,6 +242,7 @@ static void start(void) {
     env.owner = owner, env.can_wrap = can_wrap, env.knows_nils = knows_nils, env.trial = trial, env.odd = odd, env.wrap = 1;
     int ok = env.native_object && env.unknown_object && env.bridge_object && env.type_by_name && assoc_type && type_name;
     __atomic_store_n(&state, !ok || off() ? -1 : 1, __ATOMIC_RELEASE);
+    errno = err;
 }
 
 static void odd(const void *md, const swl_type *t) {
@@ -656,7 +659,10 @@ static const void *next_type(cpu_t *c, u32 how) {
 static void next_call(cpu_t *c, u64 target, u32 how) {
     // whose function will write the element? The first two kinds go by the iterator's witness table (its first word: the conformance)
     const void *code = (how >> 4 & 7) <= NX_ITERATOR ? *(const void *const *)c->x[(how >> 8 & 7) + 1] : (const void *)target;
+    aot_args kept;
+    aot_args_keep(&kept, c); // these ask Swift and dyld, whose malloc can be the program's own
     const void *opt = started() ? next_type(c, how) : NULL;
+    aot_args_back(&kept, c);
     if (!opt) { aot_call_generic(c, target); return; }
     // where the program's witnesses have written into its memory, they knew (whose_call)
     int k = code_of(code, 0), form = k == C_TASKS ? SWL_TASK : k == C_CONTAINERS || (!(how & NX_ASYNC) && IN_ARM_STACK(c->x[8])) ? SWL_OUTER : SWL_ALL;
@@ -666,7 +672,7 @@ static void next_call(cpu_t *c, u64 target, u32 how) {
         if (!CEXC(c)) convert_as(opt, out, SWL_X86, form);
         return;
     }
-    element *e = malloc(sizeof *e);
+    element *e = aot_kept_malloc(c, sizeof *e);
     if (!e) abort();
     *e = (element){c->x[0], opt, how & NX_THROWS, form};
     aot_when_back(c, element_back, e);

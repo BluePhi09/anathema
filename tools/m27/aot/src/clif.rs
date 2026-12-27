@@ -74,7 +74,7 @@ const RT: &[(&str, &[Type], Option<Type>)] = &[
 ];
 
 /// runtime functions only Go programs' units call (declared only for them, so other objects stay as they were)
-const GO_RT: &[(&str, &[Type], Option<Type>)] = &[("aot_go_after", &[I64, I64, I64], Some(I32)), ("aot_bad_resume", &[I64], None)];
+const GO_RT: &[(&str, &[Type], Option<Type>)] = &[("aot_go_after", &[I64, I64, I64], Some(I32)), ("aot_bad_resume", &[I64], None), ("aot_v8_after", &[I64, I64, I64, I64], Some(I32)), ("aot_v8_throw", &[I64, I64], None)];
 
 fn rt_index(name: &str) -> usize {
     RT.iter().position(|r| r.0 == name).unwrap_or_else(|| RT.len() + GO_RT.iter().position(|r| r.0 == name).unwrap())
@@ -171,7 +171,7 @@ pub(crate) fn build_for(target: &str, m: &Macho, p: &Program, jobs: usize, proto
         .map_err(|e| e.to_string())?;
     let rt: Vec<FuncId> = RT
         .iter()
-        .chain(GO_RT.iter().filter(|_| p.go))
+        .chain(GO_RT.iter().filter(|_| p.go || p.v8.is_some()))
         .map(|(n, ps, r)| module.declare_function(n, Linkage::Import, &sysv_sig(ps, *r)))
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
@@ -303,6 +303,10 @@ struct Fx<'a, 'b, 'c> {
     unwind_blocks: HashMap<u64, Block>,
     /// the unit's one unwind exit (key as parameter) and its one return: each exit repeats the epilogue
     unwind_exit: Option<Block>,
+    /// where the unit's AOT_RESUME entry goes on (Program::resume)
+    resume: Option<Block>,
+    /// x29 before the call being lifted (`note_fp`)
+    call_fp: Option<Value>,
     ret_block: Option<Block>,
     /// the flag values the last FLOAD produced: c->nzcv still holds them while they are current
     fclean: Option<[Value; 4]>,
@@ -436,6 +440,8 @@ fn lift_once(
         labels: HashMap::new(),
         unwind_blocks: HashMap::new(),
         unwind_exit: None,
+        resume: None,
+        call_fp: None,
         ret_block: None,
         fclean: None,
         fdirty: true,
@@ -898,9 +904,16 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         self.terminated = false;
         self.lazy = None;
     }
+    /// Before a call in one of V8's builtins: which frame it is made from (`v8_check`).
+    fn note_fp(&mut self) {
+        self.call_fp = if self.lf.p.is_v8(self.u.id) { Some(self.x(29)) } else { None };
+    }
     fn eh_check(&mut self, pc: u64) {
         if self.lf.p.go {
             return self.go_check(pc);
+        }
+        if let Some(fp) = self.call_fp.take() {
+            return self.v8_check(pc, fp);
         }
         let s = self.lf.p.eh.site(pc);
         let key = s.key.wrapping_sub(self.lf.m.base);
@@ -955,6 +968,42 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 }
             }
         }
+        self.b.switch_to_block(next);
+        (self.cache, self.vcache, self.fdirty) = keep;
+        self.terminated = false;
+        self.lazy = None;
+    }
+    /// V8's builtins (Program::v8), after every call: where the runtime sends the program after a pending jump or a return to
+    /// another place. 0 returns, 2 goes on here, 3 goes on at another place of this unit (CJMP).
+    fn v8_check(&mut self, pc: u64, fp: Value) {
+        let exc = self.cld(I64, -8);
+        let lr = self.b.ins().load(I64, trusted(), self.c, 30 * 8);
+        let ret = self.img(pc + 4);
+        let off = self.b.ins().bxor(lr, ret);
+        let any = self.b.ins().bor(off, exc);
+        let next = self.b.create_block();
+        let keep = (self.cache, self.vcache, self.fdirty);
+        let cold = self.b.create_block();
+        self.b.ins().brif(any, cold, &[], next, &[]);
+        self.b.set_cold_block(cold);
+        self.b.switch_to_block(cold);
+        let key = self.iconst(I64, (pc.wrapping_sub(self.lf.m.base) | 1) as i64);
+        let c = self.c;
+        let r = self.rt("aot_v8_after", &[c, key, ret, fp]).unwrap();
+        let (back, stay, here, there) = (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(r, stay, &[], back, &[]);
+        self.b.switch_to_block(back);
+        self.ret();
+        self.b.switch_to_block(stay);
+        self.reload();
+        self.fload();
+        let two = self.b.ins().icmp_imm(IntCC::Equal, r, 2);
+        self.b.ins().brif(two, here, &[], there, &[]);
+        self.b.switch_to_block(there);
+        let resume = self.resume.expect("a unit with calls has return sites");
+        self.b.ins().jump(resume, &[]);
+        self.b.switch_to_block(here);
+        self.b.ins().jump(next, &[]);
         self.b.switch_to_block(next);
         (self.cache, self.vcache, self.fdirty) = keep;
         self.terminated = false;
@@ -2443,6 +2492,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         // Go: entry AOT_RESUME continues at the return site in CJMP(c) (the runtime's dispatch of a branch to it)
         if let Some(rs) = self.lf.p.resume.get(u.id).filter(|r| !r.is_empty()).cloned() {
             let resume = self.b.create_block();
+            self.resume = Some(resume);
             let normal = self.b.create_block();
             let is = self.b.ins().icmp_imm(IntCC::Equal, e, 0xffff_ffffu32 as i64);
             self.b.ins().brif(is, resume, &[], normal, &[]);
@@ -2991,6 +3041,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
             }
             Bl { off } => {
                 let t = (pc as i64 + off) as u64;
+                self.note_fp();
                 let lr = self.img(pc + 4);
                 self.setx(30, lr);
                 let uid = self.u.id;
@@ -3022,6 +3073,14 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 let s = self.b.ins().band_imm(v, (1u64 << bit) as i64);
                 let c = if nz { self.b.ins().icmp_imm(IntCC::NotEqual, s, 0) } else { self.b.ins().icmp_imm(IntCC::Equal, s, 0) };
                 self.branch_if(c, (pc as i64 + off) as u64, pc);
+            }
+            // V8: to the handler of an exception, once the native frames of the JS frames it ends are gone
+            Br { rn } if self.lf.p.v8_throws.contains(&pc) => {
+                let x = self.x(rn);
+                self.sync();
+                self.fsave();
+                self.tail_rt("aot_v8_throw", &[self.c, x]);
+                self.dead();
             }
             Br { rn } => {
                 match self.lf.p.resolved.get(&pc).cloned() {
@@ -3061,6 +3120,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 self.dead();
             }
             Blr { rn } => {
+                self.note_fp();
                 let t = self.x(rn);
                 let lr = self.img(pc + 4);
                 self.setx(30, lr);
@@ -3922,7 +3982,10 @@ pub fn bridges(
         let x = crate::x86names::x86_name(name);
         let bname = format!("B_{i}");
         let ts = gl::target_slot(i);
-        let kind = classify(name);
+        let kind = match name.as_str() {
+            "_pthread_attr_setstacksize" if g.v8.1 != 0 => Kind::Rt("aot_v8_stacksize"),
+            _ => classify(name),
+        };
         if std::env::var_os("M27AOT_CL_BRIDGE_LOG").is_some() {
             eprintln!("m27aot-bridge: B_{i} {name} {}", format!("{kind:?}").split(['(', ' ', '{']).next().unwrap_or(""));
         }
@@ -4245,6 +4308,7 @@ mod string_bridge_tests {
             noroom: vec![],
             code_lo: 0,
             code_hi: 0,
+            v8: (0, 0),
             name: "t",
             eh_sect: [0; 4],
             tlv_sect: [0; 2],

@@ -820,6 +820,7 @@ const RT_FN: &[(&str, &str)] = &[
     ("ffi_closure_alloc", "aot_ffi_closure_alloc"),
     ("ffi_prep_cif", "aot_ffi_prep_cif"),
     ("ffi_prep_cif_var", "aot_ffi_prep_cif_var"),
+    ("task_info", "aot_task_info"),
     ("thread_get_state", "aot_thread_get_state"),
 ];
 
@@ -2568,7 +2569,7 @@ mod aggregate_tests {
             .arg(root.join("tests/linux_rt"))
             .arg("-I")
             .arg(root.join("rt"))
-            .args([root.join("tests/aggregates/main.c"), root.join("rt/aot_x86.s")])
+            .args([root.join("tests/aggregates/main.c"), root.join("tests/aggregates/zone.c"), root.join("rt/aot_x86.s")])
             .args(["-lm", "-o"])
             .arg(&bin)
             .output()

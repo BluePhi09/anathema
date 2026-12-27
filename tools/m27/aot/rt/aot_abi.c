@@ -744,8 +744,13 @@ static int scanf_kinds(const char *f, char *kinds, int max) {
 /* Format flavors (bridge.rs FMT_FAMILY, aot_call_fmt's objc_fmt): */
 enum { F_C, F_CF, F_COREUTILS, F_XPC, F_SCANF, F_WPRINTF, F_WSCANF };
 
+/* asked for in the middle of a call, the first time: dlsym can allocate */
 static void *rt_sym(const char *name) {
+    cpu_t *c = aot_cpu();
+    aot_args k;
+    aot_args_keep(&k, c);
     void *p = dlsym(RTLD_DEFAULT, name);
+    aot_args_back(&k, c);
     return p;
 }
 
@@ -822,7 +827,7 @@ void aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl) {
 /* The argument kinds a format string asks for, 0 if there is none. objc_fmt: 0 a C format, 1 an NSString/CFString,
  * 2 a CoreUtils C format, 3 an XPC one, 4 a scanf format, 5 a wchar_t printf one, 6 a wchar_t scanf one (F_*).
  * kinds holds 64. */
-static int fmt_args(const char *fs, u32 objc_fmt, char *kinds) {
+static int read_fmt(const char *fs, u32 objc_fmt, char *kinds) {
     char tmp[4096], *heap = NULL;
     if ((objc_fmt == F_WPRINTF || objc_fmt == F_WSCANF) && fs) {
         /* a wchar_t format: the conversions are all ASCII, anything else can stand as '?' */
@@ -859,6 +864,16 @@ static int fmt_args(const char *fs, u32 objc_fmt, char *kinds) {
     /* CoreUtils extensions can take several arguments each (%H: pointer, length, limit). Extra trailing integer
      * words are harmless, missing ones are not. */
     for (int i = 0; cu && fs && i < 8; i++) kinds[n++] = 'i';
+    return n;
+}
+/* The same with the arguments of the call kept: a string object can be of a class of the program, a wide format may need
+ * memory, and free(NULL), which every other format ends with, is a call of the program's free too. */
+static int fmt_args(const char *fs, u32 objc_fmt, char *kinds) {
+    cpu_t *c = aot_cpu();
+    aot_args k;
+    aot_args_keep(&k, c);
+    int n = read_fmt(fs, objc_fmt, kinds);
+    aot_args_back(&k, c);
     return n;
 }
 
@@ -1287,20 +1302,15 @@ static impent *imp_find(u64 imp) {
 __attribute__((weak, visibility("hidden"))) void *(*aot_addm_give)(cpu_t *c, u32 how);
 __attribute__((weak, visibility("hidden"))) u64 (*aot_addm_orig)(u64 imp);
 
-/* The IMP in x0, just returned by its getter. Finding its method can run arm code of this image (+resolveInstanceMethod:)
- * on this cpu_t: x0 is put back. */
-static void imp_note(cpu_t *c, u64 cls, u64 sel, void *m) {
-    if (aot_addm_orig) c->x[0] = aot_addm_orig(c->x[0]);
-    u64 imp = c->x[0];
+static void imp_known(u64 imp, u64 cls, u64 sel, void *m) {
     /* the forwarder stands for methods of every type */
     static u64 fwd;
     if (!__atomic_load_n(&fwd, __ATOMIC_RELAXED)) {
-        u64 f = (u64)dlsym(RTLD_DEFAULT, "_objc_msgForward");
+        u64 f = (u64)rt_sym("_objc_msgForward");
         __atomic_store_n(&fwd, f ? f : 1, __ATOMIC_RELAXED);
     }
     if (!imp || !sel || imp == __atomic_load_n(&fwd, __ATOMIC_RELAXED) || aot_is_entry(imp)) return;
     plan *p = make_plan(0, cls, sel, m, imp); /* m may have new code by now */
-    c->x[0] = imp;
     pthread_mutex_lock(&plan_lock);
     impent *e = imp_find(imp);
     if (e) __atomic_store_n(&e->p, p, __ATOMIC_RELEASE); /* a freed block trampoline comes back for another method */
@@ -1310,6 +1320,13 @@ static void imp_note(cpu_t *c, u64 cls, u64 sel, void *m) {
         __atomic_store_n(h, e, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&plan_lock);
+}
+/* The IMP in x0, just returned by its getter. Finding its method can run arm code of this image (+resolveInstanceMethod:,
+ * a malloc of the program's own) on this cpu_t: x0 is put back last. */
+static void imp_note(cpu_t *c, u64 cls, u64 sel, void *m) {
+    u64 imp = aot_addm_orig ? aot_addm_orig(c->x[0]) : c->x[0];
+    imp_known(imp, cls, sel, m);
+    c->x[0] = imp;
 }
 
 /* The imports that give a program an IMP. how: 0 class_getMethodImplementation(cls, sel), 1 method_getImplementation(m),
@@ -1321,9 +1338,7 @@ void aot_get_imp(cpu_t *c, u64 target, u32 how) {
     if (how >= IMP_ADD) {
         aot_call_generic(c, target);
         if (how == IMP_ADD) c->x[0] = (u8)c->x[0]; /* a bool: only al counts */
-        u64 r = c->x[0];
-        free(copy);
-        c->x[0] = r;
+        aot_kept_free(c, copy);
         return;
     }
     u64 cls = c->x[0], sel = c->x[1];
@@ -1410,10 +1425,8 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
     u64 blk = 0;
     /* The lookup can run +initialize or +resolveInstanceMethod:, arm code of this image that comes back
      * in through aot_enter on this cpu_t and leaves x0..x18 and v0..v7 as it likes: keep the arguments. */
-    u64 sx[9];
-    v128 sv[8];
-    memcpy(sx, c->x, sizeof sx);
-    memcpy(sv, c->v, sizeof sv);
+    aot_args k;
+    aot_args_keep(&k, c);
     int own = 0;
     if (getimp) {
         u64 imp = getimp(cls, c->x[1]);
@@ -1426,10 +1439,9 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
             }
         }
     }
-    /* sx: the lookup may have run a class's +initialize here, and x1 is what that left */
-        plan *p = own ? NULL : get_plan(sup ? 0 : self, cls, sx[1]);
-    memcpy(c->x, sx, sizeof sx);
-    memcpy(c->v, sv, sizeof sv);
+    /* k: the lookup may have run a class's +initialize here, and x1 is what that left */
+    plan *p = own ? NULL : get_plan(sup ? 0 : self, cls, k.x[1]);
+    aot_args_back(&k, c);
     static int trace = -1;
     if (trace < 0) trace = getenv("AOT_TRACE") != NULL;
     if (trace) {
@@ -1583,10 +1595,7 @@ void aot_call_csig(cpu_t *c, u64 target, csig_cache *cc) {
     }
     asig *s = __atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
     if (!s) {
-        aot_args k;
-        aot_args_keep(&k, c);
-        s = calloc(1, sizeof *s);
-        aot_args_back(&k, c);
+        s = aot_kept_calloc(c, 1, sizeof *s);
         const char *e = cc->enc + (cc->enc[0] == '>');
         if (parse_sig(e, s) != 0) {
             aot_err("m27aot: bad C signature %s\n", cc->enc);
@@ -1746,7 +1755,7 @@ int aot_block_sret(u64 x0, u64 target) {
     static u64 isa[3];
     if (!__atomic_load_n(&isa[2], __ATOMIC_ACQUIRE)) {
         static const char *const n[3] = { "_NSConcreteStackBlock", "_NSConcreteMallocBlock", "_NSConcreteGlobalBlock" };
-        for (int i = 0; i < 3; i++) __atomic_store_n(&isa[i], (u64)dlsym(RTLD_DEFAULT, n[i]), __ATOMIC_RELEASE);
+        for (int i = 0; i < 3; i++) __atomic_store_n(&isa[i], (u64)rt_sym(n[i]), __ATOMIC_RELEASE);
     }
     u64 b[4], sig; /* Block_layout: isa, flags and reserved, invoke, descriptor */
     if (x0 < 0x1000 || (x0 & 7) || !aot_peek(x0, b, 32) || b[2] != target || !b[0]) return -1;
@@ -1990,7 +1999,7 @@ void aot_ssl_cipher(cpu_t *c, u64 target, u32 how) {
         uint16_t *arm = (uint16_t *)c->x[1];
         size_t *np = (size_t *)c->x[2];
         size_t cap = np ? *np : 0;
-        uint32_t *w = arm && cap ? calloc(cap, sizeof *w) : NULL;
+        uint32_t *w = arm && cap ? aot_kept_calloc(c, cap, sizeof *w) : NULL;
         if (arm && cap && !w) {
             c->x[0] = (u64)(int64_t)-108; /* memFullErr */
             return;
@@ -2003,12 +2012,12 @@ void aot_ssl_cipher(cpu_t *c, u64 target, u32 how) {
             if (!CEXC(c))
                 for (size_t i = 0; i < n; i++)
                     arm[i] = (uint16_t)w[i];
-            free(w);
+            aot_kept_free(c, w);
         }
     } else if (how == 1) {
         const uint16_t *arm = (const uint16_t *)c->x[1];
         size_t n = c->x[2];
-        uint32_t *w = arm && n ? calloc(n, sizeof *w) : NULL;
+        uint32_t *w = arm && n ? aot_kept_calloc(c, n, sizeof *w) : NULL;
         if (arm && n && !w) {
             c->x[0] = (u64)(int64_t)-108;
             return;
@@ -2018,7 +2027,7 @@ void aot_ssl_cipher(cpu_t *c, u64 target, u32 how) {
         if (w)
             c->x[1] = (u64)w;
         aot_call_generic(c, target);
-        free(w);
+        aot_kept_free(c, w);
     } else {
         uint16_t *arm = (uint16_t *)c->x[1];
         uint32_t v = 0;
@@ -2229,24 +2238,24 @@ void aot_gss(cpu_t *c, u64 target, u64 args) {
         if (!k || !(old[i] = *slot[i])) continue;
         const u8 *p = (const u8 *)old[i];
         if (k == GSS_OID_IN) {
-            if ((tmp[i] = malloc(12))) gss_pack(tmp[i], gss_read(p));
+            if ((tmp[i] = aot_kept_malloc(c, 12))) gss_pack(tmp[i], gss_read(p));
         } else if (k == GSS_SET_IN) {
             const gss_set *s = (const gss_set *)p;
-            u8 *t = tmp[i] = malloc(16 + 12 * s->count);
+            u8 *t = tmp[i] = aot_kept_malloc(c, 16 + 12 * s->count);
             if (!t) continue;
             u64 el = (u64)t + 16;
             memcpy(t, &s->count, 8);
             memcpy(t + 8, &el, 8);
             for (u64 n = 0; n < s->count; n++) gss_pack(t + 16 + 12 * n, s->el[n]);
         } else if (k == GSS_CB_IN) { /* {u32, buffer, u32, buffer, buffer} */
-            u8 *t = tmp[i] = malloc(56);
+            u8 *t = tmp[i] = aot_kept_malloc(c, 56);
             if (!t) continue;
             memcpy(t, p, 4);
             memcpy(t + 4, p + 8, 20);
             memcpy(t + 24, p + 32, 32);
         } else if (k == GSS_IOV) {
             u32 n = (u32)(i < 7 ? c->x[i + 1] : *(u64 *)c->sp);
-            u8 *t = tmp[i] = malloc(20 * (u64)n + 1);
+            u8 *t = tmp[i] = aot_kept_malloc(c, 20 * (u64)n + 1);
             for (u32 j = 0; t && j < n; j++) memcpy(t + 20 * j, p + 24 * j, 4), memcpy(t + 20 * j + 4, p + 24 * j + 8, 16);
         } else {
             *slot[i] = (u64)&out[i];
@@ -2259,6 +2268,8 @@ void aot_gss(cpu_t *c, u64 target, u64 args) {
     for (int i = 0; i < 15; i++)
         if ((args >> 4 * i & 15) == GSS_IOV) niov[i] = (u32)*slot[i + 1];
     aot_call_generic(c, target);
+    aot_args r;
+    aot_args_keep(&r, c); /* the results, over what the loop allocates and frees */
     for (int i = 0; i < 16; i++) {
         u32 k = args >> 4 * i & 15;
         if (!k || !old[i]) continue;
@@ -2286,6 +2297,7 @@ void aot_gss(cpu_t *c, u64 target, u64 args) {
         }
         free(tmp[i]);
     }
+    aot_args_back(&r, c);
 }
 
 /* gss_create_empty_oid_set (0), gss_add_oid_set_member (1), gss_test_oid_set_member (2), gss_release_oid_set (3) */
@@ -2354,7 +2366,7 @@ static void midi_add(cpu_t *c, u64 target) {
     u64 size = c->x[1], n = c->x[4];
     u32 num = midi_num(list), one = num ? 1 : 0;
     size_t cl = num ? 10 + midi_len(cur) : 0, cap = 4 + cl + 2 * (10 + n) + 256;
-    u8 *x = calloc(1, cap);
+    u8 *x = aot_kept_calloc(c, 1, cap);
     c->x[0] = 0;
     if (!x) return;
     memcpy(x, &one, 4);
@@ -2379,7 +2391,7 @@ static void midi_add(cpu_t *c, u64 target) {
             c->x[0] = (u64)ret;
         }
     }
-    free(x);
+    aot_kept_free(c, x);
 }
 
 /* A MIDIReadProc or MIDIReadBlock of arm code gets the list x86 CoreMIDI made: hand it an arm-spaced copy. */
@@ -2428,10 +2440,13 @@ void aot_midi(cpu_t *c, u64 target, u32 how) {
     case 0:
     case 1: {
         u32 k = how == 0 ? 2 : 1;
-        u8 *x = c->x[k] ? midi_copy((const u8 *)c->x[k], 1) : NULL;
+        aot_args a;
+        aot_args_keep(&a, c);
+        u8 *x = a.x[k] ? midi_copy((const u8 *)a.x[k], 1) : NULL;
+        aot_args_back(&a, c);
         if (x) c->x[k] = (u64)x;
         aot_call_generic(c, target);
-        free(x);
+        aot_kept_free(c, x);
         return;
     }
     case 2:
@@ -2440,7 +2455,7 @@ void aot_midi(cpu_t *c, u64 target, u32 how) {
     case 3:
     case 4:
         if (c->x[2]) {
-            midiwrap *m = malloc(sizeof *m); /* lives as long as the port, which is the life of the client */
+            midiwrap *m = aot_kept_malloc(c, sizeof *m); /* lives as long as the port, which is the life of the client */
             if (m) {
                 m->proc = (void (*)(const void *, void *, void *))c->x[2];
                 m->refcon = (void *)c->x[3];
@@ -2452,15 +2467,18 @@ void aot_midi(cpu_t *c, u64 target, u32 how) {
         return;
     default:
         if (c->x[3]) {
+            aot_args a;
+            aot_args_keep(&a, c); /* the copy allocates too */
             midiblk *b = calloc(1, sizeof *b);
             if (b) {
                 b->isa = _NSConcreteGlobalBlock;
                 b->flags = 1 << 28; /* BLOCK_IS_GLOBAL: copies and releases leave it be */
                 b->invoke = midiblk_invoke;
                 b->desc = &midiblk_desc;
-                b->arm = (u64)_Block_copy((const void *)c->x[3]);
-                c->x[3] = (u64)b;
+                b->arm = (u64)_Block_copy((const void *)a.x[3]);
+                a.x[3] = (u64)b;
             }
+            aot_args_back(&a, c);
         }
         aot_call_generic(c, target);
         return;
@@ -2527,7 +2545,7 @@ __attribute__((naked)) static void async_back(void) {
 }
 void aot_when_back(cpu_t *c, void (*fn)(void *, u64 *), void *arg) {
     u64 *ctx = (u64 *)c->x[22];
-    waiting *w = malloc(sizeof *w), *old;
+    waiting *w = aot_kept_malloc(c, sizeof *w), *old; /* the call is still to be made */
     if (!w) abort();
     *w = (waiting){NULL, (u64)ctx, ctx[1], fn, arg};
     ctx[1] = (u64)async_back;
@@ -2536,7 +2554,7 @@ void aot_when_back(cpu_t *c, void (*fn)(void *, u64 *), void *arg) {
     waiting **p = &all_waiting[((u64)ctx >> 4 ^ (u64)ctx >> 12) & 255];
     w->next = *p, *p = w;
     pthread_mutex_unlock(&waiting_lock);
-    free(old);
+    aot_kept_free(c, old);
 }
 static void xi_back(void *how, u64 *r) {
     for (int i = 0; i < 4; i++) {
@@ -2629,7 +2647,7 @@ static const swift_vwt *xi_native_tab[XI_N];
 static const swift_vwt *xi_native(int k) {
     const swift_vwt *t = __atomic_load_n(&xi_native_tab[k], __ATOMIC_ACQUIRE);
     if (__builtin_expect(t != 0, 1)) return t;
-    t = dlsym(RTLD_DEFAULT, xi_native_name[k]);
+    t = rt_sym(xi_native_name[k]);
     if (!t) {
         aot_err("m27aot: %s not found, a Swift value cannot be copied\n", xi_native_name[k]);
         abort();
