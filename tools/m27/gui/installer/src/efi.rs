@@ -242,6 +242,24 @@ pub fn names_a_loader(value: &[u8]) -> bool {
     parse_option(value).is_some_and(|(_, nodes)| partition_of(&nodes).is_some() && nodes.iter().any(|n| n.0 == 4 && n.1 == 4))
 }
 
+/// The label of our entry with this number, when it is one for this partition.
+fn our_label(vars: &Path, n: u16, partition: [u8; 16]) -> Option<String> {
+    read_value(vars, &entry_file(n)).filter(|v| is_ours(v, &[partition])).and_then(|v| parse_option(&v)).map(|(l, _)| l)
+}
+
+/// Whether the firmware has an entry of ours for this partition under the newest installation's name.
+pub fn is_newest(vars: &Path, partition: [u8; 16]) -> bool {
+    entry_numbers(vars).into_iter().any(|n| our_label(vars, n, partition).as_deref() == Some(LABEL))
+}
+
+/// The name our entry for this partition is to have when it is written again. One that is called `EARLIER` stays so. Where
+/// there is none yet, and another installation that is there (`present`) has the plain name, two would not be told apart.
+pub fn label_for(vars: &Path, partition: [u8; 16], present: &[[u8; 16]]) -> &'static str {
+    let own: Vec<String> = entry_numbers(vars).into_iter().filter_map(|n| our_label(vars, n, partition)).collect();
+    let earlier = if own.is_empty() { present.iter().any(|p| *p != partition && is_newest(vars, *p)) } else { !own.iter().any(|l| l == LABEL) };
+    if earlier { EARLIER } else { LABEL }
+}
+
 /// The numbers in a BootOrder variable's file (attributes, then 16-bit numbers).
 pub fn parse_order(file: &[u8]) -> Vec<u16> {
     file.get(4..).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()

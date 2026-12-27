@@ -28,11 +28,13 @@ pub struct Esp {
     pub first_lba: u64,
     pub sectors: u64,
     pub unique: [u8; 16],
+    /// what its entry is called: `efi::EARLIER` for one that stayed beside a newer installation
+    pub label: &'static str,
 }
 
 impl Esp {
     pub fn option(&self, path: &str) -> Vec<u8> {
-        efi::load_option(efi::LABEL, self.number, self.first_lba, self.sectors, self.unique, path)
+        efi::load_option(self.label, self.number, self.first_lba, self.sectors, self.unique, path)
     }
 }
 
@@ -224,7 +226,7 @@ pub fn move_back(root: &Path, vars: &Path, esp: Esp) -> Result<Vec<String>, Stri
 mod tests {
     use super::*;
 
-    const ESP: Esp = Esp { number: 1, first_lba: 2048, sectors: 409_600, unique: [7; 16] };
+    const ESP: Esp = Esp { number: 1, first_lba: 2048, sectors: 409_600, unique: [7; 16], label: efi::LABEL };
 
     fn loader() -> Vec<u8> {
         let mut b = b"MZ....anathema-xboot: ....".to_vec();

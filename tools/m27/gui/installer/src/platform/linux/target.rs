@@ -1097,7 +1097,7 @@ fn forget_entries(partitions: &[[u8; 16]], note: Note) {
 /// Tells the firmware about the new system. Alone in the PC: the entry is the next start, and the drive also starts by
 /// itself through the removable path. With another system: the order the person chose, and nothing for one start.
 fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
-    let ours = crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: target.unique[0] };
+    let ours = crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: target.unique[0], label: efi::LABEL };
     // what the files on the boot partition were written for. Looking again could give another answer (a drive plugged in
     // or gone since), and an entry for a start menu that is not there starts nothing
     let other = BESIDE.lock().unwrap().clone().filter(|(id, _)| *id == target.unique[0]).map(|(_, s)| s).unwrap_or_else(|| settled(scan(&target.disk, &target.place)));
@@ -1682,12 +1682,16 @@ fn present_partitions() -> Vec<[u8; 16]> {
 
 const BY_HAND: &str = "Nothing was changed. By hand: open the BIOS boot settings and put your other system’s drive, or “Windows Boot Manager”, first. In Windows, an administrator terminal can also do it: bcdedit /set \"{fwbootmgr}\" displayorder \"{bootmgr}\" /addfirst";
 
-/// Our boot partition on this drive: its place, as a load option names it, and its node.
-fn our_esp(drives: &dyn Drives, disk: &Disk) -> Result<(crate::bootmove::Esp, PathBuf), String> {
+/// Our boot partition on this drive: its place, as a load option names it, and its node. With two installations on the
+/// drive it is the newest one, by the name its entry has in the firmware (`vars`).
+fn our_esp(drives: &dyn Drives, disk: &Disk, vars: &Path) -> Result<(crate::bootmove::Esp, PathBuf), String> {
     let dev = open_drive(drives, disk, OpenOptions::new().read(true))?;
     let used = gpt::entries_to_look_at(&dev, disk.size / SECTOR);
-    let esp = used.iter().find(|e| e.name == NAME_ESP).filter(|_| used.iter().any(|e| e.name == NAME_MACOS)).ok_or("this drive has no Anathema boot partition")?;
-    Ok((crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: esp.unique }, dev_of(&disk.id, esp.number)))
+    let ours: Vec<&gpt::Entry> = used.iter().filter(|e| e.name == NAME_ESP).collect();
+    let esp = ours.iter().find(|e| efi::is_newest(vars, e.unique)).or(ours.first()).filter(|_| used.iter().any(|e| e.name == NAME_MACOS)).ok_or("this drive has no Anathema boot partition")?;
+    let present: Vec<[u8; 16]> = drives.list().iter().filter_map(|d| drives.open(&dev_of_disk(&d.id), OpenOptions::new().read(true)).ok().map(|f| partitions_in(&f, d.size / SECTOR))).flatten().collect();
+    let label = efi::label_for(vars, esp.unique, &present);
+    Ok((crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: esp.unique, label }, dev_of(&disk.id, esp.number)))
 }
 
 /// Runs `f` with our boot partition mounted.
@@ -1695,7 +1699,7 @@ fn with_esp<T>(disk: &Disk, writable: bool, f: impl FnOnce(&Path, crate::bootmov
     if esp_mounted() {
         return Err("an installation is using the boot partition".into());
     }
-    let (esp, node) = our_esp(&ThisPc, disk)?;
+    let (esp, node) = our_esp(&ThisPc, disk, Path::new(EFIVARS))?;
     wait_for(&node)?;
     let held = open_partition(&ThisPc, &node, disk, OpenOptions::new().read(true))?;
     fs::create_dir_all(ESP_MNT).map_err(err(ESP_MNT))?;
@@ -1737,7 +1741,7 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
 /// there is none.
 pub fn start_macos_once(disk: &Disk, note: Note) -> Result<(), String> {
     let (at_fallback, _) = with_esp(disk, false, |root, _| Ok(crate::bootmove::places(root)))?;
-    let (esp, _) = our_esp(&ThisPc, disk)?;
+    let (esp, _) = our_esp(&ThisPc, disk, Path::new(EFIVARS))?;
     with_efivars(|vars| {
         let number = match efi::ours_numbers(vars, esp.unique).first().copied() {
             Some(n) => n,
@@ -2328,6 +2332,53 @@ mod tests {
         let f = OpenOptions::new().write(true).open(b.dir.join("sdx")).unwrap();
         f.write_all_at(&copy(ours.0).0, 0).unwrap();
         f.write_all_at(&copy(ours.1).1, (sectors - 33) * SECTOR).unwrap();
+    }
+
+    /// "Change which system starts first" writes our entry again: on a drive with two installations it has to be the
+    /// newest one's, and no second entry may come to be called plain "Anathema".
+    #[test]
+    fn with_two_of_ours_the_newest_is_taken_and_an_earlier_one_keeps_its_name() {
+        let disk = chosen();
+        let b = Bench::new("two-of-ours-esp", &disk, ("6", SIZE, "S1"));
+        let sectors = SIZE / SECTOR;
+        let mut table = vec![];
+        for i in 0..2u8 {
+            let boot = 2048 + u64::from(i) * 409_600;
+            table.push(GptPart { kind: ESP_GUID, unique: [10 + i; 16], first: boot, last: boot + 4095, name: NAME_ESP });
+            table.push(GptPart { kind: APFS_GUID, unique: [20 + i; 16], first: boot + 4096, last: boot + 409_599, name: NAME_MACOS });
+        }
+        let (front, back) = gpt(sectors, [9; 16], &table);
+        let f = OpenOptions::new().write(true).open(b.dir.join("sdx")).unwrap();
+        f.write_all_at(&front, 0).unwrap();
+        f.write_all_at(&back, (sectors - 33) * SECTOR).unwrap();
+        let vars = b.dir.join("vars");
+        fs::create_dir_all(&vars).unwrap();
+        let entry = |n: u16, name: &str, id: u8| {
+            let v = efi::load_option(name, 1, 2048, 4096, [id; 16], efi::LOADER_PATH);
+            fs::write(vars.join(efi::entry_file(n)), efi::variable(&v)).unwrap();
+        };
+        let taken = || {
+            let (e, _) = our_esp(&b, &disk, &vars).unwrap();
+            (e.number, e.label)
+        };
+        entry(1, efi::EARLIER, 10);
+        entry(2, efi::LABEL, 11);
+        assert_eq!(taken(), (3, efi::LABEL));
+        // the newer one is replaced: the newest is the first one again
+        entry(1, efi::LABEL, 10);
+        entry(2, efi::EARLIER, 11);
+        assert_eq!(taken(), (1, efi::LABEL));
+        // the newest is elsewhere: what is here stays "Earlier macOS"
+        entry(1, efi::EARLIER, 10);
+        assert_eq!(taken(), (1, efi::EARLIER));
+        // no entry left for it, and another installation that is there has the plain name
+        fs::remove_file(vars.join(efi::entry_file(2))).unwrap();
+        assert_eq!(efi::label_for(&vars, [10; 16], &[[10; 16], [11; 16]]), efi::EARLIER);
+        entry(2, efi::LABEL, 11);
+        fs::remove_file(vars.join(efi::entry_file(1))).unwrap();
+        assert_eq!(efi::label_for(&vars, [10; 16], &[[10; 16], [11; 16]]), efi::EARLIER);
+        // one that only names a partition that is gone does not count
+        assert_eq!(efi::label_for(&vars, [10; 16], &[[10; 16]]), efi::LABEL);
     }
 
     #[test]
