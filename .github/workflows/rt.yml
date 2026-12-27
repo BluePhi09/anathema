@@ -47,7 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 2fc2b33c6b18ecd91762994e8469d1cb6d0663c1
+          ref: d9436264ee4e61ea72b9b01d4ebae28f7d0dccff
           path: companion
       - uses: dtolnay/rust-toolchain@stable
         with:
