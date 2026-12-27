@@ -76,6 +76,10 @@ These were in the status table before. They have been tried in QEMU and on the m
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-27
+
+- The Windows stick writer also lets go of volumes without a drive letter (an EFI partition has none), only those that lie completely on the picked drive; other drives' volumes stay untouched ([#628](https://github.com/summythq/anathema/pull/628), started by riftaway7-code). This is a precaution: 0.1.0's "access denied" (error 5) came from writing the partition table first, which 0.1.1 already changed, and today's writer did not fail without this either (160 of 160 writes to a simulated removable disk on Windows runners, half of them without the change). Not tried: real USB sticks, Windows 10.
+
 ### 2026-12-25
 
 - 0.1.3 is one image with built-in Wi-Fi and with the start fixes (branch local/cpu-newer-release): a PC without a serial port starts all its processors, and Intel 11th to 14th generation get the loader's start patches. Loader only in QEMU: processor models of the 11th to 14th generation reach the start of macOS' drivers, an 11th-generation model reached the desktop once; no real PC. The new loader patches check the expected bytes and relax no security check. Wi-Fi drivers: AnxWiFi80211 in the installation when the PC has a listed card, firmware downloaded after its maker's licence is accepted, legacy rates only (at most 54 Mbit/s).
