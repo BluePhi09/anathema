@@ -19,6 +19,7 @@ import hashlib, mmap, os, re, shutil, struct, subprocess, sys, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # python3 -I leaves it out
+import cisoft
 import sysfolders
 
 RESIGN = os.path.normpath(os.path.join(HERE, '..', '..', 'resign_cache.py'))
@@ -35,7 +36,6 @@ CACHES = SPLIT + [
 ]
 
 OPENCL = '/System/Library/Frameworks/OpenCL.framework/Versions/A/OpenCL'
-CI = '/System/Library/Frameworks/CoreImage.framework/Versions/A/CoreImage'
 CD = '/System/Library/Frameworks/CoreDisplay.framework/Versions/A/CoreDisplay'
 QC = '/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore'
 SL = '/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight'
@@ -56,7 +56,8 @@ ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateE
 # (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
 # old covers the patched instruction, for short patches also a neighbour, so a changed function can't match by chance.
 # unwind273 and opencl273 are not in this list: they are data, located by cie_site() and opencl_site(). fix273rf neither:
-# sysfolders.py puts our own code behind Security.framework and leads Security's import of statfs to it.
+# sysfolders.py puts our own code behind Security.framework and leads Security's import of statfs to it. Nor fix273ci:
+# cisoft.py puts our own code behind CoreImage.framework.
 PATCHES = [
     (CD, '__ZN11CoreDisplay16UseIOPresentmentEv', 0x0, '803d16', '31c0c3', 'fix40 CoreDisplay UseIOPresentment() -> false'),
     (CD, '_CoreDisplay_CreateDisplayForCGXDisplayDevice', 0xb1d, '80b84c01000001740a', '80b84c010000019090', 'fix42 MetalDevice assert'),
@@ -92,13 +93,6 @@ PATCHES = [
     # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
     (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
      '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),
-    # Core Image without Metal. It would take OpenCL, but opencl273 left that without a device (Mac Catalyst programs get
-    # it back, ../clcat), so it took OpenGL. OpenGL's plug-in loader opens a window server connection: inside WindowServer
-    # that waits for itself forever (a colour filter on a layer, e.g. Safari's dark mode for websites). Now it takes its own
-    # software context: r12 = objc_msgSend, eax = 2, jmp +0x7f (as if the option asked for it). Metal is asked before both.
-    (CI, '_CIGLIsAccelerated', 0x0, '554889e548833d50a0ba26ff', '31c0c39048833d50a0ba26ff', 'fix273ci CoreImage CIGLIsAccelerated() -> false'),
-    (CI, '-[CIContext initWithOptions:]', 0xc0, 'e8ead80d0084c00f849d030000', '4c8b2560989d226a0258ebb390',
-     'fix273ci CIContext without Metal and OpenCL -> software context, not OpenGL'),
     # written when nothing was sandboxed (fix273m skipped libsecinit's app sandbox), so no extension had a container and
     # both hosts raised "plugin has invalid sandbox or container: error 22". App-sandboxed extensions have one now
     # (AnathemaSandbox), so this only matters for an extension without the app sandbox. SECURITY: this accepts a missing container
@@ -226,8 +220,9 @@ def opencl_site(cache):
     Without Metal, Core Image draws with that device: Apple's CVMServer compiles each filter into a library. It writes
     section __compact_unwind of segment __LD into __TEXT and marks the file as made for SDK 27.3; dyld refuses that from
     SDK 27.0 on. Before that the library's signature is refused, because nothing here registers it. So Preview's
-    pictures stayed blank on a PC without Metal. Without the device Core Image takes its own software renderer. With
-    Metal it asks for neither. One letter of the path is changed; OpenCL handles an engine it can't load itself.
+    pictures stayed blank on a PC without Metal. Without the device Core Image draws with OpenGL's software renderer
+    (in WindowServer with its own, see cisoft.py). With Metal it asks for neither. One letter of the path is changed;
+    OpenCL handles an engine it can't load itself.
     Found by its text in OpenCL's strings, not by an address: another text or a second copy stops the build."""
     what = "opencl273 OpenCL finds no CPU engine -> Core Image's software renderer without Metal"
     va, size = cache.section(OPENCL, b'__cstring')
@@ -265,7 +260,7 @@ def main():
         sys.exit(f'{root}: dyld cache {found}, not {CACHE_UUID}: this is not the 26C62 cache')
     sites = [(cache.symbol(image, func) + off, old, new, what) for image, func, off, old, new, what in PATCHES]
     todo = {}
-    for va, old, new, what in sites + [cie_site(cache), opencl_site(cache)] + sysfolders.sites(cache):
+    for va, old, new, what in sites + [cie_site(cache), opencl_site(cache)] + sysfolders.sites(cache) + cisoft.sites(cache):
         rel, off, _m = cache.loc(va)
         todo.setdefault(rel, []).append((off, old, new, what))
     for rel in CACHES:

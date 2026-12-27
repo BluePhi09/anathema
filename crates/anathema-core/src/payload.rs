@@ -107,10 +107,13 @@ const PATCHES: [Patch; 24] = [
     // in the system folders. The code lies in the zeros behind Security, the six bytes are the linker's stub (jmp *slot).
     Patch { file: "", at: 142047808, old: &[0; 628], old_sha256: None, must_fit: true, new: include_bytes!("../../../tools/m27/r273/pipeline/sysfolders.26C62.bin"), what: "fix273rf Security: only the system folders count as the root file system" },
     patch!("", 142046484, [0xff, 0x25, 0x3e, 0xb4, 0x8e, 0x37], [0xe9, 0x27, 0x05, 0x00, 0x00, 0x90], "fix273rf Security: only the system folders count as the root file system (its statfs stub)"),
-    patch!("", 494245156, [0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0x3d, 0x50, 0xa0, 0xba, 0x26, 0xff], [0x31, 0xc0, 0xc3, 0x90, 0x48, 0x83, 0x3d, 0x50, 0xa0, 0xba, 0x26, 0xff], "fix273ci CoreImage CIGLIsAccelerated() -> false"),
-    patch!("", 493337625, [0xe8, 0xea, 0xd8, 0x0d, 0x00, 0x84, 0xc0, 0x0f, 0x84, 0x9d, 0x03, 0x00, 0x00], [0x4c, 0x8b, 0x25, 0x60, 0x98, 0x9d, 0x22, 0x6a, 0x02, 0x58, 0xeb, 0xb3, 0x90], "fix273ci CIContext without Metal and OpenCL -> software context, not OpenGL"),
+    // without Metal, Core Image asks OpenGL, which waits for the window server; WindowServer itself (Safari's dark mode for
+    // websites) waited for ever. Inside WindowServer, and only there, it now draws in software. cisoft.py explains the code,
+    // which lies in the zeros behind Core Image; the other patch is the call that leads to it.
+    Patch { file: "", at: 499878720, old: &[0; 207], old_sha256: None, must_fit: true, new: include_bytes!("../../../tools/m27/r273/pipeline/cisoft.26C62.bin"), what: "fix273ci CoreImage: WindowServer draws in software without Metal, never with OpenGL" },
+    patch!("", 493337625, [0xe8, 0xea, 0xd8, 0x0d, 0x00, 0x84, 0xc0, 0x0f, 0x84, 0x9d, 0x03, 0x00, 0x00], [0xe8, 0x22, 0xcf, 0x63, 0x00, 0x84, 0xc0, 0x0f, 0x84, 0x9d, 0x03, 0x00, 0x00], "fix273ci CoreImage: WindowServer draws in software without Metal, never with OpenGL (the call)"),
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
-    // no CPU device in OpenCL, as on an arm64 Mac: without Metal, Core Image then draws with its own software renderer
+    // no CPU device in OpenCL, as on an arm64 Mac: without Metal, Core Image then draws with OpenGL in software
     // instead of libraries that dyld refuses (Preview's pictures were blank). gen_cache.py's opencl_site says it all.
     patch!(".04", FIND, *b"\0/System/Library/Frameworks/OpenCL.framework/Libraries/libcldcpuengine.dylib\0", *b"\0/System/Library/Frameworks/OpenCL.framework/Libraries/libxldcpuengine.dylib\0", "opencl273 OpenCL finds no CPU engine"),
 ];
@@ -751,10 +754,10 @@ mod tests {
         assert!(theirs.len() >= 14 && py.contains("what = 'unwind273 "), "gen_cache.py is written differently now");
         let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
         // gen_cache.py works unwind273's bytes out from the cache, and has opencl273's text outside the list; fix273rf comes
-        // from sysfolders.py, see the_system_folders_code_is_reached
-        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| !["unwind273", "opencl273", "fix273rf"].contains(&&*name(p.what))).map(|p| (name(p.what), p.old_sha256.map_or(hex(p.old), |h| format!("sha256{}:{h}", if p.must_fit { "!" } else { "" })), hex(p.new))).collect();
-        assert_eq!(ours.len() + 4, PATCHES.len());
-        assert!(py.contains(" + sysfolders.sites(cache):"));
+        // from sysfolders.py, see the_system_folders_code_is_reached, and fix273ci from cisoft.py, see the test after it
+        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| !["unwind273", "opencl273", "fix273rf", "fix273ci"].contains(&&*name(p.what))).map(|p| (name(p.what), p.old_sha256.map_or(hex(p.old), |h| format!("sha256{}:{h}", if p.must_fit { "!" } else { "" })), hex(p.new))).collect();
+        assert_eq!(ours.len() + 6, PATCHES.len());
+        assert!(py.contains(" + sysfolders.sites(cache) + cisoft.sites(cache):"));
         let cl = PATCHES.iter().find(|p| name(p.what) == "opencl273").unwrap();
         let text = |b: &[u8]| std::str::from_utf8(b).unwrap().trim_matches('\0').to_string();
         assert!(py.contains(&format!("ENGINE = b'\\0{}\\0'", text(cl.old))) && py.contains("new = ENGINE.replace(b'libcld', b'libxld')"));
@@ -769,6 +772,24 @@ mod tests {
         ours.sort();
         assert_eq!(ours, theirs);
         assert!(PATCHES.iter().all(|p| p.old.len() <= p.new.len() && p.old.is_empty() == p.old_sha256.is_some()));
+    }
+
+    /// Core Image's call leads to the first byte of our code, which goes on to the function that was called before, or back
+    /// into -[CIContext initWithOptions:]. test_cisoft.py runs the code.
+    #[test]
+    fn the_window_server_code_is_reached() {
+        let p: Vec<&Patch> = PATCHES.iter().filter(|p| p.what.starts_with("fix273ci ")).collect();
+        let [code, call] = p[..] else { panic!("{} patches", p.len()) };
+        let to = |at: u64, b: &[u8]| at as i64 + b.len() as i64 + i64::from(i32::from_le_bytes(b[b.len() - 4..].try_into().unwrap()));
+        assert_eq!((call.old[0], call.new[0], &call.old[5..]), (0xe8, 0xe8, &call.new[5..]));
+        assert_eq!(to(call.at, &call.new[..5]), code.at as i64);
+        let jne = code.new.windows(2).position(|w| w == [0x0f, 0x85]).unwrap();
+        assert_eq!(to(code.at + jne as u64, &code.new[jne..jne + 6]), to(call.at, &call.old[..5]));
+        let name = b"/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer\0";
+        assert!(code.new.ends_with(name));
+        let jmp = code.new.len() - name.len() - 5;
+        assert_eq!((code.new[jmp], to(code.at + jmp as u64, &code.new[jmp..jmp + 5])), (0xe9, call.at as i64 - 0xc0 + 0x7f));
+        assert!(code.must_fit && code.old.len() == code.new.len() && code.old.iter().all(|b| *b == 0));
     }
 
     /// Security's stub of statfs leads to the first byte of our code, whose last six bytes are that stub again: a jump
