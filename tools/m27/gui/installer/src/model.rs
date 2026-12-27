@@ -27,9 +27,14 @@ pub fn unfinished_triple(parts: &[Part], table: &str) -> Option<Vec<usize>> {
     let macs: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| ours(p, crate::gpt::NAME_MACOS, "APFS", &["", "APFS"])).map(|(i, _)| i).collect();
     // on a drive with other things the two have to stand next to each other, as they are made: a waiting boot partition
     // left on its own must not be paired with the macOS of a finished installation
+    // An earlier installation of ours has a macOS partition of the same name, so it is the one standing next to the
+    // waiting boot partition that counts, not the only one on the drive.
     let pair = |e: usize, m: usize| parts.len() == 2 || parts[e].start + parts[e].size == parts[m].start;
-    if esps.len() == 1 && macs.len() == 1 && parts.iter().filter(|p| p.pending).count() == 1 && pair(esps[0], macs[0]) {
-        return Some(vec![esps[0], macs[0]]);
+    if esps.len() == 1 && parts.iter().filter(|p| p.pending).count() == 1 {
+        let mut its = macs.into_iter().filter(|&m| pair(esps[0], m));
+        if let (Some(m), None) = (its.next(), its.next()) {
+            return Some(vec![esps[0], m]);
+        }
     }
     None
 }
@@ -1655,6 +1660,15 @@ pub(crate) mod place_tests {
         let mut p = base();
         p[2].pending = true;
         p[0].pending = true;
+        assert_eq!(gpt_disk(p, 600 * GIB).unfinished_parts(), None);
+        // beside an earlier installation of ours: the macOS next to the waiting boot partition, never the earlier one
+        let mut p = base();
+        p[0] = part(1, 0, 1, "EFI system", "Anathema EFI", "FAT32");
+        p[1] = part(2, 1, 250, "APFS", "Anathema macOS", "APFS");
+        p[2].pending = true;
+        assert_eq!(gpt_disk(p.clone(), 600 * GIB).unfinished_parts(), Some(vec![2, 3]));
+        // the waiting boot partition on its own, its macOS gone: the earlier macOS is not taken with it
+        p.truncate(3);
         assert_eq!(gpt_disk(p, 600 * GIB).unfinished_parts(), None);
     }
 
