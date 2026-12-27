@@ -1,0 +1,60 @@
+import SwiftUI
+
+/// About, for this PC.
+struct YourPCPage: View {
+    @Environment(PCModel.self) private var model
+
+    var body: some View {
+        Form {
+            Section {
+                if let broken = model.broken {
+                    Row(title: model.headline, about: broken.problem, symbol: "exclamationmark.triangle.fill", color: .orange) {
+                        if model.can(.fix) { FixButton { model.situation = .fine }.buttonStyle(.borderedProminent) }
+                    }
+                }
+                LabeledContent("Name", value: model.name)
+                ForEach(model.parts.filter { $0.name == "Processor" }) { LabeledContent($0.name, value: $0.model) }
+                LabeledContent("Memory", value: model.memory.totalText)
+                if let drive = model.drive { LabeledContent("Drive", value: drive.formatted(.byteCount(style: .file))) }
+                LabeledContent("Share these details") { CopyButton(title: "Copy", text: model.report) }
+            } header: { picture }
+
+            Section("Software") {
+                if !model.macOS.isEmpty { LabeledContent("macOS", value: "Version \(model.macOS)") }
+                if !model.version.isEmpty {
+                    LabeledContent("Anathema") {
+                        Text("Version \(model.version)")
+                        if !model.updates.isEmpty {
+                            Button("Update…") { model.go(.updates) }.buttonStyle(.borderedProminent)
+                        }
+                    }
+                }
+            }
+
+            Section("What Works") {
+                ForEach(model.limited + model.working) { part in
+                    if part.name == "Processor" {
+                        OpenRow(page: .performance, about: part.model) { part.works.label }
+                    } else {
+                        OpenRow(page: .part(part.name), about: part.model) { part.works.label }
+                    }
+                }
+            }
+            HelpCorner()
+        }
+    }
+
+    private var picture: some View {
+        VStack(spacing: 2) {
+            Image(model.kind.picture).resizable().scaledToFit().frame(width: 190, height: 122).padding(.bottom, 10).accessibilityHidden(true)
+            Text(model.name).font(.title.bold()).foregroundStyle(.primary)
+            Text(model.headline).font(.subheadline.weight(.regular)).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 14).padding(.bottom, 14)
+    }
+}
+
+#if DEBUG
+#Preview { YourPCPage().environment(PCModel.preview).formStyle(.grouped) }
+#endif
