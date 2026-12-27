@@ -4,10 +4,10 @@
 
 For the installer of 0.2.0. Problems and what to try are in [troubleshooting](troubleshooting.md).
 
-- **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 12th to 14th generation Intel and low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
+- **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 11th to 14th generation Intel chips have new start code in 0.1.3, tried only with simulated processors in virtual machines, not on a real PC. Low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
 - **BIOS:** if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then: UEFI, Secure Boot off, Resize BAR off.
 - **Graphics:** not accelerated on most PCs. Some NVIDIA RTX 30 and RTX 50 cards have a new driver (NVClean). It needs NVIDIA's firmware: say yes when the installer offers to download it. A macOS that is already installed can't fetch it later.
-- **Network:** a cable is the safe choice. Realtek 2.5 and 5 Gbit ports (RTL8125, RTL8126) have a driver now, and five more kinds of wired cards. Built-in Wi-Fi is a first, slow version that no real PC has run yet.
+- **Network:** a cable is the safe choice. Realtek 2.5 and 5 Gbit ports (RTL8125, RTL8126) have a driver now, and five more kinds of wired cards. Built-in Wi-Fi is new, slow and for [some cards](#wi-fi) only; earlier builds of the drivers have joined networks on real PCs, this one has not run on one.
 - **Laptops:** built-in keyboards and touchpads have drivers now. Keep a USB keyboard and mouse at hand.
 - **Drivers marked "New"** in the installer have not run on a real PC yet. If three starts in a row fail, the PC starts without them and says so.
 - Systems installed with 0.1.3 or earlier do not get these drivers by themselves. They need a new installation, which erases the drive you choose.
@@ -46,10 +46,10 @@ Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the 
 
 | Cards | Driver | State | What we know |
 | --- | --- | --- | --- |
-| Intel AC 9260, 9560, AX200, AX201, AX203, AX210, AX211 | AnxWiFi80211 | Tried on a real card in a virtual machine | An earlier version, on one AX201: it joined a WPA2 network from System Settings, at 12 to 15 Mbit/s. The other cards only on models. |
-| MediaTek MT7921, MT7922 (AMD RZ608, RZ616) | AnxWiFi80211 | Tried on a model only | |
+| Intel AC 9260, 9560, AX200, AX201, AX203, AX210, AX211 | AnxWiFi80211 | Tried on a real card in a virtual machine | Earlier versions: one Intel 9462 joined a network on a real PC, and one AX201 in a virtual machine joined a WPA2 network from System Settings at 12 to 15 Mbit/s. The other cards only on models. |
+| MediaTek MT7921, MT7922 (AMD RZ608, RZ616) | AnxWiFi80211 | Tried on a model only | An earlier version joined a network on a real PC with an MT7921. |
 | Qualcomm WCN6855 | AnxWiFi80211 | Tried on a model only | |
-| Realtek RTL8852AE, RTL8852CE | AnxWiFi80211 | Tried on a model only | Not tried on a real card. |
+| Realtek RTL8852AE, RTL8852CE | AnxWiFi80211 | Tried on a model only | An earlier version joined a network on a real PC with an RTL8852CE. |
 | Realtek RTL8821CE, 8822BE, 8822CE, 8723DE | AnxWiFi80211 | Tried on a model only | Only with a simulated RTL8821CE. The 8822BE, 8822CE and 8723DE have not been tried in macOS at all. |
 | Atheros AR9380, AR9485, AR9580, AR9462, AR1111, QCA9565 | AnxWiFi80211 | Tried on a model only | The driver loads in macOS and was tested on a made-up card; it has not joined a network yet. No firmware needed. |
 | Bluetooth controllers on USB of Intel (8087:*), Realtek, MediaTek (MT7921, MT7922, MT7925) and Qualcomm Atheros (AR3012) | AnathemaBTFirmware | Tried on a model only | Only loads their firmware, no Bluetooth driver. |

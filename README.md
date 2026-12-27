@@ -49,7 +49,7 @@ As of December 24, 2026:
 1. The installer is in beta. You can get the 0.1.x [releases](https://github.com/summythq/anathema/releases): a USB drive installs macOS 27.3 (26C62) on a PC, and macOS comes straight from Apple.
 2. Complete installs on real PCs have worked with 0.1.0 and 0.1.1, and on a Dell XPS 8700 with a candidate of 0.1.2. 0.2.0 has not been installed on any PC yet. Other PCs stop while macOS starts, above all with newer and low-power Intel processors.
 3. Graphics are not accelerated on most PCs. The installer has a new driver for some NVIDIA RTX 30 and RTX 50 cards, NVClean. It needs NVIDIA's firmware, which the installer offers to download; without it the desktop is drawn without the card. NVClean was started by m1guelkx, developed with destinal.
-4. Built-in Wi-Fi is a first, slow version that no real PC has run yet. It needs the maker's firmware, which the installer offers to download. Five kinds of wired cards have new drivers that have only met emulated ones. Drivers for many built-in laptop keyboards and touchpads are included, but we have tried this version's drivers only on simulated laptops. The new start menu, which keeps your other system starting first, has not been tried on a real PC with Windows.
+4. Built-in Wi-Fi is new and slow, for [some cards](docs/hardware.md#wi-fi) only; earlier builds of the drivers have joined networks on real PCs, this one has not run on one. It needs the maker's firmware, which the installer offers to download. Five kinds of wired cards have new drivers that have only met emulated ones. Drivers for many built-in laptop keyboards and touchpads are included, but we have tried this version's drivers only on simulated laptops. The new start menu, which keeps your other system starting first, has not been tried on a real PC with Windows.
 5. Programs that put a sandbox on themselves, such as browsers' page processes and Electron apps, are now held to it. The app sandbox, privacy permissions and signature checks still don't protect you as on a Mac. Use it for testing only.
 
 Read [before you install](docs/troubleshooting.md#stay-safe-while-you-use-this-beta), [which PCs work](docs/hardware.md), [what to do when something goes wrong](docs/troubleshooting.md) and [how the PC decides what starts](docs/start-menu.md). [PROGRESS.md](PROGRESS.md) is the engineering log, and the [release checklist](docs/release-checklist.md) says how a version goes out.
@@ -116,4 +116,4 @@ See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY.md). Stela 
 </p>
 
 
-wow you see that huge jump ^^^? thats all cuz of r/hackintosh!! wow!!
+wow you see that huge jump ^^^? thats all cuz of r/hackintosh and the videos!! thanks!!

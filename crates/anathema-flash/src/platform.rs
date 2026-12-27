@@ -170,22 +170,76 @@ pub fn open_authorized(program: &std::path::Path, path: &std::path::Path) -> std
     Err(if got == 2 && errno != 0 { io::Error::from_raw_os_error(errno) } else { io::Error::other(format!("{} gave no drive ({}): {said}", program.display(), end.status)) })
 }
 
-/// Makes Windows let go of the volumes on a drive and removes its partition table. Everything goes through `f`, whose
-/// drive was checked to be the one picked, and not through a disk number, which can belong to another drive by now.
-/// Returns the volume handles, which keep Windows from mounting them again until the write is over.
+/// Is the open volume `vol` on the drive with this device type and number, and nowhere else?
 #[cfg(windows)]
-pub fn clear(f: &std::fs::File, volumes: &[String]) -> std::io::Result<Vec<std::fs::File>> {
+fn only_on(vol: &std::fs::File, drive: &[u8]) -> bool {
+    // CTL_CODE(IOCTL_VOLUME_BASE, 0, METHOD_BUFFERED, FILE_ANY_ACCESS), which windows-sys does not have
+    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x56 << 16;
+    // a volume in more pieces than there is room for here is an error, and left alone
+    let extents = crate::identity::ioctl(vol, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], 8 + 32 * 24);
+    extents.is_ok_and(|e| extents_on(&e, &drive[4..])) && device_number(vol).is_ok_and(|n| n == drive)
+}
+
+/// VOLUME_DISK_EXTENTS: is every piece of the volume on the disk with this number? It is a count, padding, and 24 bytes
+/// for each piece, which start with the number of its disk.
+#[cfg(any(windows, test))]
+fn extents_on(extents: &[u8], disk: &[u8]) -> bool {
+    let count = extents.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    count > 0 && (0..count).all(|i| extents.get(8 + i * 24..12 + i * 24) == Some(disk))
+}
+
+/// The first two members of STORAGE_DEVICE_NUMBER: DeviceType, DeviceNumber. A volume has those of its drive.
+#[cfg(windows)]
+fn device_number(f: &std::fs::File) -> std::io::Result<Vec<u8>> {
+    let b = crate::identity::ioctl(f, windows_sys::Win32::System::Ioctl::IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], 12)?;
+    b.get(..8).map(<[u8]>::to_vec).ok_or_else(|| std::io::Error::other("the drive has no number"))
+}
+
+/// The volumes that are on the open drive `f` and on no other, with and without a drive letter, as `\\?\Volume{...}`.
+/// Every volume of the computer is asked, through a handle without any access: that mounts and disturbs nothing.
+#[cfg(windows)]
+pub fn volumes_on(f: &std::fs::File) -> std::io::Result<Vec<String>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindFirstVolumeW, FindNextVolumeW, FindVolumeClose};
+    let drive = device_number(f)?;
+    let mut found = Vec::new();
+    // a volume's name has 49 characters and an end
+    let mut name = [0u16; 64];
+    let search = unsafe { FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32) };
+    if search == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    loop {
+        let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+        // with the backslash at its end it is the folder on the volume, not the volume
+        let path = String::from_utf16_lossy(&name[..end]).trim_end_matches('\\').to_string();
+        if std::fs::OpenOptions::new().access_mode(0).share_mode(3).open(&path).is_ok_and(|v| only_on(&v, &drive)) {
+            found.push(path);
+        }
+        if unsafe { FindNextVolumeW(search, name.as_mut_ptr(), name.len() as u32) } == 0 {
+            break;
+        }
+    }
+    unsafe { FindVolumeClose(search) };
+    Ok(found)
+}
+
+/// Makes Windows let go of the volumes on a drive, those without a drive letter too (an EFI partition has none), and
+/// removes its partition table. Everything goes through `f`, whose drive was checked to be the one picked, and not
+/// through a disk number, which can belong to another drive by now. Returns the volume handles, which keep Windows from
+/// mounting them again until the write is over.
+#[cfg(windows)]
+pub fn clear(f: &std::fs::File) -> std::io::Result<Vec<std::fs::File>> {
     use crate::identity::ioctl;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::System::Ioctl as io;
-    // STORAGE_DEVICE_NUMBER: DeviceType, DeviceNumber, PartitionNumber
-    let number = |f: &std::fs::File| ioctl(f, io::IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], 12).map(|b| b.get(..8).map(<[u8]>::to_vec));
-    let drive = number(f)?;
+    let drive = device_number(f)?;
     let mut held = Vec::new();
-    for v in volumes.iter().filter_map(|v| v.get(..2)) {
-        let Ok(vol) = std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(format!("\\\\.\\{v}")) else { continue };
-        // the letter, too, may have moved to another drive
-        if drive.is_none() || number(&vol).ok() != Some(drive.clone()) {
+    for v in volumes_on(f)? {
+        let Ok(vol) = std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(&v) else { continue };
+        // asked again of the handle that gets the lock
+        if !only_on(&vol, &drive) {
             continue;
         }
         // a window still open on it can keep the lock away for a moment; the dismount works without
@@ -360,4 +414,23 @@ pub fn random_guid() -> std::io::Result<[u8; 16]> {
     b[7] = (b[7] & 0x0F) | 0x40;
     b[8] = (b[8] & 0x3F) | 0x80;
     Ok(b)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_volume_partly_on_another_disk_is_not_the_picked_disks() {
+        let volume = |disks: &[u32]| {
+            let mut e = (disks.len() as u64).to_le_bytes().to_vec();
+            for d in disks {
+                e.extend_from_slice(&d.to_le_bytes());
+                e.extend_from_slice(&[0xEE; 20]);
+            }
+            e
+        };
+        let on = |e: &[u8]| super::extents_on(e, &2u32.to_le_bytes());
+        assert!(on(&volume(&[2])) && on(&volume(&[2, 2])));
+        assert!(!on(&volume(&[3])) && !on(&volume(&[2, 3])) && !on(&volume(&[3, 2])));
+        assert!(!on(&[]) && !on(&volume(&[])) && !on(&volume(&[2, 2])[..32]));
+    }
 }
