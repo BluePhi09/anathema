@@ -973,15 +973,15 @@ bool AnaVk::importHost(const void *p, uint64_t size, AnaAlloc &out, uint64_t *of
 	VkImportMemoryHostPointerInfoEXT ih{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, ht, (void *)start};
 	VkMemoryAllocateFlagsInfo fl{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, &ih, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
 	VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fl, len, types ? (uint32_t)__builtin_ctz(types) : 0};
-	if (!types || req.size > len || vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS) {
+	if (!types || req.size > len || vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS || vkBindBufferMemory(dev, out.buf, out.mem, 0) != VK_SUCCESS) {
 		vkDestroyBuffer(dev, out.buf, nullptr);
+		if (out.mem) vkFreeMemory(dev, out.mem, nullptr);
 		out = AnaAlloc();
 		const uint32_t k = ++hostFailed;
 		if ((k & (k - 1)) == 0)
 			anaLog("client memory: %u times not taken by the driver (%llu KiB at %#llx): copied", k, (unsigned long long)(len >> 10), (unsigned long long)start);
 		return false;
 	}
-	vkBindBufferMemory(dev, out.buf, out.mem, 0);
 	VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, out.buf};
 	*off = (uint64_t)p - start;
 	out.addr = vkGetBufferDeviceAddress(dev, &da);

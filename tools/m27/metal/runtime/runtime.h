@@ -19,8 +19,13 @@
 struct AnaMem {
 	AnaAlloc a;
 	bool recycled = false; // from AnaVk::takeRecycled: goes back there
+	void (^gone)(void) = nil; // the program's own pages: nobody uses them any more
 	explicit AnaMem(const AnaAlloc &x) : a(x) {}
-	~AnaMem() { recycled ? AnaVk::get()->giveRecycled(a) : AnaVk::get()->free(a); }
+	~AnaMem()
+	{
+		recycled ? AnaVk::get()->giveRecycled(a) : AnaVk::get()->free(a);
+		if (gone) gone();
+	}
 };
 using AnaMemRef = std::shared_ptr<AnaMem>;
 
