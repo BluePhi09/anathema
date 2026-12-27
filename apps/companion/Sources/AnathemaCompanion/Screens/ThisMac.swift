@@ -36,7 +36,7 @@ struct ThisMacView: View {
     @ViewBuilder private var retry: some View {
         switch model.graphicsRetry {
         case .ready:
-            Text(GraphicsRecord.retryReady).sysText(13).fixedSize(horizontal: false, vertical: true)
+            Text(model.graphicsReady).sysText(13).fixedSize(horizontal: false, vertical: true)
         case .needsApproval:
             Text("Allow Anathema in System Settings, then press Try again.").sysText(13).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
