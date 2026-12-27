@@ -31,7 +31,7 @@ mod uefi_app {
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, cr4_without_cet, x2apic_msr, write_amfi_standin, tsc_hz_by_hypervisor,
         amfi_pairing, sandbox_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
-        with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
+        with_serial_log, with_vm_lock_timeout, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
     };
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_identity, usb_map_node};
@@ -2418,18 +2418,14 @@ mod uefi_app {
             Ok(d) => String::from_utf8_lossy(&d).trim().into(),
             Err(_) => String::from(DEFAULT_ARGS),
         };
-        // with serial=N the kernel stops drawing boot text after "kdp_core zlib memory" and writes only to com1;
-        // without a com1 port (most laptops) the screen then freezes there while the kernel goes on
-        let args = if !com1_present() && args.split_whitespace().any(|t| t.starts_with("serial=")) {
-            println!("no com1 port: serial= left out of the command line, boot text stays on screen");
-            without_serial_arg(&args)
-        } else {
-            args
-        };
         // the kernel can't see the hypervisor bit (xmark's cpuid cave clears it), so it would keep its bare-metal
         // 0.5 s lock and TLB-shootdown timeouts in a VM and panic whenever the host holds up a vcpu that long
         #[allow(unused_unsafe)]
         let hypervisor = unsafe { core::arch::x86_64::__cpuid(1) }.ecx & (1 << 31) != 0;
+        let (args, serial_note) = with_serial_log(&args, com1_present(), hypervisor);
+        if let Some(note) = serial_note {
+            println!("{}", note);
+        }
         let args = with_vm_lock_timeout(&args, hypervisor);
         if hypervisor {
             println!("hypervisor: kernel lock and tlb shootdown timeouts at the kernel's own vm value (slto_us)");

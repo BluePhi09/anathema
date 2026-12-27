@@ -1,6 +1,6 @@
 # The kernel log on a USB serial adapter
 
-Most PCs no longer have a COM port, so `serial=3` has nowhere to send the kernel's log once macOS has started.
+Most PCs no longer have a COM port, so `anxserial=1` ([boot reports](boot-report.md#the-kernels-log-on-a-serial-port)) has nowhere to send the kernel's log once macOS has started.
 `AnathemaUSBConsole` sends the same log to a USB serial adapter (FTDI or Silicon Labs CP210x) plugged into the test PC.
 A second computer reads it through another adapter or a null-modem cable.
 

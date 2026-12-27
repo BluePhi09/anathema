@@ -10,8 +10,9 @@ python3 tools/m27/make-boot-logo.py "$ROOT/System/Library/Fonts/Helvetica.ttc" x
 ```
 
 Place the generated file at `/anathema/xlogo.raw` on the EFI volume and
-remove the standalone `-v` argument from `/anathema/xargs.txt`. Keep
-`serial=3` if you need serial diagnostic output. Keep the generated file
+remove the standalone `-v` argument from `/anathema/xargs.txt`. On a real PC
+add `anxserial=1` if you need serial diagnostic output
+([boot reports](boot-report.md#the-kernels-log-on-a-serial-port)). Keep the generated file
 local. No font or artwork is required to build the loader.
 
 xboot centers the image on black before the final handoff pause. Earlier
