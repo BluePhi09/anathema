@@ -32,6 +32,8 @@ bash "$K/../metal/tests/mark.sh"
 one AnathemaAMDGPIO test.cpp
 one AnathemaCPPC test.cpp
 one AnathemaVMD test.cpp
+# these also take each rule out once and want it noticed; test_ring.py runs test_order.cpp and test_ring.cpp
+for t in test_leave test_ring; do echo "== AnathemaVMD/$t.py"; python3 "$K/AnathemaVMD/$t.py"; done
 one AnathemaRAID test.cpp
 one AnathemaI2CHID test.cpp -Wno-missing-field-initializers
 one AnathemaPlatform test.cpp
