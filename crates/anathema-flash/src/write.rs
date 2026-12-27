@@ -129,8 +129,6 @@ impl Dest for Device {
         Ok(Box::new(OpenDevice {
             f,
             #[cfg(windows)]
-            volumes: self.disk.volumes.clone(),
-            #[cfg(windows)]
             held: Vec::new(),
         }))
     }
@@ -138,8 +136,6 @@ impl Dest for Device {
 
 struct OpenDevice {
     f: File,
-    #[cfg(windows)]
-    volumes: Vec<String>,
     /// locked volumes, let go when the drive is closed
     #[cfg(windows)]
     held: Vec<File>,
@@ -178,7 +174,7 @@ impl Target for OpenDevice {
     }
     #[cfg(windows)]
     fn clear(&mut self) -> io::Result<()> {
-        self.held = platform::clear(&self.f, &self.volumes)?;
+        self.held = platform::clear(&self.f)?;
         Ok(())
     }
     fn sync(&mut self) -> io::Result<()> {
