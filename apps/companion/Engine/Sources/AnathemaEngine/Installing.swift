@@ -8,6 +8,8 @@ public enum InstallStep: Sendable, Equatable {
     /// 0 to 1.
     case downloading(Double)
     case checking
+    /// An update of the whole system: this PC makes the new files, which takes long and can be stopped. The helper says what it is at.
+    case making(String, Double)
     case installing(Double)
 }
 
@@ -22,6 +24,10 @@ public enum InstallEnd: Sendable, Equatable {
     case relaunch
     /// Done once this PC has restarted.
     case restart
+    /// An update of the whole system is made. `finish` puts it in place, and this PC restarts right after.
+    case ready
+    /// Stopped on the way. What is done so far is kept, and `install` goes on from there.
+    case paused
     case failed(InstallProblem)
 }
 
@@ -39,11 +45,17 @@ public struct PCInstaller: Sendable {
     /// The helper launchd runs. Every Anathema installation puts it there, with its launch daemon.
     var helper: URL
     var cache: URL
+    /// Where installations up to 0.1.3 have the launch daemon until the helper moves it.
+    var olderDaemon = URL(fileURLWithPath: "/Library/LaunchDaemons/net.summyt.anathema.updater.plist")
+    var freeSpace: @Sendable (URL) -> Int? = UpdateStager.freeSpace
+    /// The whole update that was begun, so that it goes on after the app was closed.
+    var begun = Begun.nowhere
 
     public init(defaults: UserDefaults = .standard) {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
         self.init(updates: PCUpdates(defaults: defaults), channel: HelperChannel(), helper: HelperPaths.system.installedHelper,
                   cache: caches.appendingPathComponent("Anathema/updates", isDirectory: true))
+        begun = .defaults(defaults)
     }
 
     init(updates: PCUpdates, channel: HelperChannel, helper: URL, cache: URL) {
@@ -52,10 +64,21 @@ public struct PCInstaller: Sendable {
 
     /// Whether this PC can install anything.
     public var ready: Bool {
-        [channel.paths.preinstalledDaemon, helper].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+        let there = { (file: URL) in FileManager.default.fileExists(atPath: file.path) }
+        return (there(channel.paths.preinstalledDaemon) || there(olderDaemon)) && there(helper)
     }
 
-    private static let cannotStart = "Anathema couldn't start the update. Restart this PC and try again."
+    /// Only administrators can ask the helper for something, because only they can write into its folder. Anybody else is told
+    /// before the download. A missing folder is another problem, which the install itself reports.
+    public var needsAdministrator: Bool {
+        let folder = channel.paths.requests.path
+        return FileManager.default.fileExists(atPath: folder) && !FileManager.default.isWritableFile(atPath: folder)
+    }
+
+    static let cannotStart = "Anathema couldn't start the update. Restart this PC and try again."
+    static let gone = "The update couldn't be found any more. Check your internet connection and try again."
+
+    var stager: UpdateStager { UpdateStager(transport: updates.downloads, key: updates.key, freeSpace: freeSpace) }
 
     /// `installed` is the app's version for the app, and the installed system's as install.json has it for the system.
     public func install(_ target: InstallTarget, installed: String,
@@ -64,26 +87,20 @@ public struct PCInstaller: Sendable {
         let app = target == .app
         let flavor = app ? UpdateFlavor.app : PCUpdates.system
         let version = PCUpdates.three(installed)
-        let checker = UpdateChecker(appVersion: version, bundle: BundleInfo(installer: version), transport: updates.transport,
-                                    cacheFile: nil, flavor: flavor, feedURL: updates.feed, key: updates.key, serials: updates.serials)
+        let checker = updates.checker(flavor, installed: version)
         guard case .available(let found) = await checker.outcome(useCache: false) else {
-            return .failed(InstallProblem("The update couldn't be found any more. Check your internet connection and try again.",
-                                          details: "no newer release with the tag \(flavor.tagPrefix)"))
+            return .failed(InstallProblem(Self.gone, details: "no newer release with the tag \(flavor.tagPrefix)"))
         }
         do {
             await progress(.checking)
-            let staged = try await UpdateStager(transport: updates.downloads, key: updates.key).stage(
+            // what an earlier try left of a system update is used again
+            let staged = try await stager.stage(
                 assets: found.assets ?? [], expectedVersion: found.version, installed: version,
-                kind: app ? SystemUpdate.appKind : nil,
-                into: cache.appendingPathComponent("\(app ? "app" : "system")-\(found.version)", isDirectory: true)
-            ) { step in
-                switch step {
-                case .downloading(let done, let total): await progress(.downloading(total > 0 ? Double(done) / Double(total) : 0))
-                case .verifyingManifest, .verifyingFiles: await progress(.checking)
-                }
-            }
+                kind: app ? SystemUpdate.appKind : nil, into: folder(target, found.version), keep: !app
+            ) { await Self.show($0, progress) }
             // fetched now, not when the update was offered: it may have been withdrawn since
             try await checker.clearance(for: found.version).write(into: staged.dir)
+            if staged.manifest.whole { return try await make(staged, progress: progress) }
             return try await hand(HelperRequest(action: app ? .applyApp : .apply, staged: staged.dir.path), progress: progress)
         } catch {
             return .failed(Self.problem(error))
@@ -97,7 +114,18 @@ public struct PCInstaller: Sendable {
         catch { return .failed(Self.problem(error)) }
     }
 
-    private func hand(_ request: HelperRequest, progress: @escaping @Sendable (InstallStep) async -> Void) async throws -> InstallEnd {
+    func folder(_ target: InstallTarget, _ version: String) -> URL {
+        cache.appendingPathComponent("\(target == .app ? "app" : "system")-\(version)", isDirectory: true)
+    }
+
+    static func show(_ step: StageProgress, _ progress: @Sendable (InstallStep) async -> Void) async {
+        switch step {
+        case .downloading(let done, let total): await progress(.downloading(total > 0 ? Double(done) / Double(total) : 0))
+        case .verifyingManifest, .verifyingFiles: await progress(.checking)
+        }
+    }
+
+    func hand(_ request: HelperRequest, progress: @escaping @Sendable (InstallStep) async -> Void) async throws -> InstallEnd {
         await progress(.installing(0))
         let (_, at) = try channel.write(request)
         let end = try await channel.wait(for: request.action, since: at) { status in
@@ -106,16 +134,29 @@ public struct PCInstaller: Sendable {
         switch (request.action, end.state) {
         case (.applyApp, .relaunch), (.applyApp, .done): return .relaunch
         case (.apply, .done), (.rollback, .done), (.rollback, .rolledBack): return .restart
-        default:
-            // the helper's own words are plain ones, so they lead when there are any
-            return .failed(InstallProblem(end.message.isEmpty ? "The update couldn't be installed. Try again." : end.message,
-                                          details: ["state: \(end.state.rawValue)", end.message].filter { !$0.isEmpty }.joined(separator: "\n")))
+        default: return .failed(Self.problem(end))
         }
+    }
+
+    static func problem(_ end: HelperStatus) -> InstallProblem {
+        let details = ["state: \(end.state.rawValue)", end.step.map { "step: \($0)" } ?? "", end.message].filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        // the system's own words for a full drive, as the helper passes them on
+        if end.message.contains("os error 28") || end.message.contains("No space left") { return full(needs: nil, details: details) }
+        // the helper's own words are plain ones, so they lead when there are any
+        return InstallProblem(end.message.isEmpty ? "The update couldn't be installed. Try again." : end.message, details: details)
+    }
+
+    private static func full(needs: Int?, details: String) -> InstallProblem {
+        let room = needs.map { "at least \(Int64($0).formatted(.byteCount(style: .file)))" } ?? "some space"
+        return InstallProblem("There isn't enough free space on this PC for the update, so nothing was installed. Free up \(room), then try again.",
+                              details: details)
     }
 
     static func problem(_ error: Error) -> InstallProblem {
         switch error {
         case let e as RevocationError: InstallProblem(e.plain, details: e.technical)
+        case StageError.full(let needs): full(needs: needs, details: StageError.full(needs: needs).technical)
         case let e as StageError: InstallProblem(e.plain, details: e.technical)
         case HelperError.timedOut: InstallProblem(cannotStart, details: "no result after ten minutes")
         case HelperError.cannotWriteRequest(let why): InstallProblem(cannotStart, details: why)
@@ -125,20 +166,27 @@ public struct PCInstaller: Sendable {
 
     public func lastResult(since boot: Date) -> LastResult? {
         guard let data = try? Data(contentsOf: channel.paths.status), let status = HelperStatus.parse(data), let at = status.at else { return nil }
-        let note = LastResult.note(status.message, id: RFC3339.string(at))
+        let id = RFC3339.string(at), said = status.message
         switch (status.state, status.action) {
+        case (.failed, .applyApp): return .note(said.isEmpty ? "The app was not updated." : said, id: id)
+        // found at a start, not after a click
+        case (.failed, .apply) where said.contains("is not finished yet"): return .note(said, id: id)
+        // The loader or the helper put the earlier system back by itself. Going back because somebody asked is "rolled-back" too.
+        case (.rolledBack, _) where said.contains("did not start"):
+            let version = InstallInfo.load(from: channel.paths.installJSON).map { InstallInfo.shown($0.system) }
+            return .note(version.map { "The last update did not start, so Anathema went back to version \($0). Your files were not touched." } ?? said,
+                         id: id)
+        // a start without the new drivers, a damaged startup file, an update that was cut off: the helper says which
+        case (.rolledBack, _) where !said.isEmpty && !said.hasPrefix("Went back to"): return .note(said, id: id)
         case (.done, .apply), (.rolledBack, .rollback): return at > boot ? .restartWaiting : nil
-        case (.failed, .applyApp): return status.message.isEmpty ? nil : note
-        case (.rolledBack, _) where status.message.contains("did not start"): return note
         default: return nil
         }
     }
 
     /// The system version "Go Back" would return to. Nil when the helper keeps none.
-    public var earlier: String? {
-        guard let data = try? Data(contentsOf: channel.paths.installJSON),
-              let install = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let previous = install["previous"] as? [String: Any] else { return nil }
-        return previous["system"] as? String
-    }
+    public var earlier: String? { InstallInfo.load(from: channel.paths.installJSON)?.previous?.system }
+
+    /// Going back puts the passwords from before the update back too: those saved since are missing then. Only an update of the
+    /// whole system does that.
+    public var earlierHasOwnPasswords: Bool { InstallInfo.load(from: channel.paths.installJSON)?.previous?.keychain == true }
 }
