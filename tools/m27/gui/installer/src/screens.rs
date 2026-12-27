@@ -79,7 +79,12 @@ impl App {
             Screen::Disk => {
                 // never the default where it would erase what "Start over" keeps: Return must not lead there
                 let kind = if self.erase_is_a_trap().is_some() { Btn::Plain } else { Btn::Primary };
-                Foot::default().link("Look again", Act::Rescan).back(true).button(kind, "Install…", self.chosen_disk().is_some() && self.may_install() && self.agreed_sha256.is_some(), Act::AskErase)
+                let foot = Foot::default().link("Look again", Act::Rescan).back(true);
+                if self.starting_over().is_some() {
+                    // it only opens the question; nothing is erased without the answer
+                    return foot.button(Btn::Primary, "Start over…", true, Act::StartOver);
+                }
+                foot.button(kind, "Install…", self.chosen_disk().is_some() && self.may_install() && self.agreed_sha256.is_some(), Act::AskErase)
             }
             Screen::Region => Foot::default().button(Btn::Primary, "Next", true, Act::Next),
             Screen::Account => Foot::default().back(true).button(Btn::Primary, "Install", true, Act::SubmitAccount),
@@ -902,7 +907,9 @@ impl App {
         // another place or into erasing the whole drive
         self.sync_place();
         self.look_for_others();
-        let layout_now = self.chosen_layout();
+        // while "Start over" is chosen nothing is about to be installed: no sizes, no warning about erasing
+        let starting = self.starting_over().is_some();
+        let layout_now = self.chosen_layout().filter(|_| !starting);
         let place_now = self.chosen_place();
         let mut new_beside = self.beside;
         let mut picked: Option<Disk> = None;
@@ -973,12 +980,25 @@ impl App {
                 if let Some(note) = copy_note(&disks, d).filter(|_| selected) {
                     w::notice(ui, Tone::Note, "There are two of this drive.", &note, |_| {});
                 }
-                if selected && !regions.is_empty() {
+                if selected && (!regions.is_empty() || can_start_over(d)) {
                     ui.horizontal(|ui| {
                         ui.add_space(S12);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = S4;
                             w::text(ui, Type::Small, INK2, "How to install on this drive:");
+                            if can_start_over(d) {
+                                let mut on = starting;
+                                if w::tick(ui, &mut on, START_OVER_FIRST).clicked() {
+                                    new_beside = None;
+                                    self.erase_ticked = None;
+                                }
+                                let why = ui.scope(|ui| w::text(ui, Type::Small, INK2, START_OVER_WHY)).response.rect;
+                                // once, so that on a small screen the choice and its reason are not under the fold
+                                if starting && self.warned_for.as_ref() != Some(&d.key()) {
+                                    self.warned_for = Some(d.key());
+                                    ui.scroll_to_rect(why.expand2(vec2(0.0, 48.0)), None);
+                                }
+                            }
                             for (i, reg) in regions.iter().enumerate() {
                                 let mut on = new_beside == Some(i);
                                 let label = if !reg.replaces.is_empty() {
@@ -999,7 +1019,7 @@ impl App {
                             }
                             if d.refusal.is_none() {
                                 let mut on = new_beside.is_none();
-                                if d.stopped_beside() || d.can_replace() {
+                                if d.stopped_beside() || d.can_replace() || can_start_over(d) {
                                     on &= self.erase_ticked == Some(d.key());
                                 }
                                 if w::tick(ui, &mut on, ERASE_WHOLE).clicked() {
@@ -1010,39 +1030,18 @@ impl App {
                         });
                     });
                 }
-                let mut offered_above = false;
-                let trap = selected && place_now == Place::Whole && d.stopped_beside();
-                // with no free space there is no list of places above, so the second choice stands under the button
-                let tick_here = trap && regions.is_empty();
-                let mut ticked = self.erase_ticked == Some(d.key());
-                let mut tick_clicked = false;
-                let mut start_over_button = |ui: &mut Ui| {
-                    offered_above = can_start_over(d);
-                    let kind = if trap { Btn::Primary } else { Btn::Plain };
-                    if offered_above && w::button(ui, kind, "Start over…", true).clicked() {
-                        start_over = Some(d.clone());
-                    }
-                    if tick_here && w::tick(ui, &mut ticked, ERASE_WHOLE).clicked() {
-                        tick_clicked = true;
-                    }
-                };
-                if selected && place_now == Place::Whole && erasing_destroys(d) {
+                if selected && !starting && place_now == Place::Whole && erasing_destroys(d) {
                     let (title, body) = erase_warning(d);
-                    let rect = ui.scope(|ui| w::notice(ui, Tone::Warn, &title, &body, &mut start_over_button)).response.rect;
+                    let rect = ui.scope(|ui| w::notice(ui, Tone::Warn, &title, &body, |_| {})).response.rect;
                     // once, when it first stands there: on a small screen it would be under the fold, and "Install…" is
                     // not. After that the page is the person's to scroll
                     if self.warned_for.as_ref() != Some(&d.key()) {
                         self.warned_for = Some(d.key());
                         ui.scroll_to_rect(rect, None);
                     }
-                } else if selected && d.unfinished_parts().is_some() && can_start_over(d) {
-                    w::notice(ui, Tone::Note, "", "The unfinished installation stays on the drive. “Start over…” removes it first.", &mut start_over_button);
                 }
-                if tick_clicked {
-                    // ticking it again takes it back
-                    self.erase_ticked = (self.erase_ticked != Some(d.key())).then(|| d.key());
-                }
-                if !offered_above && can_start_over(d) && w::link(ui, "Start over…").clicked() {
+                // a drive that is not chosen says it has one, and leads there
+                if !selected && can_start_over(d) && w::link(ui, "Start over…").clicked() {
                     start_over = Some(d.clone());
                 }
                 // an installation that is there already: which system the PC starts can be changed without installing
@@ -1859,8 +1858,11 @@ fn page_part_label(d: &Disk, p: &Part) -> String {
     }
 }
 
+const START_OVER_FIRST: &str = "Start over: remove the unfinished installation first, then install. Everything else stays. You are asked once more.";
+const START_OVER_WHY: &str = "This is chosen because an installation on this drive never finished, and installing around it would leave its pieces behind.";
+
 /// "Start over…" can be used on this drive: it takes off our own partitions and nothing else.
-fn can_start_over(d: &Disk) -> bool {
+pub(crate) fn can_start_over(d: &Disk) -> bool {
     (d.is_unfinished() || d.stopped_beside()) && matches!(d.refusal, None | Some(Refusal::InUse))
 }
 

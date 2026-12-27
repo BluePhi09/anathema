@@ -565,6 +565,13 @@ impl App {
         self.chosen_disk().filter(|d| (d.stopped_beside() || d.can_replace()) && self.chosen_place() == Place::Whole)
     }
 
+    /// The chosen drive, while "Start over" is what is chosen on it: the answer for a drive with an installation of ours
+    /// that never finished, until the person picks a place to install or ticks erasing. Installing around it would
+    /// leave its pieces behind.
+    pub fn starting_over(&self) -> Option<Disk> {
+        self.chosen_disk().filter(|d| crate::screens::can_start_over(d) && self.beside.is_none() && self.erase_ticked != Some(d.key()))
+    }
+
     /// "Install…" can be pressed for the drive and the place that are chosen.
     pub(crate) fn may_install(&self) -> bool {
         self.erase_is_a_trap().is_none_or(|d| self.erase_ticked == Some(d.key()))
@@ -622,8 +629,9 @@ impl App {
     pub(crate) fn choose_disk(&mut self, d: &Disk) {
         self.erase_ticked = None;
         self.disk_choice = Some(d.id.clone());
-        // never a place that deletes something: replacing an installation is chosen by hand
-        self.beside = d.regions().iter().position(|r| r.replaces.is_empty());
+        // never a place that deletes something: replacing an installation is chosen by hand. After an installation
+        // that never finished, no place either: see `starting_over`
+        self.beside = d.regions().iter().position(|r| r.replaces.is_empty()).filter(|_| !crate::screens::can_start_over(d));
         self.beside_region = self.beside.map(|i| d.regions()[i].clone());
     }
 

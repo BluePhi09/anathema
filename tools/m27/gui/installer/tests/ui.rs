@@ -1864,6 +1864,7 @@ fn page(st: &Stage) -> String {
     st.painted.join("\n")
 }
 
+const START_ROW: &str = "Start over: remove the unfinished installation first, then install. Everything else stays. You are asked once more.";
 const CUT: &str = "161 GB Western Digital drive";
 const ERASE_WHOLE: &str = "Erase the whole drive and use all of it. Everything on it is deleted.";
 
@@ -1897,8 +1898,7 @@ fn after_two_cuts_beside_another_system_no_key_and_no_default_button_erases() {
 
 fn no_key_erases(scenario: &str, drive: &str) {
     let mut st = cut_page(scenario, drive);
-    assert!(!st.widget("Install…").unwrap().enabled, "erasing has not been chosen");
-    st.click("Install…");
+    assert!(st.widget("Install…").is_none(), "erasing has not been chosen");
     assert_eq!(st.app.dialog, Dialog::None);
     // Return is "Start over…", which asks with Cancel in focus
     st.key(Key::Enter, 1.0);
@@ -1913,9 +1913,9 @@ fn no_key_erases(scenario: &str, drive: &str) {
     st.settle();
     assert!(st.widget("Install…").unwrap().enabled);
     // taken back
-    assert!(st.click(ERASE_WHOLE));
+    assert!(st.click(START_ROW));
     st.settle();
-    assert!(!st.widget("Install…").unwrap().enabled);
+    assert!(st.widget("Install…").is_none());
     assert!(st.click(ERASE_WHOLE));
     st.settle();
     for key in [Key::Escape, Key::Space, Key::ArrowDown, Key::Enter] {
@@ -1930,13 +1930,17 @@ fn no_key_erases(scenario: &str, drive: &str) {
     assert!(st.click("Look again"));
     st.settle();
     st.settle();
-    assert!(!st.widget("Install…").unwrap().enabled);
+    assert!(st.widget("Install…").is_none());
 }
 
 #[test]
 fn after_a_cut_with_free_space_left_return_keeps_everything_and_erasing_is_a_second_choice() {
     let mut st = cut_page("speed=900,cut=room", "500 GB Western Digital drive");
-    assert!(st.widget("Install…").unwrap().enabled, "beside: nothing is erased");
+    assert!(st.widget("Install…").is_none(), "starting over is chosen");
+    press_return(&mut st);
+    nothing_erased(&st);
+    st.app.dialog = Dialog::None;
+    st.settle();
     assert!(st.click(ERASE_WHOLE));
     st.settle();
     assert!(st.widget("Install…").unwrap().enabled);
@@ -1950,7 +1954,7 @@ fn after_a_cut_with_free_space_left_return_keeps_everything_and_erasing_is_a_sec
 /// The rule is for this kind of drive alone: everywhere else "Install…" is the default as before.
 #[test]
 fn on_every_other_kind_of_drive_install_stays_the_default() {
-    for (scenario, drive) in [("speed=900", "500 GB Samsung drive"), ("speed=900,room", "500 GB Samsung drive"), ("speed=900,tight", "500 GB Samsung drive"), ("speed=900,unfinished", "2 TB Western Digital drive")] {
+    for (scenario, drive) in [("speed=900", "500 GB Samsung drive"), ("speed=900,room", "500 GB Samsung drive"), ("speed=900,tight", "500 GB Samsung drive")] {
         let mut st = cut_page(scenario, drive);
         assert!(st.app.erase_is_a_trap().is_none(), "{scenario}");
         assert!(st.widget("Install…").unwrap().enabled, "{scenario}");
@@ -1965,7 +1969,9 @@ fn on_every_other_kind_of_drive_install_stays_the_default() {
 
 #[test]
 fn after_a_cut_the_page_says_that_install_erases_the_drive_and_names_what_is_there() {
-    let st = cut_page("speed=900,cut=full", CUT);
+    let mut st = cut_page("speed=900,cut=full", CUT);
+    assert!(st.click(ERASE_WHOLE));
+    st.settle();
     assert_eq!(st.app.chosen_place(), Place::Whole, "there is no free space: installing erases");
     let page = page(&st);
     for never in ["stays free", "/  free", "the free space", "next to what"] {
@@ -1973,7 +1979,7 @@ fn after_a_cut_the_page_says_that_install_erases_the_drive_and_names_what_is_the
     }
     assert!(page.contains("Installing now erases everything on this drive, Debian included."), "{page}");
     assert!(page.contains("To keep Debian, choose “Start over…” first. It removes only what Anathema added."), "{page}");
-    assert_eq!(st.widget("Start over…").expect("the way that keeps Debian").kind, "button");
+    assert!(st.widget(START_ROW).is_some(), "the way that keeps Debian");
 }
 
 #[test]
@@ -2035,11 +2041,16 @@ fn after_start_over_the_drive_is_not_left_on_erase() {
 #[test]
 fn a_cut_with_free_space_left_installs_beside_and_offers_start_over() {
     let mut st = cut_page("speed=900,cut=room", "500 GB Western Digital drive");
+    assert!(st.widget("Install…").is_none(), "starting over is chosen");
+    assert!(!page(&st).contains("erases everything"), "{}", page(&st));
+    // the free space can still be chosen, and then the unfinished one stays
+    let free = st.app.last_widgets.iter().find(|w| w.label.contains("of free space.")).expect("the free space").label.clone();
+    assert!(st.click(&free));
+    st.settle();
     assert!(matches!(st.app.chosen_place(), Place::Beside(_)));
-    let said = page(&st);
-    assert!(!said.contains("erases everything"), "{said}");
-    assert!(said.contains("The unfinished installation stays on the drive. “Start over…” removes it first."), "{said}");
-    assert!(st.click("Erase the whole drive and use all of it. Everything on it is deleted."));
+    assert!(st.widget("Install…").unwrap().enabled);
+    assert!(!page(&st).contains("erases everything"), "{}", page(&st));
+    assert!(st.click(ERASE_WHOLE));
     st.settle();
     let said = page(&st);
     assert!(said.contains("Installing now erases everything on this drive, Debian included."), "{said}");
@@ -2048,11 +2059,13 @@ fn a_cut_with_free_space_left_installs_beside_and_offers_start_over() {
 
 #[test]
 fn a_drive_with_only_our_unfinished_installation_says_that_it_is_erased() {
-    let st = cut_page("speed=900,unfinished", "2 TB Western Digital drive");
+    let mut st = cut_page("speed=900,unfinished", "2 TB Western Digital drive");
+    assert!(st.widget(START_ROW).is_some());
+    assert!(st.click(ERASE_WHOLE));
+    st.settle();
     let said = page(&st);
     assert!(said.contains("Installing now erases everything on this drive, the unfinished installation included."), "{said}");
     assert!(!said.contains("To keep") && !said.contains("stays free"), "{said}");
-    assert!(st.widget("Start over…").is_some());
 }
 
 /// Two installations stopped beside each other are both ours: "Start over" removes both, Debian stays.
@@ -2060,7 +2073,7 @@ fn a_drive_with_only_our_unfinished_installation_says_that_it_is_erased() {
 fn two_unfinished_installations_are_started_over_together() {
     let st = cut_page("speed=900,cut=twice", "500 GB Western Digital drive");
     let said = page(&st);
-    assert!(said.contains("To keep Debian, choose “Start over…” first."), "{said}");
+    assert!(st.widget(START_ROW).is_some(), "{said}");
     assert!(st.widget("Start over…").is_some(), "{said}");
     assert!(said.contains("Anathema macOS, unfinished"), "{said}");
 }
@@ -2081,7 +2094,7 @@ fn the_log_is_on_the_stick_while_the_installation_still_runs() {
     assert!(st.sim.running_logs.lock().unwrap().iter().all(|l| !l.contains(PASSWORD)));
 }
 
-/// On the usual screen the drive is low on the page: the warning is brought into view, not left under "More below".
+/// On the usual screen the drive is low on the page: the choice is brought into view, not left under "More below".
 #[test]
 fn the_warning_is_on_the_screen_at_1280_by_800() {
     let mut st = stage("speed=900,cut=full");
@@ -2090,9 +2103,7 @@ fn the_warning_is_on_the_screen_at_1280_by_800() {
     for _ in 0..6 {
         st.settle();
     }
-    let said = page(&st);
-    assert!(said.contains("Installing now erases everything on this drive, Debian included.") && said.contains("To keep Debian"), "{said}");
-    let button = st.widget("Start over…").expect("on the screen");
+    let button = st.widget(START_ROW).expect("on the screen");
     assert!(button.y + button.h < 800.0, "{} {}", button.y, button.h);
 }
 
@@ -2317,5 +2328,22 @@ fn with_no_free_space_nothing_that_deletes_is_chosen_for_the_user() {
     assert!(!st.widget("Install…").unwrap().enabled, "{}", page(&st));
     if let Ok(d) = std::env::var("SHOTS") {
         st.save(&d, "replace-nothing-chosen").unwrap();
+    }
+}
+
+/// After a cut, a drive with only our unfinished installation has an empty section big enough to install into. Taking
+/// it would leave the unfinished start-up and work sections behind, so "Start over" is what is chosen.
+#[test]
+fn after_an_unfinished_installation_start_over_is_what_is_chosen() {
+    for (scenario, drive) in [("speed=900,unfinished", "2 TB Western Digital drive"), ("speed=900,cut=room", "500 GB Western Digital drive")] {
+        let mut st = cut_page(scenario, drive);
+        let said = page(&st);
+        assert!(said.contains("This is chosen because an installation on this drive never finished"), "{said}");
+        assert!(st.widget("Install…").is_none(), "{said}");
+        // it asks first, and nothing is erased by getting there
+        assert!(st.click("Start over…"));
+        st.settle();
+        assert!(matches!(st.app.dialog, Dialog::StartOver(_)), "{:?}", st.app.dialog);
+        assert_eq!(st.sim.unfinished_erased.load(Ordering::SeqCst), 0);
     }
 }
