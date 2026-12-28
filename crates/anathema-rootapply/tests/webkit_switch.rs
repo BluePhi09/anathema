@@ -192,3 +192,14 @@ fn at_the_start_it_waits_for_windowserver() {
     assert!(job.wait().unwrap().success());
     assert_eq!(m.dock(), ours());
 }
+
+#[test]
+fn metal_for_programs_only_is_no_card_for_the_dock() {
+    let m = Mac::new("apps");
+    m.set("ioreg", Some("      \"MetalPluginName\" = \"AnathemaMetal\"\n      \"AnathemaMetalApps\" = Yes\n"));
+    m.run();
+    assert_eq!(m.dock(), ours());
+    m.metal(true);
+    m.run();
+    assert_eq!(m.dock(), (None, None));
+}
