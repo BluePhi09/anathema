@@ -469,7 +469,8 @@ static VkImageAspectFlags copyAspects(AnaTexture *t, MTLBlitOption o)
 	if (!b || !t || !t.img || !sz.width || !sz.height || !sz.depth) return; // (texture buffers: through their MTLBuffer)
 	const AnaFormat *f = t.format;
 	VkImageAspectFlags asp = copyAspects(t, opt);
-	if (f->blockW > 1) sz = anaBlockClamp(t, level, o, sz);
+	const MTLSize full = sz;
+	if (!anaClampCopy(t, slice, level, o, &sz)) return;
 	if (f->astc) {
 		[self astc:b offset:off bpr:bpr texture:t slice:slice level:level origin:o size:sz toImage:up];
 		return;
@@ -478,11 +479,12 @@ static VkImageAspectFlags copyAspects(AnaTexture *t, MTLBlitOption o)
 	[_cb keepBuffer:b];
 	[self useTex:t written:up];
 	bool is3D = t.textureType == MTLTextureType3D;
-	NSUInteger layers = is3D ? 1 : sz.depth; // 2D copies with depth > 1 are invalid in Metal; treat as one
+	NSUInteger layers = is3D ? 1 : sz.depth; // 2D copies with depth > 1 are invalid in Metal; they take that many slices
 	VkBufferImageCopy c{};
 	c.bufferOffset = off;
-	c.bufferRowLength = bpr ? (uint32_t)(bpr / texelBytes * f->blockW) : 0;
-	c.bufferImageHeight = bpr && bpi ? (uint32_t)(bpi / bpr * f->blockH) : 0;
+	// given in full: 0 would mean the size of what is left of the copy
+	c.bufferRowLength = bpr ? (uint32_t)(bpr / texelBytes * f->blockW) : (uint32_t)((full.width + f->blockW - 1) / f->blockW * f->blockW);
+	c.bufferImageHeight = bpr && bpi ? (uint32_t)(bpi / bpr * f->blockH) : (uint32_t)((full.height + f->blockH - 1) / f->blockH * f->blockH);
 	c.imageSubresource = subres(t, slice, level, asp);
 	c.imageSubresource.layerCount = (uint32_t)layers;
 	c.imageOffset = {(int32_t)o.x, (int32_t)o.y, (int32_t)(is3D ? o.z : 0)};
@@ -527,14 +529,26 @@ destinationBytesPerImage:(NSUInteger)bpi
 	if (gTraceRes) anaTraceRes("blit tex %s (%ld,%ld %lux%lu) -> tex %s (%ld,%ld)", anaTexDesc(s), (long)so.x, (long)so.y, (unsigned long)sz.width,
 	                           (unsigned long)sz.height, anaTexDesc(t), (long)dorg.x, (long)dorg.y);
 	if (!s || !t || !s.img || !t.img || !sz.width || !sz.height || !sz.depth) return;
-	if (s.format->astc != t.format->astc) {
+	const AnaFormat *sf = s.format, *tf = t.format;
+	const bool sameBlocks = sf->blockW == tf->blockW && sf->blockH == tf->blockH;
+	if (sf->astc != tf->astc || (sf->astc && !sameBlocks)) {
 		anaLog("copyFromTexture:toTexture: from pixel format %lu to %lu: ASTC blocks are not kept", (unsigned long)s.pixelFormat, (unsigned long)t.pixelFormat);
 		return;
 	}
-	if (s.format->blockW > 1 && t.format->blockW > 1) {
-		sz = anaBlockClamp(s, sl, so, sz);
-		sz = anaBlockClamp(t, dl, dorg, sz);
-		if (!sz.width || !sz.height) return;
+	bool s3 = s.textureType == MTLTextureType3D, t3 = t.textureType == MTLTextureType3D;
+	if (!s3 || !t3) sz.depth = 1; // else it is a number of slices on one side
+	if (!(s.img->aspects & t.img->aspects) || sf->bytes != tf->bytes || s.img->samples != t.img->samples) {
+		anaLog("copy from texture %s to %s: formats of different sizes", anaTexDesc(s), anaTexDesc(t));
+		return;
+	}
+	if (!anaClampCopy(s, ss, sl, so, &sz)) return;
+	if (sameBlocks) {
+		if (!anaClampCopy(t, ds, dl, dorg, &sz)) return;
+	} else { // blocks to texels or back: the size counts in the source's texels
+		MTLSize to = MTLSizeMake((sz.width + sf->blockW - 1) / sf->blockW * tf->blockW, (sz.height + sf->blockH - 1) / sf->blockH * tf->blockH, sz.depth);
+		if (!anaClampCopy(t, ds, dl, dorg, &to)) return;
+		sz = MTLSizeMake(MIN(sz.width, (to.width + tf->blockW - 1) / tf->blockW * sf->blockW),
+		                 MIN(sz.height, (to.height + tf->blockH - 1) / tf->blockH * sf->blockH), to.depth);
 	}
 	[self useTex:s written:NO];
 	[self useTex:t written:YES];
@@ -542,7 +556,6 @@ destinationBytesPerImage:(NSUInteger)bpi
 	VkImageAspectFlags asp = s.img->aspects & t.img->aspects;
 	c.srcSubresource = subres(s, ss, sl, asp);
 	c.dstSubresource = subres(t, ds, dl, asp);
-	bool s3 = s.textureType == MTLTextureType3D, t3 = t.textureType == MTLTextureType3D;
 	c.srcOffset = {(int32_t)so.x, (int32_t)so.y, (int32_t)(s3 ? so.z : 0)};
 	c.dstOffset = {(int32_t)dorg.x, (int32_t)dorg.y, (int32_t)(t3 ? dorg.z : 0)};
 	c.extent = {(uint32_t)sz.width, (uint32_t)sz.height, (uint32_t)(s3 || t3 ? sz.depth : 1)};

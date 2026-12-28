@@ -278,10 +278,15 @@ static void zeroBlocks(AnaVk *vk, VkCommandBuffer cb, const AnaImage *im)
 }
 
 // sizes of blocks may reach past the edge of a level that is no multiple of the block; Vulkan wants the texels that exist
-MTLSize anaBlockClamp(AnaTexture *t, NSUInteger level, MTLOrigin o, MTLSize s)
+bool anaClampCopy(AnaTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o, MTLSize *s)
 {
+	if (level >= t.mipmapLevelCount) return false;
+	const bool is3D = t.textureType == MTLTextureType3D, cube = t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray;
 	const NSUInteger w = MAX(1, t.width >> level), h = MAX(1, t.height >> level);
-	return MTLSizeMake(o.x < w ? MIN(s.width, w - o.x) : 0, o.y < h ? MIN(s.height, h - o.y) : 0, s.depth);
+	const NSUInteger d = is3D ? MAX(1, t.depth >> level) : t.arrayLength * (cube ? 6 : 1), z = is3D ? o.z : slice;
+	if (o.x >= w || o.y >= h || z >= d) return false;
+	*s = MTLSizeMake(MIN(s->width, w - o.x), MIN(s->height, h - o.y), MIN(s->depth, d - z));
+	return true;
 }
 
 void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t w, size_t h, uint8_t *dst)
@@ -870,12 +875,12 @@ static MTLTextureUsage anaUsage(MTLTextureUsage asked)
 		anaLog("getBytes of an ASTC texture (%lu): its blocks are not kept", (unsigned long)_pf);
 		return NO;
 	}
-	if (_fmt->blockW > 1) region.size = anaBlockClamp(self, level, region.origin, region.size);
+	if (!bpi) bpi = bpr * ((region.size.height + _fmt->blockH - 1) / _fmt->blockH);
+	if (_type != MTLTextureType3D) region.size.depth = MIN(region.size.depth, 1); // one slice
+	if (!anaClampCopy(self, slice, level, region.origin, &region.size)) return YES;
 	NSUInteger tb = _fmt->bytes;
 	NSUInteger rows = (region.size.height + _fmt->blockH - 1) / _fmt->blockH; // of texels, or of blocks
 	NSUInteger rowBytes = (region.size.width + _fmt->blockW - 1) / _fmt->blockW * tb;
-	if (!bpi)
-		bpi = bpr * rows;
 	if (astc) rows = region.size.height, rowBytes = region.size.width * 4;
 	NSUInteger tight = rowBytes * rows * region.size.depth;
 	if (!tight)

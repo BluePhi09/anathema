@@ -76,7 +76,9 @@ struct AnaImage {
 - (uint32_t)slotWithLodMin:(float)lo max:(float)hi; // per-binding LOD clamps (setSamplerState:lodMinClamp:lodMaxClamp:)
 @end
 
-MTLSize anaBlockClamp(AnaTexture *t, NSUInteger level, MTLOrigin o, MTLSize s); // a copy's size cut to the level's texels
+// the part of a copy inside the level and the slices, in texels (depth: slices, unless 3D); false: nothing of it is.
+// Whole blocks of a compressed level may reach past the edge in Metal, not in Vulkan; the rest is the program's mistake, and Vulkan stops nothing
+bool anaClampCopy(AnaTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o, MTLSize *s);
 // w * h texels of ASTC blocks into tight RGBA8 rows, on several threads when that pays
 void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t w, size_t h, uint8_t *dst);
 

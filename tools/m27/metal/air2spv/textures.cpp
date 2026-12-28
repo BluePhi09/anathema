@@ -947,7 +947,7 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 		Id by = b.op(spv::OpConvertSToF, tc, {offset});
 		b.capability(spv::CapabilityImageQuery);
 		Id level = b.cU32(0);
-		if (!(explicitLod && lodV && isZero(lodV) && !minLodV)) {
+		if (!(explicitLod && lodV && isZero(lodV) && !minLodV) && !(cs && !cs->mipFilter)) { // level 0 without a mip filter
 			Id l = lod;
 			if (!l) {
 				Id q = b.op(spv::OpSampledImage, b.tSampledImage(it), {img, loadSampler(smp, variant, snu)});
@@ -957,6 +957,10 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 			l = b.op(spv::OpExtInst, f32, {b.glsl450(), 40 /* FMax */, l, b.cFloatBits(f32, 0)});
 			level = b.op(spv::OpConvertFToU, tU32, {b.op(spv::OpExtInst, f32, {b.glsl450(), 1 /* Round */, l})});
 			level = b.op(spv::OpExtInst, tU32, {b.glsl450(), 38 /* UMin */, level, b.op(spv::OpISub, tU32, {b.op(spv::OpImageQueryLevels, tU32, {img}), b.cU32(1)})});
+			if (!cs) {
+				Id flat = b.op(spv::OpINotEqual, b.tBool(), {b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpUConvert, tU32, {smp}), b.cU32(ANA_SAMPLER_NOMIP)}), b.cU32(0)});
+				level = b.op(spv::OpSelect, tU32, {flat, b.cU32(0), level});
+			}
 		}
 		Id size = b.op(spv::OpImageQuerySizeLod, tn.coords + tn.arrayed == 1 ? tU32 : b.tVec(tU32, tn.coords + tn.arrayed), {img, level});
 		if (tn.arrayed)
