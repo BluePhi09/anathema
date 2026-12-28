@@ -132,19 +132,6 @@ repository. A build with `M27_WIFI_QWX=1` embeds it in the kext; a built kext or
 Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use only with a Qualcomm Atheros chipset) and the `Notice.txt`
 of each chip.
 
-## FreeBSD ath10k (Wi-Fi driver, Qualcomm Atheros QCA6174, QCA6164 and QCA9377)
-
-`tools/m27/kext/AnathemaWiFi/src/ath10k/athk/` is ath10k with the regulatory code it shares with its sisters, from FreeBSD's
-`sys/contrib/dev/athk` at commit cf678cafceed. Every file is under the **ISC licence**, with its own header kept. Our changes
-are marked `ANX`; the names these files expect from Linux are declared in this project's own `src/ath10k` and `src/rtw89`.
-
-Copyright (c) 2005-2011 Atheros Communications Inc., (c) 2011-2017 Qualcomm Atheros, Inc., (c) 2018-2019 The Linux Foundation and
-(c) Qualcomm Innovation Center, Inc. and Qualcomm Technologies, Inc. A built kext contains this code, so a copy that is handed out must come with these notices.
-
-Qualcomm's firmware (`ath10k/QCA6174/hw2.1`, `ath10k/QCA6174/hw3.0` and `ath10k/QCA9377/hw1.0` in linux-firmware 20261124) is not in
-this repository and not in a release: the person's PC fetches it after Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use
-only with a Qualcomm Atheros chipset) was shown and accepted, and the `notice_ath10k_firmware-*.txt` beside each firmware with it.
-
 ## Linux mt76 (Wi-Fi drivers, MediaTek MT7921 and MT7922)
 
 `tools/m27/kext/AnathemaWiFi/src/mt76/` drives MediaTek's connac2 PCIe chips. It was ported from **Linux v6.18.67**
@@ -189,7 +176,7 @@ MediaTek's firmware (`WIFI_MT7961_patch_mcu_1_2_hdr.bin`, `WIFI_RAM_CODE_MT7961_
 repository. A build with `M27_WIFI_MT76=1` embeds it in the kext; a built kext or stick that is handed out must carry
 MediaTek's licence (`LICENCE.mediatek`, for use only with MediaTek chipsets).
 
-## Linux rtw89 (Wi-Fi driver, Realtek RTL8852AE, RTL8852CE)
+## Linux rtw89 (Wi-Fi driver, Realtek RTL8852CE)
 
 `tools/m27/kext/AnathemaWiFi/src/rtw89/linux/` is Realtek's rtw89 from **Linux v7.3.8** (commit 5c9866169944),
 `drivers/net/wireless/realtek/rtw89`. Every file says `SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause` and is used
@@ -199,61 +186,18 @@ commit of each is Realtek's text unmodified, so git shows what was changed:
 - `core.c`, `mac80211.c` (rtw89's own, not the GPL-only mac80211 stack), `mac.c`, `phy.c`, `fw.c`, `cam.c`, `efuse.c`,
   `regd.c`, `sar.c`, `coex.c`, `ps.c`, `chan.c`, `ser.c`, `util.c`, `pci.c`;
 - `rtw8852c.c`, `rtw8852ce.c`, `rtw8852c_rfk.c`, `rtw8852c_rfk_table.c`, `rtw8852c_table.c`;
-- `rtw8852a.c`, `rtw8852ae.c`, `rtw8852a_rfk.c`, `rtw8852a_rfk_table.c`, `rtw8852a_table.c`;
 - `core.h`, `mac.h`, `phy.h`, `fw.h`, `cam.h`, `chan.h`, `pci.h`, `txrx.h`, `reg.h`, `coex.h`, `ps.h`, `sar.h`, `ser.h`,
   `util.h`, `efuse.h`, `debug.h`, `acpi.h`, `wow.h`, `led.h`, `rtw8852c.h`, `rtw8852c_rfk.h`, `rtw8852c_rfk_table.h`,
-  `rtw8852c_table.h`, `rtw8852a.h`, `rtw8852a_rfk.h`, `rtw8852a_rfk_table.h`, `rtw8852a_table.h`.
+  `rtw8852c_table.h`.
 
 Copyright (c) 2019-2026 Realtek Corporation. A built kext contains this code, so a copy that is handed out must come with
 the notice, conditions and disclaimer. Nothing from mac80211, cfg80211 or any other GPL-only part of Linux was read or
 used: the names these files expect from there are declared in this project's own `src/rtw89` layer, after IEEE 802.11 and
 the way rtw89 uses them.
 
-Realtek's firmware (`rtw89/rtw8852a_fw-1.bin`, `rtw89/rtw8852c_fw-2.bin` in linux-firmware) is not in this repository and not in a release: the person's
+Realtek's firmware (`rtw89/rtw8852c_fw-2.bin` in linux-firmware) is not in this repository and not in a release: the person's
 PC fetches it after Realtek's licence was shown and accepted. A build with `RTW89_FW_DIR` embeds it in the kext; a built kext
 or stick that is handed out that way must carry the licence (`LICENCE.rtlwifi_firmware.txt`).
-
-## Linux rtw88 (Wi-Fi driver, Realtek RTL8821CE, RTL8822BE, RTL8822CE, RTL8723DE)
-
-`tools/m27/kext/AnathemaWiFi/src/rtw88/linux/` is Realtek's rtw88 from Linux v7.3.8 (`drivers/net/wireless/realtek/rtw88`). Every file says
-`SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause` and is used under **BSD-3-Clause**, with its own header kept; the full terms are in
-`LICENSE.BSD-3-Clause` beside them. The first commit of each is Realtek's text unmodified, so git shows what was changed.
-
-Copyright (c) 2018-2025 Realtek Corporation; `rtw8723x.c` and `.h` (c) 2024 Fiona Klute, `sdio.h` (c) 2021 Martin
-Blumenstingl and Jernej Skrabec (each file says so itself). The same holds for it as for rtw89 above: a copy that is handed out comes with the notice,
-conditions and disclaimer, and nothing GPL-only was read or used.
-
-Realtek's firmware (`rtw88/rtw8821c_fw.bin`, `rtw8822b_fw.bin`, `rtw8822c_fw.bin`, `rtw8723d_fw.bin` in linux-firmware) is not in this
-repository and not in a release either: fetched on the person's PC, under the same licence (`LICENCE.rtlwifi_firmware.txt`). A build with
-`RTW88_FW_DIR=dir` embeds it, and a kext or stick handed out that way must carry the licence.
-
-## FreeBSD's Atheros hardware layer (Wi-Fi drivers, Atheros AR9380, AR9485, AR9580, AR9462, AR1111, QCA9565)
-
-From FreeBSD src (revision cf678cafceed), in `tools/m27/kext/AnathemaWiFi/src/ath9k/hal/`, each file with its own header kept:
-
-- `ar9300/` from `sys/contrib/dev/ath/ath_hal/ar9300/`: ISC, Copyright (c) 2002-2014 Atheros Communications, Inc. and Qualcomm Atheros,
-  Inc., (c) 2002-2009 Sam Leffler, Errno Consulting. Not taken: the makefile and what the driver doesn't use of it. Changed, each place marked "ANX" or "Anathema":
-  - `ar9300_attach.c`, `ar9300_freebsd.c`: no entries for radar, spectral scan, Bluetooth coexistence and the other parts left out.
-  - `ar9300_eeprom.c`: calibration that can't be read counts as blank, a damaged block's length is checked, and waits for a chip that no
-    longer answers come to an end.
-  - `ar9300_xmit.c`: no copy to a status ring that isn't there yet.
-  - `osprey_reg_map_macro.h`: only the 21 macros in use.
-
-  `ar9300phy.h` is unchanged. Below its ISC permission it says "Qualcomm Atheros Confidential and Proprietary"; FreeBSD's own copy has the same
-  two texts, byte for byte.
-- `ah.c`, `ah.h`, `ah_*.h`, `ah_regdomain.c`, `ah_regdomain/`, `ar5416/`, `dev/ath/ath_hal/ar5212/` from `sys/dev/ath/ath_hal/`, and `ath_hal/ah_btcoex.h`:
-  ISC, Copyright (c) 2002-2009 Sam Leffler, Errno Consulting; (c) 2002-2011 Atheros Communications, Inc.; (c) 2014 Qualcomm Atheros, Inc. Changed: `ah_desc.h`
-  (a transmit report's number has 16 bits).
-- `net80211/_ieee80211.h`, `net80211/ieee80211_regdomain.h` from `sys/net80211/`: BSD-2-Clause, Copyright (c) 2001 Atsushi Onoe,
-  2002-2008 Sam Leffler, Errno Consulting. Unchanged.
-
-Written anew for this project, because FreeBSD's files of these names carry no licence or one with terms of its own:
-`ar9300/ar9300_stub.h`, `ar9300/ar9300_stub_funcs.h`, `ar9300/ar9300_freebsd.h`, `ar9300/ar9300_freebsd_inc.h`,
-`ar9003/ar9300_devid.h`; also `ah_osdep.h` and `opt_ah.h`. No code from Linux's ath9k (parts of which are GPL) was used or read.
-
-The driver over that layer (`src/ath9k/*.c`, `*.cpp`) is this project's; the order of its calls follows FreeBSD's `if_ath.c`,
-`if_ath_tx_edma.c` and `if_ath_rx_edma.c` (`sys/dev/ath/`, BSD-2-Clause, Copyright (c) 2002-2009 Sam Leffler, Errno Consulting).
-The chips need no firmware.
 
 ## OpenBSD crypto and net80211 (Wi-Fi drivers)
 
@@ -261,10 +205,8 @@ From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file 
 
 - `tools/m27/kext/AnathemaWiFi/src/crypto/`: `sys/crypto` `sha1.c`/`sha1.h` (public domain, Steve Reid),
   `hmac.c`/`hmac.h` and `key_wrap.c`/`key_wrap.h` (ISC, Damien Bergamini), `aes.c`/`aes.h` (MIT-style, Thomas
-  Pornin; ISC, Mike Belopuhov), `cmac.c`/`cmac.h` (ISC, Damien Bergamini), `ec_p256_m31.c`/`ec_p256_m31.h` and `i31.h`
-  (MIT, Thomas Pornin), `sha2.c`/`sha2.h` (BSD-3-Clause, Copyright (c) 2000-2001 Aaron D. Gifford; notice below) and
-  `lib/libutil/pkcs5_pbkdf2.c` (ISC, Damien Bergamini). The revision is in each file's `$OpenBSD$` line. Symbols are renamed
-  with an `anx_` prefix (`obsd_compat.h`); `sha2.c` is cut down to SHA-256; other changes are marked in the files.
+  Pornin; ISC, Mike Belopuhov), and `lib/libutil/pkcs5_pbkdf2.c` (ISC, Damien Bergamini). Symbols are renamed
+  with an `anx_` prefix (`obsd_compat.h`); otherwise unchanged.
 - `tools/m27/kext/AnathemaWiFi/src/wpa/wpa.c`: the PRF, PTK derivation, EAPOL-Key MIC, key data decryption and the
   4-way and group key handshakes, ported from `sys/net80211` `ieee80211_crypto.c`, `ieee80211_pae_input.c` and
   `ieee80211_pae_output.c` (ISC, Damien Bergamini).
@@ -272,131 +214,6 @@ From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file 
 ISC: Permission to use, copy, modify, and distribute this software for any purpose with or without fee is hereby
 granted, provided that the above copyright notice and this permission notice appear in all copies. (The full text,
 with its disclaimer, is in each file.)
-
-The notice of `sha2.c` and `sha2.h`:
-
-> Copyright (c) 2000-2001, Aaron D. Gifford
-> All rights reserved.
->
-> Redistribution and use in source and binary forms, with or without
-> modification, are permitted provided that the following conditions
-> are met:
-> 1. Redistributions of source code must retain the above copyright
->    notice, this list of conditions and the following disclaimer.
-> 2. Redistributions in binary form must reproduce the above copyright
->    notice, this list of conditions and the following disclaimer in the
->    documentation and/or other materials provided with the distribution.
-> 3. Neither the name of the copyright holder nor the names of contributors
->    may be used to endorse or promote products derived from this software
->    without specific prior written permission.
->
-> THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTOR(S) ``AS IS'' AND
-> ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-> ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTOR(S) BE LIABLE
-> FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
-> OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
-> HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-> LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
-> OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
-> SUCH DAMAGE.
-
-## Linux i915, as OpenBSD carries it (AnathemaFB, Intel display)
-
-`tools/m27/kext/AnathemaFB/idisp.cpp` and `idisp_gen9.h` are a rewrite of parts of Linux's i915 display driver for
-Anathema, taken from OpenBSD's copy (revision f775298, `sys/dev/pci/drm/i915`). Files used, all under `display/` unless
-noted: `intel_dpll_mgr.c`, `intel_ddi.c`, `intel_ddi_buf_trans.c`, `intel_display.c`, `intel_dp_link_training.c`,
-`i9xx_wm.c`, `intel_display_irq.c`, `intel_hotplug_irq.c`, `intel_pfit.c`, `intel_cdclk.c`, the register headers
-`*_regs.h`, and `i915_reg.h`. `hw_intel.cpp` takes the guard page counts from `i9xx_plane.c` and `intel_cursor.c`, the test
-harness (`harness/idisp_vfio.cpp`) the checksum registers from `intel_pipe_crc.c`.
-Licence: MIT, Copyright (c) 2006-2024 Intel Corporation; `i915_reg.h` also Copyright 2003 Tungsten Graphics, Inc. Each
-file's own header was checked; the notice is kept at the top of `idisp.cpp`. Nothing was taken from `i915_module.c`, the
-GVT files or the DRM core. `idisp_test.cpp` compares with values that i915 programmed on a real PC.
-
-## VMware's SVGA headers and OpenBSD vmt(4) (AnathemaFB, VMware's screen)
-
-`tools/m27/kext/AnathemaFB/svga_core.h` takes its register and command numbers from VMware's device header `svga_reg.h`
-(Copyright 1998-2021 VMware, Inc.; SPDX `GPL-2.0 OR MIT`, used under MIT). `vmrpc_core.h` takes the names of the screen's
-capabilities from `resolution-set.c` of VMware's SVGA Device Developer Kit (Copyright (C) 1998-2009 VMware, Inc.; MIT).
-The code is Anathema's own. The MIT notice of both:
-
-> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
-> documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
-> rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
-> persons to whom the Software is furnished to do so, subject to the following conditions:
->
-> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
-> Software.
->
-> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
-> WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-> OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-The message channel to the host in `vmrpc_core.h` follows OpenBSD `sys/dev/pv/vmt.c` revision 1.34 (ISC, Copyright (c)
-2007 David Crawshaw, Copyright (c) 2008 David Gwynne), whose notice is kept at the top of the file. Nothing was taken
-from open-vm-tools.
-
-## FreeBSD pvscsi(4) (AnathemaPVSCSI, VMware's paravirtual disk controller)
-
-`tools/m27/kext/AnathemaPVSCSI/src/pvscsireg.h` is FreeBSD's `sys/dev/vmware/pvscsi/pvscsi.h` (changed: the include, and the
-sizes are checked); `src/pvscsi.cpp` and `src/pvscsi.h` follow `sys/dev/vmware/pvscsi/pvscsi.c`. FreeBSD offers both as
-`BSD-2-Clause OR GPL-2.0`; they are used here under **BSD-2-Clause**. The IOKit side is Anathema's own. The notice, also at the
-top of the three files:
-
-> Copyright (c) 2018 VMware, Inc.
->
-> Redistribution and use in source and binary forms, with or without
-> modification, are permitted provided that the following conditions
-> are met:
->
->   * Redistributions of source code must retain the above copyright
->     notice, this list of conditions and the following disclaimer.
->
->   * Redistributions in binary form must reproduce the above copyright
->     notice, this list of conditions and the following disclaimer in
->     the documentation and/or other materials provided with the
->     distribution.
->
-> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-> "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-> LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-> A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-> OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-> SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-> LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-> DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-> THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-> (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-## FreeBSD vmx(4) (AnathemaVMX, VMware's vmxnet3 Ethernet)
-
-`tools/m27/kext/AnathemaVMX/if_vmxreg.h` is FreeBSD's `sys/dev/vmware/vmxnet3/if_vmxreg.h`, unchanged; `AnathemaVMX.cpp` follows
-its `if_vmx.c` (tree be7ed462ef97, 2026-12-23). Both came to FreeBSD from OpenBSD. ISC; `if_vmxreg.h` names only the first owner:
-
-> Copyright (c) 2013 Tsubai Masanari
-> Copyright (c) 2013 Bryan Venteicher
-> Copyright (c) 2018 Patrick Kelsey
->
-> Permission to use, copy, modify, and distribute this software for any
-> purpose with or without fee is hereby granted, provided that the above
-> copyright notice and this permission notice appear in all copies.
->
-> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
-> WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
-> MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
-> ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-> WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
-> ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
-> OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-
-## Monitor timings from Linux's drm_edid.c (shared/edid_timings.h)
-
-The numbers in `tools/m27/kext/shared/edid_timings.h` (VESA DMT, CTA-861) are from the tables of Linux's `drm_edid.c`, in
-OpenBSD's copy. MIT, Copyright (c) 2006 Luc Verhaegen, (c) 2007-2008 Intel Corporation (Jesse Barnes), 2010 Red Hat, Inc.; the
-notice is at the top of the file. `shared/edid_modes.h` uses them and is Anathema's own.
 
 ## OpenBSD axen(4) (AnathemaAXEN)
 
@@ -455,26 +272,12 @@ One hardware fact in `AnathemaHDA.cpp` (`eapdToVerb`) comes from Linux, `sound/h
 (GPL-2.0-or-later): on the Realtek codecs 10ec:0899, 0900, 0b00, 1168 and 1220, coefficient 7 bit 1 has to be clear for
 the EAPD verb to control the amplifier. No Linux code was copied; the code is Anathema's own.
 
-## FreeBSD snd_hda(4) (AnathemaHDA, sound over HDMI and DisplayPort)
-
-`tools/m27/kext/AnathemaHDA/hdmi.cpp` follows FreeBSD's `sys/dev/sound/pci/hda/hdaa.c` and `hda_reg.h` (BSD-2-Clause,
-src `main` of 2026-12-25; sha256 of the two files 53f6c0710dfd8b10..., bf42a38bc10590b6...) in how it reads a screen's
-description (ELD) and sets up the audio infoframe, the slots and the channel count; the file keeps their header. The
-rest of it, and `hdmi.h`, are Anathema's own.
-
-Copyright (c) 2006 Stephane E. Potvin; Copyright (c) 2006 Ariff Abdullah; Copyright (c) 2008-2012 Alexander Motin.
-
 ## OpenBSD dwiic_acpi (I2C controllers in ACPI mode)
 
 `tools/m27/kext/AnathemaI2CHID` follows OpenBSD's `sys/dev/acpi/dwiic_acpi.c` (rev 1.23, ISC; Copyright (c) 2015,
 2016 joshua stein) for the Haswell and Broadwell controllers in ACPI mode (`INT33C2`, `INT33C3`, `INT3432`,
 `INT3433`), the clock gate at 0x800, the bus timing from `SSCN` and `FMCN`, and a device's GpioInt
 interrupt; no code was copied from it.
-
-## FreeBSD vmd(4) (AnathemaVMD, NVMe drives behind Intel VMD)
-
-`tools/m27/kext/AnathemaVMD/vmd_chip.h` and `AnathemaVMD.cpp` follow FreeBSD's `sys/dev/vmd` (BSD-2-Clause, Copyright
-(c) 2021 Alexander Motin, 2019 Cisco Systems, Inc.). The notice and its conditions are in both files.
 
 ## OpenBSD amdgpio (AMD GPIO controller)
 
@@ -563,25 +366,6 @@ headers are carried unchanged, and the ported files say what was changed:
 
 `AnathemaMSK.cpp`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
 
-## OpenBSD rtsx(4), sdhc(4) and sdmmc(4) (AnathemaSD, SD card readers)
-
-`tools/m27/kext/AnathemaSD/` is a port of OpenBSD's card reader drivers. Every file taken from OpenBSD keeps its
-original copyright and licence header (ISC) and its `$OpenBSD$` revision line, followed by a note of what was changed:
-
-| File | From OpenBSD | Copyright |
-| --- | --- | --- |
-| `src/rtsx.cpp` | `sys/dev/ic/rtsx.c` 1.22; parts of `sys/dev/pci/rtsx_pci.c` 1.16 | Uwe Stuehler; Stefan Sperling |
-| `src/rtsx.h` | `sys/dev/ic/rtsxvar.h` 1.6 | Uwe Stuehler; Stefan Sperling |
-| `src/rtsxreg.h` | `sys/dev/ic/rtsxreg.h` 1.5, with the board's switch settings added | Uwe Stuehler; Stefan Sperling |
-| `src/sdhc.cpp` | `sys/dev/sdmmc/sdhc.c` 1.78; parts of `sys/dev/pci/sdhc_pci.c` 1.28 | Uwe Stuehler |
-| `src/sdhc.h` | `sys/dev/sdmmc/sdhcvar.h` 1.18 | Uwe Stuehler |
-| `src/sdhcreg.h` | `sys/dev/sdmmc/sdhcreg.h` 1.10, unchanged | Uwe Stuehler |
-| `src/sdcard.cpp` | `sys/dev/sdmmc/sdmmc_mem.c` 1.39; parts of `sdmmc.c` 1.62 | Uwe Stuehler |
-| `src/sdcard.h` | `sys/dev/sdmmc/sdmmcvar.h` 1.34 | Uwe Stuehler |
-| `src/sdmmcreg.h` | `sys/dev/sdmmc/sdmmcreg.h` 1.13, unchanged | Uwe Stuehler |
-
-`AnathemaSD.cpp`, `src/sd_os.h`, `info.c`, `kmod_glue.c`, `build.sh`, `Info.plist` and `tests/` are Anathema's own.
-
 ## OpenBSD re(4) (AnathemaRE, Realtek RTL8111/8168 Ethernet)
 
 `tools/m27/kext/AnathemaRE/` is a port of OpenBSD's re(4) driver. Every file taken from OpenBSD keeps its
@@ -662,52 +446,6 @@ Pyun YongHyeon (atphy.c, atphyreg.h). All rights reserved.
 A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the headers of
 `AnathemaALC.cpp` and `alc/if_alcreg.h`) in its documentation. No code from Linux's alx or from the GPL
 AtherosE2200Ethernet was used.
-## FreeBSD graid(8) (AnathemaRAID, Intel RST firmware RAID)
-
-`tools/m27/kext/AnathemaRAID/imsm.h` reads the metadata that Intel's RAID firmware leaves on its drives. The layout, the field
-names, the checksum and the place of a block in a stripe are taken over from FreeBSD src (https://github.com/freebsd/freebsd-src,
-commit cf678cafceedbc4029c506edec5c6f793ea26655): `sys/geom/raid/md_intel.c`, `tr_raid0.c` and `tr_raid1.c`. All three are
-BSD-2-Clause; the notice is kept in `imsm.h`. The other files of AnathemaRAID are our own (MIT).
-
-Copyright (c) 2010 Alexander Motin <mav@FreeBSD.org> (md_intel.c, tr_raid0.c, tr_raid1.c); Copyright (c) 2000 - 2008 Søren
-Schmidt <sos@FreeBSD.org> (md_intel.c). All rights reserved.
-
-A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the header of `imsm.h`) in
-its documentation. No code from mdadm or Linux's md was used.
-
-## FreeBSD iwmbtfw(8), rtlbtfw(8) and ath3kfw(8) (AnathemaBTFirmware)
-
-`tools/m27/kext/AnathemaBTFirmware/btfw.c`, `btfw_intel.c` and `btfw_rtl.c` follow FreeBSD's
-`usr.sbin/bluetooth/iwmbtfw` and `usr.sbin/bluetooth/rtlbtfw` at revision cf678cafceedbc4029c506edec5c6f793ea26655
-(BSD-2-Clause, Copyright (c) 2013 Adrian Chadd, 2019 Vladimir Kondratyev, 2023 Future Crew LLC). The notices are kept
-at the top of the files. The IOKit side is Anathema's own.
-`btfw_mtk.c` is a port of `drivers/bluetooth/btmtk.c` and `btmtk.h` of Linux 7.4 (both `SPDX-License-Identifier: ISC`,
-Copyright (c) 2021 MediaTek Inc.; sha256 b748e802744cfe79374260fd8422aee86324c7ddf6f13a7bc7e1949273f8fc9a and
-5366c461f575ed88dd2bd8aae317e11134fd1720067e751dd4189b578d6b266b); the notice is at the top of the file. No GPL file of
-that folder was used. `btfw_qca.c` follows FreeBSD's `usr.sbin/bluetooth/ath3kfw`: `ath3k_hw.c` (sha256
-2475722476d62d4d625f90da92eab784c6f25d684ed92028a789bd5bb43ad5e4), whose notice (Copyright (c) 2013 Adrian
-Chadd) is at the top of the file, and `main.c` (sha256 d4398bc3ad606b908e5be3d7bf5c86458be42f30abdfae3167d6c0737e3eb392)
-with its list of USB ids. Its licence asks for more than BSD-2-Clause does; for programs without their source:
-
-> Redistributions in binary form must reproduce at minimum a disclaimer similar to the "NO WARRANTY" disclaimer below
-> ("Disclaimer") and any redistribution must be conditioned upon including a substantially similar Disclaimer requirement
-> for further binary redistribution.
-
-> NO WARRANTY
->
-> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS ``AS IS'' AND ANY EXPRESS OR IMPLIED
-> WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF NONINFRINGEMENT, MERCHANTIBILITY AND FITNESS
-> FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR
-> SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-> WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
-> USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
-
-So whoever passes AnathemaBTFirmware.kext on passes this section on with it.
-MediaTek's USB ids are from usb.ids 2026.12.25 (GPL-2+ or BSD-3-Clause) and FreeBSD's `ng_ubt.c` (BSD-2-Clause, Copyright (c)
-2001-2009 Maksim Yevmenkin). The firmware files are in no build: the person's PC fetches
-them from linux-firmware after the question about their licence (`crates/anathema-core/data/firmware.json`).
-
 ## Cranelift (m27aot's experimental backend)
 
 `tools/m27/aot` can be built with the cargo feature `cranelift` (off by default). It then links Cranelift 0.138
@@ -742,122 +480,6 @@ translator uses; Apache-2.0 WITH LLVM-exception, the same LLVM `build-vulkan.sh`
 SPIRV-Headers vulkan-sdk-1.4.335.0 (https://github.com/KhronosGroup/SPIRV-Headers, MIT), which `build-macos.sh`
 fetches at that tag and checks against its SHA-256. The bundle carries both licence texts in
 `Contents/Resources/LICENSES`; a copy of it must keep them. The Metal layer's own code is MIT.
-
-## NVK, Mesa's Vulkan driver for NVIDIA GPUs (tools/m27/kext/NVClean/tools/nvk)
-
-`build.sh` there fetches Mesa at commit 41b693e0d018 (https://mesa3d.org) and builds `libvulkan_nouveau.dylib` with our four
-patches (`patches/`, MIT, to MIT files). No source of Mesa is in this repository except as context lines of the patches. An
-installer's bundle that ships NVClean carries the result as `anathema-nvk-macos-x86_64.tar.gz`. What the library was compiled
-from, by the compilers' own record of the files they read (`package.py licences` repeats it at every build and stops at a
-file under the GPL alone, or whose licence it doesn't know):
-
-- Mesa's files: MIT, nearly all; the Khronos Vulkan headers Apache-2.0 OR MIT; four Khronos and Android headers Apache-2.0;
-  `src/c11` (three files) BSL-1.0; `src/util/softfloat.[ch]` BSD-3-Clause; `src/util/xxhash.h` BSD-2-Clause;
-  `src/util/blake3` CC0-1.0 OR Apache-2.0; `include/GLES3/gl3ext.h` SGI-B-2.0. 43 files have no licence line; Mesa's
-  `docs/license.rst` puts them under MIT.
-- Rust crates that Mesa names: rustc-hash 2.1.1 (Apache-2.0 OR MIT) in the library; paste 1.0.14, proc-macro2 1.0.86, quote 1.0.35,
-  syn 2.0.87 (MIT OR Apache-2.0) and unicode-ident 1.0.12 ((MIT OR Apache-2.0) AND Unicode-DFS-2016) only run while it is built.
-- Rust 1.99.1's standard library (MIT OR Apache-2.0), linked in.
-- Used to build, not in the result: Debian's compilers, macOS's C headers from Apple's open source releases (APSL) and LLVM's
-  C++ headers (Apache-2.0 WITH LLVM-exception), both as Zig 0.17.1 carries them.
-
-The licence texts are in the tarball and are installed to `/Library/Anathema/Vulkan/LICENSES/nvk`; a copy of the library must
-keep them.
-
-## hasvk, Mesa's Vulkan driver for Intel's 4th generation Core processors (tools/m27/hasvk)
-
-`build.sh` there fetches Mesa at commit 6ba18dfde6c2 (https://mesa3d.org) and builds `libvulkan_intel_hasvk.dylib` with our
-24 patches (`patches/`, MIT, to MIT files) and patch 0004 of NVK's. An installer's bundle that ships AnathemaHSW carries the
-result as `anathema-hasvk-macos-x86_64.tar.gz`. What it was compiled from (the same check as NVK's):
-
-- Mesa's files: MIT, nearly all; those listed for NVK under Apache-2.0, BSL-1.0, BSD-3-Clause, BSD-2-Clause, CC0-1.0 OR Apache-2.0
-  and SGI-B-2.0; `src/intel/compiler/elk/elk_disasm.c` HPND-sell-variant; `include/drm-uapi/dma-buf.h` GPL-2.0 WITH
-  Linux-syscall-note, an interface header. 68 files have no licence line (lists of chips, registers and counters, mostly); Mesa's
-  `docs/license.rst` puts them under MIT.
-- No Rust, no crates. Used to build, not in the result: the same as for NVK.
-
-The licence texts are in the tarball and are installed to `/Library/Anathema/Vulkan/LICENSES/hasvk`; a copy of the library must
-keep them.
-
-## amdgpu, FreeBSD's drm-kmod and LinuxKPI, and AMD's firmware (AnathemaRadeon)
-
-AnathemaRadeon itself is by BluePhi09 (its beginning, [#343](https://github.com/summythq/anathema/pull/343)) and goldenarmyrebel
-([#350](https://github.com/summythq/anathema/pull/350)), with Anathema's work on Vega chips on top; MIT like the rest.
-
-`tools/m27/kext/AnathemaRadeon/build.sh` builds amdgpu from https://github.com/freebsd/drm-kmod at commit a6dd136bda18 on files of
-https://github.com/freebsd/freebsd-src at commit be7ed462ef97 and on our own layer (MIT). Neither is in this repository. amdgpu is
-Copyright Advanced Micro Devices, Inc. and others, MIT; FreeBSD's files are BSD-2-Clause and BSD-3-Clause, some of drm-kmod's
-"GPL-2.0 OR MIT", used under MIT. The build reads the licence of every file the compiler opened and stops at one that is GPL only.
-
-The kext carries AMD's firmware for the Ryzen 5000 processors' graphics (`amdgpu/green_sardine_*.bin` of linux-firmware 20261019),
-unchanged; it is not in this repository. AMD's notice, which is in the kext too (`Contents/Resources/LICENSE.amdgpu`):
-
-```
-Copyright (C) 2024  Advanced Micro Devices, Inc. All rights reserved.
-
-REDISTRIBUTION: Permission is hereby granted, free of any license fees,
-to any person obtaining a copy of this microcode (the "Software"), to
-install, reproduce, copy and distribute copies, in binary form only, of
-the Software and to permit persons to whom the Software is provided to
-do the same, provided that the following conditions are met:
-
-No reverse engineering, decompilation, or disassembly of this Software
-is permitted.
-
-Redistributions must reproduce the above copyright notice, this
-permission notice, and the following disclaimers and notices in the
-Software documentation and/or other materials provided with the
-Software.
-
-DISCLAIMER: THE USE OF THE SOFTWARE IS AT YOUR SOLE RISK.  THE SOFTWARE
-IS PROVIDED "AS IS" AND WITHOUT WARRANTY OF ANY KIND AND COPYRIGHT
-HOLDER AND ITS LICENSORS EXPRESSLY DISCLAIM ALL WARRANTIES, EXPRESS AND
-IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
-COPYRIGHT HOLDER AND ITS LICENSORS DO NOT WARRANT THAT THE SOFTWARE WILL
-MEET YOUR REQUIREMENTS, OR THAT THE OPERATION OF THE SOFTWARE WILL BE
-UNINTERRUPTED OR ERROR-FREE.  THE ENTIRE RISK ASSOCIATED WITH THE USE OF
-THE SOFTWARE IS ASSUMED BY YOU.  FURTHERMORE, COPYRIGHT HOLDER AND ITS
-LICENSORS DO NOT WARRANT OR MAKE ANY REPRESENTATIONS REGARDING THE USE
-OR THE RESULTS OF THE USE OF THE SOFTWARE IN TERMS OF ITS CORRECTNESS,
-ACCURACY, RELIABILITY, CURRENTNESS, OR OTHERWISE.
-
-DISCLAIMER: UNDER NO CIRCUMSTANCES INCLUDING NEGLIGENCE, SHALL COPYRIGHT
-HOLDER AND ITS LICENSORS OR ITS DIRECTORS, OFFICERS, EMPLOYEES OR AGENTS
-("AUTHORIZED REPRESENTATIVES") BE LIABLE FOR ANY INCIDENTAL, INDIRECT,
-SPECIAL OR CONSEQUENTIAL DAMAGES (INCLUDING DAMAGES FOR LOSS OF BUSINESS
-PROFITS, BUSINESS INTERRUPTION, LOSS OF BUSINESS INFORMATION, AND THE
-LIKE) ARISING OUT OF THE USE, MISUSE OR INABILITY TO USE THE SOFTWARE,
-BREACH OR DEFAULT, INCLUDING THOSE ARISING FROM INFRINGEMENT OR ALLEGED
-INFRINGEMENT OF ANY PATENT, TRADEMARK, COPYRIGHT OR OTHER INTELLECTUAL
-PROPERTY RIGHT EVEN IF COPYRIGHT HOLDER AND ITS AUTHORIZED
-REPRESENTATIVES HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.  IN
-NO EVENT SHALL COPYRIGHT HOLDER OR ITS AUTHORIZED REPRESENTATIVES TOTAL
-LIABILITY FOR ALL DAMAGES, LOSSES, AND CAUSES OF ACTION (WHETHER IN
-CONTRACT, TORT (INCLUDING NEGLIGENCE) OR OTHERWISE) EXCEED THE AMOUNT OF
-US$10.
-
-Notice:  The Software is subject to United States export laws and
-regulations.  You agree to comply with all domestic and international
-export laws and regulations that apply to the Software, including but
-not limited to the Export Administration Regulations administered by the
-U.S. Department of Commerce and International Traffic in Arm Regulations
-administered by the U.S. Department of State.  These laws include
-restrictions on destinations, end users and end use.
-```
-
-## RADV, Mesa's Vulkan driver for AMD's graphics chips (tools/m27/kext/AnathemaRadeon/user)
-
-`build-radv.sh` there fetches Mesa 26.3.1 (https://mesa3d.org) and libdrm 2.4.134 (https://dri.freedesktop.org/libdrm) and builds
-`libvulkan_radeon.dylib`, with libdrm inside, with our two patches (`patches/`, MIT, to MIT files) and patch 0004 of NVK's. An
-installer's bundle that ships AnathemaRadeon carries the result as `anathema-radv-macos-x86_64.tar.gz`. What it was compiled from
-(the same check as NVK's): Mesa's files: MIT, nearly all; the others are under Apache-2.0, BSL-1.0, BSD-2-Clause, BSD-3-Clause,
-CC0-1.0 OR Apache-2.0 and SGI-B-2.0; `include/drm-uapi/dma-buf.h` GPL-2.0 WITH Linux-syscall-note, an interface header; 31 files have no
-licence line (lists of registers, mostly); Mesa's `docs/license.rst` puts them under MIT. libdrm's: MIT.
-
-The licence texts are in the tarball and are installed to `/Library/Anathema/Vulkan/LICENSES/radv`; a copy of the library must
-keep them.
-
 ## NVIDIA open GPU kernel modules and GSP firmware (NVClean)
 
 `tools/m27/kext/NVClean` builds NVIDIA's open GPU kernel modules (https://github.com/NVIDIA/open-gpu-kernel-modules,
@@ -871,59 +493,6 @@ kernels distributed under an OSI-approved open source licence, with the binaries
 the Agreement provided to each recipient. Owner policy for Anathema: **builds we distribute contain no NVIDIA firmware**
 (`NVC_NO_FIRMWARE=1`); the installer fetches it on the user's own machine at install time, pinned by SHA-256, and shows
 NVIDIA's licence, as it does for Apple's files. Local builds for one's own machines may embed it (the default).
-
-## OpenCorePkg's macserial and GenSMBIOS (the generated Mac identity)
-
-`crates/anathema-xboot/src/macid.rs` (the optional identity, off unless asked for in the installer) takes from
-OpenCorePkg (https://github.com/acidanthera/OpenCorePkg, `Utilities/macserial`, BSD-3-Clause): the field layout and
-encoding of serials and board serials and the board serial's checksum (`FORMAT.md`, `macserial.c`), its `MLBBlock1`
-to `MLBBlock3` tables (without the one entry with an O), and the iMac20,1 model data (board-id, product codes, board
-codes, years, the example serial's location). From GenSMBIOS (https://github.com/corpnewt/GenSMBIOS, MIT): a few
-entries of `Scripts/prefix.json` (Apple's network address prefixes) and the idea of putting one in front of the ROM
-value. Nothing of either is run or shipped as a program.
-
-OpenCorePkg's notice:
-
-    Copyright (c) 2016-2017, The HermitCrabs Lab
-    Copyright (c) 2016-2020, Download-Fritz
-    Copyright (c) 2017-2020, savvas
-    Copyright (c) 2016-2020, vit9696
-
-    All rights reserved.
-
-    Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
-
-    1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
-
-    2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
-
-    3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
-
-    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-GenSMBIOS's notice:
-
-    MIT License
-
-    Copyright (c) 2018 CorpNewt
-
-    Permission is hereby granted, free of charge, to any person obtaining a copy
-    of this software and associated documentation files (the "Software"), to deal
-    in the Software without restriction, including without limitation the rights
-    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-    copies of the Software, and to permit persons to whom the Software is
-    furnished to do so, subject to the following conditions:
-
-    The above copyright notice and this permission notice shall be included in all
-    copies or substantial portions of the Software.
-
-    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-    SOFTWARE.
 
 ## Graphical installer (tools/m27/gui)
 
@@ -965,7 +534,6 @@ calls.
 | wireless-regdb | 2026.09.03 | ISC | the regulatory database |
 | libnl | 3.12.0 | LGPL-2.1+ | netlink for wpa_supplicant and iw |
 | OpenSSL | 3.5.10 | Apache-2.0 | cryptography for wpa_supplicant |
-| ca-certificates (the Mozilla CA list) | 20260816+nmu1 | MPL-2.0 (the data; the package's GPL-2.0+ script is not shipped) | the public certificate authorities a Wi-Fi sign-in server is checked against |
 | zlib | 1.4 | Zlib | kmod |
 | b43-fwcutter | 019 | BSD-2-Clause | extracts Broadcom firmware on the user's PC (see below) |
 | usbmuxd | git 78a75a31 (after 1.1.1) | GPL-2.0 or GPL-3.0 | pairs with an iPhone ("Trust This Computer?") so it shares its connection over USB; run as its own program, started at boot |
@@ -983,10 +551,6 @@ image, unmodified, built by Buildroot from the project's releases (pinned by has
 The installer does not link them and does not call into them: usbmuxd runs beside it and the kernel's ipheth driver
 does the rest. Their licence texts and sources go out with the image like the kernel's and busybox's.
 
-**Certificate authorities.** The data is unmodified. A notice with the licence and where the source is ships on the
-stick and in the image (`image/licenses/ca-certificates.txt`), and `certdata.txt` goes into the licence archive
-(`image/licence-archive.py`).
-
 **Firmware.** Only files that a built network or storage driver declares, that linux-firmware carries and that
 Ubuntu ships are taken (`image/board/firmware.py`); the image build fails if one is missing. The licence file
 WHENCE names for each goes onto the stick and into the image.
@@ -998,63 +562,3 @@ Chips that only Broadcom's `wl` driver supports are named as not supported.
 
 **Not taken:** firmware for ipw2100, ipw2200, zd1211rw and cassini is in no linux-firmware release; these four
 drivers are built but their adapters will not start (listed as known gaps by the build check).
-
-## Linux i915, as OpenBSD carries it (AnathemaHSW, Haswell 3D engine)
-
-`tools/m27/kext/AnathemaHSW/hgt.cpp` and `hgt_regs.h` are a rewrite of parts of Linux's i915 driver for Anathema, taken from
-OpenBSD's copy (openbsd/src f7752989, `sys/dev/pci/drm/i915`). Files used: `gt/intel_ring_submission.c`, `gt/gen6_ppgtt.c`,
-`gt/gen6_engine_cs.c`, `gt/intel_engine_cs.c`, `gt/intel_ggtt.c`, `gt/intel_gtt.h`, `gt/intel_gt.c`, `gt/intel_reset.c`,
-`gt/intel_workarounds.c`, `gt/intel_engine_regs.h`, `gt/intel_gt_regs.h`, `gt/intel_gpu_commands.h`, `intel_clock_gating.c`,
-`intel_uncore.c`, `gt/intel_rps.c` (clock), `gt/intel_ggtt_fencing.c` and `i915_reg.h`; `hgt_parse.cpp` follows `i915_cmd_parser.c` (Copyright (c) 2013 Intel
-Corporation) and takes command lengths from Mesa's `src/intel/genxml` (MIT, Copyright (C) 2016 Intel Corporation). Licence: MIT, Copyright (c) 2003-2023 Intel Corporation; `i915_reg.h` also Copyright 2003
-Tungsten Graphics, Inc. Each file's own header was checked; the notice is at the
-top of `hgt.cpp`. Nothing was taken from `i915_module.c` or the GVT files.
-
-## OpenBSD uhci(4) and ohci(4) (AnathemaUSB1)
-
-`tools/m27/kext/AnathemaUSB1/usb1.h` and `usb1_dev.h` port the controller parts of OpenBSD `sys/dev/usb/uhci.c` and
-`ohci.c` (start-up, schedules, transfers, port resets); the hub, HID and IOKit sides are Anathema's own.
-`uhcireg.h` (revision 1.16) and `ohcireg.h` (revision 1.14) are OpenBSD's files with their headers kept. All of it is
-BSD-2-Clause, Copyright (c) 1998, 2004, 2005 The NetBSD Foundation, Inc., from code contributed by Lennart
-Augustsson at Carlstedt Research & Technology; the notice is at the top of `uhcireg.h` and `ohcireg.h`.
-
-## Trackpad reports (AnathemaI2CHID)
-
-`tools/m27/kext/AnathemaI2CHID/apple_trackpad.h` is BluePhi09's ([anathema-drivers #3](https://github.com/summythq/anathema-drivers/pull/3)),
-made from goldenarmyrebel's `ZenTrackpad.h` ([#396](https://github.com/summythq/anathema/pull/396)). The values of feature reports D0, A1,
-D3 and 7F are those a Magic Trackpad 2 gives, as VoodooInput's emulation of it does.
-
-## Graphics card names (AnathemaACPIPlatform)
-
-`tools/m27/kext/AnathemaACPIPlatform/gpu_names_table.h` is made by `gen_gpu_names.py` beside it, from names only:
-
-- Intel: Mesa 26's `include/pci_ids/{iris,crocus,i915,i830}_pci_ids.h`. MIT, Copyright the Mesa authors (Intel Corporation
-  and others).
-- AMD by revision: libdrm 2.4.134's `data/amdgpu.ids`. MIT, Copyright the libdrm authors (Advanced Micro Devices, Inc.
-  and others).
-- NVIDIA and other AMD cards: the PCI ID Project's `pci.ids` (version 2026.12.03, https://pci-ids.ucw.cz/), which may be
-  used under the GNU GPL 2 or later or the 3-clause BSD license; Anathema takes it under the BSD license.
-  Copyright (c) Martin Mares and Albert Pool.
-
-MIT (Mesa, libdrm): Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
-associated documentation files (the "Software"), to deal in the Software without restriction, including without
-limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software,
-and to permit persons to whom the Software is furnished to do so, subject to the following conditions: the above
-copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
-WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-3-clause BSD (pci.ids): Redistribution and use in source and binary forms, with or without modification, are permitted
-provided that the following conditions are met: (1) redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer; (2) redistributions in binary form must reproduce them in
-the documentation and/or other materials provided with the distribution; (3) neither the name of the copyright holder
-nor the names of its contributors may be used to endorse or promote products derived from this software without
-specific prior written permission. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
-EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
-INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
-OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

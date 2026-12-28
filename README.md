@@ -47,9 +47,9 @@ Project founder riftaway7-code continues to lead development under the [summythq
 As of December 24, 2026:
 
 1. The installer is in beta. You can get the 0.1.x [releases](https://github.com/summythq/anathema/releases): a USB drive installs macOS 27.3 (26C62) on a PC, and macOS comes straight from Apple.
-2. Complete installs on real PCs have worked with 0.1.0 and 0.1.1, and on a Dell XPS 8700 with a candidate of 0.1.2. 0.2.0 has not been installed on any PC yet. Other PCs stop while macOS starts, above all with newer and low-power Intel processors.
-3. Graphics are not accelerated on most PCs. The installer has a new driver for some NVIDIA RTX 30 and RTX 50 cards, NVClean. It needs NVIDIA's firmware, which the installer offers to download; without it the desktop is drawn without the card. NVClean was started by m1guelkx, developed with destinal.
-4. Built-in Wi-Fi is new and slow, for [some cards](docs/hardware.md#wi-fi) only; earlier builds of the drivers have joined networks on real PCs, this one has not run on one. It needs the maker's firmware, which the installer offers to download. Five kinds of wired cards have new drivers that have only met emulated ones. Drivers for many built-in laptop keyboards and touchpads are included, but we have tried this version's drivers only on simulated laptops. The new start menu, which keeps your other system starting first, has not been tried on a real PC with Windows.
+2. Complete installs on real PCs have worked with 0.1.0 and 0.1.1, and on a Dell XPS 8700 with a candidate of 0.1.2. 0.1.3 has only been installed in virtual machines so far. Other PCs stop while macOS starts, above all with low-power Intel processors; the new start code for 11th to 14th generation Intel chips has not been tried on a real PC.
+3. Graphics are not accelerated with the installer on most PCs. NVClean, for NVIDIA cards, draws the whole desktop in test starts and is not ready for everyone. It was started by m1guelkx, developed with destinal.
+4. Built-in Wi-Fi is new and slow, for [some cards](docs/hardware.md#wi-fi-cards) only; earlier builds of the drivers have joined networks on real PCs, the 0.1.3 build has not run on one. Drivers for many built-in laptop keyboards and touchpads are included, but we have tried this version's drivers only on simulated laptops. The new start menu, which keeps your other system starting first, has not been tried on a real PC with Windows.
 5. Programs that put a sandbox on themselves, such as browsers' page processes and Electron apps, are now held to it. The app sandbox, privacy permissions and signature checks still don't protect you as on a Mac. Use it for testing only.
 
 Read [before you install](docs/troubleshooting.md#stay-safe-while-you-use-this-beta), [which PCs work](docs/hardware.md), [what to do when something goes wrong](docs/troubleshooting.md) and [how the PC decides what starts](docs/start-menu.md). [PROGRESS.md](PROGRESS.md) is the engineering log, and the [release checklist](docs/release-checklist.md) says how a version goes out.
@@ -86,7 +86,6 @@ The build produces `target/x86_64-unknown-uefi/release/anathema-xboot.efi`. Thes
 ## Try it / help
 
 * 🔌 Test on real hardware: get the installer from the [releases](https://github.com/summythq/anathema/releases) and see the [hardware list](docs/hardware.md). Developer builds are covered by the [install guide](docs/install.md). Ask for help in the Discord `#hardware-support` channel and file structured reports in `#hardware-reports`.
-* 🖥️ Work on the graphics drivers: [docs/gpu-development.md](docs/gpu-development.md)
 * 🛠️ Pick a task from [PROGRESS.md](PROGRESS.md) and say so in `dev-talk`.
 * 📦 Keep Apple software out of the repository. Build inputs depend on the pipeline you use.
 

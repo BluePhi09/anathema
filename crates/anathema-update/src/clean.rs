@@ -62,56 +62,6 @@ fn regex(pattern: &str) -> Result<Regex, String> {
     Regex::new(pattern).map_err(|e| e.to_string())
 }
 
-/// A wider pattern without look arounds and back references: where it finds nothing, the rule cannot match either.
-/// Look arounds only ever narrow a match, and the one back reference repeats a `[:-]`. Such a pattern runs on the
-/// engine's fast path, which matters: in the translated helper the rules alone took the app's whole 30 seconds.
-fn widened(pattern: &str) -> String {
-    let chars: Vec<char> = pattern.replace(r"\1", "[:-]").chars().collect();
-    let mut out = String::new();
-    // how deep inside a look around's own brackets, and inside a character class
-    let (mut skip, mut class, mut i) = (0, false, 0);
-    while i < chars.len() {
-        let c = chars[i];
-        let mut n = 1;
-        if c == '\\' {
-            n = 2;
-        } else if class {
-            class = c != ']';
-        } else if c == '[' {
-            class = true;
-        } else if c == '(' {
-            let head: String = chars[i..].iter().take(4).collect();
-            if skip > 0 || ["(?=", "(?!", "(?<=", "(?<!"].iter().any(|h| head.starts_with(h)) {
-                skip += 1;
-            }
-        } else if c == ')' && skip > 0 {
-            skip -= 1;
-            i += 1;
-            continue;
-        }
-        if skip == 0 {
-            out.extend(chars[i..].iter().take(n));
-        }
-        i += n;
-    }
-    out
-}
-
-/// A rule and the quick question that comes before it.
-struct Rule {
-    quick: Regex,
-    full: Regex,
-}
-
-impl Rule {
-    fn new(pattern: &str) -> Result<Rule, String> {
-        Ok(Rule { quick: regex(&widened(pattern))?, full: regex(pattern)? })
-    }
-    fn hopeless(&self, text: &str) -> Result<bool, String> {
-        Ok(!self.quick.is_match(text).map_err(|e| e.to_string())?)
-    }
-}
-
 /// Replaces every match. An engine that gives up is an error, so that nothing half cleaned gets out.
 fn replace(text: &str, re: &Regex, with: impl Fn(&Captures) -> String) -> Result<String, String> {
     let mut out = String::new();
@@ -127,31 +77,28 @@ fn replace(text: &str, re: &Regex, with: impl Fn(&Captures) -> String) -> Result
     Ok(out)
 }
 
-fn expand(text: &str, rule: &Rule, with: &str) -> Result<String, String> {
-    if rule.hopeless(text)? {
-        return Ok(text.to_string());
-    }
-    replace(text, &rule.full, |c| {
+fn expand(text: &str, re: &Regex, with: &str) -> Result<String, String> {
+    replace(text, re, |c| {
         let mut out = String::new();
         c.expand(with, &mut out);
         out
     })
 }
 
-fn literal(word: &str) -> Result<Rule, String> {
-    Rule::new(&format!("(?i){}", fancy_regex::escape(word)))
+fn literal(word: &str) -> Result<Regex, String> {
+    regex(&format!("(?i){}", fancy_regex::escape(word)))
 }
 
 /// The rules, compiled once for a whole log. Each line is cleaned by itself: every rule is about one line, and the
 /// engine gives up on very long texts.
 pub struct Cleaner {
-    before: Vec<(Rule, &'static str)>,
+    before: Vec<(Regex, &'static str)>,
     talks: Regex,
-    double: Rule,
-    single: Rule,
-    patterns: Vec<(Rule, &'static str)>,
-    ipv6: Rule,
-    names: Vec<Rule>,
+    double: Regex,
+    single: Regex,
+    patterns: Vec<(Regex, &'static str)>,
+    ipv6: Regex,
+    names: Vec<Regex>,
 }
 
 impl Cleaner {
@@ -170,11 +117,11 @@ impl Cleaner {
             before.push((literal(&computer)?, "[computer name]"));
         }
         for (pattern, with) in paths() {
-            before.push((Rule::new(&pattern)?, with));
+            before.push((regex(&pattern)?, with));
         }
         let mut patterns = Vec::new();
         for (pattern, with) in PATTERNS {
-            patterns.push((Rule::new(pattern)?, *with));
+            patterns.push((regex(pattern)?, *with));
         }
         // whole words only, and two letter names must match the case too
         let words: Vec<String> = known
@@ -186,7 +133,7 @@ impl Cleaner {
         let mut names = Vec::new();
         for w in longest_first(&words, 2) {
             let flags = if w.chars().count() >= 3 { "(?i)" } else { "" };
-            names.push(Rule::new(&format!(
+            names.push(regex(&format!(
                 r"{flags}(?<![\p{{L}}\p{{N}}\[]){}(?![\p{{L}}\p{{N}}])",
                 fancy_regex::escape(&w)
             ))?);
@@ -194,10 +141,10 @@ impl Cleaner {
         Ok(Cleaner {
             before,
             talks: regex(r"(?i)wi-?fi\b|wlan\d|wlp\d|ssid|airport\b|hotspot|\bjoin(?:ing|ed)?\b|is no longer in range")?,
-            double: Rule::new(r#""(?!\[)[^"\n]*""#)?,
-            single: Rule::new(r"(?<![\p{L}])'(?!\[)[^'\n]*'(?![\p{L}])")?,
+            double: regex(r#""(?!\[)[^"\n]*""#)?,
+            single: regex(r"(?<![\p{L}])'(?!\[)[^'\n]*'(?![\p{L}])")?,
             patterns,
-            ipv6: Rule::new(r"(?<![\p{L}\p{N}_:.])[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}(?:%[a-z0-9]+)?(?![\p{L}\p{N}_:])")?,
+            ipv6: regex(r"(?<![\p{L}\p{N}_:.])[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}(?:%[a-z0-9]+)?(?![\p{L}\p{N}_:])")?,
             names,
         })
     }
@@ -217,15 +164,13 @@ impl Cleaner {
             s = expand(&s, re, with)?;
         }
         // eight groups, or a "::" with a digit somewhere: a time and a C++ name are neither
-        if !self.ipv6.hopeless(&s)? {
-            s = replace(&s, &self.ipv6.full, |c| {
-                let t = c.get(0).map_or("", |m| m.as_str());
-                let groups: Vec<&str> = t.split('%').next().unwrap_or("").split(':').collect();
-                let full = groups.len() == 8 && groups.iter().all(|g| !g.is_empty());
-                let short = t.contains("::") && t.chars().any(|c| c.is_ascii_digit());
-                if full || short { "[network address]".into() } else { t.into() }
-            })?;
-        }
+        s = replace(&s, &self.ipv6, |c| {
+            let t = c.get(0).map_or("", |m| m.as_str());
+            let groups: Vec<&str> = t.split('%').next().unwrap_or("").split(':').collect();
+            let full = groups.len() == 8 && groups.iter().all(|g| !g.is_empty());
+            let short = t.contains("::") && t.chars().any(|c| c.is_ascii_digit());
+            if full || short { "[network address]".into() } else { t.into() }
+        })?;
         for re in &self.names {
             s = expand(&s, re, "[name]")?;
         }
@@ -297,31 +242,4 @@ pub fn known(root: &Path) -> Known {
         }
     }
     k
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The quick question may only ever say "no" where the rule itself says "no".
-    #[test]
-    fn no_rule_matches_where_its_quick_question_says_it_cannot() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/private.json")).unwrap();
-        let mut lines: Vec<String> = fixture["lines"].as_str().unwrap().split('\n').map(String::from).collect();
-        lines.extend(fixture["keep"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()));
-        let who = Known { users: vec!["jdoe".into(), "Jane Quimby Doe".into()], computers: vec!["Janes-Mac-Pro".into()], serials: vec!["S4EVNF0M812345".into()] };
-        let c = Cleaner::new(&who).unwrap();
-        let rules: Vec<&Rule> = c.before.iter().chain(&c.patterns).map(|r| &r.0).chain([&c.double, &c.single, &c.ipv6]).chain(&c.names).collect();
-        let mut matched = vec![false; rules.len()];
-        for line in &lines {
-            for (i, r) in rules.iter().enumerate() {
-                if r.full.is_match(line).unwrap() {
-                    matched[i] = true;
-                    assert!(!r.hopeless(line).unwrap(), "{} misses {line}", r.quick.as_str());
-                }
-            }
-        }
-        assert!(matched.iter().filter(|m| **m).count() > rules.len() * 3 / 4, "the made-up lines no longer reach the rules");
-        assert_eq!(widened(r"(?<![0-9a-f:-])[0-9a-f]{2}([:-])(?:[0-9a-f]{2}\1){4}(?!\.?\d|(x))y"), r"[0-9a-f]{2}([:-])(?:[0-9a-f]{2}[:-]){4}y");
-    }
 }

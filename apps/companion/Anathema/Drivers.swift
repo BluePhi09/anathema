@@ -66,20 +66,13 @@ struct DriverNotice: Equatable {
     let code, name: String
     /// Why it was turned off, when that's known.
     var reason: String?
-    /// The names of the others the same happened to.
-    var more: [String] = []
 
     var sentence: String? {
-        let one = more.isEmpty
-        let names = ([name] + more).formatted(.list(type: .and))
-        return switch code {
+        switch code {
         case "trial-failed": "This PC didn't start with \(name), so the driver is off."
-        case "off-bad-starts": "This PC had trouble starting twice, so \(names) \(one ? "is" : "are") off."
+        case "off-bad-starts": "This PC had trouble starting twice, so \(name) is off."
         case "off-after-update":
-            reason == "parts-other" ? "The update turned off \(names)." : "The update turned off \(names), because \(one ? "it doesn't" : "they don't") fit the new version."
-        case "set-aside":
-            one ? "Anathema now comes with its own driver in place of \(names), so the one you added is off."
-                : "Anathema now comes with its own drivers in place of \(names), so the ones you added are off."
+            reason == "parts-other" ? "The update turned off \(name)." : "The update turned off \(name), because it doesn't fit the new version."
         case "trial-over": "The trial of \(name) is over. Nobody chose to keep it, so it is off."
         case "rejoined": "The drivers you added are ready for the new version. They are back after a restart."
         default: nil
@@ -172,15 +165,11 @@ struct AddedDriver: Identifiable, Equatable {
         case trialFailed
         /// An update turned it off.
         case offAfterUpdate
-        /// An update brought Anathema's own driver for the same part, as new or newer. Nothing is wrong.
-        case setAside
         /// Off for a reason this app doesn't know.
         case off
 
         /// Listed, not in use.
-        var isOff: Bool { [.leftOut, .trialOver, .trialFailed, .offAfterUpdate, .setAside, .off].contains(self) }
-        /// Off because something went wrong or was left undone.
-        var isTrouble: Bool { isOff && self != .setAside }
+        var isOff: Bool { [.leftOut, .trialOver, .trialFailed, .offAfterUpdate, .off].contains(self) }
     }
     var id: String { file.identifier }
     let file: DriverFile
@@ -202,7 +191,6 @@ struct AddedDriver: Identifiable, Equatable {
         case .offAfterUpdate:
             if let reason, let why = DriverRefusal.sentences[reason] { "Off since the last update. \(why)" }
             else { "Off since the last update. To try it again, add the file again." }
-        case .setAside: "Off, because Anathema now comes with its own driver for this."
         case .off: "Off."
         }
     }

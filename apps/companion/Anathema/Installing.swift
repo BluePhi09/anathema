@@ -10,73 +10,23 @@ struct Installing {
     var lastResult: () -> LastResult?
     /// The system version the last update replaced, when it can be put back.
     var earlier: () -> String?
-    var earlierHasOwnPasswords: () -> Bool = { false }
-    var needsAdministrator: () -> Bool = { false }
-    /// The rest of an update of the whole system: its room, its last step, and finding one that was begun.
-    var roomToFree: (Newer) -> Int64? = { _ in nil }
-    var place: (String, String, @escaping @Sendable (InstallStep) async -> Void) async -> InstallEnd = { _, _, _ in .paused }
-    var resume: (String, @escaping @Sendable (InstallStep) async -> Void) async -> InstallEnd? = { _, _ in nil }
-    var stopMaking: () -> Bool = { false }
-    var retryGraphics: () async -> Bool = { false }
-    /// Sees to it that the app the helper has just put in place opens once this one has quit. Two at once would be two icons in
-    /// the Dock. False when it can't be opened.
+    /// Opens the app the helper has just put in place.
     var openNewApp: () async -> Bool = Installing.openInstalledApp
-    /// Has the new app only tell the helper that it starts, with no window.
-    var confirmNewApp: () async -> Void = Installing.confirmInstalledApp
     var quit: () -> Void = { NSApp.terminate(nil) }
-    /// The person already asked to quit or to log out, and that waited for the update.
-    var quitNow: () -> Void = { NSApp.reply(toApplicationShouldTerminate: true) }
     var restart: () -> Bool = Installing.restartThisPC
     /// Tells the helper that this version started. Without that it puts the previous one back.
-    var confirm: (String) -> Void = { version in
-        if Handover.confirmLaunch(version: version) == .written { Task { await Handover.startNewHelper() } }
-    }
-    /// Has launchd look for updates once a day, or not any more.
-    var lookDaily: (Bool) -> Void = { _ in }
-    var wait: (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    var confirm: (String) -> Void = { Handover.confirmLaunch(version: $0) }
 
-    /// What the helper is putting in place right now. The app must not quit by itself then.
-    enum Work { case nothing, app, system }
-    static var work = Work.nothing
-    private(set) static var quitWaits = false
-
-    /// An update of the app needs a moment and then ends this app anyway, so a quit or a log out waits for it.
-    static func quitAsked() -> NSApplication.TerminateReply {
-        switch work {
-        case .nothing: return .terminateNow
-        case .system: return .terminateCancel
-        case .app:
-            quitWaits = true
-            return .terminateLater
-        }
-    }
-
-    /// True when a quit waited.
-    static func workDone() -> Bool {
-        defer { work = .nothing; quitWaits = false }
-        return quitWaits
-    }
-
-    static let app = "/Applications/Anathema.app"
-    private static let program = app + "/Contents/MacOS/Anathema"
+    /// True while an update is being installed: the app must not quit by itself then.
+    static var busy = false
 
     static func real(defaults: UserDefaults) -> Installing {
         let installer = PCInstaller(defaults: defaults)
-        var real = Installing(ready: { installer.ready },
-                              install: { await installer.install($0, installed: $1, progress: $2) },
-                              undo: { await installer.undo(progress: $0) },
-                              lastResult: { installer.lastResult(since: bootTime) },
-                              earlier: { installer.earlier })
-        real.earlierHasOwnPasswords = { installer.earlierHasOwnPasswords }
-        real.needsAdministrator = { installer.needsAdministrator }
-        real.roomToFree = { installer.roomToFree(for: $0) }
-        real.place = { await installer.finish($0, installed: $1, progress: $2) }
-        real.resume = { await installer.resume($0, progress: $1) }
-        real.stopMaking = { installer.stopMaking() }
-        real.retryGraphics = { await installer.retryGraphics() }
-        // the job starts the installed app, so a copy that runs from somewhere else sets up none
-        if Bundle.main.bundlePath == app { real.lookDaily = { CheckJob().set(on: $0) } }
-        return real
+        return Installing(ready: { installer.ready },
+                          install: { await installer.install($0, installed: $1, progress: $2) },
+                          undo: { await installer.undo(progress: $0) },
+                          lastResult: { installer.lastResult(since: bootTime) },
+                          earlier: { installer.earlier })
     }
 
     private nonisolated static var bootTime: Date {
@@ -86,28 +36,14 @@ struct Installing {
         return Date(timeIntervalSince1970: TimeInterval(time.tv_sec))
     }
 
-    /// Waits for this app to end, at most a minute, then opens the installed one.
-    static let openAfterQuit = """
-        n=0; while kill -0 "$1" 2>/dev/null; do n=$((n+1)); [ $n -lt 300 ] || exit 0; sleep 0.2; done
-        /usr/bin/open "$2" || { sleep 2; /usr/bin/open "$2"; }
-        """
-
-    private static func openInstalledApp() async -> Bool {
-        guard FileManager.default.isExecutableFile(atPath: program) else { return false }
-        let shell = Process()
-        shell.executableURL = URL(filePath: "/bin/sh")
-        shell.arguments = ["-c", openAfterQuit, "sh", "\(ProcessInfo.processInfo.processIdentifier)", app]
-        return (try? shell.run()) != nil
-    }
-
-    private static func confirmInstalledApp() async {
-        let new = Process()
-        new.executableURL = URL(filePath: program)
-        new.arguments = [Handover.confirmArgument]
-        guard (try? new.run()) != nil else { return }
-        // the log out doesn't wait for ever
-        for _ in 0..<150 where new.isRunning { try? await Task.sleep(for: .milliseconds(200)) }
-        if new.isRunning { new.terminate() }
+    private nonisolated static func openInstalledApp() async -> Bool {
+        let how = NSWorkspace.OpenConfiguration()
+        how.createsNewApplicationInstance = true
+        return await withCheckedContinuation { done in
+            NSWorkspace.shared.openApplication(at: URL(filePath: "/Applications/Anathema.app"), configuration: how) { @Sendable _, error in
+                done.resume(returning: error == nil)
+            }
+        }
     }
 
     /// The restart Apple event sent to loginwindow. False when macOS refuses.
@@ -122,7 +58,7 @@ struct Installing {
 
 extension RealSource {
     func install(_ chosen: [Component], on model: PCModel) {
-        guard model.canStart(chosen) else { return }
+        guard model.updateStep == .waiting else { return }
         // the new app may be what knows how to install the rest, so it goes first and alone
         let app = chosen.contains { $0.name == "Anathema App" }
         let target: InstallTarget = app ? .app : .system
@@ -131,139 +67,66 @@ extension RealSource {
         let installing = installing
         Task {
             let end = await installing.install(target, installed) { step in
-                await MainActor.run { Self.show(step, of: app ? .app : .system, on: model) }
+                await MainActor.run { Self.show(step, on: model) }
             }
             await finish(end, on: model)
-            // what was begun of a whole update is still there
-            if app, model.facts.updateProblem != nil { await resumeWhole(model) }
         }
     }
 
     func undoUpdate(on model: PCModel) {
-        guard model.canGoBack else { return }
+        guard model.updateStep == .waiting else { return }
         start(model, [])
         let installing = installing
         Task {
-            let end = await installing.undo { step in await MainActor.run { Self.show(step, of: .system, on: model) } }
-            if end == .restart { model.restarting = .once }
+            let end = await installing.undo { step in await MainActor.run { Self.show(step, on: model) } }
             await finish(end, on: model)
         }
-    }
-
-    /// The last step of a whole update. This PC restarts right after it: until then old and new programs are mixed.
-    func placeUpdate(on model: PCModel) {
-        guard model.updateStep == .made, let version = model.facts.wholeVersion, let installed = model.facts.system else { return }
-        start(model, model.updating)
-        let installing = installing
-        Task {
-            let end = await installing.place(version, installed) { step in await MainActor.run { Self.show(step, of: .system, on: model) } }
-            if end == .restart { model.restarting = .twice }
-            await finish(end, on: model)
-        }
-    }
-
-    /// The helper goes on while the app is closed. This shows how far it is with the update that is offered.
-    func resumeWhole(_ model: PCModel) async {
-        guard let version = model.facts.wholeVersion, model.updateStep == .waiting, !resuming else { return }
-        resuming = true
-        defer { resuming = false }
-        let end = await installing.resume(version) { step in await MainActor.run { Self.show(step, of: .system, on: model) } }
-        // the person may have started something meanwhile
-        switch model.updateStep {
-        case .waiting, .making: if let end { await finish(end, on: model) }
-        default: break
-        }
-    }
-
-    func stopMaking(on model: PCModel) {
-        guard case .making = model.updateStep, !model.stopping else { return }
-        // not asked: the button stays, and the work goes on
-        model.stopping = installing.stopMaking()
-    }
-
-    func retryGraphics(on model: PCModel) {
-        guard model.facts.graphics?.state == .off, model.graphicsRetry == .offered || model.graphicsRetry == .failed else { return }
-        model.graphicsRetry = .working
-        let installing = installing
-        Task { model.graphicsRetry = await installing.retryGraphics() ? .ready : .failed }
-    }
-
-    func restart(on model: PCModel) {
-        guard !installing.restart() else { return }
-        model.facts.updateProblem = InstallProblem("This PC didn't accept the restart. Choose Restart from the Apple menu.", details: "")
     }
 
     private func start(_ model: PCModel, _ names: Set<String>) {
+        Installing.busy = true
         model.facts.updateProblem = nil
         model.updating = names
         model.updateStep = .installing(0)
     }
 
-    private static func systemParts(_ model: PCModel) -> Set<String> { Set(model.updates.map(\.name)).subtracting(["Anathema App"]) }
-
-    private static func show(_ step: InstallStep, of work: Installing.Work, on model: PCModel) {
+    private static func show(_ step: InstallStep, on model: PCModel) {
+        guard case .installing = model.updateStep else { return }
         // the page says "Downloading" below 0.6 and "Installing" from there
-        switch (step, model.updateStep) {
-        case (.making(let what, let done), .waiting), (.making(let what, let done), .installing), (.making(let what, let done), .making):
-            if model.updating.isEmpty { model.updating = systemParts(model) }
-            model.updateStep = .making(what, done)
-        case (.downloading(let done), .installing): model.updateStep = .installing(0.59 * done)
-        case (.checking, .installing): model.updateStep = .installing(0.59)
-        case (.installing(let done), .installing):
-            Installing.work = work              // from here on the helper changes files
-            model.updateStep = .installing(0.6 + 0.4 * done)
-        default: break
+        let part: Double = switch step {
+        case .downloading(let done): 0.59 * done
+        case .checking: 0.59
+        case .installing(let done): 0.6 + 0.4 * done
         }
+        model.updateStep = .installing(part)
     }
 
     private func finish(_ end: InstallEnd, on model: PCModel) async {
-        model.stopping = false
+        defer { Installing.busy = false }
         var problem: InstallProblem?
         switch end {
         case .restart:
             model.updateStep = .ready
-            quitIfItWaited()
-            if model.restarting != nil { restart(on: model) }
-            return
-        case .ready:
-            model.updating = Self.systemParts(model)
-            model.updateStep = .made
-            return
-        case .paused:
-            model.updating = []
-            model.updateStep = .paused
             return
         case .relaunch:
-            if Installing.quitWaits {
-                await installing.confirmNewApp()
-                quitIfItWaited()
-                return
-            }
             if await installing.openNewApp() {
-                if Installing.workDone() { installing.quitNow() } else { installing.quit() }
+                Installing.busy = false
+                installing.quit()
                 return
             }
             problem = InstallProblem("The new version couldn't be opened. Your previous version comes back in about two minutes.",
-                                     details: "macOS did not open \(Installing.app)")
-            // the helper is busy with that until then
-            model.updatesHeld = true
-            Task { await installing.wait(120); model.updatesHeld = false }
+                                     details: "macOS did not open /Applications/Anathema.app")
         case .failed(let why):
             problem = why
         }
         model.updateStep = .waiting
         model.updating = []
         model.facts.updateProblem = problem
-        quitIfItWaited()
     }
-
-    private func quitIfItWaited() { if Installing.workDone() { installing.quitNow() } }
 
     /// What the helper did while the app was closed.
     func showWhatHappened(_ model: PCModel) {
         model.facts.earlier = installing.ready() ? installing.earlier() : nil
-        model.facts.earlierHasOwnPasswords = installing.earlierHasOwnPasswords()
-        model.facts.needsAdministrator = installing.ready() && installing.needsAdministrator()
         switch installing.lastResult() {
         case .restartWaiting:
             if model.updateStep == .waiting { model.updateStep = .ready }

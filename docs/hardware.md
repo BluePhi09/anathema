@@ -2,98 +2,27 @@
 
 ## What works, in short
 
-For the installer of 0.2.0. Problems and what to try are in [troubleshooting](troubleshooting.md).
+For the installer 0.1.3 (beta). Problems and what to try are in [troubleshooting](troubleshooting.md).
 
 - **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 11th to 14th generation Intel chips have new start code in 0.1.3, tried only with simulated processors in virtual machines, not on a real PC. Low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
 - **BIOS:** if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then: UEFI, Secure Boot off, Resize BAR off.
-- **Graphics:** not accelerated on most PCs. Some NVIDIA RTX 30 and RTX 50 cards have a new driver (NVClean). It needs NVIDIA's firmware: say yes when the installer offers to download it. A macOS that is already installed can't fetch it later.
-- **Network:** a cable is the safe choice. Realtek 2.5 and 5 Gbit ports (RTL8125, RTL8126) have a driver now, and five more kinds of wired cards. Built-in Wi-Fi is new, slow and for [some cards](#wi-fi) only; earlier builds of the drivers have joined networks on real PCs, this one has not run on one.
-- **Laptops:** built-in keyboards and touchpads have drivers now. Keep a USB keyboard and mouse at hand.
-- **Drivers marked "New"** in the installer have not run on a real PC yet. If three starts in a row fail, the PC starts without them and says so.
-- Systems installed with 0.1.3 or earlier do not get these drivers by themselves. They need a new installation, which erases the drive you choose.
+- **Graphics:** not accelerated on most PCs. The drivers that draw with the graphics card are in development and not in this installer.
+- **Network:** use an Ethernet cable. Built-in Wi-Fi is [new](#wi-fi-cards): slow and for some cards only. Earlier builds of the drivers have joined networks on real PCs; the 0.1.3 build has not run on one. Realtek 2.5 Gbit Ethernet (RTL8125) has a new driver in 0.1.3. We have seen it work on one real PC, at 1 Gbit. If yours doesn't work, use another network adapter and tell us.
+- **Laptops:** drivers for many built-in laptop keyboards and touchpads are included. We have tried this version's drivers only on simulated laptops, so keep a USB keyboard and mouse ready.
 
-## What the installer carries, by kind
+## Wi-Fi cards
 
-Every driver below is in every installation and loads by itself when its card is there. The states mean:
-
-- **Works on a real PC**: somebody ran it on a real card or board and told us. It does not mean every chip of the family works.
-- **Tried on a real card in a virtual machine**: the card was real, the PC around it was not. Reports are welcome.
-- **Tried on a model only**: it ran on an emulated card in a virtual machine, never on a real one. Reports are welcome.
-- **Not supported**: no driver in the installer.
-
-"An earlier version" means that the driver has changed since that run, and the version in this installer has only met emulated cards.
-
-This list is checked by a test against `crates/anathema-core/data/kexts.json`, the one list of our drivers: a driver that is missing here, or listed with another state, fails the build.
-
-### Ethernet
+Marked "New", slow (at most 54 Mbit/s on paper: no 802.11n or faster, no 6 GHz). The firmware is not in the installer: it shows the maker's licence and downloads the files on your PC after a yes. After a no, macOS works and Wi-Fi stays off. The driver is installed only on a PC that has one of these cards during the installation: after adding a card, or moving the drive to another PC, install again. A hidden network does not come back by itself after its access point was away for about a minute; opening the Wi-Fi settings brings it back.
 
 | Cards | Driver | State | What we know |
 | --- | --- | --- | --- |
-| Intel gigabit: 82540EM, 82545EM, 82574L, I217 to I219, I210, I350 and more | AnathemaEM | Works on a real PC | An earlier version, on a Z390 board. Not every chip of the list has been seen. |
-| Realtek gigabit: RTL8111, RTL8168 | AnathemaRE | Works on a real PC | An earlier version, on an A520 board (RTL8168H). The changes since then ran on a real RTL8111G in a virtual machine. |
-| Realtek 2.5 and 5 gigabit: RTL8125, RTL8126, Killer E3000 | AnathemaRGE | Works on a real PC | An earlier version, on one RTL8125B board, at 1 gigabit. 2.5 gigabit and the other chips only on models. |
-| Intel 2.5 gigabit: I225, I226 | AnathemaIGC | Tried on a model only | |
-| Killer E2200 to E2500, Atheros AR816x, AR817x | AnathemaALC | Tried on a model only | Marked "New". |
-| Broadcom BCM57765 family | AnathemaBGE | Tried on a model only | Marked "New". |
-| Aquantia 2.5 to 10 gigabit | AnathemaAQ | Tried on a model only | Marked "New". |
-| Intel 10 gigabit: 82599, X540, X550 | AnathemaIX | Tried on a model only | Marked "New". |
-| Marvell Yukon 2 | AnathemaMSK | Tried on a model only | Marked "New". |
-| USB adapters with ASIX AX88178A or AX88179 | AnathemaAXEN | Not supported | It stopped macOS on 26C62 with the emulated adapter, so it is left out. |
+| Intel AC 9260, 9560, AX200, AX201, AX203, AX210, AX211 | AnxWiFi80211 | Joined on a real PC with an earlier build (9462) | Earlier versions: one Intel 9462 joined a network on a real PC, and one AX201 in a virtual machine joined a WPA2 network from System Settings at 12 to 15 Mbit/s. The other cards only on models. |
+| MediaTek MT7921, MT7922 (AMD RZ608, RZ616) | AnxWiFi80211 | Joined on a real PC with an earlier build (MT7921) | MT7922 on a model only. |
+| Qualcomm WCN6855, QCA6390 | AnxWiFi80211 | Tried on a model only | |
+| Realtek RTL8852CE | AnxWiFi80211 | Joined on a real PC with an earlier build | |
+| Intel cards older than the AC 9260, Realtek RTL8851BE, 8852AE, 8852BE, 8922AE | none | Not supported | The hardware check says so. |
 
-### Wi-Fi
-
-Marked "New", slow (no 802.11n or faster, no 6 GHz). The firmware is not in the installer: it shows the maker's licence and downloads the files on your PC after a yes. After a no, macOS works and Wi-Fi stays off. A hidden network does not come back by itself after its access point was away for about a minute; opening the Wi-Fi settings brings it back.
-
-| Cards | Driver | State | What we know |
-| --- | --- | --- | --- |
-| Intel AC 9260, 9560, AX200, AX201, AX203, AX210, AX211 | AnxWiFi80211 | Tried on a real card in a virtual machine | Earlier versions: one Intel 9462 joined a network on a real PC, and one AX201 in a virtual machine joined a WPA2 network from System Settings at 12 to 15 Mbit/s. The other cards only on models. |
-| MediaTek MT7921, MT7922 (AMD RZ608, RZ616) | AnxWiFi80211 | Tried on a model only | An earlier version joined a network on a real PC with an MT7921. |
-| Qualcomm WCN6855 | AnxWiFi80211 | Tried on a model only | |
-| Realtek RTL8852AE, RTL8852CE | AnxWiFi80211 | Tried on a model only | An earlier version joined a network on a real PC with an RTL8852CE. |
-| Realtek RTL8821CE, 8822BE, 8822CE, 8723DE | AnxWiFi80211 | Tried on a model only | Only with a simulated RTL8821CE. The 8822BE, 8822CE and 8723DE have not been tried in macOS at all. |
-| Atheros AR9380, AR9485, AR9580, AR9462, AR1111, QCA9565 | AnxWiFi80211 | Tried on a model only | The driver loads in macOS and was tested on a made-up card; it has not joined a network yet. No firmware needed. |
-| Bluetooth controllers on USB of Intel (8087:*), Realtek, MediaTek (MT7921, MT7922, MT7925) and Qualcomm Atheros (AR3012) | AnathemaBTFirmware | Tried on a model only | Only loads their firmware, no Bluetooth driver. |
-| Intel cards older than the AC 9260, Realtek RTL8851BE, 8852BE, 8922AE | none | Not supported | The hardware check says so. |
-
-AnxWiFi80211 also has a driver for Qualcomm Atheros QCA6174, QCA6164 and QCA9377. It is not in the table because it has not been tried on a real card, nor on an emulated one; only its code was tested.
-
-### Sound
-
-| Chips | Driver | State | What we know |
-| --- | --- | --- | --- |
-| Sound on the mainboard (HD Audio, for example Realtek ALC1220) | AnathemaHDA | Works on a real PC | Playback reported on a Z390 board and an A520 board. Programs that record get silence. Sound over HDMI and DisplayPort was tried on a model only. |
-
-### Laptop keyboards and touchpads
-
-Keep a USB keyboard and mouse at hand. There are no gestures; two-finger scrolling depends on the touchpad.
-
-| Parts | Driver | State | What we know |
-| --- | --- | --- | --- |
-| Keyboard and touchpad over PS/2 | AnathemaPS2 | Works on a real PC | One HP laptop, with an earlier version. Two laptops reported dead keyboards with 0.1.2. |
-| Touchpad over HID on I2C (Intel and AMD) | AnathemaI2CHID | Works on a real PC | One HP laptop, with an earlier version. Touch screens on a model only: a second tap on the same spot left the pointer behind; the click itself was right. Cured in 1.2.8. |
-| Interrupts of AMD laptops' touchpads | AnathemaAMDGPIO | Tried on a model only | AMD laptops have not been seen with it. |
-| Battery, lid and brightness | AnathemaPlatform | Tried on a model only | QEMU models of the battery, the charger and the lid. |
-| Faster AMD clocks | AnathemaCPPC | Not supported | |
-
-### Graphics and other
-
-| Parts | Driver | State | What we know |
-| --- | --- | --- | --- |
-| SD card readers: Realtek PCI Express readers (RTS5209, 5227, 5229, 522A, 5249, 525A, 5286, 5287, 5289) and standard ones (SDHCI) | AnathemaSD | Tried on a model only | Marked "New". Emulated readers only; of Realtek's, the RTS522A and RTS525A. |
-| Screens of virtual machines (virtio-gpu and others) | AnathemaFB | Tried on a model only | Virtual machines only. |
-| Screen of VMware's virtual machines (SVGA II) | AnathemaFB | Tried on a model only | But in VMware Workstation 26 version 1.1.3 drew the desktop, also after a restart, and took 6 sizes asked for from inside, up to 3840x2160 (22 are offered). macOS refuses to sleep in VMware, only the screen goes dark. Following the size of VMware's window was only seen on QEMU's copy of this card. The processor draws, there's no 3D. The desktop is meant to take the size of VMware's window; while it does, System Settings lists only that size. The boot argument `anvmtools=0` turns this off, `anfb=0` the driver. |
-| Network card of VMware's virtual machines (vmxnet3) | AnathemaVMX | Tried on a model only | Marked "New". In VMware Workstation 26 it got its address by itself, also after a restart, and moved 600 MB each way without a wrong byte. It was not faster than the e1000e card there. |
-| Disk controller of VMware's virtual machines (PVSCSI) | AnathemaPVSCSI | Not supported | In development. |
-| NVIDIA graphics cards: RTX 30 (GA104, GA107) and RTX 50 | NVClean | Tried on a real card in a virtual machine | It needs NVIDIA's firmware, which the installer offers to download. Without it, or if the card doesn't start, the processor draws the desktop. |
-| Graphics and own screen of laptops with AMD's Ryzen 5000 processors (Cezanne, 1002:1638) | AnathemaRadeon | Tried on a real card in a virtual machine | Marked "New". One laptop's chip drew the desktop on its own screen. No other screens, no video decoding. If the screen stays black, start with `anx_off=radeon`: the processor draws, as before. |
-| Graphics of Intel's 4th generation Core processors (HD 4600) | AnathemaHSW | Not supported | In development. |
-| Other graphics cards: AMD, Intel, other NVIDIA | none | Not supported | The desktop is drawn by the processor. |
-| Drives in a firmware RAID (Intel RST and others) | AnathemaDriveGuard | Tried on a model only | It keeps macOS off them, so that nothing on them changes. |
-| A mirror or stripe of Intel RST, as one drive | AnathemaRAID | Tried on a model only | It can only be read. Every drive of it has to be there and healthy. |
-| NVMe drives behind Intel VMD | AnathemaVMD | Tried on a model only | Not with the IOMMU on, and not for drives joined in a RAID. |
-| USB ports | AnathemaUSBMap | Works on a real PC | |
-| USB 2.0 controllers (EHCI, PCs from before about 2013) | AnathemaUSB2 | Tried on a model only | Lets Apple's own driver work with more than 2 GB of memory. |
-| USB 1.1 controllers (UHCI, OHCI, old PCs) | AnathemaUSB1 | Tried on a model only | Keyboards and mice plugged straight into the PC; other USB 1.1 devices only through a USB 2.0 hub. A broken controller that keeps asking for attention costs a little over one processor as long as it lasts. |
+If macOS stops while it starts since you have such a card in the PC, open `anathema\xargs.txt` on the boot partition and add a space and `anx_off=io80211` at the end of its one line: it turns the Wi-Fi driver off.
 
 ## Real PCs, December 20 to 23, 2026
 
@@ -163,15 +92,11 @@ Record the exact panic and loader revision. `Failed to write to stdout` identifi
 
 The Dell exposed its Intel SATA controller in RAID mode (`8086:2822`). The driver for it also takes the RAID mode IDs of Intel's 4th to 11th generation chipsets that Linux or FreeBSD drives as plain AHCI (`INTEL_RAID_IDS` in `crates/anathema-core/src/kc.rs`); of those, only `8086:2822` has run on a real PC. That result does not establish support for arbitrary RAID controllers or arrays.
 
-**Drives joined in a real RAID** (Intel RST and others; a mirror, a stripe or an SSD cache) can't be written to in macOS. A whole, healthy mirror or stripe of Intel RST is meant to appear as one drive that you can read (`AnathemaRAID`; tried in a VM on image files only, never on a real RAID; the boot argument `anraid=0` turns it off). Of every other RAID macOS sees each member as a drive of its own. Until 0.1.2 it mounted the volumes on both halves of a mirror by itself and changed them, so the halves no longer matched (measured in a VM). `AnathemaDriveGuard` now looks for the RAID's mark and has macOS leave such a drive alone. It is read-only too: a volume that you mount yourself, in Disk Utility or with `diskutil mount`, can only be read, and the drive can't be erased (tried in a VM on image files only, never on a real RAID). The guard knows the marks of Intel, AMD, NVIDIA, Promise, LSI MegaRAID, Adaptec, Silicon Image, VIA, JMicron and HighPoint, and the common format DDF. A drive that can't be read well enough to look for a mark is treated the same way, and so is a RAID drive in a removable dock. Ordinary external drives and USB sticks stay writable, and so does the drive that macOS starts from. A mark that the guard doesn't know isn't noticed.
+**Drives joined in a real RAID** (Intel RST and others; a mirror, a stripe or an SSD cache) aren't supported: don't use them in macOS. macOS sees each member as a drive of its own. Until 0.1.2 it mounted the volumes on both halves of a mirror by itself and changed them, so the halves no longer matched (measured in a VM). `AnathemaDriveGuard` now looks for the RAID's mark and has macOS leave such a drive alone. You can still mount a volume of it yourself, in Disk Utility or with `diskutil mount`, and erase it: that breaks the RAID. The drive that macOS starts from is exempt. A mark that the guard doesn't know isn't noticed. The boot argument `andriveguard=0` switches it off.
 
-**Why is this drive read-only?** Type this in Terminal: `ioreg -w0 -rd1 -k AnathemaReadOnlyBecause | grep Because`. It prints one line for each drive that the guard has locked: the reason, and the boot argument that makes this drive an ordinary one again. If it prints nothing, the guard isn't the cause.
+**A drive that left its RAID long ago** can still carry the old mark. Its volumes then don't appear in Finder by themselves, but Disk Utility lists them in grey. Select the volume and click Mount, or use `diskutil list` and `diskutil mount diskXsY`. This is needed again after every start and every time the drive is plugged in. Do it only if you're sure that the drive isn't part of a RAID any more. Nothing on it is damaged. Don't reset the drive in the RAID's own setup just to get rid of the mark: that can erase it, so copy your files first.
 
-**Boot argument for one drive:** `andriveguard=SERIAL`, with the serial number as the command above prints it; several with commas between them. Add it to the line in `\anathema\xargs.txt` on the EFI partition of the drive that macOS starts from, then restart. Do this only for a drive that is certainly not in a RAID. `andriveguard=0` switches the guard off for every drive.
-
-**A drive that left its RAID long ago** can still carry the old mark. Its volumes then don't appear in Finder by themselves, but Disk Utility lists them in grey. Select the volume and click Mount, or use `diskutil list` and `diskutil mount diskXsY`. This is needed again after every start and every time the drive is plugged in. You can read everything on it, but not change, erase or repair it. If you're sure that it isn't part of a RAID any more, start with the boot argument `andriveguard=SERIAL` (above): then it is an ordinary drive again. Nothing on it is damaged. Don't reset the drive in the RAID's own setup just to get rid of the mark: that can erase it, so copy your files first.
-
-**An NVMe drive that isn't there** may be hidden behind the SATA controller (RAID mode, "Intel RST with Optane") or behind Intel VMD, from about the 6th generation of Core on. macOS has no driver for the first. For VMD there is `AnathemaVMD`, tried in a simulated PC only so far, and only in installers that carry it. The drive isn't damaged. Switching to AHCI in the PC's settings makes it visible, but Windows may not start any more after that unless it was prepared for the change.
+**An NVMe drive that isn't there** may be hidden behind the SATA controller (RAID mode, "Intel RST with Optane") or behind VMD, from about the 6th generation of Core on. macOS has no driver for either. The drive isn't damaged. Switching to AHCI in the PC's settings makes it visible, but Windows may not start any more after that unless it was prepared for the change.
 
 ### USB (xHCI)
 
@@ -179,9 +104,7 @@ The Dell controller (`8086:8c31`) logged a 15-port limit. Try another physical p
 
 ### Ethernet
 
-An installation carries the drivers that [kexts.json](../crates/anathema-core/data/kexts.json) marks `always`; the others have a `why`. Of the network drivers in it, EM (a user's Z390 board), RE (a user's A520 board, RTL8168H) and RGE (one RTL8125B board) have run on a real card; IGC, ALC, BGE, AQ, IX and MSK have only met emulated cards, so reports are welcome. If a new driver keeps macOS from starting three times in a row, the loader starts it without the new ones; `anx_off=msk` in the boot arguments leaves one out by hand.
-
-The rest of this section is about building a stick by hand. On Linux, [portable step 70](../tools/m27/r273/pipeline/70-stick-portable.sh) needs `M27_KEXT_LINUX=1` and the SDK kernel headers to build the network drivers. Set `M27_NET=1` to include networking. The table lists portable builder options. Check the actual collection before comparing hardware reports.
+On Linux, [portable step 70](../tools/m27/r273/pipeline/70-stick-portable.sh) needs `M27_KEXT_LINUX=1` and the SDK kernel headers to build the network drivers. Set `M27_NET=1` to include networking. The table lists portable builder options. Check the actual collection before comparing hardware reports.
 
 | Controller family | Included with networking or additional flag |
 | --- | --- |
@@ -201,28 +124,22 @@ The Dell used the firmware framebuffer with software compositing. Seeing the des
 
 ### Audio (HDA)
 
-Every installation carries the driver, and one user has reported sound on a Z390 board. Set `M27_HDA=1` in step 70 to include [AnathemaHDA](../tools/m27/kext/AnathemaHDA/README.md). Tests used a QEMU model of the Realtek ALC1220. The driver received input samples, but [applications recorded silence](../PROGRESS.md#2026-12-15). Report the codec, jack, audible output and application recording separately.
+Set `M27_HDA=1` in step 70 to include [AnathemaHDA](../tools/m27/kext/AnathemaHDA/README.md). Tests used a QEMU model of the Realtek ALC1220. The driver received input samples, but [applications recorded silence](../PROGRESS.md#2026-12-15). Report the codec, jack, audible output and application recording separately.
 
 ### Wi-Fi and Bluetooth
 
 With `M27_NET=1`, choose `M27_WIFI=native` for a macOS Wi-Fi interface or `M27_WIFI=intel` for an Ethernet interface over the radio. The [drivers](../tools/m27/kext/AnxWiFi80211/README.md) share chip code. Firmware is embedded at build time. Keep real network passwords out of images and boot arguments.
 
 - Intel includes the AX200/201/101/203/210/211 and Wireless-AC 9260/9560/9462/9461 families.
-- Portable step 70 adds MediaTek MT7921/MT7922 with `M27_WIFI_MT76=1`, Qualcomm WCN6855/QCA6390 with `M27_WIFI_QWX=1`, Realtek RTL8852AE and RTL8852CE with `M27_WIFI_RTW89=1`, and Realtek RTL8821CE/8822BE/8822CE/8723DE with `M27_WIFI_RTW88=1`.
+- Portable step 70 adds MediaTek MT7921/MT7922 with `M27_WIFI_MT76=1` and Qualcomm WCN6855/QCA6390 with `M27_WIFI_QWX=1`, Realtek RTL8852CE with `M27_WIFI_RTW89=1`.
 
 The [reported tests](../PROGRESS.md#2026-12-15) used emulated cards. Physical radios, Bluetooth pairing and 6 GHz require separate verification.
 
-Intel's (USB vendor 8087), Realtek's, MediaTek's (MT7921, MT7922, MT7925) and Qualcomm Atheros's (AR3012) Bluetooth controllers need a firmware file at every start. [AnathemaBTFirmware](../tools/m27/kext/README.md#anathemabtfirmware-firmware-for-usb-bluetooth-controllers) loads it and leaves a standard USB Bluetooth controller behind; it is no Bluetooth driver itself. It was tested on simulated controllers only. Newer Qualcomm chips (QCA6174, QCA9377, WCN6855) and Intel controllers on PCIe are not covered.
-
 ### Laptops and sleep
 
-A laptop's own keyboard and touchpad have drivers, but have not been tried on every laptop: keep a USB keyboard and mouse at hand. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
+Drivers for many built-in laptop keyboards and touchpads are included. We have tried this version's drivers only on simulated laptops, so keep a USB keyboard and mouse ready. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
 
-Portable step 70 offers `M27_LAPTOP=1` for battery, lid and backlight. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. Record the display driver and wake source.
-
-**macOS does not sleep in VMware's virtual machines.** Only the screen goes dark.
-
-**Closing the lid does not put a laptop that shows a picture to sleep yet.** The screen goes dark and is locked, and the PC stays on until the battery reaches 3 %, then it shuts down. Shut it down before you put it in a bag. On some laptops the panel only gets dim, or stays lit. None of this has been tried on a real laptop.
+Portable step 70 offers `M27_LAPTOP=1` for battery, lid and backlight. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. In S3 tests, opening the lid woke the guest. Closing it did not trigger sleep. Record the display driver and wake source.
 
 ### CPU
 

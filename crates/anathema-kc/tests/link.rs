@@ -1,6 +1,6 @@
 mod support;
 
-use anathema_kc::{link, parts, Config};
+use anathema_kc::{link, Config};
 use anathema_media::plist::{self, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -130,19 +130,9 @@ fn unresolved_symbol_points_at_stub_and_is_reported() {
     bundle(&ext, "B", "com.test.b", Some(&build_kext(&b)), &[], "");
     let out = link(&cfg(&dir, vec![ext], &["com.test.b"])).unwrap();
     let total = rd64(&out.xkc, 16);
-    assert_eq!(rd64(&out.xkc, at(BASE, 0x4008)), BASE + total + 0xc0000 + 0x1800);
+    assert_eq!(rd64(&out.xkc, at(BASE, 0x4008)), BASE + total + 0x80000 + 0x1800);
     let text = out.report.to_string();
     assert!(text.contains("UNRESOLVED symbols (1):\n   _nope ['com.test.b']\n"), "{text}");
-}
-
-/// `com.apple.driver.usb.AppleUSBAudio` stood in tools/kc-roots.txt; the kext is called com.apple.driver.AppleUSBAudio.
-#[test]
-fn a_root_without_a_kext_is_an_error() {
-    let dir = temp_dir("noroot");
-    let ext = dir.join("ext");
-    bundle(&ext, "B", "com.test.b", Some(&build_kext(&spec_b(vec![]))), &[], "");
-    let e = link(&cfg(&dir, vec![ext], &["com.test.b", "com.test.usb.b"])).err().expect("linked without a word");
-    assert_eq!(e.to_string(), "no kext for these roots: com.test.usb.b");
 }
 
 /// The checks that search this list must see the last symbol and the last kext too
@@ -198,18 +188,6 @@ fn kmod_info_gets_each_kexts_own_size() {
     }
 }
 
-/// all our drivers with Apple's everyday ones are close to 504 KB without indentation, and over it with
-#[test]
-fn a_list_of_600_kb_links() {
-    let dir = temp_dir("biglist");
-    let ext = dir.join("ext");
-    let extra = format!("<key>Pad</key><string>{}</string>", "x".repeat(600 << 10));
-    bundle(&ext, "A", "com.test.a", Some(&build_kext(&spec_a())), &[], &extra);
-    let x = link(&cfg(&dir, vec![ext], &["com.test.a"])).unwrap().xkc;
-    let end = rd64(&x, 24) + rd64(&x, 32);
-    assert!(end <= rd64(&x, 56) - 0x4000, "the loader's sandbox tables would overwrite the list");
-}
-
 #[test]
 fn header_layout() {
     let dir = temp_dir("hdr");
@@ -221,7 +199,7 @@ fn header_layout() {
         (rd64(x, 0), rd64(x, 8), rd64(x, 16), rd64(x, 24), rd64(x, 32), rd64(x, 40), rd64(x, 48), rd64(x, 56));
     assert_eq!((magic, base, total, poff), (0x434b_5841_4e41, BASE, 0x8000, 0x8000));
     assert_eq!((cc_start, cc_kmod), (0, 0));
-    assert_eq!(blen, poff + 0xc0000 + 0x2000);
+    assert_eq!(blen, poff + 0x80000 + 0x2000);
     assert_eq!(x.len() as u64, 64 + blen);
     let p = &x[64 + poff as usize..64 + (poff + plen) as usize];
     assert!(p.starts_with(b"<?xml version=\"1.0\""));
@@ -387,94 +365,4 @@ fn acpi_legacy_platform_slots_use_kernel_dt_overrides_only_for_anathema() {
             }
         }
     }
-}
-
-const EHCI: &str = "com.apple.driver.usb.AppleUSBEHCI";
-const EHCI_PCI: &str = "com.apple.driver.usb.AppleUSBEHCIPCI";
-const USB2: &str = "net.summyt.anathema.usb2";
-
-/// A stand-in for IOUSBHostFamily with Apple's three functions, AnathemaUSB2 with its five, AppleUSBEHCI importing
-/// `imports` (one 64-bit relocation each, from 0x4000 on), AppleUSBEHCIPCI on top, and a neighbour with the same imports.
-fn ehci_set(tag: &str, imports: Vec<&'static str>, helper: Option<usize>) -> Config {
-    let dir = temp_dir(tag);
-    let ext = dir.join("ext");
-    let binds = anathema_kc::rebind::RULES[0].binds;
-    let apple = binds.iter().enumerate().map(|(i, (from, _))| (*from, 0x1000 + 16 * i as u64)).collect();
-    let family = KextSpec { exports: apple, data: vec![0; 0x200], kmod_info_at: Some(0x4100), ..Default::default() };
-    bundle(&ext, "Family", "com.test.family", Some(&build_kext(&family)), &[], "");
-    if let Some(n) = helper {
-        let ours = binds.iter().take(n).enumerate().map(|(i, (_, to))| (*to, 0x1800 + 16 * i as u64)).collect();
-        let h = KextSpec { exports: ours, data: vec![0; 0x200], kmod_info_at: Some(0x4100), ..Default::default() };
-        bundle(&ext, "AnathemaUSB2", USB2, Some(&build_kext(&h)), &["com.test.family"], "");
-    }
-    let mut e = KextSpec { imports, data: vec![0; 0x200], kmod_info_at: Some(0x4100), ..Default::default() };
-    e.ext_relocs = e.imports.iter().enumerate().map(|(i, n)| (0x4000 + 8 * i as i32, e.import_index(n), 0, 3, false)).collect();
-    let e = build_kext(&e);
-    bundle(&ext, "AppleUSBEHCI", EHCI, Some(&e), &["com.test.family"], "");
-    bundle(&ext, "AppleUSBEHCIPCI", EHCI_PCI, Some(&build_kext(&spec_b(vec![]))), &[EHCI], "");
-    bundle(&ext, "Neighbour", "com.test.neighbour", Some(&e), &["com.test.family"], "");
-    cfg(&dir, vec![ext], &["com.test.neighbour", EHCI_PCI])
-}
-
-fn ehci_imports() -> Vec<&'static str> {
-    anathema_kc::rebind::RULES[0].binds.iter().map(|(from, _)| *from).collect()
-}
-
-/// AppleUSBEHCI's memory comes from AnathemaUSB2, everybody else's from where it always came
-#[test]
-fn ehci_gets_its_memory_from_our_helper_and_nobody_else_does() {
-    let out = link(&ehci_set("ehci", ehci_imports(), Some(5))).unwrap();
-    let load = |id: &str| map_load(&out.map, id);
-    for i in 0..5 {
-        assert_eq!(rd64(&out.xkc, at(load(EHCI), 0x4000 + 8 * i)), load(USB2) + 0x1800 + 16 * i, "import {i} of AppleUSBEHCI");
-        assert_eq!(rd64(&out.xkc, at(load("com.test.neighbour"), 0x4000 + 8 * i)), load("com.test.family") + 0x1000 + 16 * i, "import {i} of the neighbour");
-    }
-    let all = infos(&out.xkc);
-    let libs = |id: &str| info_for(&all, id).get("OSBundleLibraries").unwrap().get(USB2).and_then(Value::as_str).map(str::to_string);
-    assert_eq!(libs(EHCI).as_deref(), Some("1.0.0"), "the kernel must start the helper first");
-    assert_eq!(libs("com.test.neighbour"), None);
-    assert!(!out.report.to_string().contains("LEFT OUT"), "{}", out.report);
-}
-
-#[test]
-fn ehci_is_left_out_whole_when_it_does_not_fit_the_helper() {
-    let mut fewer = ehci_imports();
-    fewer.remove(3);
-    let mut more = ehci_imports();
-    more.push("__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm");
-    let cases = [
-        ("gone", fewer, Some(5), "it does not import __ZN22AppleUSBHostDMACommand7prepareEyybb"),
-        ("new", more, Some(5), "it imports __ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm, which"),
-        ("old-helper", ehci_imports(), Some(4), "net.summyt.anathema.usb2 has no _AnathemaUSB2_complete"),
-        ("no-helper", ehci_imports(), None, "net.summyt.anathema.usb2 is not there"),
-    ];
-    for (tag, imports, helper, why) in cases {
-        let mut set = ehci_set(&format!("ehci-{tag}"), imports, helper);
-        let out = link(&set).unwrap();
-        set.roots.push("com.test.typo".into());
-        assert_eq!(link(&set).err().unwrap().to_string(), "no kext for these roots: com.test.typo", "{tag}: a wrong name is still an error, and the only one");
-        assert!(!out.map.contains("AppleUSBEHCI"), "{tag}: {}", out.map);
-        assert!(!infos(&out.xkc).iter().any(|v| v.get("CFBundleIdentifier").and_then(Value::as_str).is_some_and(|b| b.contains("EHCI"))), "{tag}");
-        assert!(out.map.contains("com.test.neighbour "), "{tag}: the rest is linked");
-        let text = out.report.to_string();
-        assert!(text.contains(&format!("LEFT OUT {EHCI_PCI}: {EHCI}: {why}")), "{tag}: {text}");
-    }
-}
-
-/// AnathemaUSB2 is a driver on trial and AppleUSBEHCI is bound to it: the collection without the new drivers has neither,
-/// and the record knows the very one that the parts make. An installation stopped here with the drive erased (2026-12-27).
-#[test]
-fn the_record_knows_the_collection_without_a_new_helper() {
-    let mut set = ehci_set("ehci-new-helper", ehci_imports(), Some(5));
-    set.roots.push(USB2.into());
-    let d = set.kernel.parent().unwrap().to_path_buf();
-    let (record, all) = parts::pack_with_new(&set, &[USB2.into()], &d.join("parts")).unwrap();
-    assert!(all.map.contains(EHCI));
-    parts::unpack(&d.join("parts"), &d.join("second")).unwrap();
-    parts::leave_out(&d.join("second"), &[USB2.into()]).unwrap();
-    let less = link(&parts::config(&d.join("second")).unwrap()).unwrap();
-    assert!(!less.map.contains(USB2) && !less.map.contains(EHCI) && less.map.contains("com.test.neighbour "), "{}", less.map);
-    assert_eq!(record.without_new.unwrap().collection, parts::bare(&parts::finish(less.xkc).unwrap()).unwrap());
-    let left: Vec<_> = fs::read_dir(d.join("parts")).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left.len(), 2, "only the archive and its record stay: {left:?}");
 }

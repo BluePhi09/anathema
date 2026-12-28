@@ -6,10 +6,6 @@
 //! LC_LOAD_DYLIB becomes LC_LOAD_WEAK_DYLIB) and the binary is re-signed ad hoc with its own identifier and
 //! entitlements.
 //!
-//! An import the named library lacks may still be there: some umbrella frameworks pass a library's names on for arm64
-//! only (Quartz and SceneKit's _kC3DGeometryKey). When exactly one other library the binary links has the name, the
-//! import is bound to that one instead; weak, it would be NULL and the program would read address 0.
-//!
 //! The shipped cache is the source of truth: its images and export tries, read straight from the cache files, with
 //! re-exports followed. A dylib that is not in the cache counts as present when the root ships a x86_64 file at that
 //! path; the symbols of such an on-disk dylib are not checked.
@@ -38,8 +34,6 @@ const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
 const LC_REEXPORT_DYLIB: u32 = 0x8000_001F;
 const LC_LOAD_UPWARD_DYLIB: u32 = 0x8000_0023;
 const DYLIB_CMDS: [u32; 5] = [LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB, LC_LAZY_LOAD_DYLIB];
-/// BIND_SPECIAL_DYLIB_FLAT_LOOKUP
-const FLAT_LOOKUP: i64 = -2;
 const MH_EXECUTE: u32 = 2;
 const MH_DYLIB: u32 = 6;
 const MH_BUNDLE: u32 = 8;
@@ -54,8 +48,6 @@ pub struct Inputs {
     pub layers: Vec<Layer>,
     /// root-relative paths m27aot builds (the rel column of list.tsv)
     pub aot_paths: HashSet<String>,
-    /// libraries (with the first /) that count as missing wherever they are
-    pub absent: HashSet<String>,
     /// the binary that signs
     pub m27aot: PathBuf,
 }
@@ -82,13 +74,8 @@ pub struct Plan {
     pub dylibs: Vec<String>,
     /// (symbol, library) imports the library's cache image does not export
     pub imports: Vec<(String, String)>,
-    /// imports another linked library has: (symbol, ordinal it names, ordinal of the library that has it)
-    pub rebinds: Vec<(String, i64, i64)>,
     /// missing dylibs that cannot be weak (re-export or upward)
     pub stuck: Vec<String>,
-    /// imports looked up in every loaded library (m27aot's runtime binds what it needs this way) that none has: dyld
-    /// ends the program before main. Weak would only move that to the first call: m27aot has to bring them along
-    pub unbound: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -97,8 +84,6 @@ pub struct Summary {
     pub total: usize,
     pub dylibs: usize,
     pub imports: usize,
-    /// imports no loaded library has
-    pub unbound: usize,
     pub notes: Vec<String>,
 }
 
@@ -429,45 +414,6 @@ fn weaken(thin: &[u8], names: &HashSet<&str>) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// The last library ordinal the one-byte field of the chained import formats 1 and 2 holds (above: special ordinals)
-const MAX_REBIND_ORDINAL: usize = 0xEF;
-
-/// Bind chained imports to another library: `to` is (symbol, ordinal now) -> new ordinal. The symbol table follows.
-fn rebind(thin: &[u8], to: &HashMap<(&str, i64), i64>) -> Result<Vec<u8>> {
-    let mut buf = thin.to_vec();
-    if to.is_empty() {
-        return Ok(buf);
-    }
-    for (cmd, off, _size) in load_commands(thin)? {
-        if cmd == LC_DYLD_CHAINED_FIXUPS {
-            let dataoff = u32at(thin, off + 8)? as usize;
-            for im in chained_imports(thin, dataoff)?.unwrap_or_default() {
-                if let Some(&o) = to.get(&(cstr(thin, im.name)?.as_str(), im.ordinal)) {
-                    // the ordinal is the lowest byte (formats 1 and 2) or the lowest two (format 3)
-                    let field = im.weak_bit - 1;
-                    let v = im.v & !field | o as u64;
-                    buf[im.at..im.at + im.width].copy_from_slice(&v.to_le_bytes()[..im.width]);
-                }
-            }
-        } else if cmd == LC_SYMTAB {
-            let (symoff, nsyms) = (u32at(thin, off + 8)? as usize, u32at(thin, off + 12)? as usize);
-            let stroff = u32at(thin, off + 16)? as usize;
-            for p in (0..nsyms).map(|i| symoff + i * 16) {
-                let ntype = u8at(thin, p + 4)?;
-                if ntype & 0x0E != 0 || ntype & 0x01 == 0 {
-                    continue;
-                }
-                // an undefined symbol's library ordinal is the high byte of n_desc
-                let name = cstr(thin, stroff + u32at(thin, p)? as usize)?;
-                if let Some(&o) = to.get(&(name.as_str(), i64::from(u8at(thin, p + 7)?))) {
-                    buf[p + 7] = o as u8;
-                }
-            }
-        }
-    }
-    Ok(buf)
-}
-
 /// Walk bind opcodes; set the weak-import flag on SET_SYMBOL_TRAILING_FLAGS_IMM for the names.
 fn weaken_opcodes(buf: &mut [u8], start: usize, size: usize, names: &HashSet<&str>) -> Result<()> {
     let end = start.checked_add(size).ok_or_else(short)?;
@@ -557,8 +503,6 @@ pub trait Images {
     fn has_image(&self, path: &str) -> bool;
     /// Does the cache image `path` export `sym`: Some(true/false), None when it cannot tell
     fn exports(&self, path: &str, sym: &str) -> Result<Option<bool>>;
-    /// The libraries the cache image `path` links, None when it cannot tell
-    fn deps(&self, path: &str) -> Result<Option<Vec<String>>>;
 }
 
 struct ImageInfo {
@@ -757,15 +701,6 @@ impl Images for CacheSet {
         }
         Ok(None)
     }
-
-    fn deps(&self, path: &str) -> Result<Option<Vec<String>>> {
-        for c in &self.caches {
-            if c.images.contains_key(path) {
-                return Ok(c.image(path)?.map(|i| i.deps.iter().map(|(_, n)| n.clone()).collect()));
-            }
-        }
-        Ok(None)
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -775,7 +710,6 @@ impl Images for CacheSet {
 pub(crate) struct Shipped<'a> {
     layers: &'a [Layer],
     aot: &'a HashSet<String>,
-    absent: &'a HashSet<String>,
     cache: &'a dyn Images,
     memo: RefCell<HashMap<String, bool>>,
 }
@@ -832,9 +766,6 @@ impl Shipped<'_> {
     }
 
     fn is_present(&self, path: &str) -> bool {
-        if self.absent.contains(path) {
-            return false;
-        }
         let rel = path.trim_start_matches('/');
         if self.cache.has_image(&format!("/{rel}")) || self.aot.contains(rel) {
             return true;
@@ -901,12 +832,7 @@ impl Checker<'_> {
                 _ => {}
             }
         }
-        let chained = load_commands(thin)?.iter().any(|c| c.0 == LC_DYLD_CHAINED_FIXUPS);
         for (name, ordinal, weak) in bind_imports(thin)? {
-            if ordinal == FLAT_LOOKUP && !weak && !plan.unbound.contains(&name) && self.loaded_has(&deps, &name).unwrap_or(None) == Some(false) {
-                plan.unbound.push(name);
-                continue;
-            }
             if weak || !(0 < ordinal && ordinal as usize <= deps.len()) {
                 continue;
             }
@@ -916,50 +842,10 @@ impl Checker<'_> {
                     plan.imports.push((name, lib.clone()));
                 }
             } else if self.cache.exports(lib, &name)? == Some(false) {
-                match self.elsewhere(&deps, ordinal as usize, &name)? {
-                    Some(o) if chained => plan.rebinds.push((name, ordinal, o as i64)),
-                    _ => plan.imports.push((name, lib.clone())),
-                }
+                plan.imports.push((name, lib.clone()));
             }
         }
         Ok(plan)
-    }
-
-    /// The ordinal of the one other library in `deps` that exports `name`; None when there is none or more than one
-    /// (then nothing says which is meant).
-    fn elsewhere(&self, deps: &[(u32, String)], not: usize, name: &str) -> Result<Option<usize>> {
-        let mut found = None;
-        for (i, (cmd, lib)) in deps.iter().enumerate().take(MAX_REBIND_ORDINAL) {
-            if i + 1 != not && *cmd == LC_LOAD_DYLIB && self.cache.exports(lib, name)? == Some(true) {
-                if found.is_some() {
-                    return Ok(None);
-                }
-                found = Some(i + 1);
-            }
-        }
-        Ok(found)
-    }
-
-    /// Does any library that is loaded with a program linking `deps` export `sym`? None when one of them can't be seen
-    /// (a file of the root, an @rpath name) and none of the others has it.
-    fn loaded_has(&self, deps: &[(u32, String)], sym: &str) -> Result<Option<bool>> {
-        let mut todo: std::collections::VecDeque<String> = deps.iter().map(|(_, n)| n.clone()).collect();
-        let mut seen: HashSet<String> = todo.iter().cloned().collect();
-        let mut answer = Some(false);
-        while let Some(lib) = todo.pop_front() {
-            match self.cache.exports(&lib, sym)? {
-                Some(true) => return Ok(Some(true)),
-                Some(false) => {}
-                None if self.shipped.present(&lib) == Some(false) => continue,
-                None => answer = None,
-            }
-            for d in self.cache.deps(&lib)?.unwrap_or_default() {
-                if seen.insert(d.clone()) {
-                    todo.push_back(d);
-                }
-            }
-        }
-        Ok(answer)
     }
 
     /// (changed bytes or None when nothing needed changing, one note per change for the build log)
@@ -969,13 +855,11 @@ impl Checker<'_> {
             Err(e) => return Ok((None, vec![format!("checkfailed {rel} {e}")])),
         };
         let mut notes: Vec<String> = plan.stuck.iter().map(|n| format!("unfixable {rel} {n}")).collect();
-        notes.extend(plan.unbound.iter().map(|s| format!("unbound {rel} {s}")));
-        if plan.dylibs.is_empty() && plan.imports.is_empty() && plan.rebinds.is_empty() {
+        if plan.dylibs.is_empty() && plan.imports.is_empty() {
             return Ok((None, notes));
         }
         let out = match weaken_dylibs(thin, &plan.dylibs.iter().map(String::as_str).collect())
             .and_then(|o| weaken(&o, &plan.imports.iter().map(|(s, _)| s.as_str()).collect()))
-            .and_then(|o| rebind(&o, &plan.rebinds.iter().map(|(s, from, to)| ((s.as_str(), *from), *to)).collect()))
         {
             Ok(o) => o,
             Err(e) => return Ok((None, vec![format!("checkfailed {rel} {e}")])),
@@ -985,17 +869,13 @@ impl Checker<'_> {
         notes.extend(plan.dylibs.iter().map(|n| format!("weakdylib {rel} {n}")));
         let uniq: BTreeSet<&(String, String)> = plan.imports.iter().collect();
         notes.extend(uniq.into_iter().map(|(s, l)| format!("weakimport {rel} {l} {s}")));
-        let deps = dylibs(thin)?;
-        notes.extend(plan.rebinds.iter().map(|(s, from, to)| {
-            format!("rebind {rel} {} {s} -> {}", deps[*from as usize - 1].1, deps[*to as usize - 1].1)
-        }));
         Ok((Some(out), notes))
     }
 }
 
 fn with_checker<T>(inp: &Inputs, f: impl FnOnce(&Checker) -> Result<T>) -> Result<T> {
     let cache = CacheSet::open(&inp.caches)?;
-    let shipped = Shipped { layers: &inp.layers, aot: &inp.aot_paths, absent: &inp.absent, cache: &cache, memo: RefCell::new(HashMap::new()) };
+    let shipped = Shipped { layers: &inp.layers, aot: &inp.aot_paths, cache: &cache, memo: RefCell::new(HashMap::new()) };
     f(&Checker { cache: &cache, shipped })
 }
 
@@ -1048,11 +928,6 @@ fn run_with(aotdir: &Path, inp: &Inputs, signer: &Signer) -> Result<Summary> {
             let (out, notes) = chk.fix(rel, &data, signer)?;
             for n in &notes {
                 ev::log(n);
-            }
-            let unbound: Vec<&str> = notes.iter().filter(|n| n.starts_with("unbound ")).filter_map(|n| n.rsplit(' ').next()).collect();
-            if !unbound.is_empty() {
-                sum.unbound += unbound.len();
-                ev::warn(format!("{rel} will not start: none of its libraries has {}", unbound.join(", ")));
             }
             sum.notes.extend(notes.iter().cloned());
             let Some(out) = out else { continue };
@@ -1171,9 +1046,6 @@ mod tests {
         fn exports(&self, path: &str, sym: &str) -> Result<Option<bool>> {
             Ok(self.0.get(path).map(|s| s.contains(sym)))
         }
-        fn deps(&self, path: &str) -> Result<Option<Vec<String>>> {
-            Ok(self.0.contains_key(path).then(Vec::new))
-        }
     }
 
     fn mock() -> Mock {
@@ -1245,14 +1117,9 @@ mod tests {
     }
 
     fn with<T>(f: impl FnOnce(&Checker) -> T) -> T {
-        without(&[], f)
-    }
-
-    fn without<T>(absent: &[&str], f: impl FnOnce(&Checker) -> T) -> T {
         let cache = mock();
         let aot = HashSet::new();
-        let absent = absent.iter().map(|l| l.to_string()).collect();
-        let shipped = Shipped { layers: &[], aot: &aot, absent: &absent, cache: &cache, memo: RefCell::new(HashMap::new()) };
+        let shipped = Shipped { layers: &[], aot: &aot, cache: &cache, memo: RefCell::new(HashMap::new()) };
         f(&Checker { cache: &cache, shipped })
     }
 
@@ -1262,14 +1129,6 @@ mod tests {
 
     const GONE: &str = "/usr/lib/libgone.dylib";
     const HERE: &str = "/usr/lib/libhere.dylib";
-
-    /// On an updated system the library is there (translated), on Apple's volume it isn't: both have to give the same program.
-    #[test]
-    fn a_library_named_as_absent_counts_as_missing() {
-        let m = macho(MH_EXECUTE, &[(LC_LOAD_DYLIB, HERE)], Some(&[("_have", 1, false)]), None);
-        assert!(with(|c| c.plan(&m)).unwrap().dylibs.is_empty());
-        assert_eq!(without(&[HERE], |c| c.plan(&m)).unwrap().dylibs, [HERE]);
-    }
 
     #[test]
     fn missing_dylib_is_weakened() {
@@ -1289,31 +1148,6 @@ mod tests {
             // a second pass over the fixed file has nothing left to do except the weak dylib's (weak) imports
             assert!(c.plan(&out).unwrap().dylibs.is_empty());
         });
-    }
-
-    /// Photo Booth: Quartz passes SceneKit's _kC3DGeometryKey on for arm64 only, and the program links both.
-    #[test]
-    fn symbol_of_another_linked_library_is_bound_there() {
-        const QUARTZ: &str = "/usr/lib/libquartz.dylib";
-        const OTHER: &str = "/usr/lib/libother.dylib";
-        let mut m = mock();
-        m.0.insert(QUARTZ.into(), HashSet::new());
-        m.0.insert(OTHER.into(), ["_have".to_string()].into_iter().collect());
-        let (aot, absent) = (HashSet::new(), HashSet::new());
-        let shipped = Shipped { layers: &[], aot: &aot, absent: &absent, cache: &m, memo: RefCell::new(HashMap::new()) };
-        let c = Checker { cache: &m, shipped };
-        let two = [(LC_LOAD_DYLIB, QUARTZ), (LC_LOAD_DYLIB, HERE)];
-        let imps = [("_have", 1, false), ("_nowhere", 1, false)];
-        let (out, notes) = c.fix("usr/bin/t", &macho(MH_EXECUTE, &two, Some(&imps), None), &identity).unwrap();
-        let out = out.expect("changed");
-        assert_eq!(bind_imports(&out).unwrap(), vec![("_have".to_string(), 2, false), ("_nowhere".to_string(), 1, true)]);
-        assert_eq!(notes, vec![format!("weakimport usr/bin/t {QUARTZ} _nowhere"), format!("rebind usr/bin/t {QUARTZ} _have -> {HERE}")]);
-        let (again, _) = c.fix("usr/bin/t", &out, &identity).unwrap();
-        assert!(again.is_none(), "a second pass changes nothing");
-        // two libraries have the name: nothing says which is meant, so it stays a weak import
-        let three = [two[0], two[1], (LC_LOAD_DYLIB, OTHER)];
-        let plan = c.plan(&macho(MH_EXECUTE, &three, Some(&imps[..1]), None)).unwrap();
-        assert_eq!((plan.rebinds.len(), plan.imports), (0, vec![("_have".to_string(), QUARTZ.to_string())]));
     }
 
     #[test]
@@ -1407,46 +1241,27 @@ mod tests {
         assert_eq!(said(at("/nonexistent/cache", None)), none);
     }
 
-    /// What m27aot's runtime needs is bound by flat lookup: a name none of the program's libraries has is told, not made
-    /// weak, and one that a library's own library might have (one we can't see) is not.
-    #[test]
-    fn a_flat_import_no_library_has_is_told() {
-        with(|c| {
-            let m = macho(MH_EXECUTE, &[(LC_LOAD_DYLIB, HERE)], Some(&[("_have", 0xFE, false), ("__Unwind_GetGR", 0xFE, false), ("_maybe", 0xFE, true)]), None);
-            assert_eq!(c.plan(&m).unwrap(), Plan { unbound: vec!["__Unwind_GetGR".into()], ..Plan::default() });
-            let (out, notes) = c.fix("x.dext/x", &m, &identity).unwrap();
-            assert!(out.is_none(), "weak would hide it");
-            assert_eq!(notes, ["unbound x.dext/x __Unwind_GetGR"]);
-            let m = macho(MH_EXECUTE, &[(LC_LOAD_DYLIB, HERE), (LC_LOAD_DYLIB, "@rpath/libq.dylib")], Some(&[("_q", 0xFE, false)]), None);
-            assert_eq!(c.plan(&m).unwrap(), Plan::default());
-        });
-    }
-
-    /// Against a real pair of caches: IC_ROOT = a folder with the Rosetta cryptex's System/Library/dyld and
-    /// System/DriverKit/System/Library/dyld (default: this Mac's), IC_FILES = thin x86_64 programs to judge, comma between.
-    /// `cargo test -- --ignored --nocapture real_cache`
+    /// Against the Rosetta cryptex of this Mac, when it is there: `cargo test -- --ignored real_cache`
     #[test]
     #[ignore]
     fn real_cache() {
-        let root = PathBuf::from(std::env::var("IC_ROOT").unwrap_or("/System/Volumes/Preboot/Cryptexes/Rosetta".into()));
-        let d = root.join("System/Library/dyld");
+        let d = PathBuf::from("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld");
         let cache = CacheSet::open(&[cache_files(&d)]).unwrap();
         assert!(cache.has_image("/usr/lib/libSystem.B.dylib"));
         assert_eq!(cache.exports("/usr/lib/libSystem.B.dylib", "_malloc").unwrap(), Some(true));
         assert_eq!(cache.exports("/usr/lib/libSystem.B.dylib", "_definitely_not_a_symbol").unwrap(), Some(false));
         if let Ok(files) = std::env::var("IC_FILES") {
             let inp = Inputs {
-                caches: vec![cache_files(&d), cache_files(&root.join("System/DriverKit/System/Library/dyld"))],
+                caches: vec![cache_files(Path::new("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld"))],
                 layers: vec![],
                 aot_paths: HashSet::new(),
-                absent: HashSet::new(),
                 m27aot: PathBuf::new(),
             };
             for f in files.split(',') {
                 let p = check(Path::new(f), &inp).unwrap();
                 let mut s: Vec<_> = p.imports.iter().collect::<BTreeSet<_>>().into_iter().collect();
                 s.truncate(3);
-                println!("{f} {} {} {} {s:?} unbound {:?}", p.dylibs.len(), p.imports.len(), p.stuck.len(), p.unbound);
+                println!("{f} {} {} {} {s:?}", p.dylibs.len(), p.imports.len(), p.stuck.len());
             }
         }
     }

@@ -33,9 +33,6 @@ BR2_PACKAGE_WPA_SUPPLICANT=y
 BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
 BR2_PACKAGE_WPA_SUPPLICANT_WPA3=y
 BR2_PACKAGE_WPA_SUPPLICANT_WEP=y
-# networks with a user name (802.1X: PEAP, TTLS), and the public authorities their servers are checked against
-BR2_PACKAGE_WPA_SUPPLICANT_EAP=y
-BR2_PACKAGE_CA_CERTIFICATES=y
 # an access point of our own, only so the Wi-Fi wizard can be tested against mac80211_hwsim
 BR2_PACKAGE_WPA_SUPPLICANT_AP_SUPPORT=y
 BR2_PACKAGE_WPA_SUPPLICANT_CLI=y

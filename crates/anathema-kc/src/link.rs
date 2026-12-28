@@ -8,7 +8,6 @@ use crate::bundles::{find_bundles, read_info, rel, Bundle};
 use crate::kpi;
 use crate::macho::{kernel_symbols, x86_64_slice, Macho};
 use crate::plistxml::document;
-use crate::rebind;
 use anathema_media::plist::Value;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -17,7 +16,7 @@ use std::path::PathBuf;
 
 pub const MAGIC: u64 = 0x434b_5841_4e41;
 pub const PAGE: u64 = 0x4000;
-pub const PLIST_RESERVE: u64 = 0xc0000;
+pub const PLIST_RESERVE: u64 = 0x80000;
 pub const SPARE: u64 = 0x2000;
 /// How the error starts when the descriptions of all kexts have no room.
 pub const PLIST_FULL: &str = "plist larger than the reserved";
@@ -210,9 +209,6 @@ pub fn link(cfg: &Config) -> Result<Output> {
         let root = path.parent().map(PathBuf::from).unwrap_or_default();
         replace(&mut bundles, bid, Bundle { path: path.clone(), plist, info, root });
     }
-    let mut cfg = cfg.clone();
-    let left = rebind::check(&mut bundles, &mut cfg.add_lib)?;
-    let cfg = &cfg;
     let index: HashMap<String, usize> = bundles.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)).collect();
 
     let libs_of = |bid: &str| -> Vec<String> {
@@ -240,12 +236,6 @@ pub fn link(cfg: &Config) -> Result<Output> {
     }
     let mut chosen = HashSet::new();
     let mut order = Vec::new();
-    // a mistyped id used to vanish here: an installation had no USB sound driver, and nothing said so.
-    // What `rebind` left out is known and gets its own line in the report
-    let unknown: Vec<&str> = cfg.roots.iter().map(String::as_str).filter(|r| !index.contains_key(*r) && !left.iter().any(|(k, _)| k == r)).collect();
-    if !unknown.is_empty() {
-        bail!("no kext for these roots: {}", unknown.join(", "));
-    }
     for r in &cfg.roots {
         want(r, &index, &libs_of, &mut chosen, &mut order);
     }
@@ -257,9 +247,6 @@ pub fn link(cfg: &Config) -> Result<Output> {
 
     // link
     let mut report = Report::default();
-    for (bid, why) in left.iter().filter(|(bid, _)| cfg.roots.contains(bid)) {
-        report.lines.push(format!("LEFT OUT {bid}: {why}"));
-    }
     let mut entries: Vec<Entry> = Vec::new();
     let mut exports_by: Vec<(String, HashMap<String, u64>)> = Vec::new();
     let mut cur = cfg.base;
@@ -353,19 +340,10 @@ pub fn link(cfg: &Config) -> Result<Output> {
         search.extend(deps_closure(&e.bid));
         let dy = x.m.dysymtab.ok_or_else(|| anyhow!("{}: no LC_DYSYMTAB", e.bid))?;
         let mut cache: HashMap<String, u64> = HashMap::new();
-        let rule = rebind::RULES.iter().find(|r| r.kext == e.bid);
         let mut resolve = |m: &Macho, i: u32| -> Result<u64> {
             let name = m.sym_at(i)?.name;
             if let Some(v) = cache.get(&name) {
                 return Ok(*v);
-            }
-            let bound = rule.and_then(|r| Some((r.helper, r.target(&name)?)));
-            if let Some((helper, to)) = bound {
-                // rebind::check has seen it there, and the helper is a library of this kext
-                let addr = exports_index.get(helper).and_then(|&j| exports_by[j].1.get(to).copied());
-                let addr = addr.ok_or_else(|| anyhow!("{}: {to} of {helper} is not in the collection", e.bid))?;
-                cache.insert(name, addr);
-                return Ok(addr);
             }
             let addr = search
                 .iter()

@@ -68,29 +68,13 @@ macro_rules! patch {
 
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
-const PATCHES: [Patch; 25] = [
-    // CoreDisplay keeps IOPresentment off when no framebuffer's class name is Intel's, AMD's, NVIDIA's or Apple's paravirtual
-    // one. The byte is what its classifier answers for "none of them" (1, unknown); 2 is the integrated GPU's answer, without
-    // naming our classes after a GPU maker. It only lets CoreDisplay look for display pipes: at every start it goes back to
-    // the framebuffer by itself where no driver of ours offers one. Patched with the bytes around it, unique in the file.
-    patch!(
-        "",
-        128084076,
-        [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x01, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
-        [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x02, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
-        "fix273gv CoreDisplay vendor of an unknown framebuffer: integrated"
-    ),
+const PATCHES: [Patch; 24] = [
+    patch!("", 127225696, [0x80, 0x3d, 0x16], [0x31, 0xc0, 0xc3], "fix40 CoreDisplay UseIOPresentment() -> false"),
     patch!("", 127452752, [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x74, 0x0a], [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x90, 0x90], "fix42 MetalDevice assert"),
     patch!("", 96375315, [0xe8, 0xc0, 0x30, 0xfa, 0xff, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], [0x0f, 0x1f, 0x44, 0x00, 0x00, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], "fix43 SkyLight display-state header decode"),
     patch!("", 96377426, [0x83, 0xbd, 0xf0, 0xfc, 0xff, 0xff, 0x05], [0x83, 0xbd, 0xf0, 0xfc, 0xff, 0xff, 0x7f], "fix45 mode gate"),
     patch!("", 96378826, [0x83, 0xbd, 0xd0, 0xfd, 0xff, 0xff, 0x04], [0x83, 0xbd, 0xd0, 0xfd, 0xff, 0xff, 0x7f], "fix45 record gate"),
     patch!("", 287489933, [0x0f, 0x84, 0x7b, 0x0f, 0x00, 0x00], [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00], "fix63 ogl prepare_layers_roi assert"),
-    // With Metal on, anything that lights the microphone, camera or screen indicator ended the session, and so did the window
-    // share picker: the indicator's colour filter asks for the real display behind the one it is drawn on, and for the
-    // stand-in that SkyLight draws through, QuartzCore hands out SkyLight's private data as if it were a display. The
-    // stand-in never has a real display behind it: it answers "none" now, which every caller accepts (colours not inverted).
-    // The whole function is compared, only the load of the answer changes. Real displays have a function of their own.
-    patch!("", 288381938, [0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x47, 0x10, 0x5d, 0xc3], [0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x66, 0x90, 0x5d, 0xc3], "fix273nd QuartzCore: the stand-in display SkyLight draws through has no real display behind it"),
     patch!("", 239422004, [0x55, 0x48, 0x89, 0xe5], [0xc3, 0x48, 0x89, 0xe5], "fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret"),
     patch!("", 133768188, [0x85, 0xc0, 0x75, 0x10], [0x85, 0xc0, 0xeb, 0x10], "fix273y libxpc _xpc_objc_main sandbox_check trap skipped"),
     patch!("", 99429317, [0x84, 0xc0, 0x74, 0x2e], [0x84, 0xc0, 0xeb, 0x2e], "fix273cs SkyLight XSecureCursorPositionTakeAssertion refused"),
@@ -134,27 +118,6 @@ const PATCHES: [Patch; 25] = [
     patch!(".04", FIND, *b"\0/System/Library/Frameworks/OpenCL.framework/Libraries/libcldcpuengine.dylib\0", *b"\0/System/Library/Frameworks/OpenCL.framework/Libraries/libxldcpuengine.dylib\0", "opencl273 OpenCL finds no CPU engine"),
 ];
 
-/// The same cache's DriverKit half. /usr/lib/dyld for x86_64 macOS keeps one more function in the table libdyld calls it
-/// through (_dyld_get_main_func, for programs older than LC_MAIN) than DriverKit's libdyld was built with, so every call
-/// behind it goes one function too far to the front: a dext asks to write its security configuration and dyld hands back
-/// its stack range, over the dext's own code (SIGBUS before main). The two agree on arm64, the only place Apple runs
-/// dexts on 27. Apple's published dyld (DyldAPIs.h, Defines.h) gives both slot numbers; each call goes 8 bytes further.
-macro_rules! slot {
-    ($at:expr, $slot:expr, $what:expr) => {
-        Patch { file: "", at: $at, old: &($slot as u32).to_le_bytes(), old_sha256: None, must_fit: true, new: &($slot as u32 + 8).to_le_bytes(), what: concat!("dext dyld slot of ", $what) }
-    };
-}
-const DRIVERKIT_PATCHES: [Patch; 8] = [
-    slot!(150021, 0x418, "_dyld_stack_range"),
-    slot!(150078, 0x420, "_dyld_call_with_writable_tpro_memory"),
-    slot!(148103, 0x428, "_dyld_shared_cache_file_path_containing_address"),
-    slot!(150108, 0x430, "_dyld_lazy_load"),
-    slot!(150132, 0x438, "_dyld_get_dyld_header"),
-    slot!(150153, 0x440, "_dyld_shared_cache_will_check_for_image_overrides"),
-    slot!(149832, 0x448, "_dyld_get_lib_msg_send_offsets"),
-    slot!(149787, 0x450, "_dyld_register_dlsym_notifier_with_handle"),
-];
-
 /// Where `p` belongs in the file of `len` bytes. A patch with [`FIND`] is searched, in its old or its new form; anything
 /// but one hit is an error, so another cache is never patched in a wrong place.
 fn place(p: &Patch, rel: &str, len: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>) -> Result<u64> {
@@ -175,12 +138,12 @@ fn place(p: &Patch, rel: &str, len: u64, read: &mut dyn FnMut(u64, &mut [u8]) ->
     Ok(hits[0])
 }
 
-/// The patches of the cache file `rel`.
-fn patches(rel: &str) -> Vec<&'static Patch> {
-    if rel == DRIVERKIT {
-        return DRIVERKIT_PATCHES.iter().collect();
-    }
-    PATCHES.iter().filter(|p| format!("{MAIN}{}", p.file) == rel).collect()
+/// The patches of the cache file `rel`. `gpu` (`--gpu`): fix40 stays out and CoreDisplay's vendor byte goes in.
+fn patches(rel: &str, gpu: bool) -> Vec<&'static Patch> {
+    let of = |p: &&Patch| format!("{MAIN}{}", p.file) == rel;
+    let mut v: Vec<&'static Patch> = PATCHES.iter().filter(|p| !(gpu && p.at == FIX40_AT && p.file.is_empty())).filter(of).collect();
+    v.extend(gpu.then_some(&VENDOR).filter(of));
+    v
 }
 
 fn caches() -> Vec<String> {
@@ -479,19 +442,6 @@ pub fn keyboard(dir: &Path, id: Option<&str>) -> Result<String> {
     }
 }
 
-/// Keeps the size macOS's partition grows to at its first start (the installer's working space, when macOS was given all
-/// there is room for) beside the account for root-apply, and returns what it adds to the stamp of the root step.
-pub fn grow(dir: &Path, bytes: Option<&str>) -> Result<String> {
-    let file = dir.join("grow");
-    let Some(b) = bytes else {
-        let _ = fs::remove_file(&file);
-        return Ok(String::new());
-    };
-    let b: u64 = b.parse().context("--grow-to is a number of bytes")?;
-    fs::write(&file, format!("{b}\n"))?;
-    Ok(format!(" grow {b}"))
-}
-
 /// Keeps the time zone ("Europe/Berlin"), country ("DE") and language ("de") chosen in the installer beside the
 /// account for root-apply, and returns what they add to the stamp of the root step. A value nobody knows is logged and
 /// left out: it is no reason to stop.
@@ -560,7 +510,7 @@ fn wallpaper_index() -> Result<Vec<u8>> {
 const BOOTMARK: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.bootmark</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/sh</string>\n\t\t<string>-c</string>\n\t\t<string>b=$(/usr/sbin/sysctl -n kern.boottime | /usr/bin/sed 's/^{ sec = \\([0-9]*\\).*/\\1/'); n=$(/bin/date +%s); w=no; /usr/bin/touch /private/var/db/.anathema-rw 2&gt;/dev/null &amp;&amp; w=yes; echo \"anathema-booted: $((n-b))s after kernel start, root rw ${w}, ttys: $(/bin/ls /dev/cu.* 2&gt;/dev/null | /usr/bin/tr '\\n' ' ')\" &gt; /dev/console</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n";
 
 /// nocry-adbd on the VirtIO console Anthem names `adb` and on port 5555, restarted when it exits.
-const ADBD_PLIST: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.nocry-adbd</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/Library/Anathema/nocry-adbd</string>\n\t\t<string>--tty</string>\n\t\t<string>/dev/cu.adb</string>\n\t\t<string>--tcp</string>\n\t\t<string>0.0.0.0:5555</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/private/var/log/nocry-adbd.log</string>\n</dict>\n</plist>\n";
+const ADBD_PLIST: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.nocry-adbd</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/local/sbin/nocry-adbd</string>\n\t\t<string>--tty</string>\n\t\t<string>/dev/cu.adb</string>\n\t\t<string>--tcp</string>\n\t\t<string>0.0.0.0:5555</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/private/var/log/nocry-adbd.log</string>\n</dict>\n</plist>\n";
 
 /// `--test-vm`: what root-apply installs for a test machine (see rootapply's "test vm").
 pub fn test_vm(out: &Path, adbd: &Path) -> Result<()> {
@@ -573,53 +523,48 @@ pub fn test_vm(out: &Path, adbd: &Path) -> Result<()> {
 }
 
 /// The Metal layer every system ships when the assets have it: the Vulkan package (tools/m27/virtio3d/build-vulkan.sh's
-/// tarball: Venus, lavapipe, the Khronos loader, /Library/Anathema/Vulkan; rootapply leaves
-/// out what it has in /usr/local) and the Metal bundle (tools/m27/metal/build-macos.sh). With a hardware Vulkan device the
+/// tarball: Venus, lavapipe, the Khronos loader, /Library/Anathema/Vulkan and the loader's manifests in
+/// /usr/local/share/vulkan) and the Metal bundle (tools/m27/metal/build-macos.sh). With a hardware Vulkan device the
 /// gate gives processes Metal; on a CPU device or none it turns Metal and the display pipes off for the boot.
 pub const GPU_VULKAN: &str = "anathema-vulkan-macos-x86_64.tar.gz";
 pub const GPU_METAL: &str = "AnathemaMetal.bundle";
-/// NVK, Mesa's Vulkan driver for NVIDIA cards (tools/m27/kext/NVClean/tools/nvk/build.sh's tarball: the library in
-/// /Library/Anathema/Vulkan, its manifest for the loader, the licence texts)
-pub const GPU_NVK: &str = "anathema-nvk-macos-x86_64.tar.gz";
-/// hasvk, Mesa's Vulkan driver for the HD 4600 of 4th generation Core processors (tools/m27/hasvk/build.sh's tarball, the same three things)
-pub const GPU_HASVK: &str = "anathema-hasvk-macos-x86_64.tar.gz";
-/// RADV, Mesa's Vulkan driver for the Radeon inside AMD's processors (tools/m27/kext/AnathemaRadeon/user/build-radv.sh's tarball, the same three things)
-pub const GPU_RADV: &str = "anathema-radv-macos-x86_64.tar.gz";
+/// fix40's site (CoreDisplay::UseIOPresentment, 26C62): `--gpu` leaves its own code there
+const FIX40_AT: u64 = 127225696;
+/// The CoreDisplay vendor byte (26C62, at 128084084): CoreDisplay classifies each framebuffer by its class name and
+/// keeps IOPresentment off when none is Intel, AMD, NVIDIA or Apple's paravirtual one. The byte is the constant its
+/// classifier answers for "none of them" (1, unknown); 2 makes that the integrated-GPU answer, so IOPresentment and
+/// display-pipe info follow CoreDisplay's preferences for an integrated GPU, without naming our classes after a GPU
+/// maker. Patched with the bytes around it, which are unique in the file.
+const VENDOR: Patch = patch!(
+    "",
+    128084076,
+    [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x01, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
+    [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x02, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
+    "gpu CoreDisplay vendor of an unknown framebuffer: integrated"
+);
+
 /// Whether the assets hold the Metal layer (both parts); a build without it still works, without Metal.
 pub fn has_metal_layer(assets: &Path) -> bool {
     assets.join(GPU_VULKAN).is_file() && assets.join(GPU_METAL).join("Contents/Info.plist").is_file()
 }
 
-/// NVK works only over NVClean: a system whose collection doesn't get that kext doesn't get 12 MB for nothing.
-pub fn has_nvk(assets: &Path) -> bool {
-    assets.join(GPU_NVK).is_file() && crate::kexts::linked(assets, "NVClean")
-}
-
-/// The same for hasvk and AnathemaHSW.
-pub fn has_hasvk(assets: &Path) -> bool {
-    assets.join(GPU_HASVK).is_file() && crate::kexts::linked(assets, "AnathemaHSW")
-}
-
-/// The same for RADV and AnathemaRadeon.
-pub fn has_radv(assets: &Path) -> bool {
-    assets.join(GPU_RADV).is_file() && crate::kexts::linked(assets, "AnathemaRadeon")
-}
-
 /// For root-apply: the Vulkan package, unpacked from its gzip into gpu/vulkan.tar, and the Metal bundle
-/// (gpu/AnathemaMetal.bundle); NVK, hasvk and RADV the same way as gpu/nvk.tar, gpu/hasvk.tar and gpu/radv.tar.
+/// (gpu/AnathemaMetal.bundle).
 pub fn metal_layer(out: &Path, assets: &Path) -> Result<()> {
     let g = out.join("gpu");
     let _ = fs::remove_dir_all(&g);
     fs::create_dir_all(&g)?;
-    for (from, to, goes_in) in [(GPU_VULKAN, "vulkan.tar", true), (GPU_NVK, "nvk.tar", has_nvk(assets)), (GPU_HASVK, "hasvk.tar", has_hasvk(assets)), (GPU_RADV, "radv.tar", has_radv(assets))] {
-        if !goes_in {
-            continue;
-        }
-        let gz = fs::File::open(assets.join(from)).with_context(|| format!("assets/{from}"))?;
-        let mut tar = fs::File::create(g.join(to))?;
-        std::io::copy(&mut flate2::read::GzDecoder::new(gz), &mut tar).with_context(|| format!("unpacking assets/{from}"))?;
-    }
+    let gz = fs::File::open(assets.join(GPU_VULKAN)).with_context(|| format!("assets/{GPU_VULKAN}"))?;
+    let mut tar = fs::File::create(g.join("vulkan.tar"))?;
+    std::io::copy(&mut flate2::read::GzDecoder::new(gz), &mut tar).with_context(|| format!("unpacking assets/{GPU_VULKAN}"))?;
     copy_dir(&assets.join(GPU_METAL), &g.join(GPU_METAL))?;
+    Ok(())
+}
+
+/// `--gpu`: the mark (gpu/iop) that has root-apply leave fix39 out. The main cache's part is in `make`.
+pub fn gpu(out: &Path) -> Result<()> {
+    fs::create_dir_all(out.join("gpu"))?;
+    fs::write(out.join("gpu/iop"), "")?;
     Ok(())
 }
 
@@ -652,12 +597,13 @@ pub fn collection_parts(out: &Path, parts: &Path) -> Result<()> {
 /// (`build --installed`), which gets no disk installer.
 /// `describe_caches`: the dyld caches go in as descriptions over the stock files in `inputs` (see [`cache_described`]);
 /// only for a root put together in memory, while `inputs` stays where it is until the volume is written.
+/// `gpu`: the main cache for the GPU display path (see `patches`). Changes Apple's signed code, as the other patches do.
 #[allow(clippy::too_many_arguments)]
-pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Option<&Path>, companion: &Path, build: &str, describe_caches: bool) -> Result<()> {
+pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Option<&Path>, companion: &Path, build: &str, describe_caches: bool, gpu: bool) -> Result<()> {
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
-    for name in ["user", "fullname", "keyboard", "region", "grow", "shd.b64", "kcpassword"] {
+    for name in ["user", "fullname", "keyboard", "region", "shd.b64", "kcpassword"] {
         if account.join(name).exists() {
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
@@ -668,26 +614,23 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     }
     let bundle = out.join("companion/Anathema.app");
     copy_dir(companion, &bundle)?;
-    // the programs come translated, through aot/list.tsv, and the arm64 signature no longer describes them:
-    // its place takes the seal made over them (seals::companion)
+    // the programs come translated, through aot/list.tsv, and the arm64 signature no longer describes them
     for d in ["Contents/MacOS", "Contents/_CodeSignature"] {
         let _ = fs::remove_dir_all(bundle.join(d));
-    }
-    let seal = aot_dir.join(crate::seals::COMPANION_SEAL);
-    if seal.is_file() {
-        fs::create_dir_all(bundle.join("Contents/_CodeSignature"))?;
-        fs::copy(&seal, bundle.join("Contents/_CodeSignature/CodeResources"))?;
     }
     fs::write(out.join("companion/build"), build)?;
     // by the entry list, so a blob store works too; symlinks are followed inside the cryptex
     let rosetta = crate::inputs::Part::load(inputs, "cryptex-rosetta")?;
+    if gpu {
+        ev::log("--gpu: IOPresentment left on, CoreDisplay vendor byte patch (the shared cache is signed again ad hoc)");
+    }
     for rel in caches() {
         ev::log(format!("dyld cache: {rel}"));
         let src = rosetta.file(&rel).with_context(|| format!("{rel} is not in the Rosetta cryptex"))?;
         if describe_caches {
-            cache_described(&src, &out.join("cache").join(&rel), &rel, &patches(&rel))?;
+            cache_described(&src, &out.join("cache").join(&rel), &rel, &patches(&rel, gpu))?;
         } else {
-            cache(&src, &out.join("cache").join(&rel), &rel, &patches(&rel))?;
+            cache(&src, &out.join("cache").join(&rel), &rel, &patches(&rel, gpu))?;
         }
     }
     // root-apply reads aot/list.tsv and the files it names; MenuBarAgent.app is already in the root
@@ -719,7 +662,7 @@ mod tests {
     }
 
     /// The Metal layer goes into the payload only when the assets have both parts: the package as an uncompressed tar
-    /// for root-apply and the bundle as it is.
+    /// for root-apply and the bundle as it is; no gpu/iop without --gpu.
     #[test]
     fn metal_layer_from_the_assets() {
         use std::io::Write;
@@ -733,59 +676,30 @@ mod tests {
         fs::write(assets.join(super::GPU_VULKAN), gz.finish().unwrap()).unwrap();
         assert!(!super::has_metal_layer(&assets), "a bundle without Info.plist counted");
         fs::write(assets.join("AnathemaMetal.bundle/Contents/Info.plist"), b"info").unwrap();
-        fs::write(assets.join("AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate"), b"gate").unwrap();
+        fs::write(assets.join("AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal"), b"gate").unwrap();
         assert!(super::has_metal_layer(&assets));
         super::metal_layer(&out, &assets).unwrap();
         assert_eq!(fs::read(out.join("gpu/vulkan.tar")).unwrap(), b"tar bytes");
-        assert_eq!(fs::read(out.join("gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate")).unwrap(), b"gate");
-        // NVK without the driver it needs stays out (NVClean in the collection: kexts.rs's tests)
-        fs::copy(assets.join(super::GPU_VULKAN), assets.join(super::GPU_NVK)).unwrap();
-        super::metal_layer(&out, &assets).unwrap();
-        assert!(!out.join("gpu/nvk.tar").exists());
-        // hasvk goes in with AnathemaHSW beside it, and only then
-        fs::copy(assets.join(super::GPU_VULKAN), assets.join(super::GPU_HASVK)).unwrap();
-        super::metal_layer(&out, &assets).unwrap();
-        assert!(!out.join("gpu/hasvk.tar").exists());
-        fs::create_dir_all(assets.join("AnathemaHSW.kext/Contents")).unwrap();
-        fs::write(assets.join("AnathemaHSW.kext/Contents/Info.plist"), b"info").unwrap();
-        super::metal_layer(&out, &assets).unwrap();
-        assert_eq!(out.join("gpu/hasvk.tar").exists(), crate::kexts::linkable().any(|k| k.name == "AnathemaHSW"), "with the kext or not at all");
-        // RADV with AnathemaRadeon, the same way
-        fs::copy(assets.join(super::GPU_VULKAN), assets.join(super::GPU_RADV)).unwrap();
-        super::metal_layer(&out, &assets).unwrap();
-        assert!(!out.join("gpu/radv.tar").exists());
-        fs::create_dir_all(assets.join("AnathemaRadeon.kext/Contents")).unwrap();
-        fs::write(assets.join("AnathemaRadeon.kext/Contents/Info.plist"), b"info").unwrap();
-        super::metal_layer(&out, &assets).unwrap();
-        assert_eq!(out.join("gpu/radv.tar").exists(), crate::kexts::linkable().any(|k| k.name == "AnathemaRadeon"), "with the kext or not at all");
+        assert_eq!(fs::read(out.join("gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal")).unwrap(), b"gate");
+        assert!(!out.join("gpu/iop").exists());
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// Every call DriverKit's libdyld makes behind the slot it lacks goes exactly one slot further, none is left out.
+    /// `--gpu` leaves CoreDisplay's own code at fix40's site and sets the vendor byte 1 -> 2; every other patch stays,
+    /// and the other cache files get the same patches either way.
     #[test]
-    fn driverkit_calls_move_one_slot() {
-        let p = super::patches(super::DRIVERKIT);
-        let n = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
-        assert_eq!(p.iter().map(|p| n(p.old)).collect::<Vec<_>>(), (0x418..=0x450).step_by(8).collect::<Vec<u32>>());
-        assert!(p.iter().all(|p| n(p.new) == n(p.old) + 8));
-        assert!(super::patches(&format!("{}.symbols", super::DRIVERKIT)).is_empty());
-        // gen_cache.py patches the same calls
-        let py = include_str!("../../../tools/m27/r273/pipeline/gen_cache.py").split_once("\nDRIVERKIT_SLOTS = [\n").unwrap().1.split_once("\n]").unwrap().0;
-        let ours: Vec<String> = p.iter().map(|p| format!("    ({}, {:#x}, '{}'),", p.at, n(p.old), p.what.rsplit(' ').next().unwrap())).collect();
-        assert_eq!(py.lines().collect::<Vec<_>>(), ours);
-    }
-
-    /// CoreDisplay's own code answers whether WindowServer presents through a display pipe (no patch at its place), and an
-    /// unknown framebuffer counts as an integrated GPU's. One cache for every PC: with a card and without.
-    #[test]
-    fn coredisplay_decides_for_itself_at_every_start() {
-        const USE_IOP: u64 = 127225696; // CoreDisplay::UseIOPresentment, 26C62
-        let main = super::patches(super::MAIN);
-        assert!(!main.iter().any(|p| (p.at..p.at + p.new.len() as u64).contains(&USE_IOP)), "IOPresentment is off in the shared cache");
-        let vendor: Vec<_> = main.iter().filter(|p| p.what.starts_with("fix273gv ")).collect();
-        assert_eq!(vendor.len(), 1);
-        let changed: Vec<_> = vendor[0].old.iter().zip(vendor[0].new).enumerate().filter(|(_, (o, n))| o != n).collect();
-        assert_eq!((vendor[0].old.len(), vendor[0].at + 8), (vendor[0].new.len(), 128084084));
+    fn gpu_patches_leave_fix40_out_and_set_the_vendor_byte() {
+        let at = |rel: &str, gpu| super::patches(rel, gpu).iter().map(|p| p.at).collect::<Vec<_>>();
+        let (plain, gpu) = (at(super::MAIN, false), at(super::MAIN, true));
+        assert!(plain.contains(&super::FIX40_AT) && !plain.contains(&super::VENDOR.at));
+        let mut want: Vec<u64> = plain.iter().copied().filter(|a| *a != super::FIX40_AT).collect();
+        want.push(super::VENDOR.at);
+        assert_eq!(gpu, want);
+        for rel in super::caches().iter().filter(|r| *r != super::MAIN) {
+            assert_eq!(at(rel, false), at(rel, true), "{rel}");
+        }
+        let changed: Vec<_> = super::VENDOR.old.iter().zip(super::VENDOR.new).enumerate().filter(|(_, (o, n))| o != n).collect();
+        assert_eq!(super::VENDOR.old.len(), super::VENDOR.new.len());
         assert_eq!(changed, [(8, (&1, &2))]);
     }
 
@@ -913,35 +827,14 @@ mod tests {
         assert_eq!((p.new[number - 1], f32::from_le_bytes(p.new[number..number + 4].try_into().unwrap())), (0xb9, 0.0625));
     }
 
-    /// The stand-in display's patch: Apple's ten bytes are changed, changed ones are left alone, anything else stops the
-    /// build. Only the four bytes that load the answer differ, and they lie in one page.
-    #[test]
-    fn the_stand_in_display_has_none_behind_it() {
-        let main = super::patches(super::MAIN);
-        let found: Vec<_> = main.iter().filter(|p| p.what.starts_with("fix273nd ")).collect();
-        let [p] = found[..] else { panic!("{} patches", found.len()) };
-        assert_eq!((p.at, p.old.len(), p.new.len(), p.must_fit), (0x1130_5bf2, 10, 10, true));
-        assert_eq!(p.at / 4096, (p.at + 9) / 4096, "one page");
-        assert!(p.wanted(p.old, "cache", p.at).unwrap(), "Apple's bytes");
-        assert!(!p.wanted(p.new, "cache", p.at).unwrap(), "in place already");
-        for i in 0..10 {
-            for b in [p.old, p.new] {
-                let mut other = b.to_vec();
-                other[i] ^= 0x40;
-                let e = p.wanted(&other, "cache", p.at).unwrap_err().to_string();
-                assert!(e.starts_with("cache+288381938: unexpected bytes (fix273nd "), "byte {i}: {e}");
-            }
-        }
-        // xor eax, eax and a two-byte nop where the answer was loaded; frame set-up and return stay
-        assert_eq!((&p.new[..4], &p.new[4..8], &p.new[8..]), (&p.old[..4], &[0x31, 0xc0, 0x66, 0x90][..], &p.old[8..]));
-    }
-
-    /// The empty OpenGL surface patch: one page, never left out silently, and both its ways on
+    /// The empty OpenGL surface patch: one page, in every build of the cache, never left out silently, and both its ways on
     /// go where Apple's code goes on. test_empty_gl.py runs the bytes.
     #[test]
     fn the_empty_gl_surface_patch_must_fit() {
         const SKYLIGHT: u64 = 95102949 - 0x897e5; // where the library lies in the file
-        assert_eq!(super::patches(super::MAIN).iter().filter(|p| p.what.starts_with("fix273gl ")).count(), 1);
+        for gpu in [false, true] {
+            assert_eq!(super::patches(super::MAIN, gpu).iter().filter(|p| p.what.starts_with("fix273gl ")).count(), 1);
+        }
         let p = super::PATCHES.iter().find(|p| p.what.starts_with("fix273gl ")).unwrap();
         assert_eq!((p.file, p.new.len(), p.must_fit), ("", 82, true));
         assert_eq!(p.at / 4096, (p.at + 81) / 4096, "one page");
@@ -1001,11 +894,6 @@ mod tests {
     fn an_unknown_layout_does_not_stop_the_build_or_leave_an_old_one() {
         let d = std::env::temp_dir().join(format!("anathema-keyboard-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
-        assert_eq!(grow(&d, Some("1000000")).unwrap(), " grow 1000000");
-        assert_eq!(fs::read_to_string(d.join("grow")).unwrap(), "1000000\n");
-        assert!(grow(&d, Some("all")).is_err());
-        assert_eq!(grow(&d, None).unwrap(), "");
-        assert!(!d.join("grow").exists());
         assert_eq!(keyboard(&d, Some("fr")).unwrap(), " keyboard fr");
         assert_eq!(fs::read_to_string(d.join("keyboard")).unwrap(), "fr\n");
         for id in [Some("xx"), None] {
@@ -1053,8 +941,7 @@ mod tests {
                 fs::create_dir_all(companion.join(f).parent().unwrap()).unwrap();
                 fs::write(companion.join(f), text).unwrap();
             }
-            fs::write(work.join(crate::seals::COMPANION_SEAL), "the seal over the translated programs").unwrap();
-            assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd", false).is_err());
+            assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd", false, false).is_err());
             assert!(!pay.join("companion/Anathema.app/Contents/MacOS").exists());
             fs::create_dir_all(pay.join("aot/MenuBarAgent.app/Contents")).unwrap();
             fs::write(pay.join("aot/MenuBarAgent.app/Contents/Info.plist"), b"info").unwrap();
@@ -1082,8 +969,7 @@ mod tests {
             for f in ["Contents/Info.plist", "Contents/MacOS/Anathema", "Contents/MacOS/anathema-update-helper"] {
                 assert!(tree.join("Applications/Anathema.app").join(f).is_file(), "{f}");
             }
-            let seal = fs::read_to_string(tree.join("Applications/Anathema.app/Contents/_CodeSignature/CodeResources")).unwrap();
-            assert_eq!(seal, "the seal over the translated programs");
+            assert!(!tree.join("Applications/Anathema.app/Contents/_CodeSignature").exists());
             let info = fs::read_to_string(tree.join("Library/Anathema/install.json")).unwrap();
             assert!(info.contains(r#""build": "0123abcd""#), "{info}");
             // 0.1.3 and up: installs whose AnathemaAMFI takes over the AMFI interface, which later loader updates need
@@ -1101,14 +987,6 @@ mod tests {
             assert_eq!(p.get("iterations").unwrap().as_unsigned_integer(), Some(ITERATIONS as u64));
             let salt = p.get("salt").unwrap().as_data().unwrap();
             assert_eq!(p.get("entropy").unwrap().as_data().unwrap(), pbkdf2_sha512(b"correct horse", salt, ITERATIONS, 128));
-
-            let real = if full.is_empty() { "mallory" } else { full };
-            let ds = tree.join("private/var/db/dslocal/nodes/Default");
-            let share = Value::from_file(ds.join(format!("sharepoints/{real}\u{2019}s Public Folder.plist"))).unwrap();
-            let group = Value::from_file(ds.join("groups/com.apple.sharepoint.group.1.plist")).unwrap();
-            let one = |v: &Value, k: &str| v.as_dictionary().unwrap().get(k).unwrap().as_array().unwrap()[0].as_string().unwrap().to_string();
-            assert_eq!(one(&share, "directory_path"), "/Users/mallory/Public");
-            assert_eq!(one(&share, "sharepoint_group_id"), one(&group, "generateduid"));
 
             let gp = tree.join("Library/Preferences/.GlobalPreferences.plist");
             let zone = fs::read_link(tree.join("private/etc/localtime")).ok();

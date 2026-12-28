@@ -430,30 +430,6 @@ fn ports_above_15_get_a_free_location() {
     assert_eq!(many[14..], [Some(15), None, None]);
 }
 
-/// H110 (8086:a12f): 14 ports, but the USB 3 ones are 17-20, and 11-16 belong to no protocol. Without a map macOS starts
-/// none of 17-20 and a USB 3 stick runs at 480 Mb/s
-#[test]
-fn few_ports_with_numbers_above_15_get_a_map() {
-    let protos = [ProtoRange { major: 2, first: 1, count: 10 }, ProtoRange { major: 3, first: 17, count: 4 }];
-    let dead = |p: u32| matches!(p, 6 | 8 | 10 | 11..=16 | 21..=26);
-    let acpi: Vec<AcpiPort> = (1..=26u32).map(|p| ap(p, Some(!dead(p)), None, None)).collect();
-    let all: Vec<u8> = (1..=10).chain(17..=20).collect();
-    for (acpi, in_use) in [(&acpi[..], &[5u8, 7, 18][..]), (&acpi[..], &[][..]), (&[][..], &[][..])] {
-        let (r, log) = run_in_use(&protos, acpi, None, in_use);
-        assert_eq!(nums(&r), all);
-        assert!(!log.iter().any(|l| l.contains("dropped")));
-        let b = usb_map_node(&[(0x1400, r.unwrap())]);
-        let x = &parse(&b, &mut 0).kids[0];
-        let places: Vec<Option<u32>> =
-            x.kids.iter().map(|k| k.prop("usb-port-location").map(|v| u32::from_le_bytes(v.try_into().unwrap()))).collect();
-        assert_eq!(places[..10], [None; 10]);
-        assert_eq!(places[10..], [Some(11), Some(12), Some(13), Some(14)]);
-    }
-    // numbered 1-14 without a gap: nothing to do
-    let near = [ProtoRange { major: 2, first: 1, count: 10 }, ProtoRange { major: 3, first: 11, count: 4 }];
-    assert!(run_in_use(&near, &acpi, None, &[5]).0.is_none());
-}
-
 /// The way Intel's reference code for 400 series chipsets describes the ports: values in Names, code between them, and a second branch for
 /// USB-C connectors
 #[test]

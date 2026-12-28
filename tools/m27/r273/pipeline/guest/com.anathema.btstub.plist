@@ -6,7 +6,7 @@
 	<string>com.anathema.btstub</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Library/Anathema/anathema-btstub</string>
+		<string>/usr/local/sbin/anathema-btstub</string>
 	</array>
 	<key>UserName</key>
 	<string>nobody</string>

@@ -62,8 +62,6 @@ pub enum Dialog {
     Size,
     Stop,
     Power,
-    /// the warning before a generated hardware identity is turned on
-    Identity,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,9 +97,6 @@ pub enum Act {
     NetJoin,
     Rescan,
     Keyboard,
-    /// "Check this PC" from the network page without a connection: looking only
-    LookAtPc,
-    SaveReport,
     ChooseAgain,
     Size,
     About,
@@ -142,8 +137,6 @@ pub enum NetView {
     Manual,
     /// a network was picked and wants its password
     Password(WifiNet),
-    /// an 802.1X network was picked and wants a user name and a password
-    SignIn(WifiNet),
     Hidden,
 }
 
@@ -152,8 +145,6 @@ pub enum NetView {
 pub struct Snap {
     pub net: NetState,
     pub hw: HwCheck,
-    pub inventory: std::sync::Arc<crate::report::Inventory>,
-    pub report: ReportSave,
     pub licence: Licence,
     pub firmware: Vec<FirmwareTerms>,
     pub disks: Vec<Disk>,
@@ -165,13 +156,10 @@ pub struct Snap {
     pub boot_move: BootMove,
     pub other: OtherSystem,
     pub other_zone: Option<String>,
-    pub clock: Option<i32>,
-    pub clock_synced: bool,
     pub vendor: String,
     pub written: Vec<DriveKey>,
     pub boot_changed: Option<bool>,
     pub media: Option<std::path::PathBuf>,
-    pub start_drive: StartDrive,
 }
 
 pub struct App {
@@ -191,8 +179,6 @@ pub struct App {
     pub power_button: bool,
     /// the network screen was reached while the silent attempt was still running
     net_waiting: bool,
-    /// "Check this PC" was opened to look, with no way to install yet
-    pub(crate) looking_only: bool,
     pub(crate) focus_request: Option<&'static str>,
     prev_focus_kind: Option<&'static str>,
     /// when a key was last pressed or a button clicked, and whether that happened in this frame
@@ -223,8 +209,6 @@ pub struct App {
     pub(crate) kb_test: String,
     // region: what was chosen by hand; anything not chosen follows the guess
     pub zone_chosen: Option<&'static str>,
-    /// the city it was picked by, where that is not the zone's own name
-    pub(crate) city_chosen: Option<&'static str>,
     pub country_chosen: Option<&'static str>,
     pub language_chosen: Option<&'static str>,
     pub(crate) pick_filter: String,
@@ -238,13 +222,6 @@ pub struct App {
     pub(crate) manual_tried: bool,
     pub(crate) wifi_password: String,
     pub(crate) wifi_show: bool,
-    pub(crate) wifi_login: Login,
-    /// the rest of the sign-in settings are shown
-    pub(crate) wifi_more: bool,
-    /// the certificate files are being offered
-    pub(crate) wifi_certs: bool,
-    /// why the certificate file that was picked cannot be used
-    pub(crate) wifi_cert_error: Option<String>,
     /// a join was under way at the last frame (when it fails, the password field takes the keyboard again)
     pub(crate) wifi_was_joining: bool,
     pub(crate) hidden_ssid: String,
@@ -279,8 +256,6 @@ pub struct App {
     pub(crate) password: String,
     pub(crate) password2: String,
     pub(crate) show_password: bool,
-    /// a generated hardware identity was asked for and its warning confirmed
-    pub identity: bool,
     pub(crate) account_tried: bool,
     pub(crate) account_sent: bool,
     // install
@@ -301,7 +276,6 @@ impl App {
             layout_dirty: false,
             power_button: false,
             net_waiting: false,
-            looking_only: false,
             focus_request: None,
             prev_focus_kind: None,
             last_input: -100.0,
@@ -321,7 +295,6 @@ impl App {
             kb_filter: String::new(),
             kb_test: String::new(),
             zone_chosen: None,
-            city_chosen: None,
             country_chosen: None,
             language_chosen: None,
             pick_filter: String::new(),
@@ -333,10 +306,6 @@ impl App {
             manual_tried: false,
             wifi_password: String::new(),
             wifi_show: false,
-            wifi_login: Login::default(),
-            wifi_more: false,
-            wifi_certs: false,
-            wifi_cert_error: None,
             wifi_was_joining: false,
             hidden_ssid: String::new(),
             open_details: Default::default(),
@@ -358,18 +327,10 @@ impl App {
             password: String::new(),
             password2: String::new(),
             show_password: false,
-            identity: false,
             account_tried: false,
             account_sent: false,
             details: false,
         }
-    }
-
-    /// The other macOS of ours that is being asked about, if one is.
-    fn other_of_ours(&self) -> Option<String> {
-        let looked = match &self.snap.other { OtherSystem::Named { name, .. } => Some(name), _ => None };
-        let planned = match &self.snap.boot_move { BootMove::Plan(p) => p.other.as_ref(), _ => None };
-        planned.or(looked).filter(|n| is_macos_of_ours(n)).cloned()
     }
 
     /// The network page is also reached from an installation that lost its connection, and leads back there.
@@ -393,8 +354,6 @@ impl App {
             Screen::Licence if matches!(self.snap.licence, Licence::Idle) => self.backend.send(Cmd::LicenceFetch),
             Screen::Disk => self.backend.send(Cmd::Disks),
             Screen::Account => self.focus_request = Some("Full name"),
-            // Next is off until a time zone is chosen: a keyboard alone starts on that choice
-            Screen::Region if self.region().zone.is_empty() => self.focus_request = Some("Choose the time zone"),
             _ => {}
         }
     }
@@ -410,10 +369,7 @@ impl App {
                     self.go(Screen::Network)
                 }
             }
-            Screen::Network => {
-                self.looking_only = false;
-                self.go(self.after_network(Screen::ThisPc))
-            }
+            Screen::Network => self.go(self.after_network(Screen::ThisPc)),
             Screen::ThisPc => {
                 self.terms_page = 0;
                 self.go(Screen::Licence)
@@ -452,12 +408,6 @@ impl App {
     pub fn act(&mut self, a: Act, now: f64) {
         match a {
             Act::Back => self.back(),
-            Act::LookAtPc => {
-                self.looking_only = true;
-                self.net_waiting = false;
-                self.go(Screen::ThisPc)
-            }
-            Act::SaveReport => self.backend.send(Cmd::SaveReport),
             Act::Next => self.next(),
             Act::Agree => {
                 if let Licence::Ready { sha256, .. } = &self.snap.licence {
@@ -481,7 +431,7 @@ impl App {
                 self.sync_place();
                 if let Some(d) = self.chosen_disk().filter(|_| self.may_install()) {
                     if matches!(self.snap.other, OtherSystem::Looking | OtherSystem::Named { .. } | OtherSystem::Several(_)) {
-                        self.start_choice = default_start(match &self.snap.other { OtherSystem::Named { name, .. } => Some(name.as_str()), _ => None });
+                        self.start_choice = Start::Other;
                         self.open(Dialog::Which(Box::new(d)), now);
                     } else {
                         self.confirm(d, now);
@@ -598,14 +548,7 @@ impl App {
     /// The chosen drive, when installing as it stands would erase what an installation that stopped was put beside.
     /// There "Start over" is the default answer, and erasing is only taken after it was ticked.
     pub fn erase_is_a_trap(&self) -> Option<Disk> {
-        self.chosen_disk().filter(|d| (d.stopped_beside() || d.can_replace()) && self.chosen_place() == Place::Whole)
-    }
-
-    /// The chosen drive, while "Start over" is what is chosen on it: the answer for a drive with an installation of ours
-    /// that never finished, until the person picks a place to install or ticks erasing. Installing around it would
-    /// leave its pieces behind.
-    pub fn starting_over(&self) -> Option<Disk> {
-        self.chosen_disk().filter(|d| crate::screens::can_start_over(d) && self.beside.is_none() && self.erase_ticked != Some(d.key()))
+        self.chosen_disk().filter(|d| d.stopped_beside() && self.chosen_place() == Place::Whole)
     }
 
     /// "Install…" can be pressed for the drive and the place that are chosen.
@@ -665,10 +608,8 @@ impl App {
     pub(crate) fn choose_disk(&mut self, d: &Disk) {
         self.erase_ticked = None;
         self.disk_choice = Some(d.id.clone());
-        // never a place that deletes something: replacing an installation is chosen by hand. After an installation
-        // that never finished, no place either: see `starting_over`
-        self.beside = d.regions().iter().position(|r| r.replaces.is_empty()).filter(|_| !crate::screens::can_start_over(d));
-        self.beside_region = self.beside.map(|i| d.regions()[i].clone());
+        self.beside = (!d.regions().is_empty()).then_some(0);
+        self.beside_region = d.regions().first().cloned();
     }
 
     /// The most macOS can get in the chosen place, and what it gets when the person does not say.
@@ -676,21 +617,16 @@ impl App {
         let d = self.chosen_disk()?;
         match self.chosen_place() {
             Place::Whole => Some((macos_room(d.size)?, macos_default(d.size)?)),
-            Place::Beside(r) => Some((macos_room_beside(r.size)?, r.layout(None)?.macos)),
+            Place::Beside(r) => Some((macos_room_beside(r.size)?, layout_beside(r.size, None)?.macos)),
         }
     }
 
     /// The layout the chosen drive gets with the size the user picked.
     pub fn chosen_layout(&self) -> Option<crate::model::Layout> {
-        self.layout_wanting(self.macos_size)
-    }
-
-    /// The same for another answer to the size question.
-    pub(crate) fn layout_wanting(&self, macos_size: Option<u64>) -> Option<crate::model::Layout> {
         let d = self.chosen_disk()?;
         match self.chosen_place() {
             Place::Whole => {
-                let want = match macos_size {
+                let want = match self.macos_size {
                     Some(u64::MAX) => macos_room(d.size),
                     other => other,
                 };
@@ -698,11 +634,11 @@ impl App {
                 layout_with(d.size, want).or_else(|| layout_with(d.size, None))
             }
             Place::Beside(r) => {
-                let want = match macos_size {
+                let want = match self.macos_size {
                     Some(u64::MAX) => macos_room_beside(r.size),
                     other => other,
                 };
-                r.layout(want).or_else(|| r.layout(None))
+                layout_beside(r.size, want).or_else(|| layout_beside(r.size, None))
             }
         }
     }
@@ -792,7 +728,7 @@ impl App {
         now - self.last_input.max(self.dialog_opened) >= Self::ARM_SECS
     }
 
-    pub(crate) fn open(&mut self, d: Dialog, now: f64) {
+    fn open(&mut self, d: Dialog, now: f64) {
         self.dialog = d;
         self.dialog_opened = now;
     }
@@ -801,13 +737,7 @@ impl App {
     #[allow(deprecated)]
     pub fn ui(&mut self, ctx: &egui::Context) {
         w::track_keyboard_mode(ctx);
-        let before = self.other_of_ours();
         self.snap = snapshot(&self.backend);
-        // the look for other systems answers after the question is up
-        let now = self.other_of_ours();
-        if now.is_some() && now != before {
-            self.start_choice = default_start(now.as_deref());
-        }
         let now = ctx.input(|i| i.time);
         if std::mem::take(&mut self.power_button) && self.dialog == Dialog::None {
             self.open(Dialog::Power, now);
@@ -919,7 +849,7 @@ impl App {
             }
             if enter_free && clicked.is_none() {
                 // where installing would be the trap, "Start over" on the page is the screen's main thing
-                clicked = primary.or_else(|| (self.screen == Screen::Disk && self.erase_is_a_trap().is_some_and(|d| d.stopped_beside())).then_some(Act::StartOver));
+                clicked = primary.or_else(|| (self.screen == Screen::Disk && self.erase_is_a_trap().is_some()).then_some(Act::StartOver));
             }
             // Escape is Back where Back exists and is safe
             if escape && !open && clicked.is_none() && f.buttons.iter().any(|b| b.act == Act::Back && b.enabled) {
@@ -1111,40 +1041,6 @@ impl App {
                     self.dialog = Dialog::None;
                 }
             }
-            Dialog::Identity => {
-                let mut close = escape;
-                let mut on = false;
-                // a second Return or a double click must not be able to answer for the user
-                if !armed {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                }
-                w::modal(ctx, "identity", IDENTITY_CAPTION, 540.0, |ui| {
-                    w::para(ui, Type::Body, INK2, IDENTITY_WARNING[0]);
-                    w::notice(ui, Tone::Warn, IDENTITY_RISK, IDENTITY_WARNING[1], |_| {});
-                    for p in &IDENTITY_WARNING[2..] {
-                        w::para(ui, Type::Body, INK2, *p);
-                    }
-                    buttons(ui, &mut |ui| {
-                        let r = w::button(ui, Btn::Primary, "Cancel", true);
-                        if self.take_focus("Cancel") {
-                            r.request_focus();
-                        }
-                        if r.clicked() {
-                            close = true;
-                        }
-                        if w::button(ui, Btn::Plain, IDENTITY_CONFIRM, armed).clicked() {
-                            on = true;
-                        }
-                    });
-                });
-                if on {
-                    self.identity = true;
-                    self.backend.log("info", "a generated serial number was asked for and its warning confirmed on the screen");
-                    self.dialog = Dialog::None;
-                } else if close {
-                    self.dialog = Dialog::None;
-                }
-            }
             Dialog::Disagree => {
                 let mut close = escape;
                 w::modal(ctx, "disagree", "Apple’s license", 480.0, |ui| {
@@ -1231,20 +1127,12 @@ impl App {
                 if !armed {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                let layout = region.layout(self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
-                let replaces = !region.replaces.is_empty();
-                let title = if replaces { "Replace this macOS?" } else { "Install next to what is on this drive?" };
-                w::modal(ctx, "beside", title, 540.0, |ui| {
+                let layout = layout_beside(region.size, self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
+                w::modal(ctx, "beside", "Install next to what is on this drive?", 540.0, |ui| {
                     w::scroll_body(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = S12;
-                    w::notice(ui, if replaces { Tone::Warn } else { Tone::Note }, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
-                    if replaces {
-                        w::para(ui, Type::Body, INK, "Deleted for good:");
-                        ui.spacing_mut().item_spacing.y = S4;
-                        bullet(ui, &crate::screens::what_is_replaced(&region));
-                        ui.spacing_mut().item_spacing.y = S12;
-                        w::para(ui, Type::Body, INK, "Everything else on this drive stays exactly as it is:");
-                    } else if let Some(n) = region.partition {
+                    w::notice(ui, Tone::Note, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
+                    if let Some(n) = region.partition {
                         let what = disk.parts.iter().find(|p| p.number == n).map(|p| format!("{} ({})", crate::screens::part_label(p).trim_end_matches('.'), human_size(p.size))).unwrap_or_else(|| "an empty section".to_string());
                         w::para(ui, Type::Body, INK, format!("One section is replaced: {what}. It looks empty, and it is the only thing on this drive that goes. Everything else stays exactly as it is:"));
                     } else {
@@ -1252,10 +1140,6 @@ impl App {
                     }
                     ui.spacing_mut().item_spacing.y = S4;
                     let kept = crate::screens::what_is_kept(&disk, &region);
-                    let others: Vec<&str> = disk.systems.iter().map(String::as_str).filter(|s| replaces && !s.contains("Anathema")).collect();
-                    for o in &others {
-                        bullet(ui, &format!("{o}, with everything stored in it."));
-                    }
                     if kept.is_empty() {
                         bullet(ui, "Nothing: this drive has no other sections.");
                     }
@@ -1263,15 +1147,11 @@ impl App {
                         bullet(ui, k);
                     }
                     ui.spacing_mut().item_spacing.y = S12;
-                    let what = if replaces { "room on this drive" } else if region.partition.is_some() { "the empty section" } else { "free space" };
+                    let what = if region.partition.is_some() { "the empty section" } else { "free space" };
                     match layout {
-                        Some(l) if l.grows_to().is_some() => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what} and gets {}. Part of that is working space while installing, which macOS takes over when it first starts.", human_size(region.size), human_size(l.macos_after()))),
-                        Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and {} behind it is working space while installing, which stays empty afterwards.", human_size(region.size), human_size(l.macos), human_size(SCRATCH_SIZE))),
+                        Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and the rest is working space while installing, which is free again afterwards.", human_size(region.size), human_size(l.macos))),
                         None => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}.", human_size(region.size))),
                     };
-                    if replaces {
-                        w::para(ui, Type::Body, INK2, "This can’t be undone, and it starts as soon as you confirm.");
-                    }
                     if let Some(line) = after_line(&self.snap.other, self.start_choice, &self.snap.disks) {
                         let rect = ui.scope(|ui| w::para(ui, Type::Body, INK2, &line)).response.rect;
                         w::status(ui, &line, rect);
@@ -1288,15 +1168,14 @@ impl App {
                         if r.clicked() {
                             close = true;
                         }
-                        let (kind, label) = if replaces { (Btn::Danger, "Delete and install") } else { (Btn::Plain, "Install next to it") };
-                        if w::button(ui, kind, label, armed).clicked() {
+                        if w::button(ui, Btn::Plain, "Install next to it", armed).clicked() {
                             go = true;
                         }
                     });
                 });
                 if go {
                     let sha = self.agreed_sha256.clone().unwrap_or_default();
-                    self.backend.log("info", format!("{} {} ({}), into {} at byte {}, was confirmed on the screen", if replaces { "replacing the installation on" } else { "installing beside what is on" }, disk.model, human_size(disk.size), human_size(region.size), region.start));
+                    self.backend.log("info", format!("installing beside what is on {} ({}), into {} at byte {}, was confirmed on the screen", disk.model, human_size(disk.size), human_size(region.size), region.start));
                     let macos = layout.map(|l| l.macos);
                     self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, firmware: self.agreed_firmware.clone(), macos, place: Place::Beside(region) });
                     self.dialog = Dialog::None;
@@ -1318,7 +1197,7 @@ impl App {
                         w::para(ui, Type::Body, INK2, "Erasing the unfinished installation… This takes a few seconds. Don’t switch the PC off.");
                     }
                     StartOver::Done(id) if mine(id) => {
-                        w::para(ui, Type::Body, INK, if disk.stopped_beside() && !disk.stopped_alone() { "Done. The unfinished installation is gone and its room is free again. Everything else on the drive is as it was." } else { "Done. The drive is empty again and ready for a new installation." });
+                        w::para(ui, Type::Body, INK, if disk.stopped_beside() { "Done. The unfinished installation is gone and its room is free again. Everything else on the drive is as it was." } else { "Done. The drive is empty again and ready for a new installation." });
                         buttons(ui, &mut |ui| {
                             let r = w::button(ui, Btn::Primary, "Close", true);
                             if self.take_focus("Close") {
@@ -1343,10 +1222,7 @@ impl App {
                     }
                     _ => {
                         w::notice(ui, Tone::Warn, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
-                        if disk.stopped_alone() {
-                            w::para(ui, Type::Body, INK2, "macOS was started more than once on this drive and never finished. Those sections are removed and the drive is left empty.");
-                            w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
-                        } else if disk.stopped_beside() {
+                        if disk.stopped_beside() {
                             w::para(ui, Type::Body, INK2, "macOS was started next to other things on this drive and never finished. Those sections are removed and their room is free again. Everything else on the drive stays exactly as it is.");
                             w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
                         } else {
@@ -1400,7 +1276,7 @@ impl App {
                         w::modal(ctx, "which", title, 640.0, |ui| {
                             match &other {
                                 OtherSystem::Named { name, .. } => {
-                                    start_choice(ui, name, false, &mut self.start_choice);
+                                    start_choice(ui, name, &mut self.start_choice);
                                     if self.start_choice == Start::MacOs {
                                         w::para(ui, Type::Small, INK2, anyway_line(name));
                                     }
@@ -1496,7 +1372,7 @@ impl App {
                             }
                             if let Some(name) = &plan.other {
                                 w::para(ui, Type::Body, INK, "Which system should start when you turn on this PC?");
-                                start_choice(ui, name, plan.earlier, &mut self.start_choice);
+                                start_choice(ui, name, &mut self.start_choice);
                                 if self.start_choice == Start::MacOs {
                                     w::para(ui, Type::Small, INK2, anyway_line(name));
                                 }
@@ -1624,8 +1500,7 @@ impl App {
 
     fn prev_dialog_closed(&self) -> bool {
         // no control of a dialog was on the screen last frame
-        // (every dialog needs one of these, or its default takes the focus back from the others on every frame)
-        !self.last_widgets.iter().any(|i| matches!(i.label.as_str(), "Read it again" | "Keep installing" | "Cancel" | "Search" | "Close" | "Done"))
+        !self.last_widgets.iter().any(|i| matches!(i.label.as_str(), "Read it again" | "Keep installing" | "Cancel" | "Search" | "Close"))
     }
 
     /// True once, for the control that was asked to take the focus.
@@ -1640,26 +1515,16 @@ impl App {
 }
 
 /// A list item: a 7 px ink square in a 22 px column, then the sentence.
-/// The two choices, as they are on the page before installing and on the one that changes it later. With another macOS of
-/// ours both are in our start menu, and the choice is which one it goes to by itself.
-fn start_choice(ui: &mut Ui, other: &str, earlier: bool, start: &mut Start) {
-    let ours = is_macos_of_ours(other);
+/// The two choices, as they are on the page before installing and on the one that changes it later.
+fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
     let mut first = *start == Start::Other;
-    let line = if ours { format!("{other}. The start menu shows both and goes to this one after ten seconds.") } else { format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within ten seconds.") };
-    if w::tick(ui, &mut first, &line).clicked() {
+    if w::tick(ui, &mut first, &format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within ten seconds.")).clicked() {
         *start = Start::Other;
     }
     let mut mac = *start == Start::MacOs;
-    let line = if ours { format!("{}. The start menu shows both and goes to this one after ten seconds.", this_macos(earlier)) } else { format!("macOS. Pick {other} in the boot menu when you want it.") };
-    if w::tick(ui, &mut mac, &line).clicked() {
+    if w::tick(ui, &mut mac, &format!("macOS. Pick {other} in the boot menu when you want it.")).clicked() {
         *start = Start::MacOs;
     }
-}
-
-/// What the macOS the choice was opened for is called beside another of ours. Opened on the drive of the one that was
-/// there first, it is not the newest.
-fn this_macos(earlier: bool) -> &'static str {
-    if earlier { "The earlier macOS" } else { "The newest macOS" }
 }
 
 /// Which of several systems is the one in use. Nothing is chosen beforehand.
@@ -1690,10 +1555,6 @@ fn ask_choice(ui: &mut Ui, start: &mut Start) {
 /// What the last confirmation says about which system will start. Nothing when nothing true can be said.
 fn after_line(other: &OtherSystem, start: Start, disks: &[Disk]) -> Option<String> {
     Some(match (other, start) {
-        (OtherSystem::Named { name, .. }, _) if is_macos_of_ours(name) => {
-            let goes_to = if start == Start::MacOs { "the new one" } else { name.as_str() };
-            format!("Afterwards switching on this PC shows both macOS in a start menu. After ten seconds it starts {goes_to}.")
-        }
         (OtherSystem::Named { name, .. }, Start::Other) => format!("Afterwards this PC starts {name}. macOS is in the boot menu."),
         (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu. {}", anyway_line(name)),
         (OtherSystem::Unclear { .. }, Start::Other) => "Anathema’s start menu will ask at every start.".to_string(),
@@ -1713,7 +1574,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), inventory: s.inventory.clone(), report: s.report.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), clock: s.clock, clock_synced: s.clock_synced, vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone(), start_drive: s.start_drive, firmware: s.firmware.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone(), firmware: s.firmware.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.
@@ -1741,14 +1602,5 @@ mod sidebar_tests {
             assert!(step_height(height) * Screen::STEPS.len() as f32 <= height - SIDEBAR_FOOTER + 0.01, "{height}");
         }
         assert_eq!(step_height(700.0), 37.0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_macos_that_was_there_first_is_not_called_the_newest() {
-        assert_eq!(super::this_macos(true), "The earlier macOS");
-        assert_eq!(super::this_macos(false), "The newest macOS");
     }
 }

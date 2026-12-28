@@ -133,38 +133,6 @@ def weaken(thin, names):
     return bytes(buf), count
 
 
-def rebind(thin, to):
-    """Bind chained imports to another library: `to` is {(symbol, ordinal now): new ordinal}. The symbol table follows."""
-    buf = bytearray(thin)
-    for cmd, off, _size in _load_commands(thin) if to else []:
-        if cmd == LC_DYLD_CHAINED_FIXUPS:
-            dataoff = struct.unpack_from('<I', thin, off + 8)[0]
-            _ver, _starts, imp_off, sym_off, n, fmt, sym_fmt = struct.unpack_from('<7I', thin, dataoff)
-            if sym_fmt != 0:
-                continue
-            for p in range(dataoff + imp_off, dataoff + imp_off + n * {1: 4, 2: 8, 3: 16}[fmt], {1: 4, 2: 8, 3: 16}[fmt]):
-                if fmt == 3:
-                    o, s = struct.unpack_from('<H', thin, p)[0], struct.unpack_from('<I', thin, p + 4)[0]
-                else:
-                    v = struct.unpack_from('<I', thin, p)[0]
-                    o, s = v & 0xFF, v >> 9
-                s += dataoff + sym_off
-                new = to.get((thin[s:thin.index(b'\0', s)].decode('utf-8', 'replace'), o))
-                if new:
-                    struct.pack_into('<H' if fmt == 3 else '<B', buf, p, new)
-        elif cmd == LC_SYMTAB:
-            symoff, nsyms, stroff, _strsize = struct.unpack_from('<4I', thin, off + 8)
-            for p in range(symoff, symoff + nsyms * 16, 16):
-                strx, ntype, _sect, desc = struct.unpack_from('<IBBH', thin, p)
-                if ntype & 0x0E != 0 or not ntype & 0x01:
-                    continue
-                s = stroff + strx
-                new = to.get((thin[s:thin.index(b'\0', s)].decode('utf-8', 'replace'), desc >> 8))
-                if new:
-                    buf[p + 7] = new  # the library ordinal is the high byte of n_desc
-    return bytes(buf)
-
-
 def _weaken_opcodes(buf, start, size, names):
     """Walk bind opcodes; set the weak-import flag on SET_SYMBOL_TRAILING_FLAGS_IMM for missing names."""
     p, end, n = start, start + size, 0

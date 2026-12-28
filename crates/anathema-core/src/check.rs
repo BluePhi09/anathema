@@ -1,7 +1,7 @@
 //! `check`: what this PC has, judged by data/compat.json (docs/hardware.md as data). Nothing here identifies the
 //! machine's owner: no serial numbers, MAC addresses or user names are read.
 
-use crate::{ev, firmware, kexts};
+use crate::ev;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
@@ -13,10 +13,6 @@ pub struct Pci {
     pub vendor: u16,
     pub device: u16,
     pub name: String,
-    /// the PCI domain; Linux puts what is behind an Intel VMD in one from 0x10000 up
-    pub domain: u32,
-    /// NVMe drives an Intel AHCI/RAID controller hides behind itself (Linux's `remapped_nvme`)
-    pub remapped: u32,
 }
 
 #[derive(Debug, Default)]
@@ -45,23 +41,10 @@ fn item(id: &str, name: &str, status: &str, detail: &str) {
 }
 
 /// The first rule of `kind` whose fields all match; unknown otherwise.
-fn names_a_left_out_driver(detail: &str) -> bool {
-    kexts::all().iter().any(|k| k.ship == kexts::Ship::No && detail.contains(&format!("({})", k.name)))
-}
-
 fn judge(rules: &Value, kind: &str, facts: &Value) -> (String, String) {
     for r in rules[kind].as_array().into_iter().flatten() {
-        // a driver this version doesn't have is not promised: the next row that fits speaks
-        if r["detail"].as_str().is_some_and(names_a_left_out_driver) {
-            continue;
-        }
         let matches = r["match"].as_object().is_some_and(|m| {
             m.iter().all(|(k, want)| match want.as_array() {
-                // ranges of cards, written as in firmware.json
-                Some(any) if k == "pci" => {
-                    let id = |k: &str| facts[k].as_u64().unwrap_or(0) as u16;
-                    any.iter().filter_map(Value::as_str).any(|r| firmware::takes(r, id("vendor"), id("device")))
-                }
                 Some(any) => any.contains(&facts[k]),
                 None => &facts[k] == want,
             })
@@ -73,106 +56,10 @@ fn judge(rules: &Value, kind: &str, facts: &Value) -> (String, String) {
     ("unknown".into(), "not tried yet".into())
 }
 
-/// The verdict on a wired network controller.
-#[cfg(test)]
-pub fn network(vendor: u16, device: u16) -> (String, String) {
-    judge(&serde_json::from_str(COMPAT).unwrap(), "network", &json!({"class": 0x200, "vendor": vendor, "device": device}))
-}
-
-/// The verdict on a Wi-Fi card.
-#[cfg(test)]
-pub fn wifi(vendor: u16, device: u16) -> (String, String) {
-    judge(&serde_json::from_str(COMPAT).unwrap(), "network", &json!({"class": 0x280, "vendor": vendor, "device": device}))
-}
-
-/// The verdict on a graphics card.
-#[cfg(test)]
-pub fn gpu(vendor: u16, device: u16) -> (String, String) {
-    judge(&serde_json::from_str(COMPAT).unwrap(), "gpu", &json!({"class": 0x300, "vendor": vendor, "device": device}))
-}
-
-/// The verdict on an SD card reader.
-#[cfg(test)]
-pub fn card_reader(class: u32, vendor: u16, device: u16) -> (String, String) {
-    judge(&serde_json::from_str(COMPAT).unwrap(), "card_reader", &json!({"class": class, "vendor": vendor, "device": device}))
-}
-
-/// The class (class, subclass, interface) of every PCI function of the PC this runs on, for drivers that go by it.
-pub fn pci_classes() -> Vec<u32> {
-    probe().map(|h| h.pci.iter().map(|p| p.class).collect()).unwrap_or_default()
-}
-
 /// (vendor, device) of every PCI function of the PC this runs on, None where this system can't be asked. Every PC has
 /// some: an empty list is a list that could not be read.
 pub fn pci() -> Option<Vec<(u16, u16)>> {
     Some(probe().ok()?.pci.iter().map(|p| (p.vendor, p.device)).collect()).filter(|p: &Vec<_>| !p.is_empty())
-}
-
-/// Intel chipset xHCIs the loader routes every USB port to (anathema-xboot xhci.rs): the older controllers next to one
-/// have nothing on them.
-const ROUTED_XHCI: [u16; 5] = [0x1e31, 0x8c31, 0x9c31, 0x8cb1, 0x9cb1];
-
-/// The rows of the check for a PC's PCI functions: (kind, function, status, detail).
-fn judged<'a>(rules: &Value, pci: &'a [Pci], laptop: bool) -> Vec<(&'static str, &'a Pci, String, String)> {
-    let xhci = pci.iter().any(|p| p.class == 0x0C0330);
-    let routed = pci.iter().any(|p| p.class == 0x0C0330 && p.vendor == 0x8086 && ROUTED_XHCI.contains(&p.device));
-    // What is behind a VMD is judged by the VMD's row: its own NVMe row would call a drive usable that only our driver
-    // lets macOS see.
-    let vmd = pci.iter().any(|p| p.vendor == 0x8086 && p.class >> 8 == 0x0104);
-    pci.iter()
-        .filter(|p| !(vmd && p.domain >= 0x10000))
-        .filter_map(|p| {
-            let kind = match p.class >> 8 {
-                0x0101 | 0x0104 | 0x0106 | 0x0107 | 0x0108 => "storage",
-                0x0200 | 0x0280 => "network",
-                0x0300 | 0x0302 | 0x0380 => "gpu",
-                0x0401 | 0x0403 => "audio",
-                // AMD's audio coprocessor: a desktop's processor has one too, with no microphone behind it
-                0x0480 if laptop && p.vendor == 0x1022 && p.device == 0x15e2 => "audio",
-                0x0805 => "card_reader",
-                0xFF00 if p.vendor == 0x10ec && p.device >> 8 == 0x52 => "card_reader", // Realtek's own readers have no class
-                _ if p.vendor == 0x1180 && matches!(p.device, 0xe822 | 0xe823) => "card_reader", // Ricoh's come with other classes too
-                // USB4 and device controllers have no row: USB devices don't go through them
-                0x0C03 => match p.class & 0xFF {
-                    0x30 => "usb",
-                    0x00 | 0x10 | 0x20 if !(routed && p.vendor == 0x8086) => "usb",
-                    _ => return None,
-                },
-                _ => return None,
-            };
-            let facts = json!({"class": p.class >> 8, "progif": p.class & 0xFF, "vendor": p.vendor, "device": p.device, "xhci": xhci, "remapped": p.remapped > 0});
-            let (s, d) = judge(rules, kind, &facts);
-            Some((kind, p, s, d))
-        })
-        .collect()
-}
-
-/// (vendor, product, a Bluetooth controller) of every USB device of the PC this runs on; empty where nobody can tell.
-#[cfg(target_os = "linux")]
-pub fn usb() -> Vec<(u16, u16, bool)> {
-    usb_in(std::path::Path::new("/sys/bus/usb/devices"))
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn usb() -> Vec<(u16, u16, bool)> {
-    Vec::new()
-}
-
-/// The class is the device's own or, where that says "see the interfaces", its first interface's (N-N.N:1.0).
-#[cfg(any(target_os = "linux", test))]
-fn usb_in(devices: &std::path::Path) -> Vec<(u16, u16, bool)> {
-    use std::fs;
-    let mut all = Vec::new();
-    for e in fs::read_dir(devices).into_iter().flatten().flatten() {
-        let hex = |f: String| fs::read_to_string(e.path().join(f)).ok().and_then(|s| u16::from_str_radix(s.trim(), 16).ok());
-        let (Some(v), Some(p)) = (hex("idVendor".into()), hex("idProduct".into())) else { continue };
-        let first = format!("{}:1.0/", e.file_name().to_string_lossy());
-        let class = |at: &str, k: &str| ["Class", "SubClass", "Protocol"].map(|n| hex(format!("{at}{k}{n}")));
-        let bluetooth = [Some(0xe0), Some(1), Some(1)];
-        all.push((v, p, class("", "bDevice") == bluetooth || class(&first, "bInterface") == bluetooth));
-    }
-    all.sort();
-    all
 }
 
 pub fn run() -> Result<()> {
@@ -193,7 +80,17 @@ pub fn run() -> Result<()> {
         Some(true) => item("secure-boot", "Secure Boot on", "partial", "If Windows uses BitLocker, save its recovery key first. Then turn Secure Boot off in the firmware setup"),
         None => item("secure-boot", "Secure Boot", "unknown", "If Windows uses BitLocker, save its recovery key first. Secure Boot must be off"),
     }
-    for (kind, p, s, d) in judged(&rules, &hw.pci, hw.laptop) {
+    for p in &hw.pci {
+        let kind = match p.class >> 8 {
+            0x0101 | 0x0104 | 0x0106 | 0x0108 => "storage",
+            0x0200 | 0x0280 => "network",
+            0x0300 | 0x0302 | 0x0380 => "gpu",
+            0x0403 => "audio",
+            0x0C03 => "usb",
+            _ => continue,
+        };
+        let facts = json!({"class": p.class >> 8, "progif": p.class & 0xFF, "vendor": p.vendor, "device": p.device});
+        let (s, d) = judge(&rules, kind, &facts);
         let name = if p.name.is_empty() { format!("{:04x}:{:04x}", p.vendor, p.device) } else { format!("{} [{:04x}:{:04x}]", p.name, p.vendor, p.device) };
         item(kind, &name, &s, &d);
     }
@@ -229,9 +126,7 @@ fn probe() -> Result<Hardware> {
     };
     for e in fs::read_dir("/sys/bus/pci/devices").into_iter().flatten().flatten() {
         let hex = |f: &str| fs::read_to_string(e.path().join(f)).ok().and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()).unwrap_or(0);
-        let domain = e.file_name().to_str().and_then(|n| u32::from_str_radix(n.split(':').next()?, 16).ok()).unwrap_or(0);
-        let remapped = fs::read_to_string(e.path().join("remapped_nvme")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-        hw.pci.push(Pci { class: hex("class"), vendor: hex("vendor") as u16, device: hex("device") as u16, name: String::new(), domain, remapped });
+        hw.pci.push(Pci { class: hex("class"), vendor: hex("vendor") as u16, device: hex("device") as u16, name: String::new() });
     }
     hw.laptop = fs::read_to_string("/sys/class/dmi/id/chassis_type").ok().and_then(|t| t.trim().parse().ok()).is_some_and(is_laptop);
     hw.pci.sort_by_key(|p| (p.class, p.vendor, p.device));
@@ -246,27 +141,6 @@ fn probe() -> Result<Hardware> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// As the kernel shows an adapter of the Bluetooth class, one that names it in its interface only, and a card reader.
-    #[test]
-    fn usb_devices_are_told_apart_by_their_class() {
-        let d = std::env::temp_dir().join(format!("anathema-usb-{}", std::process::id()));
-        let put = |dir: &str, files: &[(&str, &str)]| {
-            std::fs::create_dir_all(d.join(dir)).unwrap();
-            for (f, v) in files {
-                std::fs::write(d.join(dir).join(f), format!("{v}\n")).unwrap();
-            }
-        };
-        let id = |v, p, c, s, q| [("idVendor", v), ("idProduct", p), ("bDeviceClass", c), ("bDeviceSubClass", s), ("bDeviceProtocol", q)];
-        put("1-4", &id("2357", "0604", "e0", "01", "01"));
-        put("1-7", &id("0bda", "b85b", "ef", "02", "01"));
-        put("1-7/1-7:1.0", &[("bInterfaceClass", "e0"), ("bInterfaceSubClass", "01"), ("bInterfaceProtocol", "01")]);
-        put("1-9", &id("0bda", "0129", "ff", "ff", "ff"));
-        put("1-4:1.0", &[("bInterfaceClass", "e0")]);
-        let all = usb_in(&d);
-        std::fs::remove_dir_all(&d).unwrap();
-        assert_eq!(all, [(0x0bda, 0x0129, false), (0x0bda, 0xb85b, true), (0x2357, 0x0604, true)]);
-    }
 
     fn cpu(vendor: &str, family: u32, model: u32) -> String {
         let rules: Value = serde_json::from_str(COMPAT).unwrap();
@@ -306,13 +180,10 @@ mod tests {
     }
 
     #[test]
-    fn amd_and_emulated_processors_are_judged() {
+    fn amd_and_emulated_processors_are_judged_as_before() {
         assert_eq!(cpu("AuthenticAMD", 25, 0x50), "partial"); // Ryzen 5 5500
         assert_eq!(cpu("AuthenticAMD", 23, 0x31), "partial"); // EPYC-Rome, as QEMU shows it
-        assert_eq!(cpu("AuthenticAMD", 21, 2), "unknown"); // FX-8350: started in QEMU only
-        assert_eq!(cpu("AuthenticAMD", 22, 0x30), "unknown"); // Puma has AVX, nobody tried
-        assert_eq!(cpu("AuthenticAMD", 15, 107), "unsupported"); // QEMU's default qemu64: no AVX
-        assert_eq!(cpu("AuthenticAMD", 16, 10), "unsupported"); // Phenom II X6
+        assert_eq!(cpu("AuthenticAMD", 15, 107), "unknown"); // QEMU's default qemu64
         assert_eq!(cpu("GenuineIntel", 6, 60), "supported"); // QEMU's Haswell-noTSX, the machine our macOS test VMs use
     }
 
@@ -326,28 +197,6 @@ mod tests {
         assert!(d.starts_with("should work, not tried on every laptop"));
     }
 
-    /// Who is asked for NVIDIA's firmware is told that the driver is there, and nobody else.
-    #[test]
-    fn the_check_and_the_firmware_agree_on_nvidia() {
-        let (compat, fw): (Value, Value) = (serde_json::from_str(COMPAT).unwrap(), serde_json::from_str(include_str!("../data/firmware.json")).unwrap());
-        let on: Vec<&Value> = fw["cards"].as_array().unwrap().iter().filter(|c| c["on"] == true && c["kexts"][0] == "NVClean").flat_map(|c| c["pci"].as_array().unwrap()).collect();
-        let said: Vec<&Value> = compat["gpu"].as_array().unwrap().iter().filter(|r| r["detail"].as_str().unwrap().contains("(NVClean)")).flat_map(|r| r["match"]["pci"].as_array().unwrap()).collect();
-        assert_eq!(on, said);
-        let here = kexts::linkable().any(|k| k.name == "NVClean");
-        for (device, driver) in [(0x2488, here), (0x25a2, here), (0x2d04, here), (0x2206, false), (0x1f82, false), (0x1c82, false)] {
-            assert_eq!(gpu(0x10de, device).1.contains("(NVClean)"), driver, "{device:04x}");
-        }
-    }
-
-    #[test]
-    fn a_card_reader_is_judged_by_class_or_as_realteks() {
-        let here = kexts::linkable().any(|k| k.name == "AnathemaSD");
-        for (class, vendor, device, driven) in [(0x805, 0x1217, 0x8621, true), (0xff00, 0x10ec, 0x522a, true), (0x880, 0x1180, 0xe823, true), (0xff00, 0x10ec, 0x5260, false)] {
-            let (status, detail) = card_reader(class, vendor, device);
-            assert_eq!((status == "partial", detail.contains("(AnathemaSD): new, ")), (driven && here, driven && here), "{vendor:04x}:{device:04x} {status} {detail}");
-        }
-    }
-
     #[test]
     fn compat_judges_the_optiplex() {
         let rules: Value = serde_json::from_str(COMPAT).unwrap();
@@ -357,152 +206,17 @@ mod tests {
         assert_eq!(nic.0, "partial");
         let re = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x10ec, "device": 0x8168}));
         assert_eq!(re.0, "partial");
-        let bcm = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x14e4, "device": 0x1682}));
-        assert_eq!(bcm.0, if kexts::linkable().any(|k| k.name == "AnathemaBGE") { "partial" } else { "unsupported" });
-        let other = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x14e4, "device": 0x1657}));
+        let other = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x14e4, "device": 0x1682}));
         assert_eq!(other.0, "unsupported");
-        // Realtek Wi-Fi: the RTL8852AE, the RTL8852CE and four older chips have a driver; the sisters of the first two are named as not there yet
+        // Realtek Wi-Fi: only the RTL8852CE has a driver; a sister of it and an RTL8822CE are named as not there yet
         let wifi = |d: u32| judge(&rules, "network", &json!({"class": 0x280, "vendor": 0x10ec, "device": d}));
-        for ours in [0x8852, 0xa85a, 0xc852, 0xb821, 0xc821, 0xb822, 0xc822, 0xc82f, 0xd723] {
-            assert_eq!(wifi(ours).0, "partial", "{ours:x}");
-        }
-        for sister in [0xb852, 0xb851, 0x8922] {
+        assert_eq!(wifi(0xc852).0, "partial");
+        for sister in [0x8852, 0xb852, 0xb851, 0x8922] {
             let (status, detail) = wifi(sister);
-            assert!(status == "unsupported" && detail.contains("only the RTL8852AE and RTL8852CE have one"), "{sister:x}: {detail}");
+            assert!(status == "unsupported" && detail.contains("only the RTL8852CE has one"), "{sister:x}: {detail}");
         }
-        // Atheros: the AR9300 family, QCA6174 and QCA9377; an older AR9285 has none
-        let ath = |d: u32| judge(&rules, "network", &json!({"class": 0x280, "vendor": 0x168c, "device": d})).0;
-        assert!([0x30, 0x32, 0x33, 0x34, 0x36, 0x37, 0x3e, 0x41, 0x42].iter().all(|d| ath(*d) == "partial"));
-        assert_eq!(ath(0x2b), "unsupported");
-        // an older table said "no sound" while the driver was in every installation
-        let sound = judge(&rules, "audio", &json!({"class": 0x403, "progif": 0, "vendor": 0x8086, "device": 0xa348}));
-        assert_eq!(sound.0, "partial");
-        // VMware's screen: SVGA II has a driver, no other id of theirs
-        let vmware = |d: u32| judge(&rules, "gpu", &json!({"class": 0x300, "vendor": 0x15ad, "device": d}));
-        assert!(vmware(0x405).0 == "partial" && vmware(0x405).1.contains("AnathemaFB"));
-        assert!(!vmware(0x406).1.contains("AnathemaFB"));
+        assert_eq!(wifi(0xc822).0, "unsupported");
         let sata = judge(&rules, "storage", &json!({"class": 0x104, "vendor": 0x8086, "device": 0x2822}));
         assert_eq!(sata.0, "supported");
-    }
-
-    /// The page's answer against what the installation has: a driver that goes in or out without compat.json
-    /// following it fails here.
-    #[test]
-    fn the_check_says_what_the_installed_drivers_do() {
-        let rules: Value = serde_json::from_str(COMPAT).unwrap();
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/m27/kext");
-        // AnathemaHDA matches every HD Audio function and then leaves the graphics cards' HDMI ones alone (NVIDIA's unless
-        // anahda_gpu=1), but not the mainboard's of AMD FX boards, which has a graphics vendor's number
-        let hda = std::fs::read_to_string(repo.join("AnathemaHDA/AnathemaHDA.cpp")).unwrap();
-        assert!(hda.contains(r#"if ((v == 0x10de && !(PE_parse_boot_argn("anahda_gpu", &gpu, sizeof(gpu)) && gpu)) ||"#) && hda.contains("(v == 0x1002 && cand->configRead32(kIOPCIConfigVendorID) != kSBx00)) {") && hda.contains("kSBx00 = 0x43831002;"), "AnathemaHDA's skip list changed: change this test and compat.json");
-        // (class, vendor:device of a PC that has it) -> the installed driver: one of our kexts, or "Apple"
-        let functions: &[(u32, u16, u16, Option<&str>)] = &[
-            (0x040300, 0x8086, 0xa348, Some("AnathemaHDA")),
-            (0x040300, 0x1022, 0x15e3, Some("AnathemaHDA")),
-            (0x040380, 0x8086, 0x9d70, Some("AnathemaHDA")),
-            (0x040300, 0x10de, 0x228b, None),
-            (0x040300, 0x1002, 0xab38, None),
-            (0x040300, 0x1002, 0x4383, Some("AnathemaHDA")),
-            (0x040300, 0x1002, 0x437b, None),
-            (0x040100, 0x8086, 0x51ca, Some("AnathemaHDA")),
-            (0x040100, 0x8086, 0x9dc8, None),
-            (0x010601, 0x8086, 0x8c02, Some("Apple")),
-            (0x010802, 0x144d, 0xa808, Some("Apple")),
-            (0x010400, 0x8086, 0x2822, Some("Apple")),
-            (0x010400, 0x1022, 0x7917, None),
-            (0x010185, 0x8086, 0x1c00, None),
-            (0x010700, 0x1000, 0x0072, None),
-            (0x0c0330, 0x8086, 0xa36d, Some("Apple")),
-            (0x0c0320, 0x8086, 0x1c26, Some("AnathemaUSB2")),
-            (0x0c0310, 0x1002, 0x4397, Some("AnathemaUSB1")),
-            (0x0c0300, 0x8086, 0x2934, Some("AnathemaUSB1")),
-            (0x020000, 0x8086, 0x153a, Some("AnathemaEM")),
-            (0x020000, 0x8086, 0x15f3, Some("AnathemaIGC")),
-            (0x020000, 0x10ec, 0x8168, Some("AnathemaRE")),
-            (0x020000, 0x10ec, 0x8125, Some("AnathemaRGE")),
-            (0x028000, 0x8086, 0x2723, Some("AnxWiFi80211")),
-            (0x028000, 0x10ec, 0xc822, Some("AnxWiFi80211")),
-            (0x028000, 0x10ec, 0x8852, Some("AnxWiFi80211")),
-            (0x028000, 0x14c3, 0x7922, Some("AnxWiFi80211")),
-            (0x028000, 0x168c, 0x003e, Some("AnxWiFi80211")),
-            (0x028000, 0x10ec, 0xb852, None),
-            (0x028000, 0x8086, 0x272b, None),
-            (0x020000, 0x15ad, 0x07b0, Some("AnathemaVMX")),
-            (0x020000, 0x14e4, 0x1682, Some("AnathemaBGE")),
-            (0x010400, 0x8086, 0x9a0b, Some("AnathemaVMD")),
-            (0x080501, 0x8086, 0x5aca, Some("AnathemaSD")),
-            (0xff0000, 0x10ec, 0x522a, Some("AnathemaSD")),
-            (0xff0000, 0x10ec, 0x5261, None),
-            (0x020000, 0x14e4, 0x1657, None),
-        ];
-        for &(class, vendor, device, driver) in functions {
-            // a driver the list leaves out of installations is no driver
-            let kext = driver.filter(|d| *d != "Apple").map(|d| kexts::all().iter().find(|k| k.name == d).unwrap());
-            let here = driver.is_some() && kext.is_none_or(|k| kexts::linkable().any(|l| l.name == k.name));
-            let pci = [Pci { class, vendor, device, ..Default::default() }];
-            let (_, _, status, detail) = judged(&rules, &pci, false).pop().unwrap_or_else(|| panic!("no row for {class:06x} {vendor:04x}:{device:04x}"));
-            let works = matches!(status.as_str(), "supported" | "partial");
-            // "we don't know" for hardware nothing drives is as wrong as "works"
-            assert!(works == here && (here || status == "unsupported"), "{class:06x} {vendor:04x}:{device:04x}: the page says {status} ({detail}), the driver: {driver:?}, installed: {here}");
-            if let (Some(k), "supported") = (kext, status.as_str()) {
-                assert_eq!(k.tested, "pc", "{} is called supported and has not run on a PC", k.name);
-            }
-        }
-    }
-
-    /// PCs as Linux lists them: a drive macOS can't see is never called usable, and AMD's audio coprocessor has its row.
-    #[test]
-    fn hidden_drives_and_amd_audio_are_said() {
-        let rules: Value = serde_json::from_str(COMPAT).unwrap();
-        let f = |class, vendor, device| Pci { class, vendor, device, ..Default::default() };
-        let rows = |rules: &Value, pci: &[Pci]| judged(rules, pci, true).into_iter().filter(|r| matches!(r.0, "storage" | "audio")).map(|(_, p, s, d)| (p.device, s, d)).collect::<Vec<_>>();
-        // an 11th generation laptop with VMD on: Linux shows the NVMe in VMD's own domain
-        let vmd = [f(0x010400, 0x8086, 0x9a0b), Pci { domain: 0x10000, ..f(0x010802, 0x144d, 0xa809) }];
-        let r = rows(&rules, &vmd);
-        assert!(r.len() == 1 && r[0].0 == 0x9a0b && r[0].1 == "partial" && r[0].2.contains(": new, "), "{r:?}");
-        // a version without the driver (what names_a_left_out_driver does to the row)
-        let mut without = rules.clone();
-        without["storage"].as_array_mut().unwrap().retain(|r| !r["detail"].as_str().unwrap().contains("(AnathemaVMD)"));
-        let r = rows(&without, &vmd);
-        assert!(r.len() == 1 && r[0].1 == "unsupported" && r[0].2.starts_with("RAID mode"), "{r:?}");
-        // an NVMe outside the VMD keeps its row
-        assert_eq!(rows(&rules, &[f(0x010400, 0x8086, 0x9a0b), f(0x010802, 0x144d, 0xa808)]).len(), 2);
-        // Intel RST that swallows the NVMe: nothing but the RAID controller is listed
-        for (class, device) in [(0x010400, 0x2822), (0x010400, 0x282a), (0x010601, 0xa352)] {
-            let r = rows(&rules, &[Pci { remapped: 1, ..f(class, 0x8086, device) }]);
-            assert!(r[0].1 == "unsupported" && r[0].2.starts_with("NVMe drive hidden"), "{device:04x} {r:?}");
-        }
-        assert_eq!(rows(&rules, &[f(0x010400, 0x8086, 0x2822)])[0].1, "supported");
-        // AMD RAID mode: the drives show up as AMD's RAID functions; a card of another maker has no BIOS switch to AHCI
-        for device in [0x7917, 0x43bd, 0xb000] {
-            let r = rows(&rules, &[f(0x010400, 0x1022, device)]);
-            assert!(r[0].1 == "unsupported" && r[0].2.starts_with("RAID mode"), "{device:04x} {r:?}");
-        }
-        assert!(rows(&rules, &[f(0x010400, 0x1000, 0x005d)])[0].2.starts_with("RAID card"));
-        // an AMD laptop: HD Audio for the speakers, the coprocessor beside it for the microphones
-        let r = rows(&rules, &[f(0x040300, 0x1022, 0x15e3), f(0x048000, 0x1022, 0x15e2)]);
-        assert!(r.len() == 2 && r[0].1 == "partial" && r[1].1 == "unsupported" && r[1].2.starts_with("AMD audio coprocessor"), "{r:?}");
-        // a desktop with the same coprocessor has no built-in microphone to lose
-        assert!(judged(&rules, &[f(0x048000, 0x1022, 0x15e2)], false).is_empty());
-    }
-
-    #[test]
-    fn old_usb_controllers_are_judged_by_what_else_the_pc_has() {
-        let rules: Value = serde_json::from_str(COMPAT).unwrap();
-        let usb = |class, device| Pci { class, vendor: 0x8086, device, ..Default::default() };
-        let of = |pci: &[Pci]| judged(&rules, pci, false).into_iter().map(|(_, p, s, _)| (p.class, s)).collect::<Vec<_>>();
-        // Haswell: the loader routes the ports away from EHCI
-        assert_eq!(of(&[usb(0x0c0320, 0x8c26), usb(0x0c0330, 0x8c31)]), [(0x0c0330, "supported".to_string())]);
-        // another xHCI beside EHCI: those ports are AnathemaUSB2's
-        assert_eq!(of(&[usb(0x0c0320, 0x1c26), usb(0x0c0330, 0xa36d)])[0].1, "partial");
-        assert_eq!(of(&[usb(0x0c0320, 0x1c26)])[0].1, "partial");
-        assert_eq!(of(&[usb(0x0c0300, 0x2934), usb(0x0c0320, 0x293a)]), [(0x0c0300, "partial".to_string()), (0x0c0320, "partial".to_string())]);
-        assert_eq!(of(&[usb(0x0c0340, 0x9a1b)]), []);
-        // a version without the USB 1.1 driver: beside USB 3 other sockets do, without it a keyboard is dead
-        let mut without = rules.clone();
-        without["usb"].as_array_mut().unwrap().retain(|r| !r["detail"].as_str().unwrap().contains("(AnathemaUSB1)"));
-        let of = |pci: &[Pci]| judged(&without, pci, false).into_iter().map(|(_, p, s, _)| (p.class, s)).collect::<Vec<_>>();
-        assert_eq!(of(&[usb(0x0c0300, 0x2934), usb(0x0c0330, 0xa36d)])[0].1, "partial");
-        assert_eq!(of(&[usb(0x0c0300, 0x2934), usb(0x0c0320, 0x293a)])[0].1, "unsupported");
     }
 }

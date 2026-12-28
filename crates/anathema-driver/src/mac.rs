@@ -3,7 +3,7 @@
 use crate::cli::SOCKET;
 use crate::engine::{private, Device, Engine, Peer, Proof, World};
 use crate::files::{Files, No};
-use crate::{login, serve, words};
+use crate::{serve, words};
 use anathema_kc::drvcov::{catalog::Personality, inventory::{PciDev, UsbDev}, matching};
 use anathema_update::esp::{Discovering, EspOpener};
 use anathema_update::mac::{chosen_boot_uuid, MacDisks};
@@ -362,7 +362,9 @@ fn watch_the_end(e: &Arc<Engine<Pc>>) {
         let mut sig = 0;
         // SAFETY: a set with SIGTERM alone
         while unsafe { libc::sigwait(&term, &mut sig) } != 0 {}
-        let _whole = e.stop();
+        e.end(true);
+        // whatever is being written ends whole
+        drop(e.work.lock());
         std::process::exit(0);
     });
 }
@@ -411,7 +413,6 @@ pub fn service() -> i32 {
         update_pending: "/Library/Anathema/Updates/update-pending".into(),
         world: Pc { esp, used: Mutex::new(None) },
         work: Mutex::new(()),
-        changes: Mutex::new(()),
     });
     watch_the_end(&e);
     let (busy, stay) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(1)));
@@ -420,16 +421,9 @@ pub fn service() -> i32 {
         let (e, stay) = (e.clone(), stay.clone());
         std::thread::spawn(move || {
             for n in 1.. {
-                let looked = e.new_start();
-                if let Ok(true) = looked {
-                    e.end(false);
-                }
-                // also in a start without added drivers: that is the one in which some were set aside or left out
-                if looked.is_ok() && Path::new(AGENT).exists() && !login::tell_who_is_here(AGENT, person_here, |a| quiet("/bin/launchctl", a), || std::thread::sleep(Duration::from_secs(1))) {
-                    eprintln!("the window about the added drivers could not be opened");
-                }
-                match looked {
+                match e.new_start() {
                     Ok(true) => {
+                        e.end(false);
                         let since = Instant::now();
                         wait_until_up();
                         if let Err(b) = e.good_start() {
@@ -474,12 +468,11 @@ pub fn service() -> i32 {
         if unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) } != 0 {
             continue;
         }
-        let admin = of_uid(uid).is_some_and(|(n, g)| is_admin(&n, g));
+        let peer = Peer { uid, admin: of_uid(uid).is_some_and(|(n, g)| is_admin(&n, g)) };
         busy.fetch_add(1, Ordering::SeqCst);
         let (e, busy2) = (e.clone(), busy.clone());
         // a stranger's Info.plist can be deep
         let t = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
-            let peer = Peer { uid, admin, sandboxed: sandboxed(s.as_raw_fd()) };
             serve::one(&e, &peer, s);
             busy2.fetch_sub(1, Ordering::SeqCst);
         });
@@ -487,37 +480,6 @@ pub fn service() -> i32 {
             busy.fetch_sub(1, Ordering::SeqCst);
         }
     }
-}
-
-// ----------------------------------------------------------- is it sandboxed
-
-/// audit_token_t: it names one run of one program, so a process number that is used again cannot stand in for it
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq)]
-struct AuditToken([u32; 8]);
-
-extern "C" {
-    fn sandbox_check_by_audit_token(token: AuditToken, operation: *const c_char, filter: c_int, ...) -> c_int;
-}
-
-fn peer_token(fd: c_int) -> Option<AuditToken> {
-    /// sys/un.h
-    const SOL_LOCAL: c_int = 0;
-    const LOCAL_PEERTOKEN: c_int = 6;
-    let mut t = AuditToken([0; 8]);
-    let mut len = std::mem::size_of::<AuditToken>() as libc::socklen_t;
-    // SAFETY: room for one token, and its size
-    let r = unsafe { libc::getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, (&mut t as *mut AuditToken).cast(), &mut len) };
-    (r == 0 && len as usize == std::mem::size_of::<AuditToken>()).then_some(t)
-}
-
-/// Whether the program at the other end is in a sandbox. Yes whenever that can't be told.
-fn sandboxed(fd: c_int) -> bool {
-    let Some(t) = peer_token(fd) else { return true };
-    // SAFETY: no operation, no filter: the question is only whether there is a sandbox
-    let r = unsafe { sandbox_check_by_audit_token(t, std::ptr::null(), 0) };
-    // a program that is gone or has become another one by now reads as free: it must still be the same
-    r != 0 || peer_token(fd) != Some(t)
 }
 
 // -------------------------------------------------------- the window after login
@@ -529,41 +491,6 @@ extern "C" {
 
 /// The system's own picture of a driver.
 const ICON: &str = "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/KEXT.icns";
-
-fn alert(head: &str, text: &str, wrong: bool) {
-    let (h, t, ok) = (CFString::new(head), CFString::new(text), CFString::new("OK"));
-    let mut answer = 0;
-    let none = std::ptr::null();
-    // level 0 is "stop": a red stop sign, also over a trial that works. 2 is "caution" and brings its own sign, 3 is plain and takes the icon named here
-    let url = CFURL::from_path(ICON, false).filter(|_| !wrong);
-    let icon = url.as_ref().map_or(none, |u| u.as_concrete_TypeRef().cast());
-    // SAFETY: three strings and a URL that live until the window is closed
-    unsafe { CFUserNotificationDisplayAlert(0.0, if wrong { 2 } else { 3 }, icon, none, none, h.as_concrete_TypeRef(), t.as_concrete_TypeRef(), ok.as_concrete_TypeRef(), std::ptr::null(), std::ptr::null(), &mut answer) };
-}
-
-/// Runs as the person who logs in, after a transfer with Migration Assistant: once for each person.
-pub fn migrated() -> i32 {
-    let Some(v) = std::fs::read("/Library/Anathema/migration.json").ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return 0 };
-    let (Some(id), Some(home), Some((head, text, wrong))) = (v["id"].as_str(), std::env::var_os("HOME"), anathema_migrate::words::window(&v)) else { return 0 };
-    let seen = Path::new(&home).join("Library/Application Support/Anathema/transfer-seen");
-    if std::fs::read(&seen).is_ok_and(|b| b == id.as_bytes()) {
-        return 0;
-    }
-    alert(&head, &text, wrong);
-    let _ = seen.parent().map(std::fs::create_dir_all);
-    i32::from(std::fs::write(&seen, id).is_err())
-}
-
-/// Who is logged in at the screen. 0 at the login window.
-fn person_here() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/dev/console").map_or(0, |m| m.uid())
-}
-
-fn quiet(program: &str, args: &[&str]) -> bool {
-    use std::process::Stdio;
-    Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-}
 
 /// Runs as the person who logs in. The app shows it if its page can (docs/driver-manager.md).
 pub fn notice() -> i32 {
@@ -578,7 +505,14 @@ pub fn notice() -> i32 {
         let state: Option<Value> = std::fs::read(Path::new(DIR).join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(s) = state.filter(|s| s["session"] == session.as_str()) {
             let Some((head, text, wrong)) = words::window(&s) else { return 0 };
-            alert(&head, &text, wrong);
+            let (h, t, ok) = (CFString::new(&head), CFString::new(&text), CFString::new("OK"));
+            let mut answer = 0;
+            let none = std::ptr::null();
+            // level 0 is "stop": a red stop sign, also over a trial that works. 2 is "caution" and brings its own sign, 3 is plain and takes the icon named here
+            let url = CFURL::from_path(ICON, false).filter(|_| !wrong);
+            let icon = url.as_ref().map_or(none, |u| u.as_concrete_TypeRef().cast());
+            // SAFETY: three strings and a URL that live until the window is closed
+            unsafe { CFUserNotificationDisplayAlert(0.0, if wrong { 2 } else { 3 }, icon, none, none, h.as_concrete_TypeRef(), t.as_concrete_TypeRef(), ok.as_concrete_TypeRef(), std::ptr::null(), std::ptr::null(), &mut answer) };
             return 0;
         }
         std::thread::sleep(Duration::from_secs(1));

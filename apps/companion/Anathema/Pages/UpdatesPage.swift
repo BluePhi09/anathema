@@ -17,9 +17,7 @@ struct UpdatesPage: View {
                     }
                 }
             }
-            if model.can(.checkForUpdates) {
-                Section { state } footer: { if model.updatesTop == .available || model.updatesTop == .paused { WholeNeedsText() } }
-            }
+            if model.can(.checkForUpdates) { Section { state } }
 
             Section {
                 ForEach(model.components) { ComponentRow(component: $0) }
@@ -39,8 +37,6 @@ struct UpdatesPage: View {
                                 }
                                 Toggle("Tell me when one is ready", isOn: $tellAboutUpdates).disabled(!automatic)
                             }
-                            .onChange(of: automatic) { model.automaticChanged() }
-                            .onChange(of: tellAboutUpdates) { model.automaticChanged() }
                         }
                     }
                     if model.can(.earlyUpdates) {
@@ -55,14 +51,15 @@ struct UpdatesPage: View {
                             }
                         }
                     }
-                } footer: { Text("Updating keeps your files, apps and settings. \(automatic ? "Anathema looks on GitHub once a day and when it opens." : "Anathema looks on GitHub only when you press Check Now, so you could miss fixes.") GitHub can see your IP address. Nothing about you or this PC is sent.") }
+                } footer: { Text("Updating keeps your files, apps and settings.") }
             }
 
-            if let earlier = model.facts.earlier {
+            if model.facts.earlier != nil {
                 Section("Something Broke?") {
                     Row(title: "Go back to before the last update", about: "Your files stay. This PC restarts to finish.") {
-                        AskButton(title: "Go Back…", question: "Go back to before the last update?", about: Self.goingBack(to: earlier, model.facts), yes: "Go Back") { model.undoUpdate() }
-                            .disabled(!model.canGoBack)
+                        AskButton(title: "Go Back…", question: "Go back to before the last update?",
+                                  about: "The system this PC had before is put back. Your files and apps stay.", yes: "Go Back") { model.undoUpdate() }
+                            .disabled(model.updateStep != .waiting)
                     }
                 }
             }
@@ -87,16 +84,6 @@ struct UpdatesPage: View {
             }
             HelpCorner()
         }
-        .onChange(of: model.updates.map { $0.name + $0.newest }, initial: true) { if !model.updates.isEmpty { model.sawUpdates() } }
-    }
-
-    static func goingBack(to earlier: String, _ facts: PCFacts) -> String {
-        var text = "Anathema \(earlier) comes back. Save your work first: your PC restarts by itself when this is done. Your files and apps stay."
-        if facts.earlierHasOwnPasswords {
-            text += "\n\nPasswords saved since the update will be missing afterwards, because the earlier version can't read them. They are not deleted: your PC keeps them in a separate file. Write down any new ones you need."
-            text += "\n\nYour apps go on with what they saved last. What they had before the update is kept in your home folder, in Library/Anathema/Kept. If an app looks empty afterwards, its data is still in Library/Containers."
-        }
-        return text
     }
 
     @ViewBuilder private var state: some View {
@@ -108,7 +95,7 @@ struct UpdatesPage: View {
         case .loading:
             top("Looking for updates…", "This takes a few seconds.") { ProgressView().controlSize(.small) }
         case .restart:
-            top(model.restarting == nil ? "Restart to finish" : "Your PC is restarting", restartText) {
+            top("Restart to finish", "Everything is downloaded and ready.") {
                 AskButton(title: "Restart Now…", question: "Restart to finish?", about: "Save your work first.", yes: "Restart") {
                     withAnimation { model.finishUpdate() }
                 }
@@ -121,39 +108,13 @@ struct UpdatesPage: View {
                     names.isEmpty ? "Putting the earlier version back. Keep this PC on." : names.formatted(.list(type: .and))) { EmptyView() }
                 ProgressView(value: part)
             }
-        case .making:
-            if case .making(let what, let part) = model.updateStep {
-                top(model.stopping ? "Stopping…" : "Getting the update ready…", what.isEmpty ? "Checking the update." : what) {
-                    Button("Stop") { model.stopMaking() }.disabled(model.stopping)
-                }
-                ProgressView(value: part)
-                Text("You can keep using your PC, and you can close this window. Nothing changes until you restart.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-        case .paused:
-            top("The update\(model.facts.wholeVersion.map { " to Anathema \($0)" } ?? "") is not finished", "What is done so far is kept. Your PC works as before.") {
-                if let room = model.facts.roomToFree { checkAgain(afterFreeing: room) }
-                else { Button("Continue") { model.continueUpdate() }.buttonStyle(.borderedProminent).disabled(!model.canStart([])) }
-            }
-            blocked
-        case .made:
-            top("Anathema \(model.facts.wholeVersion ?? "") is ready to install", "Save your work, close your apps and plug in a laptop first.") {
-                AskButton(title: "Restart and Install…", question: "Restart and install?", about: Self.placing, yes: "Restart and Install") { model.placeUpdate() }
-                    .buttonStyle(.borderedProminent)
-            }
-            Text(Self.placing).font(.subheadline).foregroundStyle(.secondary)
         case .available:
             let size = model.downloadSize.formatted(.byteCount(style: .file))
             let title = model.updates.count == 1 ? "1 update is ready" : "\(model.updates.count) updates are ready"
             if model.can(.update) {
-                top(title, "\(size)\(model.facts.whole != nil ? ", with two restarts" : model.updates.contains(where: \.restarts) ? ", with one restart" : "")") {
-                    if let room = model.facts.roomToFree, !model.inTwoSteps { checkAgain(afterFreeing: room) }
-                    else {
-                        Button(model.inTwoSteps ? "Update the App" : "Update All") { model.startUpdate(model.updates) }
-                            .buttonStyle(.borderedProminent).disabled(!model.canStart(model.updates))
-                    }
+                top(title, "\(size)\(model.updates.contains(where: \.restarts) ? ", with one restart" : "")") {
+                    Button("Update All") { model.startUpdate(model.updates) }.buttonStyle(.borderedProminent)
                 }
-                blocked
             } else {
                 top(title, "\(size). Get it from the Anathema releases page.") {
                     if let page = model.facts.downloadPage {
@@ -184,30 +145,6 @@ struct UpdatesPage: View {
         }
     }
 
-    static let placing = "Your PC restarts by itself after a few minutes, and then once more to finish. Wait for the second restart before you log in."
-
-    private var restartText: String {
-        switch model.restarting {
-        case .twice: "It restarts once more by itself to finish. Wait for that before you log in. If nothing happens now, close your open apps and press Restart Now."
-        case .once: "If it does not, close your open apps and press Restart Now. Some apps may not open until then."
-        case nil: "Everything is downloaded and ready."
-        }
-    }
-
-    /// Why nothing can be installed right now, and what helps.
-    @ViewBuilder private var blocked: some View {
-        if model.facts.needsAdministrator {
-            Row(title: "Only an administrator of this PC can install it", about: "Ask them to log in and open Updates in Anathema.", symbol: "person.badge.key.fill", color: .orange) {}
-        } else if let room = model.facts.roomToFree {
-            Row(title: "There is not enough free space", about: "Free up \(room.formatted(.byteCount(style: .file))) more, then press Check Now.", symbol: "externaldrive.fill.badge.exclamationmark", color: .orange) {}
-        }
-    }
-
-    private func checkAgain(afterFreeing room: Int64) -> some View {
-        Button("Check Now") { model.checkAgain() }
-            .accessibilityHint("Free up \(room.formatted(.byteCount(style: .file))) more first.")
-    }
-
     private func top(_ title: String, _ about: String, @ViewBuilder _ trailing: () -> some View) -> some View {
         HStack(spacing: 10) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 40, height: 40).accessibilityHidden(true)
@@ -219,26 +156,6 @@ struct UpdatesPage: View {
             trailing()
         }
         .padding(.vertical, 2)
-    }
-}
-
-/// What an update of the whole system takes, said before it starts.
-private struct WholeNeedsText: View {
-    @Environment(PCModel.self) private var model
-
-    var body: some View {
-        if let whole = model.facts.whole {
-            VStack(alignment: .leading, spacing: 6) {
-                if model.inTwoSteps {
-                    Text("It comes in two steps. First the Anathema app, which takes a moment. The app then opens again and offers you the second step, the system.")
-                }
-                Text("Getting the system ready takes \(whole.time ?? "a while"). You can keep using your PC and stop at any time. A laptop should be plugged in, and it pauses while it is closed.")
-                if whole.room > 0 { Text("It needs \(whole.room.formatted(.byteCount(style: .file))) of free space.") }
-                Text("Your PC restarts twice at the end, and only when you say so. The version you have now is kept, so you can undo the update.")
-                if whole.fromApple > 0 { Text("Most of the download comes from Apple, which can see your IP address.") }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
     }
 }
 
@@ -261,12 +178,12 @@ private struct ComponentRow: View {
             }
             Spacer()
             if model.updating.contains(component.name) {
-                Text(model.updateStep == .ready || model.updateStep == .made ? "After a restart" : "Updating…").foregroundStyle(.secondary)
+                Text(model.updateStep == .ready ? "After a restart" : "Updating…").foregroundStyle(.secondary)
             } else if hasUpdate {
                 Text("\(component.installed) → \(component.newest)").foregroundStyle(.secondary).monospacedDigit()
                 if model.can(.update) {
                     Button("Update") { if others.isEmpty { model.startUpdate([component]) } else { asking = true } }
-                        .disabled(!model.canStart(model.goesWith(component)))
+                        .disabled(model.updateStep != .waiting)
                         .accessibilityLabel("Update \(component.name)")
                 }
                 Button("What's new in \(component.name)", systemImage: "info.circle") { reading = true }

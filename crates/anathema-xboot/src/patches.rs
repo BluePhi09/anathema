@@ -450,32 +450,6 @@ pub const WORK_INTERVAL_PATCHES: &[Patch] = &[Patch {
     why: "work_interval_ctl: allow creating work intervals without the PRIV_WORK_INTERVAL grant (no amfi to grant it)",
 }];
 
-/// Keeps kHasF16C in the comm page, for comparisons.
-pub const KEEP_F16C_ARG: &str = "anxf16c=1";
-
-// applied unless anxf16c=1: commpage_init_cpu_capabilities (inlined before commpage_populate, no symbol of its own)
-// does `setif(bits, kHasF16C, cpuid_features() & CPUID_FEATURE_F16C)`, here as mov r15,rax / shr r15,35 /
-// and r15d,1<<26. The and gets a mask of 0, so the bit stays clear and every other one is as before.
-// macOS 27's x86_64 frameworks run on Macs only under Rosetta, which reports no F16C, so Apple's code for it is never
-// used there: the BNNS graph compiler then makes float16 matrix products that are all zeros, without an error (Live
-// Text reads nothing). It decides by this one bit. hw.optional.f16c is read from the same word and turns 0 too; cpuid
-// and machdep.cpu.features still name F16C for programs that use it themselves.
-pub const F16C_PATCHES: &[Patch] = &[Patch {
-    va: 0xffff_ff80_0040_41a8,
-    expect: &[0x49, 0x89, 0xc7, 0x49, 0xc1, 0xef, 0x23, 0x41, 0x81, 0xe7, 0x00, 0x00, 0x00, 0x04],
-    replace: &[0x49, 0x89, 0xc7, 0x49, 0xc1, 0xef, 0x23, 0x41, 0x81, 0xe7, 0x00, 0x00, 0x00, 0x00],
-    why: "comm page: no F16C, as on macs (BNNS graphs compute float16 matrix products as zeros with it; anxf16c=1 keeps it)",
-}];
-
-/// The F16C patch, or nothing when the boot arguments ask to keep the bit.
-pub fn f16c_patches(args: &str) -> &'static [Patch] {
-    if args.split_whitespace().any(|a| a == KEEP_F16C_ARG) {
-        &[]
-    } else {
-        F16C_PATCHES
-    }
-}
-
 // always applied: without a serial port PE_init_kprintf sends kprintf to the screen, which takes a lock. "TSC sync for
 // cpu" is printed while the other processors are held in a rendezvous: if one of them has that lock, the lock times out
 // and the kernel panics, this early often as a silent reset. Without the jump PE_kputc stays pal_serial_putc, which
@@ -962,14 +936,7 @@ const TSC_LEAF15_SITE: &[u8] = &[
     0xf7, 0xf6, 0xeb, 0x05, 0x31, 0xd2, 0x41, 0xf7, 0xf6,
 ];
 
-/// Model and stepping of the Intel processor the kernel is told, for one it does not know. Programs choose their code by
-/// the family that comes of it (hw.cpufamily), some without asking for AVX2: told Haswell, the shell dies of an illegal
-/// instruction on a processor without it (AMD before Excavator and Zen). Those are told Sandy Bridge, which has AVX only.
-pub fn spoof_model(leaf7_ebx: u32) -> (u8, u8) {
-    if leaf7_ebx >> 5 & 1 == 1 { (0x3c, 3) } else { (0x2a, 7) }
-}
-
-/// Writes the CPUID spoof cave (family 6 and `spoof_model`) and patches the check site to jump through it.
+/// Writes the CPUID Haswell spoof cave and patches the check site to jump through it.
 pub fn build_amd_cpuid_spoof_cave(
     site: &mut [u8],
     cave: &mut [u8],
@@ -979,7 +946,6 @@ pub fn build_amd_cpuid_spoof_cave(
     family_pa: u64,
     model_pa: u64,
     stepping_pa: u64,
-    (model, stepping): (u8, u8),
 ) -> bool {
     if site.len() < 7 || cave.len() < 26 || site[0] != 0x80 || site[1] != 0x3d || site[6] != 0x06 {
         return false;
@@ -996,11 +962,11 @@ pub fn build_amd_cpuid_spoof_cave(
     code[7] = 0xc6;
     code[8] = 0x05;
     code[9..13].copy_from_slice(&r2.to_le_bytes());
-    code[13] = model;
+    code[13] = 0x3c;
     code[14] = 0xc6;
     code[15] = 0x05;
     code[16..20].copy_from_slice(&r3.to_le_bytes());
-    code[20] = stepping;
+    code[20] = 0x03;
     code[21] = 0xe9;
     code[22..26].copy_from_slice(&r4.to_le_bytes());
     cave[..26].copy_from_slice(&code);

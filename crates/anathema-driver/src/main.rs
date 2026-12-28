@@ -12,17 +12,6 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         Some("serve") if args.len() == 1 => anathema_driver::mac::service(),
-        // Migration Assistant's second half: from init_featureflags, before any daemon
-        #[cfg(target_os = "macos")]
-        Some("migrate") if args.len() == 1 => match anathema_migrate::run(anathema_migrate::Options::new("/")) {
-            Ok(_) => 0,
-            Err(e) => {
-                println!("anathema: transfer: {e}");
-                1
-            }
-        },
-        #[cfg(target_os = "macos")]
-        Some("migrated") if args.len() == 1 => anathema_driver::mac::migrated(),
         #[cfg(target_os = "macos")]
         Some("notice") if args.len() == 1 => anathema_driver::mac::notice(),
         _ => anathema_driver::cli::run(args),

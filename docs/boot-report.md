@@ -13,25 +13,8 @@ One failed boot is usually enough.
 
 A hang without a panic does not restart the PC, and switching it off clears the RAM used for this report.
 For hangs after userspace starts, a diagnostic build can also [save snapshots on the boot USB](#persistent-single-stick-logs).
-Take a photo of the screen instead (with `-v`, and without `anxserial=1`, or the screen stops at `kdp_core zlib memory`).
-
-## The kernel's log on a serial port
-
-On a real PC the loader leaves `serial=` out of the command line, even though `\anathema\xargs.txt` has `serial=3`: a COM1
-port sends 11,520 characters a second and whoever writes a log line waits for it, which was visible as stutter on the
-desktop. Boot text then stays on the screen. In a virtual machine `serial=` stays.
-
-One switch in `\anathema\xargs.txt` decides:
-
-| Argument | Effect |
-|---|---|
-| none | real PC: no serial log. Virtual machine: as `serial=` says |
-| `anxserial=1` | the serial log on COM1, at 115200 baud. Without a COM1 port nothing changes |
-| `anxserial=0` | no serial log, in a virtual machine too |
-
-Without the serial log the loader also takes bit 3 (`0x8`) out of `debug=0x...`: with it the kernel's `kprintf` lines would
-still go to the port, with interrupts off. `report.txt` doesn't need the port. Panics, `log show` and `dmesg` don't either.
-For PCs without a COM port see [the USB console](usb-console.md).
+Take a photo of the screen instead (with `-v`, and without `serial=` on a PC that has no COM1 port, or the screen
+stops at `kdp_core zlib memory`).
 
 ## Persistent single-stick logs
 
@@ -192,23 +175,6 @@ same only on a test boot (below). The check sits in front of the `_lapic_interru
 interrupts to still arrive; boot.log says whether it was armed.
 
 ## Trying a new kext collection or boot args once
-
-Before trying a collection, check the installed release. The current `collection --installed-xkc` command
-needs the list of system programs from that installation's own `xkc.bin`. If it reports a missing list,
-check that you copied the stable file from the correct boot partition. A missing list alone cannot identify
-the release. Never substitute another installation's list.
-
-For 0.1.2 the list is absent by design. Use a kit for that release. Kit maintainers can verify their inputs
-offline by rebuilding the unchanged collection with the `installer-v0.1.2` tag's collection builder, matching
-KDK and original driver bundles. Compare both outputs with saved copies before adding any driver.
-
-```sh
-cmp saved/xkernel rebuilt/xkernel && cmp saved/xkc.bin rebuilt/xkc.bin
-```
-
-Stop on either mismatch. A match verifies the baseline only. The modified collection still needs its own
-driver inventory, linker diagnostics and boot test.
-
 
 Put the candidate next to the stable files as `\anathema\xkc-try.bin` and/or `\anathema\xargs-try.txt`. The next
 start renames each to `xkc-tried.bin` / `xargs-tried.txt` before the kernel runs and boots with it, so whatever

@@ -17,7 +17,6 @@ Intel or any machine without a virtio-gpu device. The 3D side is on where the de
 | Build of Mesa (Venus and lavapipe), LLVM for lavapipe, the Khronos loader and vulkaninfo on Linux | `build-vulkan.sh` | MIT (fetches Mesa: MIT; LLVM: Apache-2.0 WITH LLVM-exception; loader, tools, headers: Apache-2.0) |
 | Patch: zero-copy present (the swapchain's host-visible buffer is the IOSurface WindowServer composites; `MESA_WSI_METAL_ZERO_COPY=0` for the copy) and direct scanout of a full-screen window (`MESA_WSI_METAL_SCANOUT=1`, off by default) | `mesa/0005-*` | MIT |
 | Patches: ICD exports on darwin (from the Metal layer's lavapipe build), device-select layer without libdrm | `mesa/0003-*`, `mesa/0004-*` | MIT |
-| Patch: NULL for entry points nothing implements, so that dyld doesn't look for 1811 (Venus) and 2375 (lavapipe) names in every program | `mesa/0006-*` | MIT |
 | Tests | `anvgpu-test.c` (the user client), `anvgpu-remap-test.c`, `anvgpu-ring-test.c`, `anvgpu-stat.c`; Vulkan: `vktest/` (compute, offscreen render with a checksum, transfers), `vktri/` (a spinning triangle or cube in windows: resize, minimize, several windows, MVK) | MIT |
 
 ## Host side
@@ -105,8 +104,7 @@ cross-builds with LLVM (clang, ld64.lld) against the SDK (`SDK=`, default `${WOR
     /usr/local/share/vulkan/implicit_layer.d/VkLayer_MESA_device_select.json (lists a GPU before the CPU),
     /usr/local/lib/libvulkan{,.1}.dylib (links)
 
-The installer puts the drivers into the Metal layer's bundle (`tools/m27/metal/README.md`). For the test programs and the loader, unpack the
-package at `/` as root (`tar -xpf ... -C /`). lavapipe needs no virtio-gpu 3D; its JIT maps code
+The package is not in any system disk yet: unpack it at `/` as root (`tar -xpf ... -C /`). lavapipe (`docs/gpu-acceleration.md`, stage 3c) needs no virtio-gpu 3D; its JIT maps code
 writable then executable (no `MAP_JIT`): a hardened-runtime app needs `allow-unsigned-executable-memory` on a system
 that enforces it.
 
@@ -122,7 +120,7 @@ buffer, copied once by the CPU into one of the swapchain's IOSurfaces and set as
 WindowServer composites. FIFO is paced by a CVDisplayLink, one present per refresh. Formats: BGRA8 (UNORM, SRGB).
 Venus presents synchronously on macOS (no async present thread). `MESA_WSI_METAL_IOSURFACE_STATS=1` prints the
 time each present spends copying, waiting and committing; `MESA_WSI_METAL_IOSURFACE=0` tries the drawable path instead.
-Measured: 72 fps FIFO on a 75 Hz display, 875 fps IMMEDIATE at 640×480, 285 at
+Measured, `docs/gpu-acceleration.md` stage 3b: 72 fps FIFO on a 75 Hz display, 875 fps IMMEDIATE at 640×480, 285 at
 1920×927.
 
 Not offered yet: external memory and semaphores (dma-buf, sync files), HDR and 10-bit swapchain formats.

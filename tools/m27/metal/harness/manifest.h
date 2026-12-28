@@ -13,12 +13,6 @@
 //   tgmem SLOT BYTES                  setThreadgroupMemoryLength:atIndex:
 //   ptr DST DSTOFF SRC SRCOFF         before the dispatch: write the GPU address of buffer SRC + SRCOFF (8 bytes) into
 //                                     buffer DST at byte DSTOFF (pointers in memory, 03-T1-29)
-//   texture SLOT TYPE FORMAT W H D LEVELS [EXPECT]   vkrun only: a texture with a fixed pattern in every level (vktex.h); TYPE
-//                                     2d|2darray|3d|cube|buffer, FORMAT rgba8|rgba16f|rgba32f|r32f|r32ui|depth32f; compared
-//                                     with FILE when done (all levels, tightly packed) if named
-//   sampler SLOT FILTER ADDRESS       vkrun only: nearest|linear (min, mag, mip), clamp|repeat
-// KIND f32u and f16u compare with a tolerance of TOL units in the last place of want; two results below the smallest
-// normal number are equal (GPUs flush denormals)
 // KIND f32r compares floats with a relative tolerance: |got - want| <= TOL * max(1, |want|)
 #pragma once
 #include <stdint.h>
@@ -47,10 +41,6 @@ struct manifest {
 	uint32_t tgmem[31];
 	struct { int dst, src; unsigned long dstoff, srcoff; } ptrs[16];
 	int nptr;
-	struct mf_texture { int slot; char type[16], format[16], expect[512]; uint32_t w, h, d, levels; } tex[16];
-	int ntex;
-	struct { int slot, linear, repeat; } smp[16];
-	int nsmp;
 };
 
 static uint8_t *mf_read(const char *dir, const char *name, size_t *size)
@@ -67,14 +57,6 @@ static uint8_t *mf_read(const char *dir, const char *name, size_t *size)
 	fclose(f);
 	*size = n;
 	return d;
-}
-
-static int mf_known(const char *kind)
-{
-	static const char *const known[] = {"", "f32", "f32r", "f16", "f32u", "f16u", "i32", "u32", "i64", "u64", "bytes"};
-	for (size_t i = 0; i < sizeof known / sizeof *known; i++)
-		if (!strcmp(kind, known[i])) return 1;
-	return 0;
 }
 
 // 0 on success; errors go to stderr
@@ -103,13 +85,6 @@ static int mf_load(struct manifest *m, const char *path)
 		else if (!strcmp(a, "ptr") && m->nptr < 16) {
 			sscanf(line, "%*s %d %lu %d %lu", &m->ptrs[m->nptr].dst, &m->ptrs[m->nptr].dstoff, &m->ptrs[m->nptr].src, &m->ptrs[m->nptr].srcoff);
 			m->nptr++;
-		} else if (!strcmp(a, "texture") && m->ntex < 16) {
-			struct mf_texture *t = &m->tex[m->ntex++];
-			sscanf(line, "%*s %d %15s %15s %u %u %u %u %511s", &t->slot, t->type, t->format, &t->w, &t->h, &t->d, &t->levels, t->expect);
-		} else if (!strcmp(a, "sampler") && m->nsmp < 16) {
-			sscanf(line, "%*s %d %511s %511s", &m->smp[m->nsmp].slot, b, c);
-			m->smp[m->nsmp].linear = !strcmp(b, "linear");
-			m->smp[m->nsmp++].repeat = !strcmp(c, "repeat");
 		} else if (!strcmp(a, "tgmem")) {
 			unsigned n = 0;
 			sscanf(line, "%*s %d %u", &slot, &n);
@@ -132,9 +107,6 @@ static int mf_load(struct manifest *m, const char *path)
 					sscanf(line, "%*s %*d %*s %*s %511s %15s %lf", bf->expect, bf->kind, &bf->tol);
 				} else { fprintf(stderr, "%s: bad buffer line: %s", path, line); fclose(f); return -1; }
 			}
-			// a kind this program doesn't know must not fall through to comparing bits: a runner older than its cases
-			// then calls right results wrong (50 of 260 on an HD 530 that were within tolerance)
-			if (!mf_known(bf->kind)) { fprintf(stderr, "%s: unknown kind %s: %s", path, bf->kind, line); fclose(f); return -1; }
 			if (bf->mode & MF_IN) {
 				bf->data = mf_read(m->dir, bf->in, &bf->size);
 				if (!bf->data) { fprintf(stderr, "%s: cannot read %s\n", path, bf->in); fclose(f); return -1; }
@@ -165,33 +137,19 @@ static double mf_half(uint16_t h)
 	return s ? -v : v;
 }
 
-// TOL units in the last place of want: MANT mantissa bits, EMIN the exponent of the smallest normal number
-static int mf_ulp(double x, double y, double tol, int mant, int emin)
-{
-	if (mf_feq(x, y, 0)) return 1;
-	if (x != x || y != y || isinf(x) || isinf(y)) return 0;
-	double tiny = ldexp(1, emin);
-	if (fabs(x) <= tiny && fabs(y) <= tiny) return 1;
-	int e;
-	frexp(fabs(y) < tiny ? tiny : y, &e);
-	return fabs(x - y) <= tol * ldexp(1, e - 1 - mant);
-}
-
 // compares one output; prints the first mismatches; returns the number of mismatching elements
 static long mf_compare(const struct mf_buffer *bf, const uint8_t *got, const char *label)
 {
 	long bad = 0;
 	size_t n = bf->want_size < bf->size ? bf->want_size : bf->size;
 	const char *k = bf->kind;
-	size_t es = !strncmp(k, "f16", 3) ? 2 : (!strcmp(k, "i64") || !strcmp(k, "u64")) ? 8 : !strcmp(k, "bytes") ? 1 : 4;
+	size_t es = !strcmp(k, "f16") ? 2 : (!strcmp(k, "i64") || !strcmp(k, "u64")) ? 8 : !strcmp(k, "bytes") ? 1 : 4;
 	for (size_t i = 0; i + es <= n; i += es) {
 		int ok;
 		double x = 0, y = 0;
 		if (!strcmp(k, "f32")) { float a, b; memcpy(&a, got + i, 4); memcpy(&b, bf->want + i, 4); x = a; y = b; ok = mf_feq(x, y, bf->tol); }
 		else if (!strcmp(k, "f32r")) { float a, b; memcpy(&a, got + i, 4); memcpy(&b, bf->want + i, 4); x = a; y = b; ok = mf_feq(x, y, bf->tol * (fabs(y) > 1 ? fabs(y) : 1)); }
 		else if (!strcmp(k, "f16")) { uint16_t a, b; memcpy(&a, got + i, 2); memcpy(&b, bf->want + i, 2); x = mf_half(a); y = mf_half(b); ok = mf_feq(x, y, bf->tol); }
-		else if (!strcmp(k, "f32u")) { float a, b; memcpy(&a, got + i, 4); memcpy(&b, bf->want + i, 4); x = a; y = b; ok = mf_ulp(x, y, bf->tol, 23, -126); }
-		else if (!strcmp(k, "f16u")) { uint16_t a, b; memcpy(&a, got + i, 2); memcpy(&b, bf->want + i, 2); x = mf_half(a); y = mf_half(b); ok = mf_ulp(x, y, bf->tol, 10, -14); }
 		else if (!strcmp(k, "i32")) { int32_t a, b; memcpy(&a, got + i, 4); memcpy(&b, bf->want + i, 4); x = a; y = b; ok = mf_feq(x, y, bf->tol); }
 		else if (!strcmp(k, "i64") || !strcmp(k, "u64")) { uint64_t a, b; memcpy(&a, got + i, 8); memcpy(&b, bf->want + i, 8); x = (double)a; y = (double)b; ok = a == b; }
 		else { ok = !memcmp(got + i, bf->want + i, es); uint32_t a = 0, b = 0; memcpy(&a, got + i, es); memcpy(&b, bf->want + i, es); x = a; y = b; }

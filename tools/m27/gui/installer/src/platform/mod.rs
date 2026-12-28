@@ -15,14 +15,6 @@ pub enum JoinError {
     WrongPassword,
     NotFound,
     Timeout,
-    /// 802.1X: the server said no to the user name and password (or to the method)
-    SignInRefused,
-    /// 802.1X: the certificate is not from a public authority; the password was not sent
-    ServerUntrusted,
-    /// 802.1X: the certificate is for another name than this one; the password was not sent
-    ServerName(String),
-    /// 802.1X: the certificate is not valid at this PC's date; the password was not sent
-    ServerDate,
     Other(String),
 }
 
@@ -121,10 +113,6 @@ pub trait Platform: Send + Sync {
     fn time_scale(&self) -> f64 {
         1.0
     }
-    /// The simulated PC only: a test will bring the connection back, so there is no giving up on it.
-    fn keeps_trying(&self) -> bool {
-        false
-    }
 
     /// Resize BAR is seen to be on. False says nothing: it is not proof that it is off.
     fn resize_bar_on(&self) -> bool {
@@ -158,18 +146,12 @@ pub trait Platform: Send + Sync {
     fn wifi_pack(&self) -> WifiPack;
     fn wifi_scan(&self, iface: &str) -> Result<Vec<WifiNet>, String>;
     fn wifi_join(&self, iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError>;
-    /// An 802.1X network. The server's certificate is always checked.
-    fn wifi_sign_in(&self, iface: &str, net: &WifiNet, login: &Login) -> Result<(), JoinError>;
-    /// The certificate files in the top folder of the installer's USB drive and of other FAT drives, read only.
-    fn cert_files(&self) -> Vec<CertFile>;
     /// Downloads Broadcom's driver archive and cuts the b43 firmware out of it, on this PC.
     fn fetch_b43_firmware(&self, legacy: bool, note: Note) -> Result<(), String>;
     /// Can Apple's download servers be reached? Names, then a connection. (Trust is proven by the licence fetch.)
     fn reach_apple(&self) -> Reach;
     /// Sets the clock from the network. True if it changed by more than a minute.
     fn sync_clock(&self) -> bool;
-    /// Minutes the PC's own (hardware) clock is from the network's time, and whether that time was had at all.
-    fn pc_clock(&self) -> (Option<i32>, bool);
 
     // ---- this PC
     fn disks(&self) -> Vec<Disk>;
@@ -223,14 +205,6 @@ pub trait Platform: Send + Sync {
         Ok(())
     }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String>;
-    /// The chips in this PC, for the hardware report and the ids on the pages.
-    fn inventory(&self) -> crate::report::Inventory {
-        Default::default()
-    }
-    /// Writes the hardware report beside the logs. The name of the file, or why not.
-    fn save_report(&self, _text: &str) -> Result<String, String> {
-        Err("this PC was not started from the installer's USB drive".into())
-    }
     /// Bytes of the build area in use.
     fn scratch_used(&self, target: &Target) -> u64;
     /// Puts the finished volume and boot files (the core's `out` folder) onto the disk.
@@ -276,11 +250,6 @@ pub trait Platform: Send + Sync {
     }
 
     // ---- the rest
-    /// Is the drive the installer was started from still in? Asked again and again on the last page: the installer
-    /// runs from memory, so it may be pulled out there.
-    fn start_drive(&self) -> crate::model::StartDrive {
-        crate::model::StartDrive::Unknown
-    }
     fn power(&self, off: bool);
     /// Lines of the kernel log after `seq`, with the next `seq`.
     fn kernel_log(&self, after: u64) -> (Vec<String>, u64);

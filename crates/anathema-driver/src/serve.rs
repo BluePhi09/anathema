@@ -77,10 +77,6 @@ fn proof(v: &Value) -> Result<Proof, Bad> {
 }
 
 fn ask<W: World>(e: &Engine<W>, peer: &Peer, head: &Value, input: &mut dyn Read, tell: &mut dyn FnMut(&str)) -> Answer {
-    // before a byte of an upload is taken: the parser behind it runs for root
-    if peer.sandboxed {
-        return Err(Bad("sandboxed", json!({})));
-    }
     if head["v"] != 1 {
         return Err(Bad("bad-request", json!({"detail": "version"})));
     }

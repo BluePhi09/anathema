@@ -1,7 +1,6 @@
 //! The real PC: the boot image this installer is the only program of.
 
 pub mod disks;
-mod hda;
 mod sensors;
 pub mod net;
 pub mod target;
@@ -30,8 +29,6 @@ pub struct Linux {
     /// the cards whose Wake-on-LAN answer was logged already
     wake_told: std::sync::Mutex<std::collections::HashSet<String>>,
     notes: std::sync::Mutex<Vec<String>>,
-    /// what the installer's drive looked like, taken at the first question (disks::start_drive)
-    start_drive: std::sync::OnceLock<Option<(String, String)>>,
 }
 
 /// The value of `name=` on the kernel command line.
@@ -44,7 +41,7 @@ impl Linux {
     pub fn new() -> Linux {
         let _ = std::fs::create_dir_all("/run/anathema/tmp");
         let fake_pci = cmdline("anathema.fake_pci").map(|v| v.split(',').filter_map(|p| p.split_once(':').and_then(|(a, b)| Some((u16::from_str_radix(a, 16).ok()?, u16::from_str_radix(b, 16).ok()?)))).collect()).unwrap_or_default();
-        Linux { net: net::Net::default(), fake_pci, wake_told: Default::default(), notes: Default::default(), start_drive: Default::default() }
+        Linux { net: net::Net::default(), fake_pci, wake_told: Default::default(), notes: Default::default() }
     }
 }
 
@@ -118,12 +115,6 @@ impl Platform for Linux {
     }
     fn wifi_join(&self, iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError> {
         self.net.join(iface, net, password)
-    }
-    fn wifi_sign_in(&self, iface: &str, net: &WifiNet, login: &Login) -> Result<(), JoinError> {
-        self.net.sign_in(iface, net, login)
-    }
-    fn cert_files(&self) -> Vec<CertFile> {
-        target::cert_files()
     }
     fn fetch_b43_firmware(&self, legacy: bool, note: Note) -> Result<(), String> {
         let (name, urls, sha, member) = if legacy { B43_LEGACY } else { B43 };
@@ -211,11 +202,7 @@ impl Platform for Linux {
         // A test image carries runtime objects built on Linux, without the manifest the core insists on. The image
         // build marks that in /etc/anathema/dev-rt, and only then is the core's check relaxed (it still warns).
         // A release image has the pinned objects and no marker.
-        let mut build_flags = if Path::new("/etc/anathema/dev-rt").exists() { vec!["--allow-dev-rt".to_string()] } else { Vec::new() };
-        // Our test installations stop when a service of macOS lost its program; on a user's PC that is a warning
-        if !build_flags.is_empty() || cmdline("anathema.strict").is_some() {
-            build_flags.push("--need-every-program".to_string());
-        }
+        let build_flags = if Path::new("/etc/anathema/dev-rt").exists() { vec!["--allow-dev-rt".to_string()] } else { Vec::new() };
         CoreCmd { program: CORE.into(), assets: Some(ASSETS.into()), env: vec![("TMPDIR".into(), tmp), ("HOME".into(), "/root".into())], build_flags }
     }
     fn translator(&self) -> Translator {
@@ -290,21 +277,6 @@ impl Platform for Linux {
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         target::save_log(reason, text)
     }
-    fn save_report(&self, text: &str) -> Result<String, String> {
-        target::save_report(text)
-    }
-    fn inventory(&self) -> crate::report::Inventory {
-        let mut inv = crate::report::collect(std::path::Path::new("/"), &kernel_log());
-        // no sound driver in this image: the codecs are asked directly, once, and the answer kept
-        if inv.codecs.is_empty() {
-            static CODECS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-            inv.codecs = CODECS.get_or_init(|| hda::codecs(&inv.pci)).clone();
-        }
-        for &(vendor, device) in &self.fake_pci {
-            inv.pci.push(crate::report::Pci { slot: "pretended".into(), vendor, device, class: 0x028000, ..Default::default() });
-        }
-        inv
-    }
     fn scratch_used(&self, _target: &Target) -> u64 {
         target::scratch_used()
     }
@@ -316,9 +288,6 @@ impl Platform for Linux {
     }
     fn boot_entry(&self) -> Option<BootEntry> {
         target::last_boot_entry()
-    }
-    fn pc_clock(&self) -> (Option<i32>, bool) {
-        net::pc_clock()
     }
     fn other_time_zone(&self, disks: &[Disk]) -> Option<String> {
         target::other_time_zone(disks)
@@ -346,15 +315,6 @@ impl Platform for Linux {
     }
     fn boot_move(&self, disk: &Disk, start: Option<Start>, note: Note) -> Result<String, String> {
         target::boot_move(disk, start, note)
-    }
-
-    fn start_drive(&self) -> StartDrive {
-        if cmdline("anathema.boot").as_deref() == Some("net") {
-            return StartDrive::Network;
-        }
-        // nothing of it is mounted by now: the program, its core and the firmware pack are all in memory
-        let name = std::fs::read_to_string("/run/anathema/boot-disk").unwrap_or_default();
-        disks::start_drive(Path::new("/sys/block"), name.trim(), &self.start_drive)
     }
 
     fn power(&self, off: bool) {
@@ -424,12 +384,4 @@ impl Platform for Linux {
             "thermal_zones": sensors::zones(),
         })
     }
-}
-
-/// The kernel's message buffer, all of it that is still there.
-fn kernel_log() -> String {
-    let mut buf = vec![0u8; 1 << 19];
-    // SYSLOG_ACTION_READ_ALL
-    let n = unsafe { libc::klogctl(3, buf.as_mut_ptr().cast(), buf.len() as libc::c_int) };
-    String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned()
 }

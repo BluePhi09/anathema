@@ -124,30 +124,7 @@ pub struct Macho {
     pub base: u64,
 }
 
-/// LC_BUILD_VERSION's platform of DriverKit programs (PLATFORM_DRIVERKIT, <mach-o/loader.h>)
-const PLATFORM_DRIVERKIT: u32 = 10;
-
 impl Macho {
-    /// Whether this is a DriverKit program (a dext). dyld gives it DriverKit's own small set of libraries, not macOS's.
-    pub fn is_driverkit(&self) -> bool {
-        self.cmds.iter().any(|c| c.cmd == 0x32 && c.raw.len() >= 12 && rd32(&c.raw, 8) == PLATFORM_DRIVERKIT)
-    }
-
-    /// The path of the library that import `i` is bound to, where the program names one (two-level namespace).
-    pub fn library_of(&self, i: usize) -> Option<&str> {
-        let n = usize::try_from(self.imports[i].lib_ordinal).ok()?.checked_sub(1)?;
-        let c = self.cmds.iter().filter(|c| matches!(c.cmd & 0x7fff_ffff, 0xc | 0x18 | 0x1f | 0x20 | 0x23)).nth(n)?;
-        let b = c.raw.get(rd32(&c.raw, 8) as usize..)?;
-        std::str::from_utf8(b.split(|&x| x == 0).next()?).ok()
-    }
-
-    /// Whether import `i` is a C function of libSystem. None of them returns a struct in memory, so an x8 that looks like a
-    /// result address at a call of one is a dead value: two such calls of malloc in Chromium made all its 1,504 calls of
-    /// malloc pass x8 as the size. 27.3's 1,080 system programs have no call there that shows a result address.
-    pub fn is_libsystem_c(&self, i: usize) -> bool {
-        !self.imports[i].name.starts_with("__Z") && self.library_of(i).is_some_and(|l| l == "/usr/lib/libSystem.B.dylib" || l.starts_with("/usr/lib/system/"))
-    }
-
     pub fn parse(file: Vec<u8>) -> Result<Macho, String> {
         let data = thin(file)?;
         let magic = rd32(&data, 0);

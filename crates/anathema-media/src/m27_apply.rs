@@ -75,12 +75,6 @@ impl Tree {
     }
     /// Write a file with its final mode (host copy gets at least 0600).
     pub fn put(&mut self, rel: &str, data: &[u8], mode: u16) -> Result<()> {
-        #[cfg(debug_assertions)]
-        if rel.starts_with("Library/Preferences/FeatureFlags/") {
-            for (k, _) in parse_any(data)?.0.as_dict().into_iter().flatten() {
-                assert!(anathema_rootapply::setting_listed(&format!("/{rel}"), k), "{k} in /{rel} is not in tools/release/settings.txt: an update would leave it out");
-            }
-        }
         if let Some(d) = self.p(rel).parent() {
             fs::create_dir_all(d)?;
         }
@@ -153,8 +147,6 @@ impl Tree {
     pub fn defaults_write(&mut self, rel: &str, key: &str, val: Value, mode: u16) -> Result<()> {
         let (mut v, bin) = if self.exists(rel) { self.read_plist(rel)? } else { (Value::Dict(vec![]), true) };
         dict_set(&mut v, key, val)?;
-        let at = format!("/{rel}");
-        debug_assert!(anathema_rootapply::setting_listed(&at, key) || HEADLESS_OFF.contains(&key), "{key} in {at} is not in tools/release/settings.txt: an update would leave it out");
         self.write_plist(rel, &v, bin, mode)
     }
     /// `defaults delete FILE KEY`: true when the key was there. A missing file or key leaves the tree alone.
@@ -474,41 +466,8 @@ pub fn admin_group(t: &mut Tree, user: &str) -> Result<()> {
     t.write_plist(&rel, &v, bin, 0o600)
 }
 
-/// The account's "Public Folder" share, which macOS makes with every account it creates (anathema_rootapply::share). A
-/// share that is there is kept.
-fn public_folder_share(t: &mut Tree, c: &Creds, uuid: &str) -> Result<()> {
-    let [group, record] = anathema_rootapply::share::first_account(&c.user, &c.full_name, uuid)?;
-    if t.exists(&format!("{DSLOCAL}/{}", record.0)) {
-        return Ok(());
-    }
-    let folder = format!("{DSLOCAL}/sharepoints");
-    t.mkdir(&folder)?;
-    t.set(&folder, Some(0), Some(0), Some(0o700));
-    for (rel, data) in [group, record] {
-        t.put(&format!("{DSLOCAL}/{rel}"), &data, 0o600)?;
-    }
-    t.say(format!("public folder of {} shared", c.user));
-    Ok(())
-}
-
 /// The system loginwindow preferences (autoLoginUser lives here).
 pub const LOGINWINDOW: &str = "Library/Preferences/com.apple.loginwindow.plist";
-
-/// fix105: the installer has asked the first user already, so Apple's Setup Assistant stays away at their login. Only at theirs:
-/// a user added later gets it. A value for everybody (an earlier apply, a donor) is taken out.
-fn first_user_was_asked(t: &mut Tree, user: &str) -> Result<()> {
-    // Apple's own way to leave one account out. MiniBuddyLaunch = false in the user's preferences isn't one: at the
-    // first login the login window's plugin sees a new account and sets it to true.
-    t.say("== fix105: .skipbuddy for the first user");
-    t.put(&format!("Users/{user}/.skipbuddy"), b"", 0o600)?;
-    if t.defaults_delete(LOGINWINDOW, "MiniBuddyLaunch")? {
-        t.say("removed a stale MiniBuddyLaunch for everybody");
-    }
-    if t.exists(LOGINWINDOW) {
-        t.set(LOGINWINDOW, None, None, Some(0o600));
-    }
-    Ok(())
-}
 
 /// inst.sh login user + fix37 + fix89: dslocal record (with the password hash), home, and autologin only when
 /// `cfg.autologin` is set. Without it nothing in the tree logs the user in: a leftover `autoLoginUser` or
@@ -518,7 +477,6 @@ pub fn login_user(t: &mut Tree, c: &Creds, cfg: &Cfg, now: f64) -> Result<String
     let rec = user_record(c, cfg.uid, cfg.gid, &uuid, cfg.creation_time.unwrap_or(now));
     t.put(&format!("{DSLOCAL}/users/{}.plist", c.user), &crate::plist_io::to_binary(&rec)?, 0o600)?;
     admin_group(t, &c.user)?;
-    public_folder_share(t, c, &uuid)?;
     let home = format!("Users/{}", c.user);
     t.mkdir(&home)?;
     t.set(&home, Some(cfg.uid), Some(cfg.gid), Some(HOME_MODE as u16));
@@ -555,10 +513,6 @@ fn new_home(t: &mut Tree, home: &str, uid: u32, gid: u32) -> Result<()> {
     t.set(home, None, None, Some(HOME_MODE as u16));
     Ok(())
 }
-
-/// fix5/fix68: daemons moved aside. The crash reporters (ReportCrash, ReportCrash.Root, osanalyticshelper) and AirPlayXPCHelper
-/// used to be in this list: they stay on. Without AirPlayXPCHelper no AirPlay speaker or screen is listed.
-const DAEMONS_OFF: [&str; 7] = ["analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "security.cryptexd", "watchdogd", "wifianalyticsd"];
 
 /// fix2: `_PanicOnCrash` out of every LaunchDaemon plist (text edit for XML, so nothing else in the file changes).
 pub fn remove_panic_on_crash(t: &mut Tree) -> Result<usize> {
@@ -643,20 +597,6 @@ pub fn windowserver_env(t: &mut Tree) -> Result<()> {
     t.write_plist(&rel, &v, bin, 0o644)
 }
 
-/// fix67: started at boot, Installer Progress stayed in front of the login. The service has to be there all the same: Setup
-/// Assistant crashes without it, and Migration Assistant then restarts the machine.
-pub fn installer_progress_on_demand(t: &mut Tree) -> Result<()> {
-    let rel = format!("{LD}/com.apple.InstallerProgress.plist");
-    if t.exists(&rel) {
-        // a Mac updated in place makes its own the same way, and the update knows it by its hash
-        if let Some(b) = anathema_rootapply::progress::on_demand(&fs::read(t.p(&rel))?)? {
-            let mode = t.mode_of(&rel)?;
-            t.put(&rel, &b, mode)?;
-        }
-    }
-    Ok(())
-}
-
 const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
 const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>WatchPaths</key>\n\t<array>\n\t\t<string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>\n\t</array>\n</dict>\n</plist>\n";
 const FUSEBOARD_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>enable_skybridge</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
@@ -670,8 +610,6 @@ pub const KSA: &str = "System/Library/CoreServices/KeyboardSetupAssistant.app";
 pub const HEADLESS_OFF: &[&str] = &[
     "com.apple.WindowServer",
     "com.apple.loginwindow",
-    // its first session start asks loginwindow; without it logind kills itself in libxpc, one crash report per start
-    "com.apple.logind",
 ];
 /// The line the headless image prints on the serial console once launchd runs jobs and the root volume is writable,
 /// with the seconds since the kernel started and the serial ttys there are (one of them is the daemon's line).
@@ -682,7 +620,7 @@ pub const BOOTMARK: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYP
 /// then serves the first device that matches, whatever PCI slot the port is in. Every endpoint is an unauthenticated
 /// root shell for whoever reaches it.
 pub fn adbd_args(on: &str, verbose: bool) -> Result<Vec<String>> {
-    const BIN: &str = "/Library/Anathema/nocry-adbd";
+    const BIN: &str = "/usr/local/sbin/nocry-adbd";
     let mut opts = Vec::new();
     let mut glob = None;
     for e in on.split(',') {
@@ -733,7 +671,7 @@ pub fn headless(t: &mut Tree, adbd: Option<(&Path, &[String])>) -> Result<()> {
     t.put("Library/LaunchDaemons/com.anathema.bootmark.plist", BOOTMARK.as_bytes(), 0o644)?;
     if let Some((bin, args)) = adbd {
         t.say(format!("== headless: nocry-adbd job {:?} (unauthenticated root shell there)", args.join(" ")));
-        t.install(bin, "Library/Anathema/nocry-adbd", 0o755)?;
+        t.install(bin, "usr/local/sbin/nocry-adbd", 0o755)?;
         t.put("Library/LaunchDaemons/com.anathema.nocry-adbd.plist", adbd_plist(args).as_bytes(), 0o644)?;
     }
     Ok(())
@@ -747,38 +685,6 @@ pub const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/gues
 pub const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-datavol.sh");
 
 pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
-
-/// Switches sleep off where the display could not come back from it, and on again where it can.
-pub const SLEEP_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-sleep-switch.sh");
-pub const SLEEP_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.sleep-switch.plist");
-/// Shuts the PC down in order when the battery driver says the battery is empty. launchd starts it on that, so a PC without a battery never runs it.
-pub const BATTERY_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-battery-empty.sh");
-
-pub const BATTERY_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.battery-empty.plist");
-/// The login window's picture is Apple's JPEG, not the 4:4:4 HEIC next to it, which WindowServer can't draw without Metal
-/// (anathema-rootapply, LOGIN_PICTURE, says more).
-pub fn login_picture(t: &mut Tree) -> Result<()> {
-    const PICTURE: &str = "System/Library/CoreServices/DefaultDesktop.heic";
-    const JPEG: &str = "/System/Library/Wallpapers/.default/DefaultAerial.jpg";
-    if !t.exists(JPEG) {
-        return Ok(());
-    }
-    #[cfg(unix)]
-    {
-        t.remove(PICTURE)?;
-        t.mkdir(CS)?;
-        std::os::unix::fs::symlink(JPEG, t.p(PICTURE)).with_context(|| format!("linking {PICTURE}"))?;
-        t.say("the login window's picture: the JPEG");
-    }
-    #[cfg(not(unix))]
-    t.say(format!("no symlinks on this platform: {PICTURE} stays"));
-    Ok(())
-}
-/// Keeps audiomxd from spinning at the login window; the file says why.
-pub const LOGIN_AUDIO_PL: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-login-audio.pl");
-pub const LOGIN_AUDIO_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.login-audio.plist");
-pub const WALLPAPER_JS: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-wallpaper.js");
-pub const WALLPAPER_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/net.summyt.anathema.wallpaper.plist");
 
 /// OpenCL's CPU engine for Mac Catalyst programs alone, under the name that opencl273 gave it in the shared cache. Core Image
 /// has no other renderer in them without Metal, and Maps ended within a minute. Source and build: tools/m27/r273/clcat.
@@ -805,24 +711,8 @@ pub const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/gu
 pub fn bluetooth_off(t: &mut Tree) -> Result<()> {
     t.say("== inst.sh: no Bluetooth controller in QEMU");
     t.off(&format!("{LD}/com.apple.bluetoothd.plist"))?;
-    t.put("Library/Anathema/anathema-btstub", BTSTUB, 0o755)?;
+    t.put("usr/local/sbin/anathema-btstub", BTSTUB, 0o755)?;
     t.put(&format!("{LD}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
-}
-
-/// The audio plug-in with the silent output, and the watcher that shows it only while there is no other output: without any,
-/// macOS's own Podcasts crashes at Play and Web Audio stands still. Source and build: tools/m27/r273/nosound.
-pub const NOSOUND: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosound");
-pub const NOSOUND_INFO: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-nosound-Info.plist");
-pub const NOSOUNDD: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-nosoundd");
-pub const NOSOUNDD_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.nosound.plist");
-
-pub fn silent_output(t: &mut Tree) -> Result<()> {
-    t.say("== a silent sound output for PCs without a sound driver");
-    let d = "Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver/Contents";
-    t.put(&format!("{d}/MacOS/AnathemaNoSound"), NOSOUND, 0o755)?;
-    t.put(&format!("{d}/Info.plist"), NOSOUND_INFO.replace("\r\n", "\n").as_bytes(), 0o644)?;
-    t.put("Library/Anathema/anathema-nosoundd", NOSOUNDD, 0o755)?;
-    t.put(&format!("{LD}/com.anathema.nosound.plist"), NOSOUNDD_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// Answers in softwareupdated's place while that is off, so that Safari and System Settings don't ask 10 times a second how
@@ -850,12 +740,8 @@ pub fn updates_off(t: &mut Tree) -> Result<()> {
     for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks"] {
         t.defaults_write(DISABLED, j, Value::Bool(true), 0o644)?;
     }
-    t.put("Library/Anathema/anathema-sustub", SUSTUB, 0o755)?;
-    t.put(&format!("{LD}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
-    // as root-apply: a notice instead of Apple's offer of Command Line Tools that Installer refuses on Intel
-    t.off(&format!("{LA}/com.apple.dt.CommandLineTools.installondemand.plist"))?;
-    t.put("Library/Anathema/anathema-cltnote", anathema_rootapply::CLTNOTE, 0o755)?;
-    t.put(&format!("{LA}/com.anathema.cltnote.plist"), anathema_rootapply::CLTNOTE_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+    t.put("usr/local/sbin/anathema-sustub", SUSTUB, 0o755)?;
+    t.put(&format!("{LD}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// launchd's list of switched-off jobs.
@@ -870,12 +756,6 @@ pub const VM_MACAUDIO: &str = "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver
 /// window keep Apple's behaviour. The crash reporter jobs are simply no longer turned off. No login keychain is
 /// shipped: loginwindow makes one with the account's password at the first login.
 pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
-    // SPDX-License-Identifier: MIT
-    // A private staging directory can be 0700. The APFS writer otherwise
-    // inherits that mode for /, blocking service accounts from traversing it.
-    if t.meta.get("").and_then(|root| root.get("mode")).is_none() {
-        t.set("", None, None, Some(0o755));
-    }
     if t.exists(VM_MACAUDIO) {
         t.say("== MacAudio.driver aside (coreaudiod dies with it)");
         t.rename(VM_MACAUDIO, &format!("{VM_MACAUDIO}.disabled-by-anathema"))?;
@@ -886,24 +766,9 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     }
     t.say("== boot-time fixes (anathema-bootfix)");
     // a Windows checkout of this repository may hold both files with CRLF line ends, and /bin/sh would not run that
-    t.put("Library/Anathema/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("Library/Anathema/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("System/Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
-    t.say("== shut down in order when a laptop battery is empty");
-    // keep our helper in /Library/Anathema
-    t.mkdir("Library/Anathema")?;
-    t.set("Library/Anathema", Some(0), Some(0), Some(0o755));
-    t.put("Library/Anathema/anathema-battery-empty", BATTERY_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist", BATTERY_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
-    t.say("== grey Sleep out where the display cannot come back from it");
-    t.put("Library/Anathema/anathema-sleep-switch", SLEEP_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("System/Library/LaunchDaemons/net.summyt.anathema.sleep-switch.plist", SLEEP_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
-    t.say("== Wi-Fi joins again when a card comes back");
-    t.put("Library/Anathema/anathema-wifi-return", anathema_rootapply::WIFI_RETURN, 0o755)?;
-    t.put(&format!("{LD}/net.summyt.anathema.wifi-return.plist"), anathema_rootapply::WIFI_RETURN_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
-    t.say("== a quiet login window: audiomxd spins while nobody is logged in");
-    t.put("Library/Anathema/anathema-login-audio", LOGIN_AUDIO_PL.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("System/Library/LaunchDaemons/net.summyt.anathema.login-audio.plist", LOGIN_AUDIO_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+    t.put("usr/local/sbin/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("usr/local/sbin/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// fix273sb, fix273ksa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
@@ -1002,7 +867,7 @@ pub fn dock_pin(t: &mut Tree) -> Result<()> {
 /// launchd daemons of Apple silicon hardware a PC does not have (see apply), mirrored in guest/apply.sh.
 pub const AS_HW_DAEMONS: [&str; 6] = ["centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
 
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early\nr=/private/var/db/anathema-migration.reserve\n[ -e $r ] || /usr/bin/head -c 16777216 /dev/zero > $r || /bin/rm -f $r\nfor f in /Library/SystemMigration/Queue/In-Flight /private/var/db/anathema-migration-*.try*; do\n[ -e \"$f\" ] || continue\n/usr/bin/timeout -k 5 900 /Library/Anathema/anathema-driver migrate > /dev/console 2>&1\nbreak\ndone\nexit 0\n";
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /usr/local/sbin/anathema-datavol early\nexit 0\n";
 
 /// fix273c: put init_featureflags behind an exit-0 wrapper. A second run must not move the wrapper itself to
 /// `.real`: it would then call itself forever at boot.
@@ -1057,7 +922,6 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     install_caches(t, &cfg.payload)?;
     catalyst_opencl(t)?;
     bluetooth_off(t)?;
-    silent_output(t)?;
     if let Some(d) = &cfg.donor_dslocal {
         t.say("== fix273b: system users and groups from the donor dslocal");
         let n = copy_missing_dslocal(t, d)?;
@@ -1068,7 +932,8 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     t.say("== fix2");
     remove_panic_on_crash(t)?;
     t.say("== fix5/fix68, fix7");
-    for j in DAEMONS_OFF {
+    // the crash reporters (ReportCrash, ReportCrash.Root, osanalyticshelper) used to be in this list: they stay on
+    for j in ["AirPlayXPCHelper", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
         t.off(&ld(&format!("com.apple.{j}.plist")))?;
     }
     t.say("== no EndpointSecurity kext: endpointsecurityd and xprotectd only fail to start");
@@ -1091,12 +956,21 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     for j in AS_HW_DAEMONS {
         t.off(&ld(&format!("com.apple.{j}.plist")))?;
     }
+    for d in [LD, LA] {
+        for f in glob_dir(t, d, "com.apple.mediaremoted", ".plist").into_iter().chain(glob_dir(t, d, "com.apple.mediaremoteagent", ".plist")) {
+            t.off(&f)?;
+        }
+    }
     // fix21/61, fix74, fix88 (Tahoe WindowServer, logind, diskarbitrationd) are gone: 50-payload no longer ships
     // bin/, and m27aot builds of all three come in through aot/list.tsv below (aot_targets.txt NO_TAHOE 1-3)
     t.say("== fix37: password hash (ShadowHashData already in the record)");
     if cfg.autologin {
         t.say("== fix89: kcpassword (autologin, test build)");
         t.put("private/etc/kcpassword", &c.kcpassword, 0o600)?;
+    }
+    t.say("== fix39: CoreDisplay IOPresentment off");
+    for k in ["useIOP", "useIOP_onIG"] {
+        t.defaults_write("Library/Preferences/com.apple.CoreDisplay.plist", k, Value::Bool(false), 0o644)?;
     }
     t.say("== fix56");
     if t.remove("System/Installation")? {
@@ -1107,9 +981,9 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     }
     t.say("== fix65, fix67");
     windowserver_env(t)?;
-    installer_progress_on_demand(t)?;
+    t.off(&ld("com.apple.InstallerProgress.plist"))?;
     t.say("== fix93: UserAccountUpdater plugins");
-    for b in ["ScreenTimeUAU", "CalendarMigrationUserAccountUpdaterPlugin"] {
+    for b in ["ScreenTimeUAU", "CalendarMigrationUserAccountUpdaterPlugin", "MiniLauncherPlugin"] {
         if t.exists(&format!("{CS}/UAUPlugins/{b}.bundle")) {
             t.rename(&format!("{CS}/UAUPlugins/{b}.bundle"), &format!("{CS}/UAUPlugins.off/{b}.bundle"))?;
             t.say(format!("off {b}"));
@@ -1139,8 +1013,12 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
             t.say(format!("moved {r}"));
         }
     }
-    first_user_was_asked(t, &c.user)?;
+    t.say("== fix105: MiniBuddyLaunch = false");
     let home = format!("Users/{}", c.user);
+    t.mkdir(&format!("{home}/Library/Preferences"))?;
+    t.defaults_write(&format!("{home}/Library/Preferences/com.apple.loginwindow.plist"), "MiniBuddyLaunch", Value::Bool(false), 0o600)?;
+    t.defaults_write("Library/Preferences/com.apple.loginwindow.plist", "MiniBuddyLaunch", Value::Bool(false), 0o600)?;
+    t.set("Library/Preferences/com.apple.loginwindow.plist", None, None, Some(0o600));
     t.say("== fix273h..wv: m27aot builds");
     t.mkdir("usr/local/aot")?;
     let app = pay("aot/MenuBarAgent.app");
@@ -1166,12 +1044,6 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     // macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which needs a
     // GPU and stays white here
     t.put("Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store/Index.plist", &still, 0o644)?;
-    // and the job that gives Settings the picture's name and preview, once per account at login
-    t.mkdir("Library/Anathema")?;
-    t.set("Library/Anathema", Some(0), Some(0), Some(0o755));
-    t.put("Library/Anathema/anathema-wallpaper.js", WALLPAPER_JS.replace("\r\n", "\n").as_bytes(), 0o644)?;
-    t.put("System/Library/LaunchAgents/net.summyt.anathema.wallpaper.plist", WALLPAPER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
-    login_picture(t)?;
     t.say("== fix273t: home ownership, container roots");
     new_home(t, &home, cfg.uid, cfg.gid)?;
     updates_off(t)?;
@@ -1179,14 +1051,14 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     // launchd respawns it on demand, 20+ crash reports per boot
     t.defaults_write(DISABLED, "com.apple.modelmanagerd", Value::Bool(true), 0o644)?;
     t.say("== networking");
-    t.put("System/Library/LaunchDaemons/com.anathema.necp.plist", NECP.as_bytes(), 0o644)?;
-    t.put("System/Library/LaunchDaemons/com.anathema.netdetect.plist", NETDETECT.as_bytes(), 0o644)?;
+    t.put("Library/LaunchDaemons/com.anathema.necp.plist", NECP.as_bytes(), 0o644)?;
+    t.put("Library/LaunchDaemons/com.anathema.netdetect.plist", NETDETECT.as_bytes(), 0o644)?;
     menu_bar(t)?;
     // Anathema.app is unpacked before this program runs (81-install-host.sh)
     dock_pin(t)?;
     if pay("anathema-bootlog").is_file() {
-        t.install(&pay("anathema-bootlog"), "Library/Anathema/anathema-bootlog", 0o755)?;
-        t.install(&pay("com.anathema.bootlog.plist"), "System/Library/LaunchDaemons/com.anathema.bootlog.plist", 0o644)?;
+        t.install(&pay("anathema-bootlog"), "usr/local/bin/anathema-bootlog", 0o755)?;
+        t.install(&pay("com.anathema.bootlog.plist"), "Library/LaunchDaemons/com.anathema.bootlog.plist", 0o644)?;
     }
     lock_dslocal(t)?;
     t.say("apply done");
@@ -1351,34 +1223,7 @@ pub fn untar(rd: &mut dyn std::io::Read, t: &mut Tree) -> Result<UntarStats> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn the_login_window_shows_the_jpeg() {
-        let d = std::env::temp_dir().join(format!("m27-login-picture-{}", std::process::id()));
-        let mut t = Tree::new(&d);
-        let link = d.join("System/Library/CoreServices/DefaultDesktop.heic");
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink("/System/Library/Wallpapers/.default/DefaultAerial.heic", &link).unwrap();
-        login_picture(&mut t).unwrap();
-        assert!(fs::read_link(&link).unwrap().ends_with("DefaultAerial.heic"), "no JPEG, no change");
-        t.put("System/Library/Wallpapers/.default/DefaultAerial.jpg", b"jpeg", 0o644).unwrap();
-        login_picture(&mut t).unwrap();
-        assert_eq!(fs::read_link(&link).unwrap(), Path::new("/System/Library/Wallpapers/.default/DefaultAerial.jpg"));
-        fs::remove_dir_all(&d).unwrap();
-    }
-
     use crate::plist_io::normalize;
-
-    /// the two ways to make the volume switch off the same daemons
-    #[test]
-    fn daemons_off_are_those_of_apply_sh() {
-        let sh = include_str!("../../../tools/m27/r273/pipeline/guest/apply.sh");
-        let list = sh.split_once("== fix5/fix68").unwrap().1.split_once("for j in ").unwrap().1.split_once("; do").unwrap().0;
-        let sh: Vec<_> = list.split_whitespace().filter_map(|w| w.strip_prefix("com.apple.")).collect();
-        assert_eq!(sh, DAEMONS_OFF);
-        assert!(!DAEMONS_OFF.iter().any(|j| j.contains("AirPlay")), "no AirPlay device is listed without it");
-    }
 
     pub struct Tmp(pub PathBuf);
     impl Tmp {
@@ -1479,22 +1324,6 @@ mod tests {
         assert_eq!(t.mode_of("Users/anathema").unwrap(), 0o750);
     }
 
-    #[test]
-    fn the_account_has_its_public_folder_share() {
-        let (_tmp, mut t) = user_tree("share");
-        let c = Creds { user: "ada".into(), full_name: "J\u{fc}rgen O'Neil \u{1f388} A/B".into(), shd: vec![1], kcpassword: vec![] };
-        login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
-        let rel = format!("{DSLOCAL}/sharepoints/J\u{fc}rgen O'Neil \u{1f388} A%2FB\u{2019}s Public Folder.plist");
-        let (s, bin) = t.read_plist(&rel).unwrap();
-        assert!(bin);
-        assert_eq!(normalize(s.get("directory_path").unwrap()), normalize(&arr("/Users/ada/Public")));
-        assert_eq!(normalize(s.get("smb_name").unwrap()), normalize(&arr("J\u{fc}rgen O'Neil \u{1f388} A/B\u{2019}s Public Folder")));
-        let (g, _) = t.read_plist(&format!("{DSLOCAL}/groups/com.apple.sharepoint.group.1.plist")).unwrap();
-        assert_eq!(normalize(g.get("generateduid").unwrap()), normalize(s.get("sharepoint_group_id").unwrap()));
-        assert_eq!(t.mode_of(&rel).unwrap(), 0o600);
-        assert_eq!(t.mode_of(&format!("{DSLOCAL}/sharepoints")).unwrap(), 0o700);
-    }
-
     /// Modes read off a new account on macOS 27.3: other accounts reach Public and nothing else.
     #[test]
     fn a_new_home_is_closed_to_others() {
@@ -1528,23 +1357,6 @@ mod tests {
         // nothing wrote the loginwindow preferences at all, and there is no kcpassword
         assert!(!t.exists(LOGINWINDOW), "loginwindow plist was made without autologin");
         assert!(!t.exists("private/etc/kcpassword"));
-    }
-
-    #[test]
-    fn setup_assistant_is_off_for_the_first_user_only() {
-        let (_tmp, mut t) = user_tree("asked");
-        first_user_was_asked(&mut t, "anathema").unwrap();
-        assert!(t.exists("Users/anathema/.skipbuddy"));
-        assert!(!t.exists("Library/User Template/Non_localized/.skipbuddy"));
-        // without autologin there is no file for everybody, and nothing may name its mode
-        assert!(!t.exists(LOGINWINDOW) && !t.meta.contains_key(LOGINWINDOW));
-        // an earlier apply had it off for everybody
-        t.defaults_write(LOGINWINDOW, "MiniBuddyLaunch", Value::Bool(false), 0o644).unwrap();
-        t.defaults_write(LOGINWINDOW, "GuestEnabled", Value::Bool(false), 0o644).unwrap();
-        first_user_was_asked(&mut t, "anathema").unwrap();
-        let (l, _) = t.read_plist(LOGINWINDOW).unwrap();
-        assert!(l.get("MiniBuddyLaunch").is_none() && matches!(l.get("GuestEnabled"), Some(Value::Bool(false))));
-        assert_eq!(t.mode_of(LOGINWINDOW).unwrap(), 0o600);
     }
 
     #[test]
@@ -1630,25 +1442,6 @@ mod tests {
         assert!(e.contains("kcpassword"), "{e}");
         fs::write(cd.join("kcpassword"), [5u8; 12]).unwrap();
         assert_eq!(Creds::load(&cd).unwrap().kcpassword, [5u8; 12]);
-    }
-
-    #[test]
-    fn installer_progress_keeps_its_service() {
-        let tmp = Tmp::new("ip");
-        let mut t = Tree::new(&tmp.0);
-        installer_progress_on_demand(&mut t).unwrap(); // a tree without it is fine
-        let rel = format!("{LD}/com.apple.InstallerProgress.plist");
-        let v = Value::Dict(vec![("Label".into(), Value::Str("ip".into())), ("RunAtLoad".into(), Value::Bool(true)), ("MachServices".into(), Value::Dict(vec![("com.apple.InstallerProgress".into(), Value::Bool(true))]))]);
-        let before = crate::plist_io::to_xml(&v);
-        t.put(&rel, before.as_bytes(), 0o644).unwrap();
-        for _ in 0..2 {
-            installer_progress_on_demand(&mut t).unwrap();
-            let (v, _) = t.read_plist(&rel).unwrap();
-            assert!(v.get("RunAtLoad").is_none() && v.get("MachServices").is_some());
-            // an updated Mac makes its own with this one, and it has to come out the same
-            let theirs = anathema_rootapply::progress::on_demand(before.as_bytes()).unwrap().unwrap();
-            assert_eq!(fs::read_to_string(t.p(&rel)).unwrap(), String::from_utf8(theirs).unwrap());
-        }
     }
 
     #[test]
@@ -1847,9 +1640,9 @@ mod tests {
             return eprintln!("skip: M27_WORK/payload/cache not found");
         }
         let h = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
-        let p: [(&str, u64, &str); 10] = [
-            ("", 128084084, "02"), ("", 127452759, "9090"), ("", 96375315, "0f1f440000"), ("", 96377432, "7f"), ("", 96378832, "7f"),
-            ("", 287489933, "660f1f440000"), ("", 288381938, "554889e531c066905dc3"),
+        let p: [(&str, u64, &str); 9] = [
+            ("", 127225696, "31c0c3"), ("", 127452759, "9090"), ("", 96375315, "0f1f440000"), ("", 96377432, "7f"), ("", 96378832, "7f"),
+            ("", 287489933, "660f1f440000"),
             ("", 239422004, "c3"), ("", 133768190, "eb10"), ("", 84627536, "0f1f840000000000"),
         ];
         for (suffix, off, new) in p {
@@ -1924,23 +1717,6 @@ mod tests {
     }
 
     #[test]
-    fn silent_output_is_a_whole_plug_in_with_its_watcher() {
-        let tmp = Tmp::new("nosound");
-        let mut t = Tree::new(&tmp.0.join("root"));
-        silent_output(&mut t).unwrap();
-        let d = "Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver/Contents";
-        let info = t.read_plist(&format!("{d}/Info.plist")).unwrap().0;
-        assert!(matches!(info.get("CFBundleExecutable"), Some(Value::Str(s)) if t.exists(&format!("{d}/MacOS/{s}"))));
-        // the function that coreaudiod calls, and the bundle ID the watcher looks for
-        let has = |b: &[u8], s: &str| b.windows(s.len()).any(|w| w == s.as_bytes());
-        assert!(NOSOUND_INFO.contains("<string>AnathemaNoSoundCreate</string>") && has(NOSOUND, "_AnathemaNoSoundCreate"));
-        assert!(matches!(info.get("CFBundleIdentifier"), Some(Value::Str(s)) if has(NOSOUND, s) && has(NOSOUNDD, s)));
-        assert_eq!(t.mode_of(&format!("{d}/MacOS/AnathemaNoSound")).unwrap(), 0o755);
-        assert_eq!(t.mode_of("Library/Anathema/anathema-nosoundd").unwrap(), 0o755);
-        assert_eq!(t.mode_of(&format!("{LD}/com.anathema.nosound.plist")).unwrap(), 0o644);
-    }
-
-    #[test]
     fn bluetooth_off_leaves_the_stub_behind_the_name() {
         let tmp = Tmp::new("btstub");
         let mut t = Tree::new(&tmp.0.join("root"));
@@ -1949,8 +1725,8 @@ mod tests {
         for _ in 0..2 {
             bluetooth_off(&mut t).unwrap();
             assert!(!t.exists(&bt) && t.exists(&format!("{bt}.off")));
-            assert_eq!(fs::read(t.p("Library/Anathema/anathema-btstub")).unwrap(), BTSTUB);
-            assert_eq!(t.mode_of("Library/Anathema/anathema-btstub").unwrap(), 0o755);
+            assert_eq!(fs::read(t.p("usr/local/sbin/anathema-btstub")).unwrap(), BTSTUB);
+            assert_eq!(t.mode_of("usr/local/sbin/anathema-btstub").unwrap(), 0o755);
             assert_eq!(t.mode_of(&format!("{LD}/com.anathema.btstub.plist")).unwrap(), 0o644);
         }
     }
@@ -1960,43 +1736,15 @@ mod tests {
         let tmp = Tmp::new("sustub");
         let mut t = Tree::new(&tmp.0.join("root"));
         let pl = |t: &Tree, rel: &str| parse_any(&fs::read(t.p(rel)).unwrap()).unwrap().0;
-        let clt = format!("{LA}/com.apple.dt.CommandLineTools.installondemand.plist");
-        t.put(&clt, b"x", 0o644).unwrap();
         for _ in 0..2 {
             updates_off(&mut t).unwrap();
-            // the Command Line Tools' window is off, the notice in its place
-            assert!(!t.exists(&clt) && t.exists(&format!("{clt}.off")));
-            assert_eq!(fs::read(t.p("Library/Anathema/anathema-cltnote")).unwrap(), anathema_rootapply::CLTNOTE);
-            assert_eq!(t.mode_of("Library/Anathema/anathema-cltnote").unwrap(), 0o755);
-            assert_eq!(t.mode_of(&format!("{LA}/com.anathema.cltnote.plist")).unwrap(), 0o644);
             // Apple's updater stays off, and so do its settings
             assert!(matches!(pl(&t, DISABLED).get("com.apple.softwareupdated"), Some(Value::Bool(true))));
             assert!(matches!(pl(&t, "Library/Preferences/com.apple.SoftwareUpdate.plist").get("AutomaticDownload"), Some(Value::Bool(false))));
-            assert_eq!(fs::read(t.p("Library/Anathema/anathema-sustub")).unwrap(), SUSTUB);
-            assert_eq!(t.mode_of("Library/Anathema/anathema-sustub").unwrap(), 0o755);
+            assert_eq!(fs::read(t.p("usr/local/sbin/anathema-sustub")).unwrap(), SUSTUB);
+            assert_eq!(t.mode_of("usr/local/sbin/anathema-sustub").unwrap(), 0o755);
             assert_eq!(t.mode_of(&format!("{LD}/com.anathema.sustub.plist")).unwrap(), 0o644);
         }
-    }
-
-    // SPDX-License-Identifier: MIT
-    #[cfg(unix)]
-    #[test]
-    fn private_staging_directory_keeps_its_mode_while_guest_root_is_traversable() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = Tmp::new("guest-root");
-        let root = tmp.0.join("root");
-        fs::create_dir_all(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut t = Tree::new(&root);
-        system_fixes(&mut t, false).unwrap();
-        let mut image = Tree::new(&root);
-        image.load_meta(&t.meta_json()).unwrap();
-        assert_eq!(image.mode_of("").unwrap(), 0o755);
-        assert_eq!(host_mode(&root).unwrap() & 0o777, 0o700);
-
-        image.set("", None, None, Some(0o711));
-        system_fixes(&mut image, false).unwrap();
-        assert_eq!(image.mode_of("").unwrap(), 0o711);
     }
 
     #[test]
@@ -2012,45 +1760,18 @@ mod tests {
             assert!(!r.join(VM_MACAUDIO).exists() && r.join(format!("{VM_MACAUDIO}.disabled-by-anathema")).is_dir());
         }
         assert!(matches!(pl("Library/Preferences/com.apple.loginwindow.plist").get("autoLoginUserScreenLocked"), Some(Value::Bool(false))));
-        let w = pl("System/Library/LaunchDaemons/com.anathema.bootfix.plist");
+        let w = pl("Library/LaunchDaemons/com.anathema.bootfix.plist");
         assert!(matches!(w.get("RunAtLoad"), Some(Value::Bool(true))));
         assert!(w.get("StartInterval").is_some(), "WebKit's switch follows a driver that gives up after the login");
         let Some(Value::Array(wp)) = w.get("WatchPaths") else { panic!("no WatchPaths") };
         assert!(matches!(&wp[0], Value::Str(s) if s == "/Library/Preferences/com.apple.loginwindow.plist"));
-        let sh = fs::read_to_string(r.join("Library/Anathema/anathema-bootfix")).unwrap();
+        let sh = fs::read_to_string(r.join("usr/local/sbin/anathema-bootfix")).unwrap();
         assert!(sh.starts_with("#!/bin/sh\n") && sh.contains("autoLoginUserScreenLocked"));
         // the volume is mounted by a boot task, before mds can ask for it; bootfix only repeats it
-        assert!(sh.contains("\n/Library/Anathema/anathema-datavol\n") && FEATUREFLAGS.contains("/Library/Anathema/anathema-datavol early\n"));
-        assert_eq!(t.mode_of("Library/Anathema/anathema-datavol").unwrap(), 0o755);
+        assert!(sh.contains("\n/usr/local/sbin/anathema-datavol\n") && FEATUREFLAGS.contains("/usr/local/sbin/anathema-datavol early\n"));
+        assert_eq!(t.mode_of("usr/local/sbin/anathema-datavol").unwrap(), 0o755);
         assert!(!sh.contains('\r'));
-        assert_eq!(t.mode_of("Library/Anathema/anathema-bootfix").unwrap(), 0o755);
-        // the empty battery: started only by the driver's announcement, never at boot or by the clock
-        let b = pl("System/Library/LaunchDaemons/net.summyt.anathema.battery-empty.plist");
-        assert!(b.get("RunAtLoad").is_none() && b.get("StartInterval").is_none() && b.get("KeepAlive").is_none());
-        assert!(BATTERY_PLIST.contains("com.apple.iokit.matching") && BATTERY_PLIST.contains("<string>AnathemaBatteryEmpty</string>"));
-        let sh = fs::read_to_string(r.join("Library/Anathema/anathema-battery-empty")).unwrap();
-        assert!(sh.starts_with("#!/bin/bash\n") && sh.contains("ioreg -rc AnathemaBatteryEmpty") && !sh.contains('\r'));
-        assert_eq!(t.mode_of("Library/Anathema/anathema-battery-empty").unwrap(), 0o755);
-        assert_eq!(t.mode_of("Library/Anathema").unwrap(), 0o755);
-        assert!(BATTERY_PLIST.contains("<string>/Library/Anathema/anathema-battery-empty</string>"));
-        let b = pl("System/Library/LaunchDaemons/net.summyt.anathema.sleep-switch.plist");
-        assert!(b.get("RunAtLoad").is_some() && b.get("KeepAlive").is_none() && b.get("StartInterval").is_none());
-        assert_eq!(t.mode_of("Library/Anathema/anathema-sleep-switch").unwrap(), 0o755);
-        // Wi-Fi's return: started by our interface alone, so never on a PC without one
-        let f = "System/Library/LaunchDaemons/net.summyt.anathema.wifi-return.plist";
-        let b = pl(f);
-        assert!(b.get("RunAtLoad").is_none() && b.get("StartInterval").is_none() && b.get("KeepAlive").is_none());
-        let text = fs::read_to_string(r.join(f)).unwrap();
-        assert!(text.contains("com.apple.iokit.matching") && text.contains("<string>AnxStaInterface</string>"));
-        assert!(text.contains("<string>/Library/Anathema/anathema-wifi-return</string>"));
-        assert_eq!(fs::read(r.join("Library/Anathema/anathema-wifi-return")).unwrap(), anathema_rootapply::WIFI_RETURN);
-        assert_eq!(t.mode_of("Library/Anathema/anathema-wifi-return").unwrap(), 0o755);
-        assert_eq!(t.mode_of(f).unwrap(), 0o644);
-        let l = pl("System/Library/LaunchDaemons/net.summyt.anathema.login-audio.plist");
-        assert!(l.get("RunAtLoad").is_some() && l.get("KeepAlive").is_some() && l.get("AbandonProcessGroup").is_some());
-        assert!(LOGIN_AUDIO_PLIST.contains("<string>/Library/Anathema/anathema-login-audio</string>"));
-        assert!(fs::read_to_string(r.join("Library/Anathema/anathema-login-audio")).unwrap().starts_with("#!/usr/bin/perl -T\n"));
-        assert_eq!(t.mode_of("Library/Anathema/anathema-login-audio").unwrap(), 0o755);
+        assert_eq!(t.mode_of("usr/local/sbin/anathema-bootfix").unwrap(), 0o755);
     }
 
     #[test]
@@ -2060,9 +1781,9 @@ mod tests {
         system_fixes(&mut t, false).unwrap();
         // no loginwindow preference is written, so nothing changes what happens at the login window or after a lock
         assert!(!t.exists(LOGINWINDOW));
-        assert!(t.exists("Library/Anathema/anathema-bootfix") && t.exists("System/Library/LaunchDaemons/com.anathema.bootfix.plist"));
+        assert!(t.exists("usr/local/sbin/anathema-bootfix") && t.exists("Library/LaunchDaemons/com.anathema.bootfix.plist"));
         // and the boot-time script only clears the lock flag of a machine that has an auto-login user
-        let sh = fs::read_to_string(t.p("Library/Anathema/anathema-bootfix")).unwrap();
+        let sh = fs::read_to_string(t.p("usr/local/sbin/anathema-bootfix")).unwrap();
         assert!(sh.contains("read $P autoLoginUser "), "bootfix must check autoLoginUser before it touches the lock flag");
     }
 
@@ -2077,7 +1798,7 @@ mod tests {
         assert_eq!(adbd_args("127.0.0.1:5555", false).unwrap()[1..], ["--tcp", "127.0.0.1:5555"]);
         let g = adbd_args("/dev/cu.pci-serial*,0.0.0.0:5555", false).unwrap();
         assert_eq!(g[..2], ["/bin/sh", "-c"]);
-        assert_eq!(g[2], "for d in /dev/cu.pci-serial*; do [ -e \"$d\" ] && exec /Library/Anathema/nocry-adbd --tty \"$d\" --tcp 0.0.0.0:5555; done; sleep 10");
+        assert_eq!(g[2], "for d in /dev/cu.pci-serial*; do [ -e \"$d\" ] && exec /usr/local/sbin/nocry-adbd --tty \"$d\" --tcp 0.0.0.0:5555; done; sleep 10");
         assert!(adbd_plist(&g).contains("&amp;&amp; exec"));
         assert!(adbd_args("/dev/a*,/dev/b*", false).is_err());
         assert!(adbd_args("cu.serial1", false).is_err());
@@ -2097,7 +1818,7 @@ mod tests {
         assert!(matches!(p.get("KeepAlive"), Some(Value::Bool(true))));
         // shells over adb must not inherit a daemon's utility clamp (timers then run up to 9x long)
         assert!(matches!(p.get("ProcessType"), Some(Value::Str(s)) if s == "Interactive"));
-        assert_eq!(fs::read(r.join("Library/Anathema/nocry-adbd")).unwrap(), b"\xcf\xfa\xed\xfe");
+        assert_eq!(fs::read(r.join("usr/local/sbin/nocry-adbd")).unwrap(), b"\xcf\xfa\xed\xfe");
         assert!(pl("Library/LaunchDaemons/com.anathema.bootmark.plist").get("RunAtLoad").is_some());
     }
 }

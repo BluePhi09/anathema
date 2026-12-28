@@ -11,38 +11,19 @@
 #include "../air2spv/air2spv.h"
 #include "vk.h"
 
-// device.mm: the heap a buffer or texture was made from (nil, 0, NO when it stands alone)
-id<MTLHeap> anaHeapOf(id resource);
-NSUInteger anaHeapOffset(id resource);
-BOOL anaIsAliasable(id resource);
-void anaMakeAliasable(id resource);
-
 // Metal.framework's private device base class (PROBE.md: Metal accepts only its subclasses)
 @interface _MTLDevice : NSObject <MTLDevice>
 @end
 
-// the pages behind newBufferWithBytesNoCopy, mapped a second time. Apple's Metal holds them from the making of the buffer until the
-// GPU is done, even if the program unmaps them or puts something else there meanwhile (WindowServer does); its own address doesn't
-struct AnaPages {
-	void *at = nullptr; // the program's first byte, at our address
-	static std::shared_ptr<AnaPages> hold(void *p, size_t len); // null: can't be mapped again
-	~AnaPages();
-private:
-	void *_theirs = nullptr;
-	uint64_t _base = 0, _size = 0;
-};
-
 // a Vulkan buffer that lives until its last user (a buffer object or an in-flight command buffer) lets go
 struct AnaMem {
 	AnaAlloc a;
-	std::shared_ptr<AnaPages> pages; // a is these pages, or a copy of them
 	bool recycled = false; // from AnaVk::takeRecycled: goes back there
-	void (^gone)(void) = nil; // the program's own memory: tells it that nobody uses it any more
+	void (^gone)(void) = nil; // the program's own pages: nobody uses them any more
 	explicit AnaMem(const AnaAlloc &x) : a(x) {}
 	~AnaMem()
 	{
 		recycled ? AnaVk::get()->giveRecycled(a) : AnaVk::get()->free(a);
-		pages.reset(); // before the program frees them
 		if (gone) gone();
 	}
 };
@@ -58,9 +39,6 @@ using AnaMemRef = std::shared_ptr<AnaMem>;
 - (instancetype)initWithDevice:(AnaDevice *)device;
 @end
 
-@class AnaDevice;
-void anaWarmPipelines(AnaDevice *dev);                  // warm.mm
-void anaNoteRecipe(MTLRenderPipelineDescriptor *d);
 @interface AnaDevice : _MTLDevice <MTLDevice>
 @property(nonatomic, readonly) AnaVk *vk;
 - (instancetype)initWithAcceleratorPort:(io_connect_t)port;
@@ -73,10 +51,7 @@ void anaNoteRecipe(MTLRenderPipelineDescriptor *d);
 @property(nonatomic, readonly) AnaMemRef mem;
 @property(nonatomic, readonly) NSUInteger length;
 @property(nonatomic, readonly) MTLResourceOptions resourceOptions;
-// newBufferWithBytesNoCopy where the driver can't use the program's pages: they are copied. nil for every other buffer
-@property(nonatomic, readonly) void *clientBytes;
-- (void)copyIn:(BOOL)gpuWrites; // on the submission queue: what the program changed since the last time
-- (void)copyOut;                // after a command buffer that may have written it: what the GPU changed
+@property(nonatomic, readonly) void *clientBytes; // newBufferWithBytesNoCopy: the client's pages, when they are copied in and out
 - (instancetype)initWithDevice:(AnaDevice *)d length:(NSUInteger)len options:(MTLResourceOptions)opt bytes:(const void *)bytes
                          noCopy:(void *)noCopy deallocator:(void (^)(void *, NSUInteger))dealloc;
 @end
@@ -85,22 +60,13 @@ void anaNoteRecipe(MTLRenderPipelineDescriptor *d);
 - (instancetype)initWithDevice:(AnaDevice *)d function:(id<MTLFunction>)fn descriptor:(MTLComputePipelineDescriptor *)desc
                          error:(NSError **)error;
 @property(nonatomic, readonly) air2spv::KernelInfo info;
-- (const std::vector<uint32_t> &)writtenIndices; // the texture indices the function writes
 @property(nonatomic, readonly) AnaMemRef constData;
-- (const std::vector<air2spv::BufferArg> &)bufferArgs; // without a copy: asked at every dispatch
 // the Vulkan pipeline for a threadgroup size and threadgroup memory lengths (cached; created on first use)
-@property(nonatomic, readonly) VkPipelineLayout layout;
-- (AnaVk::StageBindings)stageBindings:(const ana_args *)a; // fixed bindings (vk.h)
 - (VkPipeline)variantForSize:(MTLSize)tg tgmem:(const uint32_t *)lengths error:(NSString **)err;
 @end
 
 MTLComputePipelineReflection *anaComputeReflection(const air2spv::KernelInfo &info);
 MTLRenderPipelineReflection *anaRenderReflection(const air2spv::KernelInfo &vs, const air2spv::KernelInfo *fs);
-void anaHookArgumentEncoders(void); // argenc.mm: functions of our device make our argument encoders
-id anaStructLayout(AnaDevice *d, MTLStructType *st);
-id<MTLArgumentEncoder> anaLayoutEncoder(AnaDevice *d, id layout);
-id<MTLArgumentEncoder> anaArgumentEncoder(AnaDevice *d, NSArray<MTLArgumentDescriptor *> *args);
-void anaHookStitchReflection(void); // stitchrefl.mm: arguments and returnType of [[stitchable]] functions of our device
 std::vector<uint8_t> anaFunctionAIR(id<MTLFunction> fn); // -[MTLFunction bitcodeData] (PROBE.md §2)
 air2spv::Options anaTranslatorOptions(AnaVk *vk);
 // a pipeline descriptor's linked functions (functions + privateFunctions) for the translator; WHAT names the stage in the log

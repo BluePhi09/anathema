@@ -2,9 +2,7 @@
 //! area, the finished volume and boot files. Each step checks what it is about to write to.
 
 use super::disks::{self, part_name};
-use crate::model::CertFile;
 use crate::bcd::{self, Behind};
-use crate::bootmove::KnownBy;
 use crate::efi;
 use crate::gpt::{self, *};
 use crate::model::*;
@@ -392,7 +390,7 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, n
             [1, 2, 3]
         }
         Place::Beside(region) => {
-            note(&format!("adding three partitions in {} of room; the {} other ones are not touched", human_size(region.size), cur.kept(region).len()));
+            note(&format!("adding three partitions in {} of free room; the {} existing ones are not touched", human_size(region.size), cur.parts.len() - region.partition.map_or(0, |_| 1)));
             let (before, mended) = read_table_repairing(&dev, size / SECTOR)?;
             // up to the new table nothing is written but that repair
             let refused = |text: String| DriveError { text, written: mended };
@@ -406,21 +404,6 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, n
                 }
                 t.remove(n);
                 replaced.push(n);
-            }
-            // the installation the person chose to replace: every entry must still be exactly what was offered
-            let kinds: [(&str, [&str; 2]); 2] = [(ESP_GUID, [NAME_ESP, OLD_NAMES[0]]), (APFS_GUID, [NAME_MACOS, OLD_NAMES[1]])];
-            if !region.replaces.is_empty() && region.replaces.len() != kinds.len() {
-                return Err(refused("the installation that was to be replaced is not a whole one".into()));
-            }
-            for (old, (kind, names)) in region.replaces.iter().zip(kinds) {
-                let same = before.used().into_iter().find(|e| e.number == old.number).is_some_and(|e| {
-                    e.kind == kind && e.unique == old.unique && e.first * SECTOR == old.start && (e.last + 1 - e.first) * SECTOR == old.size && names.contains(&e.name.as_str())
-                });
-                if !same {
-                    return Err(refused("the installation that was to be replaced is not what it was".into()));
-                }
-                t.remove(old.number);
-                replaced.push(old.number);
             }
             let first = region.start / SECTOR;
             let parts = layout_in(first, first + region.size / SECTOR - 1, &layout, unique, false);
@@ -437,20 +420,6 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, n
             let after = read_table(&dev, size / SECTOR)?;
             if !gpt::others_unchanged(&before, &after, &replaced, &nums) {
                 return Err("an existing partition changed while the new ones were added. Stopping".into());
-            }
-            if !region.replaces.is_empty() {
-                // only now, with the new table in place: a power cut before this leaves the old macOS whole, one after
-                // it leaves an unfinished installation that "Start over" knows. Every place is inside the new three.
-                note("removing the old installation");
-                for old in &region.replaces {
-                    zero(&dev, old.start, old.size.min(4 * MIB))?;
-                    zero(&dev, old.start + old.size - MIB, MIB)?;
-                }
-                for p in &parts {
-                    zero(&dev, p.first * SECTOR, ((p.last - p.first + 1) * SECTOR).min(4 * MIB))?;
-                }
-                dev.sync_all().map_err(err("flushing"))?;
-                forget_entries(&[region.replaces[0].unique], note);
             }
             nums
         }
@@ -684,66 +653,6 @@ pub fn previous_log() -> Option<String> {
 /// Where the installer's USB drive is mounted for a moment while a log is copied onto it.
 const STICK_MNT: &str = "/run/anathema/stick";
 
-/// One at a time: everything here mounts the same partition.
-static STICK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// The certificate files in the top folder of the installer's USB drive and of other USB drives with a FAT file
-/// system (the kernel has no other for removable drives). Each is mounted read-only for this and let go again.
-pub fn cert_files() -> Vec<CertFile> {
-    let _one = STICK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut drives: Vec<(PathBuf, String)> = stick_partition().map(|p| (p, "the installer’s USB drive".to_string())).into_iter().collect();
-    for d in disks::list() {
-        if d.bus != Bus::Usb || d.refusal == Some(crate::model::Refusal::BootMedium) {
-            continue;
-        }
-        if d.parts.is_empty() {
-            // formatted without a partition table, as many USB drives are
-            drives.push((PathBuf::from(format!("/dev/{}", d.id)), d.model.clone()));
-        }
-        drives.extend(d.parts.iter().filter(|p| p.fs.starts_with("FAT")).map(|p| (fat_device(&d.id, p.number), d.model.clone())));
-    }
-    let mnt = "/run/anathema/certs";
-    let mut found = Vec::new();
-    for (dev, on) in drives {
-        if fs::create_dir_all(mnt).is_err() || run("mount", &["-t", "vfat", "-o", "ro,nodev,nosuid,noexec,utf8", &dev.display().to_string(), mnt]).is_err() {
-            continue;
-        }
-        found.extend(cert_files_in(Path::new(mnt), &on));
-        let _ = run("umount", &[mnt]).or_else(|_| run("umount", &["-l", mnt]));
-    }
-    found.truncate(20);
-    found
-}
-
-/// A drive formatted whole, without a partition table, is listed as one part with the number 0.
-fn fat_device(disk: &str, number: u32) -> PathBuf {
-    if number == 0 {
-        PathBuf::from(format!("/dev/{disk}"))
-    } else {
-        PathBuf::from(dev_of(disk, number))
-    }
-}
-
-fn cert_files_in(dir: &Path, on: &str) -> Vec<CertFile> {
-    let mut found: Vec<CertFile> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        // regular files only: no link is followed and no device is opened
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
-        .filter(|(name, _)| crate::cert::is_cert_name(name))
-        .map(|(name, path)| {
-            let mut data = Vec::new();
-            let read = File::open(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, crate::cert::MAX_FILE as u64 + 1), &mut data));
-            let pem = read.map_err(|_| crate::cert::CertError::Damaged).and_then(|_| crate::cert::read(&data));
-            CertFile { name, on: on.to_string(), pem }
-        })
-        .collect();
-    found.sort_by(|a, b| a.name.cmp(&b.name));
-    found
-}
-
 /// The partition of the installer's own USB drive that carries the label ANATHEMA, if the PC was started from one.
 fn stick_partition() -> Option<PathBuf> {
     let boot = fs::read_to_string("/run/anathema/boot-disk").ok()?.trim().to_string();
@@ -764,13 +673,6 @@ pub fn save_log(reason: &str, text: &str) -> Result<String, String> {
     Ok(name)
 }
 
-pub fn save_report(text: &str) -> Result<String, String> {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let name = crate::model::report_file_name(secs);
-    write_on_stick(&name, text)?;
-    Ok(name)
-}
-
 /// The one file the running installation keeps writing over.
 pub fn save_running_log(text: &str) -> Result<(), String> {
     write_on_stick("install-running.log", text)
@@ -779,6 +681,8 @@ pub fn save_running_log(text: &str) -> Result<(), String> {
 /// Writes `logs/name` on the installer's USB drive: beside it first, then given its name, so that a PC that loses power
 /// while writing leaves the copy before.
 fn write_on_stick(name: &str, text: &str) -> Result<(), String> {
+    // one at a time: both ways mount the same partition
+    static STICK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = STICK.lock().unwrap_or_else(|e| e.into_inner());
     let part = stick_partition().ok_or("this PC was not started from the installer's USB drive")?;
     fs::create_dir_all(STICK_MNT).map_err(err(STICK_MNT))?;
@@ -792,10 +696,6 @@ fn write_on_stick(name: &str, text: &str) -> Result<(), String> {
         file.sync_all().map_err(err("the log file"))?;
         fs::rename(&beside, dir.join(name)).map_err(err("the log file"))
     })();
-    // a full drive must not keep a half-written file
-    if result.is_err() {
-        let _ = fs::remove_file(Path::new(STICK_MNT).join("logs/writing.new"));
-    }
     unsafe { libc::sync() };
     let _ = run("umount", &[STICK_MNT]);
     result
@@ -930,7 +830,7 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
         }
         let settings = match &other {
             Scan::Named(o) => crate::bootmove::settings(&o.loader, &o.name, *CHOSEN.lock().unwrap() == Start::MacOs),
-            Scan::Unclear(on, old, seen) => crate::bootmove::unread_settings(on, *old, *CHOSEN.lock().unwrap() == Start::MacOs, seen),
+            Scan::Unclear(on, old) => crate::bootmove::unread_settings(on, *old, *CHOSEN.lock().unwrap() == Start::MacOs),
             Scan::None | Scan::Several(_) => unreachable!(),
         };
         fs::write(Path::new(mnt).join("anathema/start.cfg"), settings).map_err(err("the start menu's settings"))?;
@@ -1108,7 +1008,7 @@ fn forget_entries(partitions: &[[u8; 16]], note: Note) {
 /// Tells the firmware about the new system. Alone in the PC: the entry is the next start, and the drive also starts by
 /// itself through the removable path. With another system: the order the person chose, and nothing for one start.
 fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
-    let ours = crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: target.unique[0], label: efi::LABEL };
+    let ours = crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: target.unique[0] };
     // what the files on the boot partition were written for. Looking again could give another answer (a drive plugged in
     // or gone since), and an entry for a start menu that is not there starts nothing
     let other = BESIDE.lock().unwrap().clone().filter(|(id, _)| *id == target.unique[0]).map(|(_, s)| s).unwrap_or_else(|| settled(scan(&target.disk, &target.place)));
@@ -1117,35 +1017,30 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
         for line in efi::snapshot(vars) {
             note(&format!("before the boot entry: {line}"));
         }
-        // an installation of ours that stays is told apart from this one in the PC's boot menu
-        let staying: Vec<[u8; 16]> = present_partitions().into_iter().filter(|p| *p != target.unique[0]).collect();
-        for n in efi::name_earlier(vars, &staying) {
-            note(&format!("UEFI boot entry Boot{n:04X} of an earlier installation is now called \"{}\"", efi::EARLIER));
-        }
         match &other {
             Scan::Several(_) => unreachable!("settled"),
             // an entry for a partition that has just been erased names nothing any more
             Scan::None => Some(efi::add_entry_among(vars, &ours.option(efi::LOADER_PATH), target.unique[0], Some(&present_partitions()))),
             Scan::Named(o) => {
                 let asked = *CHOSEN.lock().unwrap();
-                match efi::arrange(vars, &ours.option(efi::OWN_PATH), target.unique[0], &o.loader, crate::bootmove::menu_first(&o.name, asked == Start::MacOs)) {
+                match efi::arrange(vars, &ours.option(efi::OWN_PATH), target.unique[0], &o.loader, asked == Start::MacOs) {
                     Ok(done) => {
                         note(&format!("boot entries: macOS Boot{:04X}, {} Boot{:04X}; {}", done.ours, o.loader.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
-                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: done.kept, unread: false, old: false, earlier: false });
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: done.kept, unread: false, old: false });
                         Some(BootEntry::Listed { number: done.ours })
                     }
                     Err(why) => {
                         note(&format!("the boot order could not be set: {why}"));
-                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: false, unread: false, old: false, earlier: false });
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: false, unread: false, old: false });
                         Some(BootEntry::None { why })
                     }
                 }
             }
             // a drive that could not be read may hold a system: ours is listed last, its start menu waits, and nothing of
             // theirs is moved
-            Scan::Unclear(on, old, _) => {
+            Scan::Unclear(on, old) => {
                 let asked = *CHOSEN.lock().unwrap();
-                *OUTCOME.lock().unwrap() = Some(Outcome { other: on.clone(), asked, kept: false, unread: true, old: *old, earlier: false });
+                *OUTCOME.lock().unwrap() = Some(Outcome { other: on.clone(), asked, kept: false, unread: true, old: *old });
                 Some(efi::add_listed(vars, &ours.option(efi::OWN_PATH), target.unique[0]))
             }
         }
@@ -1199,9 +1094,8 @@ enum Scan {
     Named(Box<Found>),
     /// more than one could be the one this PC uses: the person says which
     Several(Vec<Found>),
-    /// a drive with nothing the menu can start; true: it was read and holds an old system; then the partitions of all
-    /// such drives, empty when one of them has none to know it by
-    Unclear(String, bool, KnownBy),
+    /// a drive with nothing the menu can start; true: it was read and holds an old system
+    Unclear(String, bool),
 }
 
 /// Whether a drive without a GPT may start a system: a partition marked active (Windows in BIOS mode, older Linux), or
@@ -1243,38 +1137,17 @@ fn holds_a_system(esp: &Path) -> bool {
     })
 }
 
-/// The loaders on the drives of `all`, each with its place in KNOWN; the first drive with something that may be a system
-/// and has no name (true: an old one); and the USB drives with such a thing, which don't count. `mounted` shows a boot partition's files, false when they can't be read;
-/// `named` gives the start-up files the firmware's own entries name on a partition.
-#[allow(clippy::type_complexity)]
-fn loaders_on(all: &[Disk], target: &Disk, place: &Place, mine: Option<[u8; 16]>, open: &dyn Fn(&Disk) -> Option<File>, mounted: &dyn Fn(&Disk, u32, &mut dyn FnMut(&Path)) -> bool, named: &dyn Fn([u8; 16]) -> Vec<(String, String)>) -> (Vec<Found>, Option<(String, bool, KnownBy)>, Vec<String>) {
+/// Looks, read only, for another system's loader on every boot partition that will still be there: not the installer's
+/// drive, not ours, and not anything on a drive that is being erased whole.
+fn scan(target: &Disk, place: &Place) -> Scan {
     let mut unclear: Option<(String, bool)> = None;
-    let mut left_out: Vec<String> = vec![];
-    // the partitions of every drive that counts without a name, the size of each that shows none, and whether nothing
-    // tells one of them (its size says nothing about the drive the menu is on itself)
-    let (mut known, mut unknown) = (KnownBy::default(), false);
+    // every loader there is, with its place in KNOWN
     let mut found: Vec<Found> = vec![];
+    let all = disks::list();
     // two drives that would be called the same are told apart by their serial numbers
-    let name = |d: &Disk| crate::model::drive_name(all, d);
+    let name = |d: &Disk| crate::model::drive_name(&all, d);
     for d in all.iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
-        let Some(dev) = open(d) else { continue };
-        let ids = drive_ids(&dev, d.size / SECTOR);
-        // A USB drive is taken out again, and the menu asks at every start, for good: it is not put there for a stick on
-        // which nothing has a name (a live system, one marked active by its maker). The PC's boot menu still starts it.
-        // Not so on the drive macOS goes to: that one stays. And only when it was read: what could not be read may be a
-        // Windows on a drive that was not ejected.
-        let mut doubt = |old: bool, was_read: bool| {
-            if d.bus != Bus::Usb || d.id == target.id || !was_read {
-                unclear.get_or_insert_with(|| (name(d), old));
-                known.seen.extend(&ids);
-                if ids.is_empty() {
-                    known.sizes.push(d.size);
-                    unknown |= d.id == target.id;
-                }
-            } else if !left_out.contains(&name(d)) {
-                left_out.push(name(d));
-            }
-        };
+        let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
         let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
         // a drive that was changed from GPT to MBR often still has the old GPT: what its MBR says counts
         let mut first = [0u8; 512];
@@ -1282,7 +1155,7 @@ fn loaders_on(all: &[Disk], target: &Disk, place: &Place, mine: Option<[u8; 16]>
         // 4096-byte sectors: not read in this version, and never called empty
         let large_sectors = gpt::has_4k_table(&dev);
         if starts_in_bios_mode(&entries) && d.bus != Bus::Usb {
-            doubt(true, true);
+            unclear.get_or_insert_with(|| (name(d), true));
         }
         let nothing_there = entries.is_empty();
         let mut esps: Vec<Esp> = entries
@@ -1298,131 +1171,47 @@ fn loaders_on(all: &[Disk], target: &Disk, place: &Place, mine: Option<[u8; 16]>
             match without_gpt(read.ok(), something && d.bus != Bus::Usb, !d.systems.is_empty() && d.bus != Bus::Usb) {
                 Looks::Nothing => {}
                 Looks::Unread => {
-                    doubt(false, false);
+                    unclear.get_or_insert_with(|| (name(d), false));
                 }
                 Looks::Old => {
-                    doubt(true, true);
+                    unclear.get_or_insert_with(|| (name(d), true));
                 }
                 Looks::Search(found) => esps = found,
             }
         }
         for e in esps {
-            let mut nameless = false;
-            let read = mounted(d, e.number, &mut |at: &Path| {
-                let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
-                let before = found.len();
-                let mut add = |rank: usize, system: &str, label: &str, path: String| {
-                    let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
-                    let windows = rank == efi::WINDOWS && !e.mbr;
-                    let bcd = windows.then(|| fs::read(at.join("EFI/Microsoft/Boot/BCD")).ok()).flatten();
-                    found.push(Found { name: format!("{system} on {}", name(d)), on: name(d), loader, rank, bcd, files_on: None, unread: false });
-                };
-                // several systems can share one boot partition
-                for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
-                    add(i, system, label, format!("\\{}", path.replace('/', "\\")));
-                }
-                for (label, path) in named(e.unique) {
-                    let file = path.trim_start_matches('\\').replace('\\', "/");
-                    if there(&file) && !KNOWN.iter().any(|k| k.0.eq_ignore_ascii_case(&file)) {
-                        add(KNOWN.len(), &label, &label, path);
-                    }
-                }
-                let fallback = fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b));
-                if found.len() == before && (fallback || holds_a_system(at)) {
-                    nameless = true;
-                }
-            });
-            if !read || nameless {
-                doubt(false, read);
-            }
-        }
-    }
-    // the menu has one place for another system, so another macOS of ours is only named when it is all there is
-    if found.is_empty() && unclear.is_none() {
-        found = other_of_ours(all, target, place, mine, open, mounted);
-    }
-    known.seen.sort_unstable();
-    known.seen.dedup();
-    known.sizes.sort_unstable();
-    known.sizes.dedup();
-    if unknown {
-        known = KnownBy::default();
-    }
-    (found, unclear.map(|(on, old)| (on, old, known)), left_out)
-}
-
-/// The installations of ours that stay, on the drive macOS goes to and on any other that stays in the PC (a USB drive is
-/// taken out again). Without one of these in the menu, nothing but the PC's own boot menu starts them any more. Their
-/// size tells them apart. Where only the order of starting is changed, nothing is installed (a region without a size),
-/// and `mine` is the one that is being put first or second.
-fn other_of_ours(all: &[Disk], target: &Disk, place: &Place, mine: Option<[u8; 16]>, open: &dyn Fn(&Disk) -> Option<File>, mounted: &dyn Fn(&Disk, u32, &mut dyn FnMut(&Path)) -> bool) -> Vec<Found> {
-    let region = match place { Place::Beside(r) => Some(r), Place::Whole => None };
-    let called = if region.is_some_and(|r| r.size == 0) { "Other macOS" } else { efi::EARLIER };
-    let mut found = vec![];
-    for d in all.iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium)) {
-        let chosen = d.id == target.id;
-        if (chosen && region.is_none()) || (!chosen && d.bus == Bus::Usb) {
-            continue;
-        }
-        let Some(dev) = open(d) else { continue };
-        let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
-        let on = crate::model::drive_name(all, d);
-        for (boot, mac) in d.installations() {
-            let (boot, mac) = (&d.parts[boot], &d.parts[mac]);
-            if region.filter(|_| chosen).is_some_and(|r| boot.start < r.start + r.size && r.start < mac.start + mac.size) {
+            let at = Path::new("/run/anathema/other-esp");
+            if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, e.number).display().to_string(), &at.display().to_string()]).is_err() {
+                unclear.get_or_insert_with(|| (name(d), false));
                 continue;
             }
-            let Some(e) = entries.iter().find(|e| e.number == boot.number && e.first * SECTOR == boot.start && Some(e.unique) != mine) else { continue };
-            mounted(d, e.number, &mut |at: &Path| {
-                // its loader, not its menu: a menu in a menu would ask twice
-                let path = match crate::bootmove::places(at) {
-                    (true, _) => "\\EFI\\BOOT\\BOOTX64.EFI",
-                    (_, true) => "\\EFI\\Anathema\\BOOTX64.EFI",
-                    _ => return,
-                };
-                let loader = efi::Loader { label: efi::EARLIER.to_string(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path: path.to_string(), mbr: false };
-                found.push(Found { name: format!("{called} ({}) on {on}", human_size(mac.size)), on: on.clone(), loader, rank: KNOWN.len(), bcd: None, files_on: None, unread: false });
-            });
+            let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
+            let before = found.len();
+            let mut add = |rank: usize, system: &str, label: &str, path: String| {
+                let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
+                let windows = rank == efi::WINDOWS && !e.mbr;
+                let bcd = windows.then(|| fs::read(at.join("EFI/Microsoft/Boot/BCD")).ok()).flatten();
+                found.push(Found { name: format!("{system} on {}", name(d)), on: name(d), loader, rank, bcd, files_on: None, unread: false });
+            };
+            // several systems can share one boot partition
+            for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
+                add(i, system, label, format!("\\{}", path.replace('/', "\\")));
+            }
+            for (label, path) in with_efivars(|vars| efi::named_files(vars, e.unique)).unwrap_or_default() {
+                let file = path.trim_start_matches('\\').replace('\\', "/");
+                if there(&file) && !KNOWN.iter().any(|k| k.0.eq_ignore_ascii_case(&file)) {
+                    add(KNOWN.len(), &label, &label, path);
+                }
+            }
+            let fallback = fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b));
+            if found.len() == before && (fallback || holds_a_system(at)) {
+                unclear.get_or_insert_with(|| (name(d), false));
+            }
+            let _ = run("umount", &[&at.display().to_string()]);
         }
     }
-    found
-}
-
-/// What a firmware knows the partitions of a drive by: each one's own id in a GPT, the drive's signature in an MBR.
-/// Empty: nothing that would show whether this drive is still there.
-fn drive_ids(dev: &File, sectors: u64) -> Vec<[u8; 16]> {
-    let mut first = [0u8; 512];
-    let read = dev.read_exact_at(&mut first, 0).is_ok();
-    let entries = if read && mbr_has_replaced_the_gpt(&first) { vec![] } else { gpt::entries_to_look_at(dev, sectors) };
-    if !entries.is_empty() {
-        return entries.iter().map(|e| e.unique).collect();
-    }
-    let kinds = [450, 466, 482, 498].map(|at| first[at]);
-    let mut signature = [0u8; 16];
-    signature[..4].copy_from_slice(&first[440..444]);
-    // (an MBR that only stands before a GPT we could not read says nothing about what the firmware sees)
-    let usable = read && first[510..512] == [0x55, 0xaa] && kinds.iter().any(|k| *k != 0) && !kinds.contains(&0xee) && signature != [0; 16];
-    if usable { vec![signature] } else { vec![] }
-}
-
-/// Looks, read only, for another system's loader on every boot partition that will still be there: not the installer's
-/// drive, not ours, and not anything on a drive that is being erased whole.
-fn scan(target: &Disk, place: &Place) -> Scan {
-    let mounted = |d: &Disk, number: u32, look: &mut dyn FnMut(&Path)| {
-        let at = Path::new("/run/anathema/other-esp");
-        if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, number).display().to_string(), &at.display().to_string()]).is_err() {
-            return false;
-        }
-        look(at);
-        let _ = run("umount", &[&at.display().to_string()]);
-        true
-    };
-    let named = |unique: [u8; 16]| with_efivars(|vars| efi::named_files(vars, unique)).unwrap_or_default();
-    let ordering_only = matches!(place, Place::Beside(r) if r.size == 0);
-    let mine = ordering_only.then(|| our_esp(&ThisPc, target, Path::new(EFIVARS)).ok()).flatten().map(|(e, _)| e.unique);
-    let (mut found, unclear, left_out) = loaders_on(&disks::list(), target, place, mine, &|d| File::open(dev_of_disk(&d.id)).ok(), &mounted, &named);
     found.sort_by_key(|f| f.rank);
-    let mut notes: Vec<String> = left_out.iter().map(|d| format!("{d}: may start something, but nothing on it has a name: a USB drive like this does not count as another system")).collect();
+    let mut notes = vec![];
     // Windows installations that are there: asked only when there is more than one Windows to tell apart
     let behind: Vec<Behind> = if found.iter().filter(|f| f.rank == efi::WINDOWS).count() > 1 {
         let Volumes { windows, unread, all_read } = windows_volumes(target, place);
@@ -1460,7 +1249,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     }
     let picked = PICKED.lock().unwrap().clone();
     let result = match efi::the_one(&seen, first, KNOWN.len()) {
-        _ if found.is_empty() => unclear.map_or(Scan::None, |(on, old, seen)| Scan::Unclear(on, old, seen)),
+        _ if found.is_empty() => unclear.map_or(Scan::None, |(on, old)| Scan::Unclear(on, old)),
         Ok(i) => Scan::Named(Box::new(found.swap_remove(i))),
         Err(which) => {
             let mut several: Vec<Found> = which.into_iter().map(|i| found[i].clone()).collect();
@@ -1579,7 +1368,7 @@ impl Found {
 /// `scan` where nobody can be asked any more: several that were not chosen from are left alone, and the menu asks.
 fn settled(scan: Scan) -> Scan {
     match scan {
-        Scan::Several(s) => Scan::Unclear(s.first().map(|f| f.on.clone()).unwrap_or_default(), false, KnownBy { seen: s.iter().map(|f| f.loader.unique).collect(), sizes: vec![] }),
+        Scan::Several(s) => Scan::Unclear(s.first().map(|f| f.on.clone()).unwrap_or_default(), false),
         other => other,
     }
 }
@@ -1617,7 +1406,7 @@ pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
     match scan(disk, place) {
         Scan::None => OtherSystem::None,
         Scan::Named(f) => OtherSystem::Named { name: f.name, on: f.on },
-        Scan::Unclear(on, old, _) => OtherSystem::Unclear { on, old },
+        Scan::Unclear(on, old) => OtherSystem::Unclear { on, old },
         Scan::Several(s) => {
             *OFFERED.lock().unwrap() = s.iter().map(Found::key).collect();
             OtherSystem::Several(s.iter().map(Found::line).collect())
@@ -1704,16 +1493,12 @@ fn present_partitions() -> Vec<[u8; 16]> {
 
 const BY_HAND: &str = "Nothing was changed. By hand: open the BIOS boot settings and put your other system’s drive, or “Windows Boot Manager”, first. In Windows, an administrator terminal can also do it: bcdedit /set \"{fwbootmgr}\" displayorder \"{bootmgr}\" /addfirst";
 
-/// Our boot partition on this drive: its place, as a load option names it, and its node. With two installations on the
-/// drive it is the newest one, by the name its entry has in the firmware (`vars`).
-fn our_esp(drives: &dyn Drives, disk: &Disk, vars: &Path) -> Result<(crate::bootmove::Esp, PathBuf), String> {
+/// Our boot partition on this drive: its place, as a load option names it, and its node.
+fn our_esp(drives: &dyn Drives, disk: &Disk) -> Result<(crate::bootmove::Esp, PathBuf), String> {
     let dev = open_drive(drives, disk, OpenOptions::new().read(true))?;
     let used = gpt::entries_to_look_at(&dev, disk.size / SECTOR);
-    let ours: Vec<&gpt::Entry> = used.iter().filter(|e| e.name == NAME_ESP).collect();
-    let esp = ours.iter().find(|e| efi::is_newest(vars, e.unique)).or(ours.first()).filter(|_| used.iter().any(|e| e.name == NAME_MACOS)).ok_or("this drive has no Anathema boot partition")?;
-    let present: Vec<[u8; 16]> = drives.list().iter().filter_map(|d| drives.open(&dev_of_disk(&d.id), OpenOptions::new().read(true)).ok().map(|f| partitions_in(&f, d.size / SECTOR))).flatten().collect();
-    let label = efi::label_for(vars, esp.unique, &present);
-    Ok((crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: esp.unique, label }, dev_of(&disk.id, esp.number)))
+    let esp = used.iter().find(|e| e.name == NAME_ESP).filter(|_| used.iter().any(|e| e.name == NAME_MACOS)).ok_or("this drive has no Anathema boot partition")?;
+    Ok((crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: esp.unique }, dev_of(&disk.id, esp.number)))
 }
 
 /// Runs `f` with our boot partition mounted.
@@ -1721,7 +1506,7 @@ fn with_esp<T>(disk: &Disk, writable: bool, f: impl FnOnce(&Path, crate::bootmov
     if esp_mounted() {
         return Err("an installation is using the boot partition".into());
     }
-    let (esp, node) = our_esp(&ThisPc, disk, Path::new(EFIVARS))?;
+    let (esp, node) = our_esp(&ThisPc, disk)?;
     wait_for(&node)?;
     let held = open_partition(&ThisPc, &node, disk, OpenOptions::new().read(true))?;
     fs::create_dir_all(ESP_MNT).map_err(err(ESP_MNT))?;
@@ -1739,25 +1524,22 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     if !Path::new(EFIVARS).is_dir() {
         return Err("This PC started in BIOS (“legacy”) mode, so its boot settings can’t be reached. Start the installer in UEFI mode.".into());
     }
-    let (at_fallback, at_own, earlier) = with_esp(disk, false, |root, esp| {
-        let (a, b) = crate::bootmove::places(root);
-        Ok((a, b, esp.label == efi::EARLIER))
-    })?;
+    let (at_fallback, at_own) = with_esp(disk, false, |root, _| Ok(crate::bootmove::places(root)))?;
     if !at_fallback && !at_own {
         return Err(format!("This installer can’t be sure the start-up file on {} is Anathema’s. {BY_HAND}", disk.friendly()));
     }
     let mine = format!("Anathema on {}.", crate::model::drive_name(&disks::list(), disk));
     let list = with_efivars(efi::boot_list).unwrap_or_default();
     // beside: our drive is not being erased, and our own partition is left out by its name
-    let any = Region { start: 0, size: 0, partition: None, replaces: vec![] };
+    let any = Region { start: 0, size: 0, partition: None };
     match scan(disk, &Place::Beside(any)) {
         Scan::Several(s) => {
             *OFFERED.lock().unwrap() = s.iter().map(Found::key).collect();
-            Ok(BootMovePlan { earlier, list, can_go_back: !at_fallback, other: None, unclear: None, several: s.iter().map(Found::line).collect(), found: vec![mine] })
+            Ok(BootMovePlan { list, can_go_back: !at_fallback, other: None, unclear: None, several: s.iter().map(Found::line).collect(), found: vec![mine] })
         }
-        Scan::Named(f) => Ok(BootMovePlan { earlier, several: vec![], list, can_go_back: !at_fallback, other: Some(f.name.clone()), unclear: None, found: vec![mine, format!("Also found: {}.", f.name)] }),
-        Scan::Unclear(on, old, _) => Ok(BootMovePlan { earlier, several: vec![], list, can_go_back: !at_fallback, other: None, unclear: Some((on.clone(), old)), found: vec![mine, crate::model::unread_line(&on, old)] }),
-        Scan::None if !at_fallback => Ok(BootMovePlan { earlier, several: vec![], list, can_go_back: true, other: None, unclear: None, found: vec![mine, "No other system was found on this PC.".into()] }),
+        Scan::Named(f) => Ok(BootMovePlan { several: vec![], list, can_go_back: !at_fallback, other: Some(f.name.clone()), unclear: None, found: vec![mine, format!("Also found: {}.", f.name)] }),
+        Scan::Unclear(on, old) => Ok(BootMovePlan { several: vec![], list, can_go_back: !at_fallback, other: None, unclear: Some((on.clone(), old)), found: vec![mine, crate::model::unread_line(&on, old)] }),
+        Scan::None if !at_fallback => Ok(BootMovePlan { several: vec![], list, can_go_back: true, other: None, unclear: None, found: vec![mine, "No other system was found on this PC.".into()] }),
         Scan::None => Err("No other system was found on this PC, so there is nothing to put first. Nothing was changed.".into()),
     }
 }
@@ -1766,7 +1548,7 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
 /// there is none.
 pub fn start_macos_once(disk: &Disk, note: Note) -> Result<(), String> {
     let (at_fallback, _) = with_esp(disk, false, |root, _| Ok(crate::bootmove::places(root)))?;
-    let (esp, _) = our_esp(&ThisPc, disk, Path::new(EFIVARS))?;
+    let (esp, _) = our_esp(&ThisPc, disk)?;
     with_efivars(|vars| {
         let number = match efi::ours_numbers(vars, esp.unique).first().copied() {
             Some(n) => n,
@@ -1789,7 +1571,7 @@ pub fn start_macos_once(disk: &Disk, note: Note) -> Result<(), String> {
 
 /// `start`: which system to put first; None is the way back to a drive that starts by itself. Returns what to say.
 pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String, String> {
-    let any = Region { start: 0, size: 0, partition: None, replaces: vec![] };
+    let any = Region { start: 0, size: 0, partition: None };
     let other = match start {
         Some(_) => match scan(disk, &Place::Beside(any)) {
             Scan::None => return Err(format!("The other system’s start-up file was not found. {BY_HAND}")),
@@ -1802,21 +1584,14 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
         None => Scan::None,
     };
     let menu = if start.is_some() { menu_program()? } else { vec![] };
-    let mut other = other;
-    let present = present_partitions();
     let (outcome, said) = with_esp(disk, true, |root, esp| {
-        let earlier = esp.label == efi::EARLIER;
-        with_efivars(|vars| {
-        if let Scan::Named(f) = &mut other {
-            name_of_ours(vars, f, &present);
-        }
-        match (&other, start) {
+        with_efivars(|vars| match (&other, start) {
             (Scan::Named(o), Some(asked)) => crate::bootmove::choose(root, vars, esp, &menu, &o.loader, &o.name, asked == Start::MacOs)
-                .map(|(a, said)| (Some(Outcome { other: o.name.clone(), asked, kept: a.kept, unread: false, old: false, earlier }), said)),
-            (Scan::Unclear(on, old, seen), Some(asked)) => crate::bootmove::choose_unread(root, vars, esp, &menu, on, *old, asked == Start::MacOs, seen)
-                .map(|said| (Some(Outcome { other: on.clone(), asked, kept: true, unread: true, old: *old, earlier }), said)),
+                .map(|(a, said)| (Some(Outcome { other: o.name.clone(), asked, kept: a.kept, unread: false, old: false }), said)),
+            (Scan::Unclear(on, old), Some(asked)) => crate::bootmove::choose_unread(root, vars, esp, &menu, on, *old, asked == Start::MacOs)
+                .map(|said| (Some(Outcome { other: on.clone(), asked, kept: true, unread: true, old: *old }), said)),
             _ => crate::bootmove::move_back(root, vars, esp).map(|said| (None, said)),
-        }})
+        })
         .ok_or("this PC did not start in UEFI mode".to_string())?
     })?;
     said.iter().for_each(|l| note(l));
@@ -1824,14 +1599,6 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
         Some(o) => crate::model::start_text(&o, &vendor_name()),
         None => "Done. This drive can start macOS by itself again, and your PC may start macOS first.".into(),
     })
-}
-
-/// The scan calls every other macOS of ours "earlier", which is so while installing. Where only the order is changed it
-/// may be the newest one, and the boot entry written for it must not take the older one's name.
-fn name_of_ours(vars: &Path, other: &mut Found, present: &[[u8; 16]]) {
-    if crate::model::is_macos_of_ours(&other.name) {
-        other.loader.label = efi::label_for(vars, other.loader.unique, present).to_string();
-    }
 }
 
 fn vendor_name() -> String {
@@ -1856,12 +1623,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stick_without_a_partition_table_is_mounted_whole() {
-        assert_eq!(fat_device("sdb", 0), PathBuf::from("/dev/sdb"));
-        assert_eq!(fat_device("sdb", 1), PathBuf::from("/dev/sdb1"));
-    }
-
-    #[test]
     fn a_system_whose_loader_is_not_looked_for_is_still_noticed() {
         for (name, files) in [
             // Windows whose boot manager and fallback loader are gone, with what is left of it beside them
@@ -1875,157 +1636,6 @@ mod tests {
             assert!(holds_a_system(&at), "{name}");
             fs::remove_dir_all(at).unwrap();
         }
-    }
-
-    /// What the look at one drive finds: the names, whether the menu would ask because of something unnamed, and whether a
-    /// USB drive was left out. `sectors`: the drive's first ones; `esp`: the files on its boot partition, None: unreadable.
-    fn look_at(test: &str, bus: Bus, refusal: Option<Refusal>, is_target: bool, sectors: &[u8], esp: Option<&[&str]>) -> (Vec<String>, Option<bool>, bool) {
-        let image = std::env::temp_dir().join(format!("anathema-look-{}-{test}", std::process::id()));
-        let _ = fs::remove_file(&image);
-        fs::write(&image, sectors).unwrap();
-        let files = boot_partition(&format!("look-{test}"), esp.unwrap_or_default());
-        let d = Disk { id: "sdx".into(), model: "T".into(), serial: "S".into(), size: sectors.len() as u64, bus, rotational: false, table: "GPT".into(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
-        let other = Disk { id: "nvme0n1".into(), ..d.clone() };
-        let target = if is_target { &d } else { &other };
-        let place = Place::Beside(Region { start: 0, size: 0, partition: None, replaces: vec![] });
-        let mounted = |_: &Disk, _: u32, look: &mut dyn FnMut(&Path)| {
-            if esp.is_some() {
-                look(&files);
-            }
-            esp.is_some()
-        };
-        let (found, unclear, left_out) = loaders_on(std::slice::from_ref(&d), target, &place, None, &|_| File::open(&image).ok(), &mounted, &|_| vec![]);
-        let _ = (fs::remove_file(&image), fs::remove_dir_all(&files));
-        (found.into_iter().map(|f| f.name.split(" on ").next().unwrap_or_default().to_string()).collect(), unclear.map(|u| u.1), !left_out.is_empty())
-    }
-
-    #[test]
-    fn an_earlier_macos_that_stays_on_the_drive_is_in_the_menu() {
-        let sectors = 1u64 << 18;
-        let at = |i: u64| (2048 + i * 40960, 2048 + i * 40960 + 4096);
-        let mut table = vec![];
-        for i in 0..2u8 {
-            let (boot, mac) = at(i as u64);
-            table.push(GptPart { kind: ESP_GUID, unique: [10 + i; 16], first: boot, last: mac - 1, name: NAME_ESP });
-            table.push(GptPart { kind: APFS_GUID, unique: [20 + i; 16], first: mac, last: mac + 32767, name: NAME_MACOS });
-        }
-        let (front, back) = gpt(sectors, [7; 16], &table);
-        let mut bytes = vec![0u8; (sectors * SECTOR) as usize];
-        bytes[..front.len()].copy_from_slice(&front);
-        let end = bytes.len() - back.len();
-        bytes[end..].copy_from_slice(&back);
-        let image = std::env::temp_dir().join(format!("anathema-two-of-ours-{}", std::process::id()));
-        fs::write(&image, &bytes).unwrap();
-        let parts = table.iter().enumerate().map(|(i, p)| {
-            let boot = p.name == NAME_ESP;
-            Part { number: i as u32 + 1, start: p.first * SECTOR, size: (p.last + 1 - p.first) * SECTOR, name: p.name.into(), kind: if boot { "EFI system" } else { "APFS" }.into(), fs: if boot { "FAT32" } else { "APFS" }.into(), our_boot: boot, unique: p.unique, label: String::new(), reserved: boot, blank: false, pending: false }
-        }).collect();
-        let d = Disk { id: "sdx".into(), model: "T".into(), serial: "S".into(), size: sectors * SECTOR, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
-        let mut loader = b"MZ anathema-xboot: ".to_vec();
-        loader.extend("\\anathema\\xkernel".encode_utf16().flat_map(u16::to_le_bytes));
-        let look = |region: Region, mine: Option<[u8; 16]>, ours_at: &str, also: &[&str]| {
-            let files = boot_partition(&format!("two-{}", ours_at.len() + also.len()), also);
-            fs::create_dir_all(files.join(ours_at).parent().unwrap()).unwrap();
-            fs::write(files.join(ours_at), &loader).unwrap();
-            let r = loaders_on(std::slice::from_ref(&d), &d, &Place::Beside(region), mine, &|_| File::open(&image).ok(), &|_, _, look| { look(&files); true }, &|_| vec![]);
-            fs::remove_dir_all(&files).unwrap();
-            assert!(r.1.is_none());
-            assert!(r.0.iter().all(|f| f.loader.label == crate::efi::EARLIER), "its boot entry says which one it is");
-            r.0.into_iter().map(|f| (f.name.split(" on ").next().unwrap().to_string(), f.loader.partition, f.loader.path)).collect::<Vec<_>>()
-        };
-        let place = |i: u64| Region { start: at(i).0 * SECTOR, size: 36864 * SECTOR, partition: None, replaces: vec![] };
-        let (first, own) = ("EFI/BOOT/BOOTX64.EFI", "EFI/Anathema/BOOTX64.EFI");
-        let name = format!("Earlier macOS ({})", human_size(32768 * SECTOR));
-        // the second is replaced: the first is offered, and the other way round
-        assert_eq!(look(place(1), None, first, &[]), [(name.clone(), 1, "\\EFI\\BOOT\\BOOTX64.EFI".to_string())]);
-        assert_eq!(look(place(0), None, first, &[]), [(name.clone(), 3, "\\EFI\\BOOT\\BOOTX64.EFI".to_string())]);
-        // its menu is what the firmware starts there: its loader is taken
-        assert_eq!(look(place(1), None, own, &[first]), [(name, 1, "\\EFI\\Anathema\\BOOTX64.EFI".to_string())]);
-        // only the order is changed (no size): the one that is being put first or second is not the other one
-        let other = look(Region { start: 0, size: 0, partition: None, replaces: vec![] }, Some([10; 16]), first, &[]);
-        assert_eq!(other, [(format!("Other macOS ({})", human_size(32768 * SECTOR)), 3, "\\EFI\\BOOT\\BOOTX64.EFI".to_string())]);
-        fs::remove_file(&image).unwrap();
-    }
-
-    #[test]
-    fn a_usb_drive_with_nothing_that_has_a_name_does_not_make_the_menu_ask() {
-        let sectors = 1u64 << 14;
-        let gpt_drive = || {
-            let (front, back) = gpt(sectors, [7; 16], &[GptPart { kind: ESP_GUID, unique: [9; 16], first: 2048, last: 4095, name: "EFI" }]);
-            let mut d = vec![0u8; (sectors * SECTOR) as usize];
-            d[..front.len()].copy_from_slice(&front);
-            let at = d.len() - back.len();
-            d[at..].copy_from_slice(&back);
-            d
-        };
-        let active = || {
-            let mut d = vec![0u8; (sectors * SECTOR) as usize];
-            (d[446], d[450], d[510], d[511]) = (0x80, 0x0c, 0x55, 0xaa);
-            d[454..458].copy_from_slice(&2048u32.to_le_bytes());
-            d[458..462].copy_from_slice(&4096u32.to_le_bytes());
-            d
-        };
-        let live: &[&str] = &["EFI/BOOT/BOOTX64.EFI"];
-        let windows: &[&str] = &["EFI/Microsoft/Boot/bootmgfw.efi", "EFI/BOOT/BOOTX64.EFI"];
-        let no_name: Vec<String> = vec![];
-        // an internal drive: every doubt is one, as before
-        assert_eq!(look_at("in-live", Bus::Sata, None, false, &gpt_drive(), Some(live)), (no_name.clone(), Some(false), false));
-        assert_eq!(look_at("in-folder", Bus::Nvme, None, false, &gpt_drive(), Some(&["EFI/Microsoft/bootmgfw.efi"])), (no_name.clone(), Some(false), false));
-        assert_eq!(look_at("in-unread", Bus::Sata, None, false, &gpt_drive(), None), (no_name.clone(), Some(false), false));
-        assert_eq!(look_at("in-active", Bus::Sata, None, false, &active(), None), (no_name.clone(), Some(true), false));
-        // the same on a USB drive
-        assert_eq!(look_at("usb-live", Bus::Usb, None, false, &gpt_drive(), Some(live)), (no_name.clone(), None, true));
-        assert_eq!(look_at("usb-folder", Bus::Usb, None, false, &gpt_drive(), Some(&["EFI/Microsoft/bootmgfw.efi"])), (no_name.clone(), None, true));
-        assert_eq!(look_at("usb-active", Bus::Usb, None, false, &active(), None), (no_name.clone(), None, true));
-        // but one that could not be read may hold anything: it still counts
-        assert_eq!(look_at("usb-unread", Bus::Usb, None, false, &gpt_drive(), None), (no_name.clone(), Some(false), false));
-        // and so does the one macOS goes to
-        assert_eq!(look_at("usb-target", Bus::Usb, None, true, &gpt_drive(), Some(live)), (no_name.clone(), Some(false), false));
-        // a system with a name counts on both
-        for (test, bus) in [("in-named", Bus::Sata), ("usb-named", Bus::Usb)] {
-            let (names, unclear, left_out) = look_at(test, bus, None, false, &gpt_drive(), Some(windows));
-            assert_eq!((names.len(), unclear, left_out), (1, None, false), "{test}");
-            assert!(names[0].starts_with("Windows"), "{names:?}");
-        }
-        // nothing on it, and the installer's own
-        assert_eq!(look_at("usb-empty", Bus::Usb, None, false, &vec![0; (sectors * SECTOR) as usize], None), (no_name.clone(), None, false));
-        assert_eq!(look_at("usb-no-files", Bus::Usb, None, false, &gpt_drive(), Some(&[])), (no_name.clone(), None, false));
-        // what the menu will look for: the partitions of the drive that counts, its size when it shows none
-        let seen = |bus, sectors: &[u8]| {
-            let image = std::env::temp_dir().join(format!("anathema-ids-{}", std::process::id()));
-            fs::write(&image, sectors).unwrap();
-            let d = Disk { id: "sdx".into(), model: "T".into(), serial: "S".into(), size: sectors.len() as u64, bus, rotational: false, table: "GPT".into(), parts: vec![], systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
-            let target = Disk { id: "nvme0n1".into(), ..d.clone() };
-            let ids = drive_ids(&File::open(&image).unwrap(), sectors.len() as u64 / SECTOR);
-            let unread = loaders_on(&[d], &target, &Place::Beside(Region { start: 0, size: 0, partition: None, replaces: vec![] }), None, &|_| File::open(&image).ok(), &|_, _, _| false, &|_| vec![]).1;
-            let _ = fs::remove_file(&image);
-            (ids, unread.map(|u| u.2))
-        };
-        assert_eq!(seen(Bus::Usb, &gpt_drive()), (vec![[9; 16]], Some(KnownBy { seen: vec![[9; 16]], sizes: vec![] })));
-        // an MBR drive is known by its signature; without one, or without any partition, by nothing
-        let mut old = active();
-        assert_eq!(seen(Bus::Sata, &old), (vec![], Some(KnownBy { seen: vec![], sizes: vec![old.len() as u64] })));
-        old[440..444].copy_from_slice(&[1, 2, 3, 4]);
-        let mut id = [0; 16];
-        id[..4].copy_from_slice(&[1, 2, 3, 4]);
-        assert_eq!(seen(Bus::Sata, &old), (vec![id], Some(KnownBy { seen: vec![id], sizes: vec![] })));
-        old[450] = 0;
-        assert_eq!(seen(Bus::Sata, &old).0, Vec::<[u8; 16]>::new());
-        // a drive that can't be read (here: a file open for writing only) next to one that can: both are looked for.
-        // Not so when it is the drive macOS goes to: the menu is on that one itself
-        let image = std::env::temp_dir().join(format!("anathema-dead-{}", std::process::id()));
-        fs::write(&image, gpt_drive()).unwrap();
-        let size = gpt_drive().len() as u64;
-        let disk = |id: &str, size: u64, unrecognised: bool| Disk { id: id.into(), model: "T".into(), serial: id.into(), size, bus: Bus::Sata, rotational: false, table: "".into(), parts: vec![], systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised, guid: String::new() };
-        let known = |target: &str| {
-            let all = [disk("sdx", size, false), disk("sdy", 4096 * 1024, true)];
-            let open = |d: &Disk| if d.id == "sdy" { OpenOptions::new().write(true).open(&image).ok() } else { File::open(&image).ok() };
-            loaders_on(&all, &disk(target, size, false), &Place::Beside(Region { start: 0, size: 0, partition: None, replaces: vec![] }), None, &open, &|_, _, _| false, &|_| vec![]).1.unwrap().2
-        };
-        assert_eq!(known("nvme0n1"), KnownBy { seen: vec![[9; 16]], sizes: vec![4096 * 1024] });
-        assert_eq!(known("sdy"), KnownBy::default());
-        fs::remove_file(&image).unwrap();
-        assert_eq!(look_at("usb-ours", Bus::Usb, Some(Refusal::BootMedium), false, &gpt_drive(), Some(live)), (no_name, None, false));
     }
 
     #[test]
@@ -2375,126 +1985,10 @@ mod tests {
         f.write_all_at(&copy(ours.1).1, (sectors - 33) * SECTOR).unwrap();
     }
 
-    /// "Change which system starts first" writes our entry again: on a drive with two installations it has to be the
-    /// newest one's, and no second entry may come to be called plain "Anathema".
-    #[test]
-    fn with_two_of_ours_the_newest_is_taken_and_an_earlier_one_keeps_its_name() {
-        let disk = chosen();
-        let b = Bench::new("two-of-ours-esp", &disk, ("6", SIZE, "S1"));
-        let sectors = SIZE / SECTOR;
-        let mut table = vec![];
-        for i in 0..2u8 {
-            let boot = 2048 + u64::from(i) * 409_600;
-            table.push(GptPart { kind: ESP_GUID, unique: [10 + i; 16], first: boot, last: boot + 4095, name: NAME_ESP });
-            table.push(GptPart { kind: APFS_GUID, unique: [20 + i; 16], first: boot + 4096, last: boot + 409_599, name: NAME_MACOS });
-        }
-        let (front, back) = gpt(sectors, [9; 16], &table);
-        let f = OpenOptions::new().write(true).open(b.dir.join("sdx")).unwrap();
-        f.write_all_at(&front, 0).unwrap();
-        f.write_all_at(&back, (sectors - 33) * SECTOR).unwrap();
-        let vars = b.dir.join("vars");
-        fs::create_dir_all(&vars).unwrap();
-        let entry = |n: u16, name: &str, id: u8| {
-            let v = efi::load_option(name, 1, 2048, 4096, [id; 16], efi::LOADER_PATH);
-            fs::write(vars.join(efi::entry_file(n)), efi::variable(&v)).unwrap();
-        };
-        let taken = || {
-            let (e, _) = our_esp(&b, &disk, &vars).unwrap();
-            (e.number, e.label)
-        };
-        entry(1, efi::EARLIER, 10);
-        entry(2, efi::LABEL, 11);
-        assert_eq!(taken(), (3, efi::LABEL));
-        // the newer one is replaced: the newest is the first one again
-        entry(1, efi::LABEL, 10);
-        entry(2, efi::EARLIER, 11);
-        assert_eq!(taken(), (1, efi::LABEL));
-        // the newest is elsewhere: what is here stays "Earlier macOS"
-        entry(1, efi::EARLIER, 10);
-        assert_eq!(taken(), (1, efi::EARLIER));
-        // no entry left for it, and another installation that is there has the plain name
-        fs::remove_file(vars.join(efi::entry_file(2))).unwrap();
-        assert_eq!(efi::label_for(&vars, [10; 16], &[[10; 16], [11; 16]]), efi::EARLIER);
-        entry(2, efi::LABEL, 11);
-        fs::remove_file(vars.join(efi::entry_file(1))).unwrap();
-        assert_eq!(efi::label_for(&vars, [10; 16], &[[10; 16], [11; 16]]), efi::EARLIER);
-        // one that only names a partition that is gone does not count
-        assert_eq!(efi::label_for(&vars, [10; 16], &[[10; 16]]), efi::LABEL);
-    }
-
-    /// Choosing from the older macOS's drive: the newest one is "the other", and the entry written for it must not be
-    /// called like the older one.
-    #[test]
-    fn the_newest_macos_keeps_its_name_when_chosen_from_the_older_one() {
-        let vars = std::env::temp_dir().join(format!("anathema-newest-other-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&vars);
-        fs::create_dir_all(&vars).unwrap();
-        let entry = |n: u16, name: &str, id: u8| {
-            let v = efi::load_option(name, 1, 2048, 4096, [id; 16], efi::OWN_PATH);
-            fs::write(vars.join(efi::entry_file(n)), efi::variable(&v)).unwrap();
-        };
-        entry(1, efi::EARLIER, 10);
-        entry(2, efi::LABEL, 11);
-        let called = |id: u8| {
-            let loader = efi::Loader { label: efi::EARLIER.into(), partition: 1, first_lba: 2048, sectors: 4096, unique: [id; 16], path: efi::LOADER_PATH.into(), mbr: false };
-            let mut f = Found { name: "Other macOS (86 GB) on a drive".into(), on: "a drive".into(), loader, rank: 0, bcd: None, files_on: None, unread: false };
-            name_of_ours(&vars, &mut f, &[[10; 16], [11; 16]]);
-            f.loader.label
-        };
-        assert_eq!(called(11), efi::LABEL);
-        assert_eq!(called(10), efi::EARLIER);
-        fs::remove_dir_all(&vars).unwrap();
-    }
-
-    /// Switching the PC on brings up our start menu with both names when there is another macOS of ours, also one on a
-    /// second drive, and not otherwise: the choice of another system stays the person's.
-    #[test]
-    fn a_second_installation_brings_up_the_start_menu_from_either_drive() {
-        let size = 107_374_182_400u64;
-        let image = std::env::temp_dir().join(format!("anathema-other-drive-{}", std::process::id()));
-        let f = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&image).unwrap();
-        f.set_len(size).unwrap();
-        let table = [
-            GptPart { kind: ESP_GUID, unique: [7; 16], first: 2048, last: 2048 + 409_599, name: NAME_ESP },
-            GptPart { kind: APFS_GUID, unique: [8; 16], first: 411_648, last: 411_648 + 41_943_039, name: NAME_MACOS },
-        ];
-        let sectors = size / SECTOR;
-        let (front, back) = gpt(sectors, [9; 16], &table);
-        f.write_all_at(&front, 0).unwrap();
-        f.write_all_at(&back, (sectors - 33) * SECTOR).unwrap();
-        let files = image.with_extension("esp");
-        fs::create_dir_all(files.join("EFI/BOOT")).unwrap();
-        let mut loader = b"MZ anathema-xboot: ".to_vec();
-        loader.extend("\\anathema\\xkernel".encode_utf16().flat_map(u16::to_le_bytes));
-        fs::write(files.join("EFI/BOOT/BOOTX64.EFI"), &loader).unwrap();
-        let empty = Disk { id: "sdy".into(), model: "New".into(), serial: "N".into(), size, bus: Bus::Sata, rotational: false, table: "none".into(), parts: vec![], systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
-        let part = |number: u32, kind: &str, fs: &str, label: &str, start: u64, len: u64, our_boot: bool| Part { number, kind: kind.into(), fs: fs.into(), label: label.into(), name: label.into(), start: start * SECTOR, size: len * SECTOR, reserved: false, blank: false, pending: false, unique: [0; 16], our_boot };
-        let parts = vec![part(1, "EFI system", "FAT32", NAME_ESP, 2048, 409_600, true), part(2, "APFS", "APFS", NAME_MACOS, 411_648, 41_943_040, false)];
-        let first = |bus| Disk { id: "sdx".into(), model: "Old".into(), serial: "O".into(), table: "GPT".into(), parts: parts.clone(), bus, ..empty.clone() };
-        let found = |all: &[Disk], place: &Place, mine| {
-            let open = |d: &Disk| (d.id == "sdx").then(|| File::open(&image).ok()).flatten();
-            loaders_on(all, &empty, place, mine, &open, &|_, _, look| { look(&files); true }, &|_| vec![]).0
-        };
-        let one = found(&[first(Bus::Sata), empty.clone()], &Place::Whole, None);
-        assert_eq!(one.len(), 1);
-        assert!(one[0].name.starts_with("Earlier macOS (") && one[0].loader.unique == [7; 16], "{}", one[0].name);
-        assert!(crate::bootmove::menu_first(&one[0].name, false), "our menu is what starts");
-        assert!(!crate::bootmove::menu_first("Windows on Samsung SSD 870", false), "Windows stays first where it was chosen");
-        // a USB drive is taken out again, and an installation on the drive that is erased is gone
-        assert!(found(&[first(Bus::Usb), empty.clone()], &Place::Whole, None).is_empty());
-        assert!(found(std::slice::from_ref(&empty), &Place::Whole, None).is_empty());
-        // only the order is changed: the chosen installation is not the other one
-        let any = Place::Beside(Region { start: 0, size: 0, partition: None, replaces: vec![] });
-        assert!(found(&[first(Bus::Sata), empty.clone()], &any, None)[0].name.starts_with("Other macOS ("));
-        assert!(found(&[first(Bus::Sata), empty.clone()], &any, Some([7; 16])).is_empty());
-        let _ = fs::remove_file(image);
-        let _ = fs::remove_dir_all(files);
-    }
-
     #[test]
     fn a_failed_start_says_whether_the_drive_may_have_been_written_to() {
         let mut disk = chosen();
-        disk.parts = vec![Part { number: 1, start: MIB, size: GIB, kind: "Linux filesystem".into(), name: "somebody's".into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false }];
+        disk.parts = vec![Part { number: 1, start: MIB, size: GIB, kind: "Linux filesystem".into(), name: "somebody's".into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false }];
         let region = disk.regions().remove(0);
         let beside = Place::Beside(region.clone());
         let other = ("6", SIZE, "S1");
@@ -2518,54 +2012,6 @@ mod tests {
     }
 
     #[test]
-    fn replacing_checks_the_old_partitions_and_leaves_the_others() {
-        let mut disk = chosen();
-        let theirs = GptPart { kind: LINUX_GUID, unique: [7; 16], first: MIB / SECTOR, last: (GIB + MIB) / SECTOR - 1, name: "somebody's" };
-        let boot = GptPart { kind: ESP_GUID, unique: [8; 16], first: theirs.last + 1, last: theirs.last + GIB / SECTOR, name: NAME_ESP };
-        let mac = GptPart { kind: APFS_GUID, unique: [6; 16], first: boot.last + 1, last: boot.last + 2 * GIB / SECTOR, name: NAME_MACOS };
-        let part = |number, p: &GptPart, kind: &str, fs: &str| Part { number, start: p.first * SECTOR, size: (p.last + 1 - p.first) * SECTOR, kind: kind.into(), name: p.name.into(), fs: fs.into(), label: String::new(), reserved: number == 2, blank: false, pending: false, unique: p.unique, our_boot: number == 2 };
-        disk.parts = vec![part(1, &theirs, "Linux filesystem", ""), part(2, &boot, "EFI system", "FAT32"), part(3, &mac, "APFS", "APFS")];
-        let region = disk.regions().into_iter().find(|r| !r.replaces.is_empty()).unwrap();
-        let place = Place::Beside(region);
-        let other = ("6", SIZE, "S1");
-        // what the drive holds when it is written to: as offered, or one thing different
-        type Change = fn(&mut GptPart);
-        let cases: [(&str, Option<(usize, Change)>); 6] = [
-            ("as offered", None),
-            ("another id", Some((1, |p| p.unique = [5; 16]))),
-            ("another type", Some((1, |p| p.kind = LINUX_GUID))),
-            ("smaller", Some((2, |p| p.last -= 2048))),
-            ("moved", Some((2, |p| p.first += 2048))),
-            ("another name", Some((2, |p| p.name = "Mac HD"))),
-        ];
-        for (name, change) in cases {
-            let b = Bench::new(&format!("replace-{}", name.replace(' ', "-")), &disk, other);
-            let mut parts = vec![theirs.clone(), boot.clone(), mac.clone()];
-            if let Some((i, f)) = change {
-                f(&mut parts[i]);
-            }
-            let (front, back) = gpt(SIZE / SECTOR, [9; 16], &parts);
-            let f = OpenOptions::new().read(true).write(true).open(b.dir.join("sdx")).unwrap();
-            f.write_all_at(&front, 0).unwrap();
-            f.write_all_at(&back, (SIZE / SECTOR - 33) * SECTOR).unwrap();
-            f.write_all_at(b"somebody's files", MIB + 5000).unwrap();
-            let before = b.state("sdx");
-            let e = prepare_on(&b, &disk, small(), &place, &|_| {}).err().expect(name);
-            let after = read_table(&f, SIZE / SECTOR).unwrap();
-            let mut said = [0u8; 16];
-            f.read_exact_at(&mut said, MIB + 5000).unwrap();
-            assert_eq!(&said, b"somebody's files", "{name}");
-            if change.is_none() {
-                let used = after.used();
-                assert!(e.written && used.len() == 4 && used.iter().filter(|e| e.name == NAME_MACOS).count() == 1 && !used.iter().any(|e| e.unique == [8; 16] || e.unique == [6; 16]), "{name}: {e:?}");
-                assert_eq!(used.iter().find(|e| e.unique == [7; 16]).map(|e| (e.first, e.last)), Some((theirs.first, theirs.last)));
-            } else {
-                assert!(!e.written && e.text.contains("not what it was") && b.state("sdx") == before, "{name}: {e:?}");
-            }
-        }
-    }
-
-    #[test]
     fn an_error_that_says_nothing_about_it_counts_as_written() {
         assert!(DriveError::from("x").written && DriveError::from("x".to_string()).written);
         assert!(!DriveError::nothing_written("x").written);
@@ -2574,7 +2020,7 @@ mod tests {
     #[test]
     fn start_over_does_not_write_to_a_drive_that_took_the_name() {
         for (name, other) in OTHERS {
-            let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
+            let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false };
             let mut disk = chosen();
             disk.parts = vec![part(1, NAME_ESP, "Linux filesystem"), part(2, NAME_MACOS, "Linux filesystem"), part(3, NAME_BUILD, "Encrypted Linux")];
             assert!(disk.is_unfinished());
@@ -2589,7 +2035,7 @@ mod tests {
 
     #[test]
     fn a_start_over_that_fails_at_its_first_write_counts_as_written() {
-        let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
+        let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false };
         let mut disk = chosen();
         disk.parts = vec![part(1, NAME_ESP, "Linux filesystem"), part(2, NAME_MACOS, "Linux filesystem"), part(3, NAME_BUILD, "Encrypted Linux")];
         let mut b = Bench::new("over-read-only", &disk, ("6", SIZE, "S1"));

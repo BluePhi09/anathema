@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include <iterator>
 #include "calltimes.h"
 #include "vk.h"
-#include "drivers.h"
-#include "fits.h"
-#include "onprocessor.h"
-#include "shared.h"
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <chrono>
@@ -13,19 +8,15 @@
 #include <condition_variable>
 #include <deque>
 #include <errno.h>
-#include <immintrin.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <sys/acl.h>
 #include <sys/stat.h>
-#include <sys/sysctl.h>
 #include <thread>
 #include <unistd.h>
 #include "../air2spv/abi.h"
 #include <algorithm>
 #include <cstdarg>
 #include <map>
-#include <set>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,28 +37,8 @@ void anaLog(const char *fmt, ...)
 		fprintf(stderr, "anametal: %s\n", buf);
 }
 
-bool AnaVk::processorOnly = false;
-
-static std::atomic<uint64_t> gLastWork{0}; // CLOCK_UPTIME_RAW ns: the last submission, on the processor's device
-
-// A service of kLeavesWhenIdle ends itself once it has drawn nothing for a minute, the way launchd's services do when they have
-// nothing to do: xpc_transaction_exit_clean() waits for questions still being answered, and launchd starts it with the next one.
-static void leaveWhenIdle(AnaVk *vk)
-{
-	const double idle = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - gLastWork) / 1e9;
-	const double in = anaLeaveIn(getprogname(), idle, vk->compiling || vk->completed() < vk->lastSubmitted());
-	if (in < 0) return;
-	if (in == 0) {
-		if (auto leave = (void (*)(void))dlsym(RTLD_DEFAULT, "xpc_transaction_exit_clean")) {
-			anaLog("nothing drawn for %.0f s: %s leaves, its memory comes back; launchd starts it when it is needed", idle, getprogname());
-			leave();
-		}
-		return;
-	}
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(in * 1e9) + 100000000), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-		leaveWhenIdle(vk);
-	});
-}
+static const char *kLoaders[] = {"/Library/Anathema/Vulkan/lib/libvulkan.1.dylib", "/usr/local/lib/libvulkan.1.dylib", "libvulkan.1.dylib"};
+static const char *kLavapipe = "/Library/Anathema/Vulkan/lib/libvulkan_lvp.dylib";
 
 AnaVk *AnaVk::get(std::string *why)
 {
@@ -76,11 +47,9 @@ AnaVk *AnaVk::get(std::string *why)
 	static std::once_flag once;
 	std::call_once(once, [] {
 		auto *v = new AnaVk;
-		if (v->init(reason)) {
+		if (v->init(reason))
 			the = v;
-			gLastWork = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-			if (processorOnly) leaveWhenIdle(v);
-		} else
+		else
 			anaLog("no Vulkan device: %s", reason.c_str());
 	});
 	if (!the && why)
@@ -90,15 +59,6 @@ AnaVk *AnaVk::get(std::string *why)
 
 bool AnaVk::init(std::string &why)
 {
-	anaCloseEnvironment();
-	if (processorOnly) { // half of the processors at most, and its threads come after WindowServer's (virtio3d/mesa/0007)
-		int cpus = 2;
-		size_t len = sizeof cpus;
-		sysctlbyname("hw.logicalcpu", &cpus, &len, nullptr, 0);
-		setenv("LP_NUM_THREADS", std::to_string(std::clamp(cpus / 2, 1, 8)).c_str(), 1);
-	}
-	// one cache on disk, ours (loadPipelineCache), not Mesa's own as well
-	setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
 	{
 		// Metal's own GPU watchdog is a few seconds; 10 s leaves long kernels room (spec 06 RT-1-41: <= 10 s).
 		// ANATHEMA_METAL_WATCHDOG_MS=0 turns it off
@@ -106,7 +66,70 @@ bool AnaVk::init(std::string &why)
 		uint64_t ms = w ? strtoull(w, nullptr, 10) : 10000;
 		watchdogNs = ms ? ms * 1000000ull : UINT64_MAX;
 	}
+	for (const char *p : kLoaders)
+		if ((loader = dlopen(p, RTLD_NOW | RTLD_LOCAL)))
+			break;
+	if (!loader) {
+		why = "no Vulkan loader";
+		return false;
+	}
+	auto gipa = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
+	auto createInstance = (PFN_vkCreateInstance)gipa(nullptr, "vkCreateInstance");
+	auto enumExt = (PFN_vkEnumerateInstanceExtensionProperties)gipa(nullptr, "vkEnumerateInstanceExtensionProperties");
+	if (!createInstance || !enumExt) {
+		why = "the Vulkan loader lacks vkCreateInstance";
+		return false;
+	}
+	std::vector<const char *> exts;
+	uint32_t n = 0;
+	enumExt(nullptr, &n, nullptr);
+	std::vector<VkExtensionProperties> ep(n);
+	enumExt(nullptr, &n, ep.data());
+	bool haveDirect = false, havePortEnum = false;
+	for (auto &e : ep) {
+		if (!strcmp(e.extensionName, VK_LUNARG_DIRECT_DRIVER_LOADING_EXTENSION_NAME)) haveDirect = true;
+		if (!strcmp(e.extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) havePortEnum = true;
+	}
+	// lavapipe is not in the loader's search path (it must not be the system's Vulkan for other apps); add it
+	// to this instance only, next to whatever the loader finds (Venus)
+	VkDirectDriverLoadingInfoLUNARG lvp{VK_STRUCTURE_TYPE_DIRECT_DRIVER_LOADING_INFO_LUNARG};
+	VkDirectDriverLoadingListLUNARG list{VK_STRUCTURE_TYPE_DIRECT_DRIVER_LOADING_LIST_LUNARG};
+	void *lvpLib = haveDirect ? dlopen(kLavapipe, RTLD_NOW | RTLD_LOCAL) : nullptr;
+	if (lvpLib) {
+		lvp.pfnGetInstanceProcAddr = (PFN_vkGetInstanceProcAddrLUNARG)dlsym(lvpLib, "vk_icdGetInstanceProcAddr");
+		if (lvp.pfnGetInstanceProcAddr) {
+			list.mode = VK_DIRECT_DRIVER_LOADING_MODE_INCLUSIVE_LUNARG;
+			list.driverCount = 1;
+			list.pDrivers = &lvp;
+			exts.push_back(VK_LUNARG_DIRECT_DRIVER_LOADING_EXTENSION_NAME);
+		}
+	}
+	if (havePortEnum)
+		exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+	VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+	app.pApplicationName = "Anathema Metal";
+	app.apiVersion = VK_API_VERSION_1_3;
+	VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+	ici.pNext = list.driverCount ? &list : nullptr;
+	ici.pApplicationInfo = &app;
+	ici.enabledExtensionCount = (uint32_t)exts.size();
+	ici.ppEnabledExtensionNames = exts.data();
+	if (havePortEnum)
+		ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+	VkResult r = createInstance(&ici, nullptr, &instance);
+	if (r != VK_SUCCESS) {
+		why = "vkCreateInstance failed (" + std::to_string(r) + ")";
+		return false;
+	}
+#define ANA_LOAD_I(f) f = (PFN_##f)gipa(instance, #f);
+	ANA_VK_INSTANCE_FUNCS(ANA_LOAD_I)
+#undef ANA_LOAD_I
+
 	// device choice: ANATHEMA_METAL_VK names one by substring; else a real GPU (Venus) before the CPU (lavapipe)
+	uint32_t np = 0;
+	vkEnumeratePhysicalDevices(instance, &np, nullptr);
+	std::vector<VkPhysicalDevice> pds(np);
+	vkEnumeratePhysicalDevices(instance, &np, pds.data());
 	const char *want = getenv("ANATHEMA_METAL_VK");
 	static std::string plistWant; // or the plist's VulkanDevice (system processes such as WindowServer have no env of ours)
 	if (!want) {
@@ -119,79 +142,31 @@ bool AnaVk::init(std::string &why)
 		}
 		if (v) CFRelease(v);
 	}
-	static char paths[ANA_MAX_DRIVERS][PATH_MAX];
-	int drivers = anaDrivers(paths, true), bestScore = -1, chosen = 0;
-	if (anaRefused[0])
-		anaLog("Vulkan driver left out: %s", anaRefused);
-	PFN_vkGetInstanceProcAddr gipa = nullptr;
-	std::string took; // what each step cost, for the log: WebKit gives its GPU process 3 s for all of this
-	auto since = std::chrono::steady_clock::now();
-	auto step = [&](const char *what) {
-		auto now = std::chrono::steady_clock::now();
-		took += (took.empty() ? "" : ", ") + std::string(what) + " " +
-		        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - since).count());
-		since = now;
-	};
-#define ANA_LOAD_I(f) f = (PFN_##f)gipa(instance, #f);
-	for (int k = 0; k < drivers; k++) {
-		if (processorOnly && !strstr(paths[k], "libvulkan_lvp"))
+	int best = -1, bestScore = -1;
+	for (uint32_t i = 0; i < np; i++) {
+		VkPhysicalDeviceProperties p;
+		vkGetPhysicalDeviceProperties(pds[i], &p);
+		if (p.apiVersion < VK_API_VERSION_1_3)
 			continue;
-		if (bestScore >= 2 && k == drivers - 1 && strstr(paths[k], "libvulkan_lvp") && !(want && bestScore < 10))
-			break; // there is a GPU: the processor's driver (LLVM, 67 MB) stays on the disk
-		if (!anaDriverFits(paths[k]))
-			continue;
-		PFN_vkGetInstanceProcAddr g = anaOpenDriver(paths[k]);
-		step(strrchr(paths[k], '/') + 1);
-		auto create = g ? (PFN_vkCreateInstance)g(nullptr, "vkCreateInstance") : nullptr;
-		VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-		app.pApplicationName = "Anathema Metal";
-		app.apiVersion = VK_API_VERSION_1_3;
-		VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-		ici.pApplicationInfo = &app;
-		VkInstance inst = VK_NULL_HANDLE;
-		VkResult r = create ? create(&ici, nullptr, &inst) : VK_ERROR_INCOMPATIBLE_DRIVER;
-		if (r != VK_SUCCESS) {
-			anaLog("%s: no instance (%d)", paths[k], r);
-			continue;
+		int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 1 : 2;
+		if (want && strstr(p.deviceName, want))
+			score = 10;
+		if (score > bestScore) {
+			best = (int)i;
+			bestScore = score;
 		}
-		auto enumerate = (PFN_vkEnumeratePhysicalDevices)g(inst, "vkEnumeratePhysicalDevices");
-		auto properties = (PFN_vkGetPhysicalDeviceProperties)g(inst, "vkGetPhysicalDeviceProperties");
-		uint32_t np = 0;
-		enumerate(inst, &np, nullptr);
-		std::vector<VkPhysicalDevice> pds(np);
-		if (np && enumerate(inst, &np, pds.data()) < 0)
-			np = 0;
-		bool taken = false;
-		for (uint32_t i = 0; i < np; i++) {
-			VkPhysicalDeviceProperties p;
-			properties(pds[i], &p);
-			if (p.apiVersion < VK_API_VERSION_1_3)
-				continue;
-			int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 1 : 2;
-			if (want && strstr(p.deviceName, want))
-				score = 10;
-			if (score > bestScore) {
-				if (!taken && instance)
-					((PFN_vkDestroyInstance)gipa(instance, "vkDestroyInstance"))(instance, nullptr);
-				bestScore = score, phys = pds[i], instance = inst, gipa = g, taken = true, chosen = k;
-			}
-		}
-		if (!taken)
-			((PFN_vkDestroyInstance)g(inst, "vkDestroyInstance"))(inst, nullptr);
-		step("card");
 	}
-	if (bestScore < 0) {
-		why = drivers ? "no Vulkan 1.3 device" : anaRefused[0] ? std::string("no Vulkan driver: ") + anaRefused : "no Vulkan driver in " ANA_DRIVER_DIR;
+	if (best < 0) {
+		why = "no Vulkan 1.3 device";
 		return false;
 	}
-	driverPath = paths[chosen];
-	anaDriverId(paths[chosen], (const void *)gipa, driverId);
-	ANA_VK_INSTANCE_FUNCS(ANA_LOAD_I)
-#undef ANA_LOAD_I
+	phys = pds[best];
 	vkGetPhysicalDeviceProperties(phys, &props);
 	vkGetPhysicalDeviceMemoryProperties(phys, &memProps);
 
 	VkPhysicalDeviceSubgroupSizeControlProperties ssc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+	VkPhysicalDeviceExternalMemoryHostPropertiesEXT emh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+	ssc.pNext = &emh;
 	VkPhysicalDeviceMaintenance4Properties m4{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES, &ssc};
 	VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &m4};
 	subgroup = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &drv};
@@ -199,16 +174,14 @@ bool AnaVk::init(std::string &why)
 	vkGetPhysicalDeviceProperties2(phys, &p2);
 	minSubgroup = ssc.minSubgroupSize;
 	maxSubgroup = ssc.maxSubgroupSize;
-	bool stage32 = (ssc.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
 	maxBuffer = m4.maxBufferSize;
+	hostAlign = emh.minImportedHostPointerAlignment;
 	driverName = drv.driverName;
 
 	// robustness2: null descriptors for unbound textures (03 §10.4) and Metal's out-of-bounds texel reads (§10.3)
 	VkPhysicalDeviceRobustness2FeaturesEXT fr2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
-	bool hasHostMemory = false;
 	bool hasRobust2 = false, hasLocalRead = false, hasDivisor = false, hasLoopLayout = false, hasLoopState = false;
 	const char *prioExt = nullptr;
-	bool hasPush = false;
 	VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR fdv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_KHR};
 	VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR flr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
 	{
@@ -219,8 +192,6 @@ bool AnaVk::init(std::string &why)
 		for (auto &e : ex)
 			if (!strcmp(e.extensionName, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME))
 				hasRobust2 = true;
-			else if (!strcmp(e.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
-				hasPush = true;
 			else if (!strcmp(e.extensionName, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME))
 				hasLocalRead = true;
 			else if (!strcmp(e.extensionName, VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME))
@@ -231,16 +202,12 @@ bool AnaVk::init(std::string &why)
 				hasLoopState = true;
 			else if (!strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
 				memoryBudget = true;
-			else if (!strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
-				hasHostMemory = true;
-			else if (!strcmp(e.extensionName, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME))
-				stencilExport = true;
-			else if (!strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME))
-				barycentric = true;
 			else if (!strcmp(e.extensionName, VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME))
 				prioExt = VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME;
 			else if (!strcmp(e.extensionName, VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME) && !prioExt)
 				prioExt = VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME;
+			else if (!strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
+				hostImport = true;
 	}
 	fdv.pNext = hasRobust2 ? &fr2 : nullptr;
 	flr.pNext = hasDivisor ? (void *)&fdv : hasRobust2 ? (void *)&fr2 : nullptr;
@@ -271,18 +238,8 @@ bool AnaVk::init(std::string &why)
 	                                     localRead ? (void *)&elr : divisor ? (void *)&edv : hasRobust2 ? (void *)&er2 : nullptr};
 	e13.shaderZeroInitializeWorkgroupMemory = zeroInitWorkgroup = f13.shaderZeroInitializeWorkgroupMemory;
 	e13.subgroupSizeControl = subgroupSizeControl = f13.subgroupSizeControl;
-	// a reported size of 32 is no promise: Mesa's Intel driver reports 32 and runs 8 or 16 lanes unless a pipeline
-	// requires a size (pipeline.mm does). Without a way to be sure, SIMD-groups are emulated
-	simd32 = (minSubgroup == 32 && maxSubgroup == 32) || (subgroupSizeControl && stage32 && minSubgroup <= 32 && maxSubgroup >= 32);
-	// and with all we translate SIMD-group functions to: hasvk on Haswell has the size, but no arithmetic, and its compiler aborts on it
-	const VkSubgroupFeatureFlags simdOps = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT |
-	                                       VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
-	simd32 = simd32 && (subgroup.supportedOperations & simdOps) == simdOps && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT);
-	anaLog("SIMD-groups of 32: %s (subgroups of %u to %u, operations 0x%x, stages 0x%x)", simd32 ? "native" : "not native", minSubgroup, maxSubgroup,
-	       subgroup.supportedOperations, subgroup.supportedStages);
 	e13.computeFullSubgroups = fullSubgroups = f13.computeFullSubgroups;
 	e13.maintenance4 = f13.maintenance4;
-	e13.pipelineCreationCacheControl = cacheControl = f13.pipelineCreationCacheControl;
 	e13.synchronization2 = f13.synchronization2;
 	// T2: one dynamic rendering per render encoder, demote for discard_fragment (spec 04 §4.13)
 	e13.dynamicRendering = rendering = f13.dynamicRendering;
@@ -307,23 +264,11 @@ bool AnaVk::init(std::string &why)
 	e12.descriptorBindingStorageImageUpdateAfterBind = f12.descriptorBindingStorageImageUpdateAfterBind;
 	e12.descriptorBindingUpdateUnusedWhilePending = f12.descriptorBindingUpdateUnusedWhilePending;
 	e12.samplerMirrorClampToEdge = f12.samplerMirrorClampToEdge;
-	e12.shaderOutputLayer = layerOutput = f12.shaderOutputLayer;
-	e12.shaderOutputViewportIndex = viewportOutput = f12.shaderOutputViewportIndex;
-	e12.samplerFilterMinmax = minmaxFilter = f12.samplerFilterMinmax;
 	// handles that are not straight from an argument may differ per invocation (air2spv textures.cpp)
 	e12.shaderSampledImageArrayNonUniformIndexing = f12.shaderSampledImageArrayNonUniformIndexing;
 	e12.shaderStorageImageArrayNonUniformIndexing = f12.shaderStorageImageArrayNonUniformIndexing;
 	bindless = f12.runtimeDescriptorArray && f12.descriptorBindingPartiallyBound && f12.descriptorBindingSampledImageUpdateAfterBind &&
 	           f12.descriptorBindingStorageImageUpdateAfterBind && f12.descriptorBindingUpdateUnusedWhilePending;
-	// without descriptor indexing: fixed bindings (vk.h). ANATHEMA_METAL_FIXED_BINDINGS or the plist's FixedBindings: on any device, for tests
-	bool wantFixed = getenv("ANATHEMA_METAL_FIXED_BINDINGS");
-	if (CFPropertyListRef v = CFPreferencesCopyValue(CFSTR("FixedBindings"), CFSTR("/Library/Preferences/net.summyt.anathema.metal"),
-	                                                 kCFPreferencesAnyUser, kCFPreferencesCurrentHost)) {
-		wantFixed |= CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)v);
-		CFRelease(v);
-	}
-	fixedBindings = (!bindless || wantFixed) && hasPush && nullDescriptor;
-	if (fixedBindings) bindless = false;
 	bool texelBindless = f12.descriptorBindingUniformTexelBufferUpdateAfterBind && f12.descriptorBindingStorageTexelBufferUpdateAfterBind;
 	e12.descriptorBindingUniformTexelBufferUpdateAfterBind = f12.descriptorBindingUniformTexelBufferUpdateAfterBind;
 	e12.descriptorBindingStorageTexelBufferUpdateAfterBind = f12.descriptorBindingStorageTexelBufferUpdateAfterBind;
@@ -350,8 +295,6 @@ bool AnaVk::init(std::string &why)
 		e.fillModeNonSolid = h.fillModeNonSolid;
 		e.largePoints = h.largePoints;
 		e.multiViewport = h.multiViewport;
-		e.geometryShader = h.geometryShader; // for [[primitive_id]] in fragment functions, and [[barycentric_coord]] without its extension
-		e.shaderTessellationAndGeometryPointSize = h.shaderTessellationAndGeometryPointSize;
 		e.sampleRateShading = h.sampleRateShading;
 		e.samplerAnisotropy = h.samplerAnisotropy;
 		e.imageCubeArray = h.imageCubeArray;
@@ -363,8 +306,8 @@ bool AnaVk::init(std::string &why)
 		e.shaderStorageImageWriteWithoutFormat = h.shaderStorageImageWriteWithoutFormat;
 		e.shaderStorageImageReadWithoutFormat = h.shaderStorageImageReadWithoutFormat;
 		e.shaderImageGatherExtended = h.shaderImageGatherExtended;
-		// the processor too: the lavapipe we ship (mesa 26.3.1 with our patches) reads all of them (mtlref fmt.BC*); an older one crashed there
 		e.textureCompressionBC = h.textureCompressionBC;
+		e.textureCompressionASTC_LDR = h.textureCompressionASTC_LDR;
 		e.occlusionQueryPrecise = h.occlusionQueryPrecise;
 		e.alphaToOne = h.alphaToOne;
 		e.shaderResourceMinLod = h.shaderResourceMinLod;
@@ -406,45 +349,30 @@ bool AnaVk::init(std::string &why)
 		                        : !strcmp(getprogname(), "WindowServer") ? VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR : VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR;
 		if (prioExt && gp.globalPriority != VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR) qci.pNext = &gp;
 	}
-	VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR bary{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR};
-	if (barycentric) {
-		VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &bary};
-		vkGetPhysicalDeviceFeatures2(phys, &q);
-		barycentric = bary.fragmentShaderBarycentric;
-		bary.pNext = e2.pNext;
-		if (barycentric) e2.pNext = &bary;
-	}
 	VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2};
-	const char *devExts[10];
+	// the program's own pages, only where the "card" is this process itself: a real card would keep them wired, and no kernel part of
+	// ours counts such pages or watches how long they are used
+	if (props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) hostImport = false;
+	{
+		NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
+		if (!hostAlign || ([pl[@"HostImport"] isKindOfClass:[NSNumber class]] && ![pl[@"HostImport"] boolValue])) hostImport = false;
+	}
+	const char *devExts[7];
 	uint32_t nde = 0;
 	if (hasRobust2) devExts[nde++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
-	if (barycentric) devExts[nde++] = VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME;
-	if (fixedBindings) devExts[nde++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
-	if (stencilExport) devExts[nde++] = VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
 	if (localRead) devExts[nde++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
 	if (feedbackLoop) {
 		devExts[nde++] = VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME;
 		devExts[nde++] = VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME;
 	}
+	if (hostImport) devExts[nde++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
 	if (divisor) devExts[nde++] = VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
-	// the program's own pages, only where the "card" is this process itself: a real card would keep them wired, and no kernel part of
-	// ours counts such pages or watches how long they are used
-	hasHostMemory &= onProcessor();
-	if (hasHostMemory) { // and not where it is switched off: HostImport false in the settings file
-		NSNumber *on = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"][@"HostImport"];
-		if ([on isKindOfClass:[NSNumber class]] && !on.boolValue) {
-			hasHostMemory = false;
-			anaLog("client memory: HostImport is off: copied");
-		}
-	}
-	if (hasHostMemory) devExts[nde++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
-	// last, so the retry below can drop it again
-	if (qci.pNext) devExts[nde++] = prioExt;
 	dci.enabledExtensionCount = nde;
 	dci.ppEnabledExtensionNames = devExts;
+	if (qci.pNext) devExts[nde++] = prioExt;
 	dci.queueCreateInfoCount = 1;
 	dci.pQueueCreateInfos = &qci;
-	VkResult r = vkCreateDevice(phys, &dci, nullptr, &dev);
+	r = vkCreateDevice(phys, &dci, nullptr, &dev);
 	if (qci.pNext && (r == VK_ERROR_NOT_PERMITTED_KHR || r == VK_ERROR_INITIALIZATION_FAILED)) {
 		// a host that refuses the priority (it may need privileges there): the default queue rather than none
 		anaLog("queue priority %d refused by the driver (%d): default priority", (int)gp.globalPriority, (int)r);
@@ -453,17 +381,7 @@ bool AnaVk::init(std::string &why)
 		r = vkCreateDevice(phys, &dci, nullptr, &dev);
 	}
 	if (r == VK_SUCCESS && qci.pNext) globalPriority = gp.globalPriority;
-	step("device");
-	if (hasHostMemory) {
-		VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
-		VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &hp};
-		vkGetPhysicalDeviceProperties2(phys, &p2);
-		hostImport = hp.minImportedHostPointerAlignment;
-	}
 	anaLog("memory budget query: %s", memoryBudget ? "VK_EXT_memory_budget" : "none (heap size only)");
-	std::string enabled;
-	for (uint32_t i = 0; i < dci.enabledExtensionCount; i++) enabled += std::string(i ? " " : "") + devExts[i];
-	anaLog("device extensions enabled: %s", enabled.c_str());
 	anaLog("queue global priority: %s (%s)", qci.pNext ? (gp.globalPriority == VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR ? "high" : "low") : "default",
 	       prioExt ? prioExt : "no global priority extension");
 	if (r != VK_SUCCESS) {
@@ -550,30 +468,25 @@ bool AnaVk::init(std::string &why)
 				}
 			} else
 				anaLog("no nullDescriptor: unbound textures are undefined");
-			reserveSamplers();
+			VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+			si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+			si.maxLod = VK_LOD_CLAMP_NONE;
+			VkSampler ds = sampler(si);
+			for (uint32_t v = 0; v < ANA_SAMPLER_VARIANTS; v++) {
+				si.compareEnable = v % ANA_SAMPLER_UNCLAMPED == ANA_SAMPLER_COMPARE;
+				si.compareOp = VK_COMPARE_OP_NEVER;
+				writeSlot(2, v, VK_NULL_HANDLE, si.compareEnable ? sampler(si) : ds);
+			}
+			fixedSamplerGroups = std::min<uint32_t>(512, maxSamplers / ANA_SAMPLER_VARIANTS / 4);
+			slotNext[2] = ANA_SAMPLER_VARIANTS * (1 + fixedSamplerGroups);
 		}
 	}
-	if (fixedBindings) {
-		VkPhysicalDevicePushDescriptorPropertiesKHR pp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
-		VkPhysicalDeviceProperties2 pp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &pp};
-		vkGetPhysicalDeviceProperties2(phys, &pp2);
-		maxPush = pp.maxPushDescriptors;
-		maxSampled = kMaxSampled;
-		maxStorage = kMaxStorage;
-		maxSamplers = kMaxSamplers;
-		maxTexel = kMaxTexelBuffers;
-		const uint32_t sizes[5] = {maxSampled, maxStorage, maxSamplers, maxTexel, maxTexel};
-		for (int k = 0; k < 5; k++) slotTable[k].assign(sizes[k], Slot{});
-		// the same reserved slots as in the bindless set: 0 is nothing, sampler group 0 the default sampler
-		slotNext[0] = slotNext[1] = slotNext[3] = slotNext[4] = 1;
-		reserveSamplers();
-		anaLog("no descriptor indexing: textures and samplers have fixed bindings (%u at most in a pipeline)", maxPush);
-	} else if (!setLayout)
+	if (!setLayout)
 		anaLog("no bindless descriptor set (descriptor indexing missing): textures and samplers are unavailable");
 	VkPushConstantRange pcr{VK_SHADER_STAGE_ALL, 0, 16};
 	VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 	// set 1: input attachments for framebuffer fetch (only with local read; pipelines without fetch never bind it)
-	if ((setLayout || fixedBindings) && localRead) {
+	if (setLayout && localRead) {
 		VkDescriptorSetLayoutBinding fb[8];
 		for (uint32_t i = 0; i < 8; i++) fb[i] = {i, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 		VkDescriptorBindingFlags ff[8];
@@ -581,8 +494,7 @@ bool AnaVk::init(std::string &why)
 		VkDescriptorSetLayoutBindingFlagsCreateInfo ffi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
 		ffi.bindingCount = 8;
 		ffi.pBindingFlags = ff;
-		// partially bound is descriptor indexing's; without it (fixed bindings) the bindings a shader doesn't use needn't be set
-		VkDescriptorSetLayoutCreateInfo fli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, setLayout ? &ffi : nullptr};
+		VkDescriptorSetLayoutCreateInfo fli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &ffi};
 		fli.bindingCount = 8;
 		fli.pBindings = fb;
 		if (vkCreateDescriptorSetLayout(dev, &fli, nullptr, &fetchLayout) == VK_SUCCESS) {
@@ -607,28 +519,32 @@ bool AnaVk::init(std::string &why)
 	st.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
 	VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &st};
 	vkCreateSemaphore(dev, &sci, nullptr, &timeline);
-	step("objects");
-	anaLog("Vulkan device: %s (%s), subgroups %u..%u, shared memory type %d, private %d; ms: %s", props.deviceName,
-	       driverName.c_str(), minSubgroup, maxSubgroup, memShared, memPrivate, took.c_str());
+	anaLog("Vulkan device: %s (%s), subgroups %u..%u, shared memory type %d, private %d", props.deviceName,
+	       driverName.c_str(), minSubgroup, maxSubgroup, memShared, memPrivate);
 	return true;
 }
 
 // ---- pipeline compilation ----
 
 // The cache file: <the user's cache folder, confstr(_CS_DARWIN_USER_CACHE_DIR)>/net.summyt.anathema.metal/
-// <process>-<pipelineCacheUUID>.vkcache, mode 0600 in a folder of mode 0700. Owner, mode, access list and links of both are
-// checked (cacheDir, loadPipelineCache). Missing, foreign or damaged = an empty cache.
+// <process>-<pipelineCacheUUID>.vkcache, mode 0600 in a folder of mode 0700. Only that user (and root) can write it, and
+// only the process's own name is read: WindowServer's is _windowserver's. Missing, foreign or damaged = an empty cache.
 struct AnaCacheHeader {
 	char magic[8];
 	uint64_t size;
-	unsigned char sha256[CC_SHA256_DIGEST_LENGTH]; // of what follows the header
-	uint64_t warmed;
+	unsigned char sha256[CC_SHA256_DIGEST_LENGTH];
 };
-static const char kCacheMagic[8] = {'a', 'n', 'a', 'v', 'k', 'p', 'c', '2'};
+static const char kCacheMagic[8] = {'a', 'n', 'a', 'v', 'k', 'p', 'c', '1'};
 
-static std::string pipelineCacheName(AnaVk *vk)
+static std::string pipelineCachePath(AnaVk *vk)
 {
-	std::string p = std::string(getprogname()) + "-";
+	char dir[1024];
+	size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, dir, sizeof dir);
+	if (!n || n > sizeof dir)
+		return "";
+	std::string p = std::string(dir) + "net.summyt.anathema.metal";
+	mkdir(p.c_str(), 0700);
+	p += "/" + std::string(getprogname()) + "-";
 	char hex[3];
 	for (uint8_t b : vk->props.pipelineCacheUUID) {
 		snprintf(hex, sizeof hex, "%02x", b);
@@ -637,71 +553,18 @@ static std::string pipelineCacheName(AnaVk *vk)
 	return p + ".vkcache";
 }
 
-// Only WindowServer (its user, 88, runs nothing else) and root's programs keep a cache on disk. All others compile again at
-// each start: Maps, which makes the most pipelines of its own of the apps measured, 160 ms instead of 44.
-// What Apple's programs make is in the shared file of compiled pipelines (shared.mm). The job that makes that file must not take
-// anything from here.
-static bool keepsCache() { return (geteuid() == 88 || geteuid() == 0) && strcmp(getprogname(), ANA_SHADERJOB); }
-
-static bool hasAcl(int fd)
-{
-	acl_t a = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
-	acl_entry_t e;
-	bool some = a && !acl_get_entry(a, ACL_FIRST_ENTRY, &e);
-	if (a) acl_free(a);
-	return some;
-}
-
-// The folder, or -1. One that is there already may be anybody's work: it has to be a real folder of our own user, and
-// if others may enter or write it, that is taken away. All files are then named from this descriptor.
-static int cacheDir(std::string &path)
-{
-	char dir[1024];
-	size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, dir, sizeof dir);
-	if (getenv("ANATHEMA_METAL_NO_PIPELINE_CACHE") || !n || n > sizeof dir)
-		return -1;
-	path = std::string(dir) + "net.summyt.anathema.metal";
-	if (!keepsCache()) {
-		path = "none for this program";
-		return -1;
-	}
-	mkdir(path.c_str(), 0700);
-	int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-	struct stat st;
-	if (fd >= 0 && !fstat(fd, &st) && st.st_uid == geteuid()) {
-		bool ok = !(st.st_mode & 077) || !fchmod(fd, 0700);
-		if (ok && hasAcl(fd)) {
-			acl_t none = acl_init(0);
-			ok = none && !acl_set_fd_np(fd, none, ACL_TYPE_EXTENDED) && !hasAcl(fd);
-			if (none) acl_free(none);
-		}
-		if (ok)
-			return fd;
-	}
-	if (fd >= 0) close(fd);
-	path += ": not a folder of our own";
-	return -1;
-}
-
 void AnaVk::loadPipelineCache()
 {
-	if (!keepsCache()) return; // no cache object either: it would keep the driver's intermediate code of every shader for as long as the program runs
 	std::vector<char> data;
-	std::string path, name = pipelineCacheName(this);
-	int dir = cacheDir(path);
-	// only a file of our own user that nobody else can get at, under this one name (O_NONBLOCK: a pipe must not hold us up)
-	int fd = dir < 0 ? -1 : openat(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	std::string path = pipelineCachePath(this);
+	// only a file of our own user that nobody else may write: its contents go to the driver
+	int fd = path.empty() || getenv("ANATHEMA_METAL_NO_PIPELINE_CACHE") ? -1 : open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 	struct stat st;
-	if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 077) && st.st_nlink == 1 &&
-	    !hasAcl(fd) && st.st_size > 32 && st.st_size < (256 << 20)) {
+	if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 022) && st.st_size > 32 && st.st_size < (256 << 20)) {
 		data.resize((size_t)st.st_size);
 		if (read(fd, data.data(), data.size()) != (ssize_t)data.size()) data.clear();
 	}
 	if (fd >= 0) close(fd);
-	if (dir >= 0) {
-		close(dir);
-		path += "/" + name;
-	}
 	// the driver only checks its own header: a damaged or cut-off file must not get that far
 	if (!data.empty()) {
 		AnaCacheHeader h;
@@ -712,10 +575,8 @@ void AnaVk::loadPipelineCache()
 			CC_SHA256(data.data() + sizeof h, (CC_LONG)h.size, d);
 			ok = !memcmp(d, h.sha256, sizeof d);
 		}
-		if (ok) {
+		if (ok)
 			data.erase(data.begin(), data.begin() + sizeof h);
-			warmed = h.warmed;
-		}
 		else {
 			anaLog("pipeline cache ignored: not ours, cut off or damaged (%s)", path.c_str());
 			data.clear();
@@ -730,13 +591,14 @@ void AnaVk::loadPipelineCache()
 		ci.pInitialData = nullptr;
 		r = vkCreatePipelineCache(dev, &ci, nullptr, &pipelineCache);
 	}
-	anaLog("pipeline cache: %zu bytes from the last run (%s)", data.size(), path.c_str());
+	anaLog("pipeline cache: %zu KiB from the last run (%s)", data.size() / 1024, path.c_str());
 }
 
 void AnaVk::savePipelineCache()
 {
+	std::string path = pipelineCachePath(this);
 	size_t n = 0;
-	if (!keepsCache() || !pipelineCache || lost ||
+	if (path.empty() || getenv("ANATHEMA_METAL_NO_PIPELINE_CACHE") || !pipelineCache || lost ||
 	    vkGetPipelineCacheData(dev, pipelineCache, &n, nullptr) != VK_SUCCESS || !n)
 		return;
 	std::vector<char> data(n);
@@ -744,29 +606,22 @@ void AnaVk::savePipelineCache()
 		return;
 	static std::mutex one; // compiler threads may finish together
 	std::lock_guard<std::mutex> g(one);
-	std::string path, name = pipelineCacheName(this), tmp = name + "." + std::to_string(getpid());
-	int dir = cacheDir(path);
-	if (dir < 0)
-		return;
-	unlinkat(dir, tmp.c_str(), 0); // left by an earlier process of this number
-	int fd = openat(dir, tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	std::string tmp = path + "." + std::to_string(getpid());
+	int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd < 0) {
-		anaLog("pipeline cache not saved: %s/%s: %s", path.c_str(), tmp.c_str(), strerror(errno));
-		close(dir);
+		anaLog("pipeline cache not saved: %s: %s", tmp.c_str(), strerror(errno));
 		return;
 	}
 	AnaCacheHeader h;
 	memcpy(h.magic, kCacheMagic, sizeof h.magic);
 	h.size = n;
-	h.warmed = warmed;
 	CC_SHA256(data.data(), (CC_LONG)n, h.sha256);
 	bool ok = write(fd, &h, sizeof h) == (ssize_t)sizeof h && write(fd, data.data(), n) == (ssize_t)n;
 	close(fd);
-	if (!ok || renameat(dir, tmp.c_str(), dir, name.c_str()))
-		unlinkat(dir, tmp.c_str(), 0);
+	if (!ok || rename(tmp.c_str(), path.c_str()))
+		unlink(tmp.c_str());
 	else
-		anaLog("pipeline cache saved: %zu bytes", n);
-	close(dir);
+		anaLog("pipeline cache saved: %zu KiB", n / 1024);
 }
 
 struct AnaCompiler { // never destroyed: its threads wait for work as long as the process lives
@@ -777,8 +632,6 @@ struct AnaCompiler { // never destroyed: its threads wait for work as long as th
 	bool dirty = false; // compiled something since the cache was last saved
 };
 static thread_local bool tCompilerThread;
-
-void AnaVk::compileHere(bool on) { tCompilerThread = on; }
 
 VkResult AnaVk::compile(const std::function<VkResult()> &create, const char *name)
 {
@@ -836,172 +689,6 @@ VkResult AnaVk::compile(const std::function<VkResult()> &create, const char *nam
 	c->work.notify_one();
 	c->done.wait(g, [&] { return finished; });
 	return r;
-}
-
-// The same with a limit, and a list of what the driver refused (vk.h): devices with fixed bindings
-std::string AnaVk::pipelineKey(std::initializer_list<std::pair<const void *, size_t>> parts)
-{
-	CC_SHA256_CTX c;
-	CC_SHA256_Init(&c);
-	for (auto &p : parts) {
-		uint64_t n = p.second;
-		CC_SHA256_Update(&c, &n, sizeof n);
-		CC_SHA256_Update(&c, p.first, (CC_LONG)p.second);
-	}
-	std::string k(CC_SHA256_DIGEST_LENGTH, 0);
-	CC_SHA256_Final((unsigned char *)&k[0], &c);
-	return k;
-}
-
-// Refused pipelines: the keys, one after the other, beside the pipeline cache (whose name has the driver's UUID in it).
-struct AnaRefused {
-	std::mutex m;
-	std::set<std::string> now, kept; // this process; in the file
-	std::string name; // in the cache folder; empty: nothing is kept
-};
-static const size_t kMaxRefused = 1024;
-
-static AnaRefused *refusedPipelines(AnaVk *vk)
-{
-	static AnaRefused *r = [vk] {
-		AnaRefused *n = new AnaRefused;
-		std::string path;
-		int dir = cacheDir(path);
-		if (dir < 0)
-			return n;
-		n->name = pipelineCacheName(vk) + ".refused";
-		path += "/" + n->name;
-		int fd = openat(dir, n->name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-		close(dir);
-		struct stat st;
-		if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 077) && st.st_nlink == 1 && !hasAcl(fd)) {
-			std::string k(CC_SHA256_DIGEST_LENGTH, 0);
-			while (n->kept.size() < kMaxRefused && read(fd, &k[0], k.size()) == (ssize_t)k.size()) n->kept.insert(k);
-		}
-		if (fd >= 0) close(fd);
-		if (!n->kept.empty()) anaLog("%zu pipelines this driver refused before are not tried again (%s)", n->kept.size(), path.c_str());
-		return n;
-	}();
-	return r;
-}
-
-VkResult AnaVk::compileLimited(CompileFn create, const std::string &name, const std::string &key, VkPipeline *out, std::function<void(VkPipeline)> late)
-{
-	static AnaCompiler *c = new AnaCompiler;
-	static const double limit = [] {
-		NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
-		if (const char *e = getenv("ANATHEMA_METAL_COMPILE_SECONDS")) return atof(e);
-		return [pl[@"CompileSeconds"] isKindOfClass:[NSNumber class]] ? [pl[@"CompileSeconds"] doubleValue] : 120.;
-	}();
-	AnaRefused *refused = refusedPipelines(this);
-	*out = VK_NULL_HANDLE;
-	{
-		std::lock_guard<std::mutex> g(refused->m);
-		if (refused->now.count(key) || refused->kept.count(key))
-			return VK_ERROR_UNKNOWN;
-	}
-	auto timed = [this, create, name, key, refused](VkPipeline *p) {
-		uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-		++compiling;
-		static const char *refuse = getenv("ANATHEMA_METAL_TEST_REFUSE"); // tests: part of a pipeline's name
-		VkResult r = refuse && name.find(refuse) != std::string::npos ? VK_ERROR_UNKNOWN : create(p);
-		--compiling;
-		uint64_t ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1000000;
-		if (r != VK_SUCCESS)
-			anaLog("pipeline %s refused by the driver after %llu ms: %d", name.c_str(), (unsigned long long)ms, r);
-		else if (ms >= 100)
-			anaLog("pipeline %s compiled in %llu ms", name.c_str(), (unsigned long long)ms);
-		if (r == VK_ERROR_UNKNOWN || (r != VK_SUCCESS && r != VK_ERROR_DEVICE_LOST && ms >= 1000)) {
-			std::lock_guard<std::mutex> g(refused->m);
-			refused->now.insert(key);
-			if (r == VK_ERROR_UNKNOWN && !refused->name.empty() && refused->kept.size() < kMaxRefused && refused->kept.insert(key).second) {
-				std::string path;
-				int dir = cacheDir(path), fd = dir < 0 ? -1 : openat(dir, refused->name.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
-				if (fd >= 0) {
-					if (write(fd, key.data(), key.size()) != (ssize_t)key.size()) unlinkat(dir, refused->name.c_str(), 0);
-					close(fd);
-				}
-				if (dir >= 0) close(dir);
-			}
-		}
-		return r;
-	};
-	if (tCompilerThread)
-		return timed(out);
-	struct Job {
-		VkResult r = VK_ERROR_UNKNOWN;
-		VkPipeline p = VK_NULL_HANDLE;
-		bool finished = false, abandoned = false;
-	};
-	auto job = std::make_shared<Job>();
-	std::unique_lock<std::mutex> g(c->m);
-	c->q.push_back([job, timed, late] {
-		VkPipeline p = VK_NULL_HANDLE;
-		VkResult x = timed(&p);
-		std::unique_lock<std::mutex> g2(c->m);
-		job->r = x;
-		job->p = p;
-		job->finished = true;
-		c->dirty = true;
-		c->done.notify_all();
-		bool abandoned = job->abandoned;
-		g2.unlock();
-		if (abandoned && x == VK_SUCCESS) late(p);
-	});
-	if (c->idle < c->q.size() && c->threads < 4) {
-		c->threads++;
-		std::thread([this] {
-			pthread_setname_np("anametal compiler");
-			tCompilerThread = true;
-			std::unique_lock<std::mutex> l(c->m);
-			for (;;) {
-				c->idle++;
-				bool got = c->work.wait_for(l, std::chrono::seconds(1), [] { return !c->q.empty(); });
-				c->idle--;
-				if (got) {
-					auto job = std::move(c->q.front());
-					c->q.pop_front();
-					l.unlock();
-					uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-					job();
-					job = nullptr; // what it owns may be the last reference to a pipeline object
-					if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 > 1000000000ull)
-						savePipelineCache(); // worth keeping even if the process ends right after
-					l.lock();
-				} else if (c->dirty) { // quiet for a while: keep what was compiled for the next run
-					c->dirty = false;
-					l.unlock();
-					savePipelineCache();
-					l.lock();
-				}
-			}
-		}).detach();
-	}
-	c->work.notify_one();
-	if (!c->done.wait_for(g, std::chrono::duration<double>(limit), [&] { return job->finished; })) {
-		job->abandoned = true;
-		anaLog("pipeline %s: not compiled within %.0f s, drawn without it until it is", name.c_str(), limit);
-		return VK_TIMEOUT;
-	}
-	*out = job->p;
-	return job->r;
-}
-
-__attribute__((target("sse4.1"))) void AnaVk::readMapped(void *to, const void *from, size_t n)
-{
-	uint8_t *d = (uint8_t *)to;
-	const uint8_t *s = (const uint8_t *)from;
-	const size_t head = std::min(n, (size_t)(-(uintptr_t)s & 63));
-	memcpy(d, s, head);
-	d += head, s += head, n -= head;
-	_mm_mfence(); // a line fetched before the GPU's work was seen as done must not answer
-	for (; n >= 64; n -= 64, s += 64, d += 64) {
-		__m128i a = _mm_stream_load_si128((__m128i *)s), b = _mm_stream_load_si128((__m128i *)(s + 16)),
-		        c = _mm_stream_load_si128((__m128i *)(s + 32)), e = _mm_stream_load_si128((__m128i *)(s + 48));
-		_mm_storeu_si128((__m128i *)d, a), _mm_storeu_si128((__m128i *)(d + 16), b);
-		_mm_storeu_si128((__m128i *)(d + 32), c), _mm_storeu_si128((__m128i *)(d + 48), e);
-	}
-	memcpy(d, s, n);
 }
 
 uint64_t AnaVk::zeroAddr()
@@ -1067,13 +754,7 @@ bool AnaVk::subAlloc(uint32_t type, const VkMemoryRequirements &req, bool host, 
 		g.lock();
 	}
 	for (int pass = 0; pass < 2; pass++) {
-		for (AnaBlock *b : blocks[type]) {
-			// where private and shared memory are the same type (integrated cards, the processor's driver) a private buffer may have
-			// made this block, without a CPU pointer: a shared one got NULL as its contents and crashed on it
-			if (host && !b->map && vkMapMemory(dev, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map) != VK_SUCCESS) {
-				b->map = nullptr;
-				continue;
-			}
+		for (AnaBlock *b : blocks[type])
 			for (auto it = b->holes.begin(); it != b->holes.end(); ++it) {
 				uint64_t off = (it->first + align - 1) & ~(align - 1), end = it->first + it->second;
 				if (off + size > end) continue;
@@ -1089,7 +770,6 @@ bool AnaVk::subAlloc(uint32_t type, const VkMemoryRequirements &req, bool host, 
 				out.charged = size;
 				return true;
 			}
-		}
 		if (pass) break;
 		// a new block: allocated and (host) mapped once for its life
 		VkMemoryAllocateFlagsInfo fl{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
@@ -1151,10 +831,12 @@ void AnaVk::subFree(AnaAlloc &a)
 	}
 }
 
-static const VkBufferUsageFlags kBufferUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-	VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+static constexpr VkBufferUsageFlags kBufferUsage =
+	VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+	VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
 	VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | // any MTLBuffer may feed vertex input
 	VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT; // or back a texture buffer
+
 bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 {
 	out = AnaAlloc();
@@ -1196,9 +878,6 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 			vkGetPhysicalDeviceMemoryProperties2(phys, &mp);
 			// keep 1/16 of the budget free for the driver and everyone else
 			uint64_t left = mb.heapBudget[heap] > mb.heapUsage[heap] ? mb.heapBudget[heap] - mb.heapUsage[heap] : 0;
-			// lavapipe's budget is the memory that is free now, and it calls everyone else's memory our usage: with more than half
-			// of the machine in use nothing would be left
-			if (onProcessor()) left = mb.heapBudget[heap];
 			over = req.size + mb.heapBudget[heap] / 16 > left;
 			if (over) anaLog("alloc %llu MiB: the driver's budget has %llu MiB left of %llu", (unsigned long long)(req.size >> 20),
 			                 (unsigned long long)(left >> 20), (unsigned long long)(mb.heapBudget[heap] >> 20));
@@ -1218,14 +897,7 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	if (sub) {
 		{
 			ANA_STEP("alloc: vkBindBufferMemory (sub)");
-			sub = vkBindBufferMemory(dev, out.buf, out.mem, out.blockOff) == VK_SUCCESS;
-		}
-		if (!sub) {
-			vkDestroyBuffer(dev, out.buf, nullptr);
-			subFree(out);
-			out = AnaAlloc();
-			if (why) *why = "vkBindBufferMemory";
-			return false;
+			vkBindBufferMemory(dev, out.buf, out.mem, out.blockOff);
 		}
 		VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
 		da.buffer = out.buf;
@@ -1254,15 +926,15 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 		if (why) *why = "out of memory";
 		return false;
 	}
-	const bool bound = vkBindBufferMemory(dev, out.buf, out.mem, 0) == VK_SUCCESS;
-	bool mapped = bound;
-	if (host && bound) {
+	vkBindBufferMemory(dev, out.buf, out.mem, 0);
+	bool mapped = true;
+	if (host) {
 		ANA_STEP("alloc: vkMapMemory (own)");
 		mapped = vkMapMemory(dev, out.mem, 0, VK_WHOLE_SIZE, 0, &out.map) == VK_SUCCESS;
 	}
 	if (!mapped) {
 		free(out);
-		if (why) *why = bound ? "vkMapMemory" : "vkBindBufferMemory";
+		if (why) *why = "vkMapMemory";
 		return false;
 	}
 	VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
@@ -1277,64 +949,47 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	return true;
 }
 
-// The program's memory as a buffer, for newBufferWithBytesNoCopy. False where the driver can't or won't: then its pages are
-// copied (buffer.mm). Not counted against the heap: the program has the memory already
-bool AnaVk::importHost(void *p, uint64_t size, AnaAlloc &out)
+bool AnaVk::importHost(const void *p, uint64_t size, AnaAlloc &out, uint64_t *off)
 {
 	out = AnaAlloc();
-	// a driver that refused the first 64 refuses every time: not asked for ever
-	if (!hostImport || !size || ((uintptr_t)p | size) & (hostImport - 1) || !vkGetMemoryHostPointerPropertiesEXT || (!hostMade && hostFailed >= 64))
+	// a kernel driver without it refuses every time: not asked for ever
+	if (!hostImport || !size || (!hostMade && hostFailed >= 64))
 		return false;
-	const char *no = getenv("ANATHEMA_METAL_NO_IMPORT"); // "refuse": as if the driver had said no, for tests; anything else: not asked
-	const bool refuse = no && !strcmp(no, "refuse");
-	if (no && !refuse) return false;
-	auto refused = [&] {
-		const uint32_t k = ++hostFailed;
-		if ((k & (k - 1)) == 0)
-			anaLog("client memory: %u times not taken by the driver (%llu KiB): copied%s", k, (unsigned long long)(size >> 10), k == 64 && !hostMade ? ", not asked again" : "");
-		return false;
-	};
+	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	const uint64_t start = (uint64_t)p & ~(hostAlign - 1), len = (((uint64_t)p + size + hostAlign - 1) & ~(hostAlign - 1)) - start;
+	const VkExternalMemoryHandleTypeFlagBits ht = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
 	VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-	if (vkGetMemoryHostPointerPropertiesEXT(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, p, &hp) != VK_SUCCESS)
+	if (vkGetMemoryHostPointerPropertiesEXT(dev, ht, (void *)start, &hp) != VK_SUCCESS)
 		return false;
-	VkExternalMemoryBufferCreateInfo ext{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-	ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-	VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ext};
-	bi.size = size;
+	VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, (VkExternalMemoryHandleTypeFlags)ht};
+	VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &eb};
+	bi.size = len;
 	bi.usage = kBufferUsage;
 	if (vkCreateBuffer(dev, &bi, nullptr, &out.buf) != VK_SUCCESS)
 		return false;
 	VkMemoryRequirements req;
 	vkGetBufferMemoryRequirements(dev, out.buf, &req);
-	int type = -1;
-	for (uint32_t i = 0; i < memProps.memoryTypeCount && type < 0; i++)
-		if (req.memoryTypeBits & hp.memoryTypeBits & (1u << i))
-			type = (int)i;
-	VkMemoryAllocateFlagsInfo fl{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
-	fl.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-	VkImportMemoryHostPointerInfoEXT im{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, &fl};
-	im.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-	im.pHostPointer = p;
-	VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &im};
-	ai.allocationSize = size;
-	ai.memoryTypeIndex = (uint32_t)std::max(type, 0);
-	if (refuse || type < 0 || req.size > size || vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS) {
-		out.mem = VK_NULL_HANDLE;
-		free(out);
-		return refused();
+	const uint32_t types = req.memoryTypeBits & hp.memoryTypeBits;
+	VkImportMemoryHostPointerInfoEXT ih{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, ht, (void *)start};
+	VkMemoryAllocateFlagsInfo fl{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, &ih, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+	VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fl, len, types ? (uint32_t)__builtin_ctz(types) : 0};
+	if (!types || req.size > len || vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS || vkBindBufferMemory(dev, out.buf, out.mem, 0) != VK_SUCCESS) {
+		vkDestroyBuffer(dev, out.buf, nullptr);
+		if (out.mem) vkFreeMemory(dev, out.mem, nullptr);
+		out = AnaAlloc();
+		const uint32_t k = ++hostFailed;
+		if ((k & (k - 1)) == 0)
+			anaLog("client memory: %u times not taken by the driver (%llu KiB at %#llx): copied", k, (unsigned long long)(len >> 10), (unsigned long long)start);
+		return false;
 	}
-	VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
-	da.buffer = out.buf;
-	if (vkBindBufferMemory(dev, out.buf, out.mem, 0) != VK_SUCCESS || !(out.addr = vkGetBufferDeviceAddress(dev, &da)) || out.addr & 15) {
-		free(out);
-		return refused();
-	}
+	VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, out.buf};
+	*off = (uint64_t)p - start;
+	out.addr = vkGetBufferDeviceAddress(dev, &da);
+	out.size = len;
 	const uint32_t k = ++hostMade;
-	if ((k & (k - 1)) == 0) anaLog("client memory: %u times used in place (%llu KiB)", k, (unsigned long long)(size >> 10));
-	out.map = p;
-	out.size = size;
-	out.host = true;
-	out.heap = memProps.memoryTypes[type].heapIndex;
+	if ((k & (k - 1)) == 0)
+		anaLog("client memory: %u times used in place; this one %llu KiB in %.2f ms", k, (unsigned long long)(len >> 10),
+		       (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6);
 	return true;
 }
 
@@ -1364,7 +1019,6 @@ uint64_t AnaVk::submit(VkCommandBuffer cb)
 	if (lost)
 		return 0;
 	uint64_t v = ++timelineNext;
-	if (processorOnly) gLastWork = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	VkTimelineSemaphoreSubmitInfo ts{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
 	ts.signalSemaphoreValueCount = 1;
 	ts.pSignalSemaphoreValues = &v;
@@ -1488,221 +1142,85 @@ VkCommandPool AnaVk::takePool()
 	return p;
 }
 
-// A command buffer that once ran out of memory while it was recorded stays broken in some drivers (Mesa's anv and hasvk set its state
-// only when it is made, not at a reset): its pool goes, or the same picture would be missing again and again.
-void AnaVk::givePool(VkCommandPool p, bool spoilt)
+void AnaVk::givePool(VkCommandPool p)
 {
-	if (!spoilt && vkResetCommandPool(dev, p, 0) == VK_SUCCESS) { // its command buffers stay allocated, ready to be recorded again
-		std::lock_guard<std::mutex> g(poolLock);
-		poolBuffers[p].used = 0;
-		pools.push_back(p);
-		return;
-	}
-	{
-		std::lock_guard<std::mutex> g(poolLock);
-		poolBuffers.erase(p);
-	}
-	vkDestroyCommandPool(dev, p, nullptr);
+	vkResetCommandPool(dev, p, 0);
+	std::lock_guard<std::mutex> g(poolLock);
+	poolBuffers[p].used = 0;
+	pools.push_back(p);
 }
 
-// A pool's command buffers live until the pool is destroyed or they are freed; resetting it doesn't do that. So they are used
-// again: with a new one each time, every command buffer a program ever made stayed in memory and each reset walked all of them
-// (r2test cbleak, 2026-12-24: 20,000 small ones cost 211 MB).
-VkCommandBuffer AnaVk::commandBuffer(VkCommandPool p)
+VkCommandBuffer AnaVk::takeCommandBuffer(VkCommandPool p)
 {
 	{
 		std::lock_guard<std::mutex> g(poolLock);
 		PoolBuffers &b = poolBuffers[p];
-		if (b.used < b.all.size())
-			return b.all[b.used++];
+		if (b.used < b.all.size()) return b.all[b.used++];
 	}
 	VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
 	ai.commandPool = p;
 	ai.commandBufferCount = 1;
 	VkCommandBuffer cb = VK_NULL_HANDLE;
-	VkResult r = vkAllocateCommandBuffers(dev, &ai, &cb);
-	if (r != VK_SUCCESS) {
-		anaLog("no command buffer from the driver: VkResult %d", (int)r);
-		return VK_NULL_HANDLE;
+	if (vkAllocateCommandBuffers(dev, &ai, &cb) == VK_SUCCESS) {
+		std::lock_guard<std::mutex> g(poolLock);
+		PoolBuffers &b = poolBuffers[p];
+		b.all.push_back(cb);
+		b.used = b.all.size();
 	}
-	std::lock_guard<std::mutex> g(poolLock);
-	PoolBuffers &b = poolBuffers[p];
-	b.all.push_back(cb);
-	b.used++;
 	return cb;
 }
 
-static uint64_t submitOnce(AnaVk *vk, VkCommandPool pool, const std::function<void(VkCommandBuffer)> &rec)
+uint64_t AnaVk::later(const std::function<void(VkCommandBuffer)> &rec)
 {
-	VkCommandBuffer cb = vk->commandBuffer(pool);
-	if (!cb)
-		return 0;
+	std::vector<VkCommandPool> done;
+	{
+		std::lock_guard<std::mutex> g(poolLock);
+		const uint64_t c = unwaited.empty() ? 0 : completed();
+		for (size_t i = 0; i < unwaited.size();)
+			if (unwaited[i].first <= c) {
+				done.push_back(unwaited[i].second);
+				unwaited[i] = unwaited.back();
+				unwaited.pop_back();
+			} else
+				i++;
+	}
+	for (VkCommandPool p : done) givePool(p);
+	VkCommandPool pool = takePool();
+	VkCommandBuffer cb = takeCommandBuffer(pool);
 	VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	if (vk->vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS)
-		return 0;
+	vkBeginCommandBuffer(cb, &bi);
 	rec(cb);
-	return vk->vkEndCommandBuffer(cb) == VK_SUCCESS ? vk->submit(cb) : 0;
+	vkEndCommandBuffer(cb);
+	const uint64_t v = submit(cb);
+	if (!v) {
+		givePool(pool);
+		return 0;
+	}
+	std::lock_guard<std::mutex> g(poolLock);
+	unwaited.push_back({v, pool});
+	return v;
 }
 
 bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
 {
-	VkCommandPool pool = takePool();
-	uint64_t v = submitOnce(this, pool, rec);
-	bool ok = v && wait(v);
-	givePool(pool, !v);
-	return ok;
-}
-
-bool AnaVk::later(const std::function<void(VkCommandBuffer)> &rec, std::shared_ptr<void> keep)
-{
-	collectLater();
-	VkCommandPool pool = takePool();
-	uint64_t v = submitOnce(this, pool, rec);
-	if (!v) {
-		givePool(pool, true);
-		return false;
-	}
-	std::lock_guard<std::mutex> g(laterLock);
-	laters.push_back({v, pool, std::move(keep)});
-	return true;
-}
-
-void AnaVk::collectLater()
-{
-	std::vector<Later> done;
-	{
-		std::lock_guard<std::mutex> g(laterLock);
-		if (laters.empty()) return;
-		const uint64_t c = completed();
-		auto it = std::stable_partition(laters.begin(), laters.end(), [&](const Later &l) { return l.value > c; });
-		std::move(it, laters.end(), std::back_inserter(done));
-		laters.erase(it, laters.end());
-	}
-	for (auto &l : done) givePool(l.pool); // (what they kept goes outside the lock)
+	const uint64_t v = later(rec);
+	return v && wait(v);
 }
 
 // ---- bindless descriptor slots ----
 
-// sampler group 0, the default sampler (03 §11.4), and the groups kept for constexpr samplers
-void AnaVk::reserveSamplers()
-{
-	VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-	si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-	si.maxLod = VK_LOD_CLAMP_NONE;
-	VkSampler ds = sampler(si);
-	for (uint32_t v = 0; v < ANA_SAMPLER_VARIANTS; v++) {
-		si.compareEnable = v % ANA_SAMPLER_UNCLAMPED == ANA_SAMPLER_COMPARE;
-		si.compareOp = VK_COMPARE_OP_NEVER;
-		writeSlot(2, v, VK_NULL_HANDLE, si.compareEnable ? sampler(si) : ds);
-	}
-	fixedSamplerGroups = std::min<uint32_t>(512, maxSamplers / ANA_SAMPLER_VARIANTS / 4);
-	slotNext[2] = ANA_SAMPLER_VARIANTS * (1 + fixedSamplerGroups);
-}
-
-static VkDescriptorType descriptorType(air2spv::Binding::Kind k)
-{
-	static const VkDescriptorType t[] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
-	                                     VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER};
-	return t[k];
-}
-
-VkPipelineLayout AnaVk::layoutFor(const std::vector<air2spv::Binding> &vs, const std::vector<air2spv::Binding> &fs)
-{
-	if (!fixedBindings)
-		return layout;
-	std::vector<VkDescriptorSetLayoutBinding> b;
-	std::string key;
-	for (auto *v : {&vs, &fs})
-		for (auto &x : *v) {
-			b.push_back({x.binding, descriptorType(x.kind), 1, VK_SHADER_STAGE_ALL, nullptr});
-			key += (char)('0' + x.kind);
-		}
-	if (b.size() > maxPush) {
-		anaLog("a pipeline with %zu textures and samplers, the device can push %u", b.size(), maxPush);
-		return VK_NULL_HANDLE;
-	}
-	std::lock_guard<std::mutex> g(layoutLock);
-	auto it = layouts.find(key);
-	if (it != layouts.end())
-		return it->second;
-	VkDescriptorSetLayoutCreateInfo di{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-	di.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-	di.bindingCount = (uint32_t)b.size();
-	di.pBindings = b.data();
-	VkDescriptorSetLayout sets[2] = {VK_NULL_HANDLE, fetchLayout};
-	VkPipelineLayout l = VK_NULL_HANDLE;
-	if (vkCreateDescriptorSetLayout(dev, &di, nullptr, &sets[0]) != VK_SUCCESS)
-		return VK_NULL_HANDLE;
-	VkPushConstantRange pcr{VK_SHADER_STAGE_ALL, 0, 16};
-	VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-	li.setLayoutCount = fetchLayout ? 2 : 1;
-	li.pSetLayouts = sets;
-	li.pushConstantRangeCount = 1;
-	li.pPushConstantRanges = &pcr;
-	if (vkCreatePipelineLayout(dev, &li, nullptr, &l) != VK_SUCCESS)
-		return VK_NULL_HANDLE;
-	return layouts[key] = l;
-}
-
-// what the argument blocks' handles mean (abi.h), looked up here instead of in the shader
-void AnaVk::pushBindings(VkCommandBuffer cb, VkPipelineBindPoint point, VkPipelineLayout l, const StageBindings *stages, int count)
-{
-	std::vector<VkDescriptorImageInfo> ii(maxPush);
-	std::vector<VkBufferView> bv(maxPush);
-	std::vector<VkWriteDescriptorSet> w;
-	{
-		std::lock_guard<std::mutex> g(slotLock);
-		for (int s = 0; s < count; s++)
-			for (const air2spv::Binding &x : *stages[s].bindings) {
-				const ana_args &a = *stages[s].args;
-				const bool bound = x.kind == air2spv::Binding::Sampler || x.index < ANA_MAX_TEXTURES;
-				uint32_t slot = 0;
-				switch (x.kind) {
-				case air2spv::Binding::Sampled:
-				case air2spv::Binding::UniformTexel:
-					slot = bound ? a.texture[x.index] : 0;
-					break;
-				case air2spv::Binding::StorageTexel:
-					slot = bound ? a.texture_storage[x.index] : 0;
-					break;
-				case air2spv::Binding::Storage: {
-					const uint32_t t = bound ? a.texture_storage[x.index] : 0;
-					if ((t & ANA_STORAGE_INDEX) && x.level <= ((t >> ANA_STORAGE_LEVELS_SHIFT) & 15)) slot = (t & ANA_STORAGE_INDEX) + x.level;
-					break;
-				}
-				case air2spv::Binding::Sampler:
-					slot = ((x.defaultSampler ? 0 : x.constSampler ? (*stages[s].constSamplers)[x.index] : a.sampler[x.index]) & ~ANA_SAMPLER_FLAGS) + x.variant;
-					break;
-				}
-				const size_t n = w.size();
-				const Slot e = slot < slotTable[x.kind].size() ? slotTable[x.kind][slot] : Slot{};
-				ii[n] = {e.sampler, e.view, e.view ? e.layout : VK_IMAGE_LAYOUT_GENERAL};
-				bv[n] = e.texels;
-				VkWriteDescriptorSet d{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-				d.dstBinding = x.binding;
-				d.descriptorCount = 1;
-				d.descriptorType = descriptorType(x.kind);
-				d.pImageInfo = &ii[n];
-				d.pTexelBufferView = &bv[n];
-				w.push_back(d);
-			}
-	}
-	if (!w.empty())
-		vkCmdPushDescriptorSetKHR(cb, point, l, 0, (uint32_t)w.size(), w.data());
-}
-
-uint32_t AnaVk::takeSlot(int kind, uint32_t count)
+uint32_t AnaVk::takeSlot(int kind)
 {
 	std::lock_guard<std::mutex> g(slotLock);
-	auto &freeList = count > 1 ? slotRuns[count] : slotFree[kind]; // runs (the levels of a storage texture) come back whole
+	auto &freeList = slotFree[kind];
 	if (!freeList.empty()) {
 		uint32_t s = freeList.back();
 		freeList.pop_back();
 		return s;
 	}
 	uint32_t limit = kind == 0 ? maxSampled : kind == 1 ? maxStorage : kind == 2 ? maxSamplers : maxTexel;
-	uint32_t n = kind == 2 ? ANA_SAMPLER_VARIANTS : count; // a sampler takes its group of variants
+	uint32_t n = kind == 2 ? ANA_SAMPLER_VARIANTS : 1; // a sampler takes its group of variants
 	if (slotNext[kind] + n > limit)
 		return UINT32_MAX;
 	uint32_t s = slotNext[kind];
@@ -1710,21 +1228,16 @@ uint32_t AnaVk::takeSlot(int kind, uint32_t count)
 	return s;
 }
 
-void AnaVk::giveSlot(int kind, uint32_t s, uint32_t count)
+void AnaVk::giveSlot(int kind, uint32_t s)
 {
 	if (s == UINT32_MAX || s == 0)
 		return;
 	std::lock_guard<std::mutex> g(slotLock);
-	(count > 1 ? slotRuns[count] : slotFree[kind]).push_back(s);
+	slotFree[kind].push_back(s);
 }
 
 void AnaVk::writeSlot(int kind, uint32_t slot, VkImageView view, VkSampler sampler, VkImageLayout layout)
 {
-	if (fixedBindings && slot < slotTable[kind].size()) {
-		std::lock_guard<std::mutex> g(slotLock);
-		slotTable[kind][slot] = {view, sampler, VK_NULL_HANDLE, layout};
-		return;
-	}
 	if (!descSet || slot == UINT32_MAX)
 		return;
 	VkDescriptorImageInfo ii{sampler, view, layout};
@@ -1742,14 +1255,13 @@ void AnaVk::writeSlot(int kind, uint32_t slot, VkImageView view, VkSampler sampl
 VkSampler AnaVk::sampler(const VkSamplerCreateInfo &ci)
 {
 	VkSamplerCreateInfo k = ci;
-	int32_t reduction = 0; // the one chained structure that is used
-	if (auto *r = (const VkSamplerReductionModeCreateInfo *)ci.pNext) reduction = (int32_t)r->reductionMode;
+	k.pNext = nullptr; // no chained structures are used
 	std::vector<uint8_t> key;
 	auto put = [&](const void *p, size_t n) { key.insert(key.end(), (const uint8_t *)p, (const uint8_t *)p + n); };
 	put(&k.flags, 4); put(&k.magFilter, 4); put(&k.minFilter, 4); put(&k.mipmapMode, 4); put(&k.addressModeU, 4);
 	put(&k.addressModeV, 4); put(&k.addressModeW, 4); put(&k.mipLodBias, 4); put(&k.anisotropyEnable, 4);
 	put(&k.maxAnisotropy, 4); put(&k.compareEnable, 4); put(&k.compareOp, 4); put(&k.minLod, 4); put(&k.maxLod, 4);
-	put(&k.borderColor, 4); put(&k.unnormalizedCoordinates, 4); put(&reduction, 4);
+	put(&k.borderColor, 4); put(&k.unnormalizedCoordinates, 4);
 	std::lock_guard<std::mutex> g(samplerLock);
 	auto it = samplers.find(key);
 	if (it != samplers.end())
@@ -1763,11 +1275,6 @@ VkSampler AnaVk::sampler(const VkSamplerCreateInfo &ci)
 
 void AnaVk::writeTexelSlot(int kind, uint32_t slot, VkBufferView view)
 {
-	if (fixedBindings && slot < slotTable[kind].size()) {
-		std::lock_guard<std::mutex> g(slotLock);
-		slotTable[kind][slot] = {VK_NULL_HANDLE, VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
-		return;
-	}
 	if (!descSet || !maxTexel || slot == UINT32_MAX)
 		return;
 	VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -1810,7 +1317,6 @@ bool AnaVk::takeRecycled(uint64_t n, AnaAlloc &out)
 			recPool[best] = recPool.back();
 			recPool.pop_back();
 			recPooled -= out.size;
-			recUsedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 			recReused++;
 			return true;
 		}
@@ -1829,26 +1335,11 @@ void AnaVk::giveRecycled(AnaAlloc &a)
 		if (recPooled + a.size <= kRecycleMax) {
 			recPool.push_back(a);
 			recPooled += a.size;
-			recUsedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 			a = AnaAlloc();
-			anaSweepLater();
 			return;
 		}
 	}
 	free(a);
-}
-
-bool AnaVk::dropRecycled(uint64_t before)
-{
-	std::vector<AnaAlloc> gone;
-	{
-		std::lock_guard<std::mutex> g(uploadLock);
-		if (recUsedAt >= before) return !recPool.empty();
-		gone.swap(recPool);
-		recPooled = 0;
-	}
-	for (auto &a : gone) free(a);
-	return false;
 }
 
 void AnaVk::giveUpload(AnaAlloc &a)
@@ -1861,7 +1352,7 @@ void AnaVk::giveUpload(AnaAlloc &a)
 			return;
 		}
 	}
-	giveRecycled(a); // the pixels of a surface: as big again in the next frame
+	free(a);
 }
 
 VkDescriptorSet AnaVk::takeFetchSet()

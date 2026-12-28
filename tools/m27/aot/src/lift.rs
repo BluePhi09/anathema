@@ -256,8 +256,6 @@ pub(crate) fn commpage_ref(p: &Program, u: usize, pc: u64, rd: u8, imm16: u16) -
     Some(field)
 }
 
-/// what the MEM macros take when a vector register is stored
-const VT: [&str; 5] = ["u8", "u16", "u32", "u64", "v2u64"];
 const MEM: [&str; 5] = ["M8", "M16", "M32", "M64", "M128"];
 const UT: [&str; 5] = ["u8", "u16", "u32", "u64", "u128"];
 const ST: [&str; 4] = ["i8", "i16", "i32", "i64"];
@@ -485,7 +483,7 @@ impl<'a> Lifter<'a> {
         // C++ imports, and plain C imports that go through the generic bridge: C functions that
         // return a struct > 16 bytes also take the result address in x8 (first case:
         // _SLSDisplayGetTiming in WindowManager). Every other bridge kind handles x8 itself.
-        if !(name.starts_with("__Z") || crate::bridge::is_generic(name)) || crate::bridge::returns_string(name) || self.m.is_libsystem_c(i) {
+        if !(name.starts_with("__Z") || crate::bridge::is_generic(name)) || crate::bridge::returns_string(name) {
             return false;
         }
         // Never sret: operator new/delete, the TLV resolver, strlen (Finder false positives where x8
@@ -1067,7 +1065,7 @@ impl<'a> Lifter<'a> {
             VSt { size, rt, rn, addr } => {
                 let (ae, wb) = self.mem_addr(rn, addr, pc);
                 let s = size as usize;
-                format!("u64 a = {ae}; {}(a) = ({})c->v[{rt}].q; {wb}", MEM[s], VT[s])
+                format!("u64 a = {ae}; {}(a) = ({})c->v[{rt}].q; {wb}", MEM[s], UT[s])
             }
             VLdp { sz, rt, rt2, rn, off, mode } => {
                 let (ae, wb) = self.mem_addr(rn, Addr::Imm { off, mode }, pc);
@@ -1085,7 +1083,7 @@ impl<'a> Lifter<'a> {
                 format!(
                     "u64 a = {ae}; {m}(a) = ({t})c->v[{rt}].q; {m}(a + {n}) = ({t})c->v[{rt2}].q; {wb}",
                     m = MEM[s],
-                    t = VT[s]
+                    t = UT[s]
                 )
             }
             VOrrI { q, bic, rd, imm } => {
@@ -1852,16 +1850,11 @@ mod commpage_tests {
             entry_of: Default::default(),
             unit_of: addrs.iter().map(|&a| (a, 0)).collect(),
             resolved: Default::default(),
-            guessed: Default::default(),
-            called: vec![],
-            parked: Default::default(),
             tiny: vec![],
             data: vec![],
             eh: Default::default(),
             go: false, fpflags: false,
             resume: vec![],
-            v8: None,
-            v8_throws: Default::default(),
         }
     }
     fn at(words: &[u32], labels: &[u64], k: usize) -> Option<String> {
@@ -1962,16 +1955,11 @@ mod eh_tests {
             entry_of: [(a(0), (0, 0)), (a(4), (1, 0))].into_iter().collect(),
             unit_of: (0..5).map(|k| (a(k), if k == 4 { 1 } else { 0 })).collect(),
             resolved: Default::default(),
-            guessed: Default::default(),
-            called: vec![],
-            parked: Default::default(),
             tiny: vec![],
             data: vec![],
             eh,
             go: false, fpflags: false,
             resume: vec![],
-            v8: None,
-            v8_throws: Default::default(),
         }
     }
 

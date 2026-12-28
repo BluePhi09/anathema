@@ -6,16 +6,6 @@ enum Start {
     static func main() {
         // the update helper runs this on a new copy, as root and with no screen, before it puts it in place
         if CommandLine.arguments.contains("--self-check") { exit(Handover.selfCheck() ? 0 : 1) }
-        // the old copy runs this when the app was updated while the person logs out
-        if CommandLine.arguments.contains(Handover.confirmArgument) {
-            Handover.confirmLaunch(version: RealSource.appVersion)
-            exit(0)
-        }
-        // launchd runs this at login and every two hours. Mostly there is nothing to do, and then it ends before the screen knows of it
-        if CommandLine.arguments.contains(DailyCheck.argument) {
-            guard UpdateNotes(.standard).wantsLook(at: .now) else { exit(0) }
-            CheckProgram.run()
-        }
         AnathemaApp.main()
     }
 }
@@ -23,7 +13,7 @@ enum Start {
 /// Closing the window must not cut an update off halfway.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        Installing.quitAsked()
+        Installing.busy ? .terminateCancel : .terminateNow
     }
 }
 
@@ -42,7 +32,6 @@ struct AnathemaApp: App {
 
     init() {
         let real = PCModel(source: RealSource())
-        if CommandLine.arguments.contains(ShowUpdates.argument) { real.go(.updates) }
         #if DEBUG
         let demo = Demo()
         self.real = real
@@ -58,7 +47,6 @@ struct AnathemaApp: App {
             RootView().environment(model).environment(log)
                 .task(id: ObjectIdentifier(model)) { await model.load() }
                 .onOpenURL { if $0.isFileURL { model.look(at: $0) } }
-                .modifier(ShowsUpdates(model: model))
             #if DEBUG
                 .task { await Snapshots.take() }
             #endif
@@ -121,7 +109,7 @@ struct AnathemaApp: App {
 
         MenuBarExtra(isInserted: $showInMenuBar) {
             MenuBarView().environment(model).environment(log)
-        } label: { MenuBarLabel().modifier(ShowsUpdates(model: model)) }
+        } label: { MenuBarLabel() }
         .menuBarExtraStyle(.window)
     }
 }

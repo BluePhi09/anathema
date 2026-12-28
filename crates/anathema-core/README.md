@@ -53,9 +53,9 @@ Error codes: `license`, `fetch`, `assets`, `space`, `platform`, `args`, `confirm
 | `M27Installer.app/` | `tools/m27/r273/usb/app/build.sh <assets>`, on macOS only (the CI job `runtime objects` builds and uploads it): the disk installer every stick carries |
 | `Anathema.app/` | `apps/companion/make-app.sh` with its update helper, from the main branch, on macOS with Xcode 27 (the CI jobs `runtime objects` and `native same image` build it at a pinned commit): the arm64 companion app; the `aot` step translates it |
 | `m27aot` | `cargo build --release` in `tools/m27/aot` |
-| `rt/` | `tools/m27/rt-manifest.sh rt`, on Linux (clang and LLVM's libc++ headers, no Apple SDK) or on macOS |
+| `rt/` | `tools/m27/rt-manifest.sh rt`, on macOS only (the CI job `runtime objects` builds and uploads it) |
 
-`build` refuses an `rt/` without a valid `rt.manifest` (format, pinned commit, checksum of every file) and asks its m27aot to look at the objects (`m27aot --check-rt-release`): the symbols they define and want from the system, stack probes in large frames, the frames exceptions pass, paths of the build machine. An early runtime built without Apple's SDK lacked the probes and had other imports; a system made with it stopped before login. `--allow-dev-rt` only downgrades that to a warning for development builds. Never build the runtime on the user's machine.
+`build` refuses an `rt/` without a valid `rt.manifest` (format, `built macos-sdk`, pinned commit, checksums of the six files): the same sources built on Linux without the Apple SDK produced a system that never got past launchd's early boot. `--allow-dev-rt` only downgrades that to a warning for development builds. Never build the runtime on the user's machine.
 
 `build` also needs `clang` 17 or newer on the build machine (m27aot compiles the lifted code with it).
 

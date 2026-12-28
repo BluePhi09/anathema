@@ -39,17 +39,8 @@ say "== inst.sh: no Bluetooth controller in QEMU (bluetoothd hangs the session)"
 off $LD/com.apple.bluetoothd.plist
 # With nobody behind its name, ContextStoreAgent and sharingd look it up thousands of times a second, for good. The stub
 # (../../btstub) holds it and answers "nothing here". In /System, so that the name is there before WindowServer first asks.
-# root runs these, so only root may own the folder and its parents: Homebrew takes over /usr/local
-/bin/mkdir -p $MP/Library/Anathema && /usr/sbin/chown 0:0 $MP/Library/Anathema && /bin/chmod 755 $MP/Library/Anathema || exit 1
-inst $W/anathema-btstub $MP/Library/Anathema/anathema-btstub 755 0:0
+inst $W/anathema-btstub $MP/usr/local/sbin/anathema-btstub 755 0:0
 inst $W/com.anathema.btstub.plist $LD/com.anathema.btstub.plist 644 0:0
-# A silent sound output (../../nosound), shown only while there is no other: without any, macOS's own Podcasts crashes at Play.
-HALP=$MP/Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver/Contents
-/bin/mkdir -p $HALP/MacOS; /usr/sbin/chown -R 0:0 $MP/Library/Audio/Plug-Ins/HAL/AnathemaNoSound.driver
-inst $W/anathema-nosound $HALP/MacOS/AnathemaNoSound 755 0:0
-inst $W/anathema-nosound-Info.plist $HALP/Info.plist 644 0:0
-inst $W/anathema-nosoundd $MP/Library/Anathema/anathema-nosoundd 755 0:0
-inst $W/com.anathema.nosound.plist $LD/com.anathema.nosound.plist 644 0:0
 
 say "== fix273b: system users and groups from the helper's dslocal (the host can't read the template's)"
 # Before the login user is made: the admin group only exists after this. The helper's own accounts (uid >= 500) are
@@ -120,7 +111,7 @@ n=0; for p in $LD/*.plist; do /usr/bin/grep -q _PanicOnCrash "$p" && /usr/bin/pl
 say "removed _PanicOnCrash from $n plists"
 
 say "== fix5/fix68: daemons that crash in QEMU (the crash reporters stay on, as in m27_apply.rs)"
-for j in com.apple.analyticsd com.apple.audioanalyticsd \
+for j in com.apple.AirPlayXPCHelper com.apple.analyticsd com.apple.audioanalyticsd \
 	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd \
 	com.apple.security.cryptexd com.apple.watchdogd com.apple.wifianalyticsd; do off $LD/$j.plist; done
 
@@ -136,23 +127,9 @@ if [ $AUTOLOGIN = 1 ]; then
 	/usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUserScreenLocked -bool false
 fi
 say "== boot-time fixes (anathema-bootfix)"
-inst $W/anathema-bootfix.sh $MP/Library/Anathema/anathema-bootfix 755 0:0
-inst $W/anathema-datavol.sh $MP/Library/Anathema/anathema-datavol 755 0:0
-inst $W/com.anathema.bootfix.plist $LD/com.anathema.bootfix.plist 644 0:0
-say "== shut down in order when a laptop battery is empty"
-# keep our helper in /Library/Anathema
-/bin/mkdir -p $MP/Library/Anathema && /usr/sbin/chown 0:0 $MP/Library/Anathema && /bin/chmod 755 $MP/Library/Anathema || exit 1
-inst $W/anathema-battery-empty.sh $MP/Library/Anathema/anathema-battery-empty 755 0:0
-inst $W/net.summyt.anathema.battery-empty.plist $LD/net.summyt.anathema.battery-empty.plist 644 0:0
-inst $W/anathema-sleep-switch.sh $MP/Library/Anathema/anathema-sleep-switch 755 0:0
-inst $W/net.summyt.anathema.sleep-switch.plist $LD/net.summyt.anathema.sleep-switch.plist 644 0:0
-say "== Wi-Fi joins again when a card comes back"
-# airportd keeps its dead connection to an interface that is gone; ../../wifireturn starts it anew when ours returns
-inst $W/anathema-wifi-return $MP/Library/Anathema/anathema-wifi-return 755 0:0
-inst $W/net.summyt.anathema.wifi-return.plist $LD/net.summyt.anathema.wifi-return.plist 644 0:0
-say "== a quiet login window: audiomxd spins while nobody is logged in"
-inst $W/anathema-login-audio.pl $MP/Library/Anathema/anathema-login-audio 755 0:0
-inst $W/net.summyt.anathema.login-audio.plist $LD/net.summyt.anathema.login-audio.plist 644 0:0
+inst $W/anathema-bootfix.sh $MP/usr/local/sbin/anathema-bootfix 755 0:0
+inst $W/anathema-datavol.sh $MP/usr/local/sbin/anathema-datavol 755 0:0
+inst $W/com.anathema.bootfix.plist $MP/Library/LaunchDaemons/com.anathema.bootfix.plist 644 0:0
 
 say "== no SMC: PerfPowerServices spins"
 # with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
@@ -162,8 +139,16 @@ say "== no Apple silicon hardware: its daemons"
 # 27 runs only on Apple silicon Macs; on a PC these crash, crash-loop or exit (see m27_apply.rs AS_HW_DAEMONS)
 for j in centaurid corerepaird iomfb_bics_daemon iomfb_fdr_loader appleh13camerad peakpowermanagerd; do off $LD/com.apple.$j.plist; done
 
+say "== fix7: mediaremoted/mediaremoteagent (the exception path crashes the kernel)"
+for d in $LD $LA; do for f in $d/com.apple.mediaremoted*.plist $d/com.apple.mediaremoteagent*.plist; do off "$f"; done; done
+
 say "== fix37"
 fix37
+
+say "== fix39: CoreDisplay IOPresentment off (can't map the IONDRV framebuffer)"
+P=$MP/Library/Preferences/com.apple.CoreDisplay
+/usr/bin/defaults write $P useIOP -bool NO; /usr/bin/defaults write $P useIOP_onIG -bool NO
+/bin/chmod 644 $P.plist; /usr/sbin/chown root:wheel $P.plist
 
 say "== no screen saver at the login window (nothing to lock there; in a session it is the only idle lock and stays on)"
 P=$MP/Library/Preferences/com.apple.screensaver
@@ -193,9 +178,9 @@ if [ $AUTOLOGIN = 1 ]; then
 	inst $W/creds/kcpassword $MP/private/etc/kcpassword 600 root:wheel
 fi
 
-say "== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return (2 of 37 off)"
+say "== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return (3 of 37 off)"
 /bin/mkdir -p $CS/UAUPlugins.off
-for b in ScreenTimeUAU CalendarMigrationUserAccountUpdaterPlugin; do
+for b in ScreenTimeUAU CalendarMigrationUserAccountUpdaterPlugin MiniLauncherPlugin; do
 	[ -d $CS/UAUPlugins/$b.bundle ] && /bin/mv $CS/UAUPlugins/$b.bundle $CS/UAUPlugins.off/ && say "off $b"
 done
 
@@ -205,17 +190,13 @@ for p in $(/usr/bin/find $MP/System/Library/Audio $MP/Library/Audio -maxdepth 4 
 	/bin/mv "$p" $MP/usr/local/disabled/ && say "moved ${p#$MP/}"
 done
 
-# The installer has asked the first user already. Only them: a user added later gets Apple's Setup Assistant.
-# .skipbuddy is Apple's own way to leave one account out. MiniBuddyLaunch = false in the user's preferences isn't one:
-# at the first login the login window's plugin sees a new account and sets it to true.
-say "== fix105/fix273g: .skipbuddy for the first user"
-/bin/mkdir -p $UH
-: > $UH/.skipbuddy
-/usr/sbin/chown 501:20 $UH/.skipbuddy
-/bin/chmod 600 $UH/.skipbuddy
-LL=$MP/Library/Preferences/com.apple.loginwindow
-/usr/bin/defaults delete $LL MiniBuddyLaunch 2>/dev/null && say "removed a stale MiniBuddyLaunch for everybody"
-[ ! -e $LL.plist ] || /bin/chmod 600 $LL.plist
+say "== fix105/fix273g: MiniBuddyLaunch = false (loginwindow would run Setup instead of the desktop)"
+/bin/mkdir -p $UH/Library/Preferences
+for p in $UH/Library/Preferences/com.apple.loginwindow $MP/Library/Preferences/com.apple.loginwindow; do
+	/usr/bin/defaults write $p MiniBuddyLaunch -bool false
+done
+/usr/sbin/chown 501:20 $UH/Library/Preferences/com.apple.loginwindow.plist
+/bin/chmod 600 $UH/Library/Preferences/com.apple.loginwindow.plist $MP/Library/Preferences/com.apple.loginwindow.plist
 
 
 say "== fix273h..wv: m27aot builds of the 27.3 arm64e-only binaries"
@@ -233,7 +214,7 @@ F=$MP/usr/libexec/init_featureflags
 /usr/libexec/init_featureflags.real "$@"
 echo "m27: init_featureflags exited $? (ignored)" > /dev/console
 # a boot task is done before the first daemon starts: mount the Data volume here, so that mds finds it
-/usr/bin/timeout -k 5 30 /Library/Anathema/anathema-datavol early
+/usr/bin/timeout -k 5 30 /usr/local/sbin/anathema-datavol early
 exit 0
 X
 /usr/sbin/chown root:wheel $F && /bin/chmod 755 $F
@@ -244,9 +225,6 @@ S="$UH/Library/Application Support/com.apple.wallpaper/Store"
 # macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which stays white
 S="$MP/Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store"
 /bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist" && /usr/sbin/chown -R root:wheel "${S%/Store}"
-# the login window's picture: Apple's link names a 4:4:4 HEIC, which WindowServer can't draw without Metal (grey); its JPEG lies next to it
-J=/System/Library/Wallpapers/.default/DefaultAerial.jpg; L=$MP/System/Library/CoreServices/DefaultDesktop.heic
-[ ! -e "$MP$J" ] || { /bin/ln -sfn $J "$L" && /usr/sbin/chown -h root:wheel "$L"; }
 
 say "== fix273t: the home belongs to the user; container roots exist (containermanagerd EACCES otherwise)"
 # the folders macOS copies from its user template into a new home: the login makes Desktop, Documents and Downloads itself, but
@@ -281,27 +259,21 @@ done
 /usr/sbin/chown 0:0 "$DP"; /bin/chmod 644 "$DP"
 # With nobody behind softwareupdated's name, Safari and System Settings ask about 10 times a second how far the scan is, and
 # log every try. The stub (../../sustub) answers in its place; it can't start an update.
-inst $W/anathema-sustub $MP/Library/Anathema/anathema-sustub 755 0:0
+inst $W/anathema-sustub $MP/usr/local/sbin/anathema-sustub 755 0:0
 inst $W/com.anathema.sustub.plist $LD/com.anathema.sustub.plist 644 0:0
 say "updates blocked"
-
-say "== Command Line Tools: a notice, not an offer"
-# Apple's window leads through a licence to a package for arm64 only, which Installer refuses on Intel. ../../cltnote
-# answers under its name (xcode-select --install; git, clang ... without developer tools) and says so.
-off "$MP/System/Library/LaunchAgents/com.apple.dt.CommandLineTools.installondemand.plist"
-inst $W/anathema-cltnote $MP/Library/Anathema/anathema-cltnote 755 0:0
-inst $W/com.anathema.cltnote.plist $MP/System/Library/LaunchAgents/com.anathema.cltnote.plist 644 0:0
 
 say "== networking: NECP management drop off"
 # With net.necp.drop_management_level at its default (3) every socket send is refused with EHOSTUNREACH
 # (tcp drop reason NECP), loopback included, even with no NECP policies loaded. Level 0 lets traffic through.
 # Measured on the M27_NET build (vmxnet3): before, no route to host for 127.0.0.1 and the gateway; after,
 # ping, tcp and http work. Harmless without an Ethernet driver.
-NP=$LD/com.anathema.necp.plist
+NP=$MP/Library/LaunchDaemons/com.anathema.necp.plist
 if [ -f "$W/anathema-bootlog" ]; then
-	inst "$W/anathema-bootlog" "$MP/Library/Anathema/anathema-bootlog" 755 root:wheel || exit 1
-	inst "$W/com.anathema.bootlog.plist" "$LD/com.anathema.bootlog.plist" 644 root:wheel || exit 1
+	inst "$W/anathema-bootlog" "$MP/usr/local/bin/anathema-bootlog" 755 root:wheel || exit 1
+	inst "$W/com.anathema.bootlog.plist" "$MP/Library/LaunchDaemons/com.anathema.bootlog.plist" 644 root:wheel || exit 1
 fi
+/bin/mkdir -p "$MP/Library/LaunchDaemons"
 /bin/cat > "$NP" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -332,7 +304,7 @@ say "== networking: network services for new Ethernet ports"
 # before (a dongle, Wi-Fi that comes up late): it then writes NetworkInterfaces.plist. A cable needs nothing, its port
 # has a service already.
 # measured: QEMU usb-net (CDC-ECM) came up as en1 with no service, this fixed it (DHCP, ping, HTTPS).
-DP=$LD/com.anathema.netdetect.plist
+DP=$MP/Library/LaunchDaemons/com.anathema.netdetect.plist
 /bin/cat > "$DP" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -433,11 +405,12 @@ say "KeyboardSetupAssistant: $(/bin/ls -d "$MP"/System/Library/CoreServices/Keyb
 # Find My), or only follow up on software updates, which are blocked. Off for every account (moved, not disabled per user), clients
 # get a failed lookup instead.
 # sirittsd (Siri voices; none are installed, and say doesn't use it) misses 17 Swift imports and 14 XPC handlers.
-# AirPlayUIAgent and AirPlayXPCHelper stay on: 27.3's own programs, translated. Without them no AirPlay speaker or screen is listed.
+# AirPlayUIAgent too: its only missing import (FigVirtualDisplayServerCGVDStart) has no same-signature 27.3 twin we
+# could vouch for, and the AirPlay receiver is off.
 # mobilerepaird checks Apple parts (battery, display, lid sensor through AppleAuthCP) and needs CoreRepairCore and
 # CoreRepairKit, which no x86 cache has: their imports are weak and bound to NULL, and it called one (pc 0) at every login.
 for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
-	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager \
+	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent \
 	com.apple.sirittsd com.apple.mobilerepaird; do
 	off $LA/$j.plist
 done

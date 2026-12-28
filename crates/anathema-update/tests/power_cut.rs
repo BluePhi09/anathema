@@ -4,7 +4,7 @@
 mod common;
 use anathema_update::esp::EspOpener;
 use anathema_update::updater::{Outcome, Updater};
-use anathema_xboot::update::{mend, take_back, undo_damaged, Esp, Outcome as Loader, MAX_TRIES, PENDING, ROLLED_BACK};
+use anathema_xboot::update::{mend, Esp, Outcome as Loader, MAX_TRIES, PENDING, ROLLED_BACK};
 use common::*;
 use common::image::{start, Firmware, Image};
 use fatfs::FatType::{self, Fat16, Fat32};
@@ -175,83 +175,6 @@ fn no_cut_in_the_loaders_undo_on(kind: FatType) {
     });
 }
 
-/// The installer's spare copy of the kext collection outlives an update of the loader alone, however its undo is cut.
-#[test]
-fn no_cut_in_the_undo_of_a_loader_costs_the_spare_collection() {
-    let (env, op) = (Env::new(), Opener::new(standard_image()));
-    let mut esp = Image(op.mem.clone());
-    let good = esp.read("anathema/xkc.bin").unwrap();
-    assert!(esp.write("anathema/xkc.bin.prev", &good));
-    assert!(esp.write("anathema/update-undo", b"version=0.1.0\nprevious=0.1.0\ntries=0\ntarget=anathema/xkc.bin\nend\n"));
-    let old = set(&snapshot(&op.mem));
-    let mut files = standard_update();
-    files.truncate(1);
-    let dir = env.staged("up");
-    write_update(&dir, &manifest_json("0.2.0", Some("0.1.0"), &files), &files);
-    assert_eq!(updater(&env, &op, "one").apply(dir.to_str().unwrap()), Outcome::Done);
-    let new = set(&snapshot(&op.mem));
-    assert!(old[0] != new[0] && old[1..] == new[1..]);
-    while start(&mut Firmware(&op)) != Loader::Counted(MAX_TRIES) {}
-    let before = op.mem.deep_clone();
-    op.log.lock().unwrap().clear();
-    assert_eq!(start(&mut Firmware(&op)), Loader::RolledBack);
-    cuts(&before, &op, &mut |at, m, _| {
-        whole_files(at, m, &old, &new);
-        let mut esp = Image(m.clone());
-        while start(&mut esp) != Loader::Nothing {}
-        assert_eq!(updater(&Env::new(), &Opener::new(m.clone()), "two").confirm(), Outcome::Done, "{at}");
-        assert_eq!(set(&snapshot(m)), old, "{at}");
-        assert!(esp.write("anathema/xkc.bin", b"damaged"));
-        assert_eq!(undo_damaged(&mut esp, |kc| kc == good, &mut String::new()), Loader::RolledBack, "{at}: the spare copy is lost");
-        assert!(take_back(&mut esp, &mut String::new()), "{at}");
-        assert_eq!(set(&snapshot(m)), old, "{at}: the spare copy");
-    });
-}
-
-/// An unconfirmed update of the loader alone, and then the collection is found damaged: the earlier loader and the
-/// installer's spare collection go back together, whenever the power fails, and never does the way back get lost.
-#[test]
-fn no_cut_stops_a_loader_and_the_spare_collection_from_going_back() {
-    let (env, op) = (Env::new(), Opener::new(standard_image()));
-    let mut esp = Image(op.mem.clone());
-    let good = esp.read("anathema/xkc.bin").unwrap();
-    assert!(esp.write("anathema/xkc.bin.prev", &good));
-    assert!(esp.write("anathema/update-undo", b"version=0.1.0\nprevious=0.1.0\ntries=0\ntarget=anathema/xkc.bin\nend\n"));
-    let old = set(&snapshot(&op.mem));
-    let mut files = standard_update();
-    files.truncate(1);
-    let dir = env.staged("up");
-    write_update(&dir, &manifest_json("0.2.0", Some("0.1.0"), &files), &files);
-    assert_eq!(updater(&env, &op, "one").apply(dir.to_str().unwrap()), Outcome::Done);
-    assert_eq!(start(&mut Firmware(&op)), Loader::Counted(1));
-    assert!(esp.write("anathema/xkc.bin", b"damaged"));
-    let new = set(&snapshot(&op.mem));
-    // the loader up to the kernel: false, it stops
-    let boot = |esp: &mut dyn FnMut() -> (Loader, bool)| (0..8).find_map(|_| Some(esp()).filter(|(o, _)| *o != Loader::RolledBack).map(|(_, up)| up));
-    fn once(esp: &mut impl Esp, good: &[u8]) -> (Loader, bool) {
-        if start(esp) == Loader::RolledBack {
-            return (Loader::RolledBack, false);
-        }
-        if esp.read("anathema/xkc.bin").as_deref() == Some(good) {
-            return (Loader::Nothing, true);
-        }
-        let o = undo_damaged(esp, |kc| kc == good, &mut String::new());
-        (o, o == Loader::RolledBack && take_back(esp, &mut String::new()))
-    }
-    let before = op.mem.deep_clone();
-    op.log.lock().unwrap().clear();
-    assert_eq!(boot(&mut || once(&mut Firmware(&op), &good)), Some(true));
-    assert_eq!(set(&snapshot(&op.mem)), old);
-    cuts(&before, &op, &mut |at, m, _| {
-        whole_files(at, m, &old, &new);
-        assert_eq!(boot(&mut || once(&mut Image(m.clone()), &good)), Some(true), "{at}: the loader stops");
-        assert_eq!(set(&snapshot(m)), old, "{at}");
-        assert_eq!(updater(&Env::new(), &Opener::new(m.clone()), "two").confirm(), Outcome::Done, "{at}");
-        assert_eq!(set(&snapshot(m)), old, "{at}: after the helper");
-        assert!(!snapshot(m).keys().any(|k| k.contains(".prev") || k.contains("update-")), "{at}: {:?}", snapshot(m).keys());
-    });
-}
-
 /// The loader went back, or an update was cut half way, and the power goes again while the helper takes care of it:
 /// somebody still says so.
 #[test]
@@ -391,41 +314,4 @@ fn a_name_is_one_write() {
         assert_eq!(after.len(), 2);
         assert_eq!((&after["efi/boot/bootx64.efi"][..], &after["efi/boot/a longer name.ldr"][..]), (files[0].1, files[1].1));
     }
-}
-
-/// Whatever order the manifest names them in: a cut never leaves the new xcp3.bin (no sandbox policy then) or the new
-/// loader (refuses it) beside the old kext collection, neither while an update goes in nor on the way back.
-#[test]
-fn the_new_collection_is_there_before_what_needs_it() {
-    let mut files = standard_files();
-    files.push(("anathema/xcp3.bin", vec![33u8; 900]));
-    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (*p, d.as_slice())).collect();
-    let (env, before) = (Env::new(), make_fat(Fat16, 16, &refs));
-    env.install();
-    let op = Opener::new(before.deep_clone());
-    let mut up = standard_update();
-    up.insert(0, UpFile { name: "xcp3.bin", target: "esp:anathema/xcp3.bin", component: "other", data: vec![34u8; 900] });
-    let new = |m: &Mem, path: &str| {
-        let all = snapshot(m);
-        let is = all.iter().find(|(k, _)| k.eq_ignore_ascii_case(path)).map(|(_, v)| v.clone());
-        up.iter().any(|f| f.target.ends_with(path) && Some(&f.data) == is.as_ref())
-    };
-    let look = |way: &str, before: &Mem| {
-        let mut mixed = 0;
-        cuts(before, &op, &mut |at, m, _| {
-            let [kc, xcp3, loader] = ["anathema/xkc.bin", "anathema/xcp3.bin", "EFI/BOOT/BOOTX64.EFI"].map(|p| new(m, p));
-            assert!(kc || !xcp3 && !loader, "{way}, {at}: collection new {kc}, xcp3 new {xcp3}, loader new {loader}");
-            mixed += (kc && !xcp3) as u32;
-        });
-        assert!(mixed > 0, "{way}: no cut between the two was looked at");
-    };
-    let dir = env.staged("up");
-    write_update(&dir, &manifest_json("0.2.0", Some("0.1.0"), &up), &up);
-    assert_eq!(updater(&env, &op, "one").apply(dir.to_str().unwrap()), Outcome::Done);
-    look("update", &before);
-    assert_eq!(updater(&env, &op, "two").confirm(), Outcome::Done);
-    let before = op.mem.deep_clone();
-    op.log.lock().unwrap().clear();
-    assert_eq!(updater(&env, &op, "two").rollback(), Outcome::Done);
-    look("way back", &before);
 }

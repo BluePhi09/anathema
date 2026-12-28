@@ -37,22 +37,6 @@ fn scan(dir: &Path, names: &mut BTreeSet<String>) {
     }
 }
 
-/// main.rs's rt_stamp() over its two lists of files, for `--check-rt-release`: is this runtime the one of these sources?
-fn rt_stamp() -> u64 {
-    println!("cargo:rerun-if-changed=rt");
-    let main = std::fs::read_to_string("src/main.rs").unwrap();
-    let mut h: u64 = 0xcbf29ce484222325;
-    for list in ["const RT_HEADERS", "const RT_FILES"] {
-        let line = main.lines().find(|l| l.starts_with(list)).unwrap().split_once("= [").unwrap().1;
-        for f in line.split('"').skip(1).step_by(2) {
-            for b in std::fs::read(Path::new("rt").join(f)).unwrap() {
-                h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-            }
-        }
-    }
-    h
-}
-
 fn main() {
     println!("cargo:rerun-if-changed=src");
     // The folder m27aot looks for rt/ in when nothing else names one: this checkout. --remap-path-prefix does not reach
@@ -63,6 +47,5 @@ fn main() {
     let mut names = BTreeSet::new();
     scan(Path::new("src"), &mut names);
     let out = Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("aot_names.rs");
-    let names = format!("const NAMES: &[&str] = &{names:?};\n").replace('{', "[").replace('}', "]");
-    std::fs::write(out, format!("{names}/// rt_stamp() of the runtime sources this program was built with\nconst SOURCES: &str = \"{:016x}\";\n", rt_stamp())).unwrap();
+    std::fs::write(out, format!("const NAMES: &[&str] = &{names:?};\n").replace('{', "[").replace('}', "]")).unwrap();
 }

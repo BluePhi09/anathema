@@ -9,11 +9,6 @@
 // host waits for events) and a serial completion queue (completion in commit order, R4.6.22); scheduled handlers
 // run on a queue of their own so they can call back into Metal (R4.6.23).
 #import "runtime.h"
-#import "fntable.h"
-#include "onprocessor.h"
-#include <dlfcn.h>
-#include <mutex>
-#include <objc/message.h>
 #include <thread>
 #include <mach/mach_time.h>
 #include <condition_variable>
@@ -57,8 +52,7 @@ struct AnaSlot {
 	uint32_t _tgmem[ANA_MAX_TG_ARGS];
 	uint32_t _tex[ANA_MAX_TEXTURES], _texStorage[ANA_MAX_TEXTURES], _smp[ANA_MAX_SAMPLERS]; // bindless indices (0: none)
 	VkPipeline _bound;
-	__unsafe_unretained AnaTexture *_texObj[ANA_MAX_TEXTURES]; // kept alive by the command buffer
-	BOOL _ended, _setBound, _surfaces; // _surfaces: a texture over an IOSurface was bound
+	BOOL _ended, _setBound;
 }
 
 - (instancetype)initWithCommandBuffer:(AnaCommandBuffer *)cb dispatchType:(MTLDispatchType)t
@@ -80,12 +74,12 @@ struct AnaSlot {
 	AnaTexture *x = (AnaTexture *)t;
 	_tex[i] = x ? x.sampledSlot : 0;
 	_texStorage[i] = x ? x.storageSlot : 0;
-	_texObj[i] = x;
 	if (x) {
 		[_cb keepObject:x];
 		if (x.hasSurface) {
 			[_cb useTexture:x];
-			_surfaces = YES;
+			if (x.usage & MTLTextureUsageShaderWrite)
+				[_cb wroteTexture:x];
 		}
 	}
 }
@@ -127,12 +121,7 @@ struct AnaSlot {
 	_slots[i].offset = offset;
 	_slots[i].addr = b ? b.gpuAddress + offset : 0;
 	_slots[i].len = b && offset <= b.length ? (uint32_t)std::min<uint64_t>(UINT32_MAX, b.length - offset) : 0;
-	if (b) [_cb keepRead:b]; // whether it is written, the pipeline says at the dispatch
-}
-- (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)t atBufferIndex:(NSUInteger)i { [self setBuffer:((AnaFunctionTable *)t).buffer offset:0 atIndex:i]; }
-- (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained *)t withBufferRange:(NSRange)r
-{
-	for (NSUInteger k = 0; k < r.length; k++) [self setVisibleFunctionTable:t[k] atBufferIndex:r.location + k];
+	if (b) [_cb keepBuffer:b];
 }
 - (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)s atIndex:(NSUInteger)i
 {
@@ -183,16 +172,9 @@ struct AnaSlot {
 	                           (unsigned long)tg.depth);
 	VkPipeline p = [_pipe variantForSize:tg tgmem:_tgmem error:&err];
 	if (!p) {
-		anaLog("dispatch of %s can't run: %s; its command buffer ends with an error", _pipe.info.name.c_str(), err.UTF8String);
-		[_cb recordFailed]; // without it the program would go on with wrong numbers
+		anaLog("dispatch of %s skipped: %s", _pipe.info.name.c_str(), err.UTF8String);
 		return NO;
 	}
-	if (gTraceRes) // where its memory is: a fault's address (Xid 31) then has a name
-		for (const air2spv::BufferArg &x : _pipe.bufferArgs)
-			if (x.index < ANA_MAX_BUFFERS) anaTraceRes("  buffer(%u)%s 0x%llx + 0x%x", x.index, x.write ? " written" : "", (unsigned long long)_slots[x.index].addr, _slots[x.index].len);
-	for (const air2spv::BufferArg &x : _pipe.bufferArgs)
-		if (x.write && x.index < ANA_MAX_BUFFERS && _slots[x.index].buf) [_cb wroteBuffer:_slots[x.index].buf];
-	if (_surfaces) [_cb wroteBound:_texObj at:_pipe.writtenIndices];
 	ana_args a{};
 	uint64_t zero = _vk->zeroAddr();
 	for (int i = 0; i < ANA_MAX_BUFFERS; i++) {
@@ -213,16 +195,11 @@ struct AnaSlot {
 	VkCommandBuffer cb = [_cb vkcb];
 	if (p != _bound) {
 		_vk->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-		[_cb bound].pushed[0] = 0; // the push constants are this kernel's from here
 		_bound = p;
 	}
 	if (!_setBound && _vk->descSet) {
 		_vk->vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, _vk->layout, 0, 1, &_vk->descSet, 0, nullptr);
 		_setBound = YES;
-	}
-	if (_vk->fixedBindings) {
-		AnaVk::StageBindings b = [_pipe stageBindings:&a];
-		_vk->pushBindings(cb, VK_PIPELINE_BIND_POINT_COMPUTE, _pipe.layout, &b, 1);
 	}
 	if (ind) {
 		VkBuffer argsBuf = VK_NULL_HANDLE;
@@ -231,11 +208,11 @@ struct AnaSlot {
 		if (!argsAddr)
 			return NO;
 		// the indirect group counts also go into the argument block, for the grid builtins
-		[_cb keepRead:ind];
+		[_cb keepBuffer:ind];
 		VkBufferCopy c{indOff, argsOff + ANA_ARGS_OFF_TGCOUNT, 12};
 		_vk->vkCmdCopyBuffer(cb, ind.mem->a.buf, argsBuf, 1, &c);
 		fullBarrier(_vk, cb);
-		_vk->vkCmdPushConstants(cb, _pipe.layout, VK_SHADER_STAGE_ALL, 0, 8, &argsAddr);
+		_vk->vkCmdPushConstants(cb, _vk->layout, VK_SHADER_STAGE_ALL, 0, 8, &argsAddr);
 		_vk->vkCmdDispatchIndirect(cb, ind.mem->a.buf, indOff);
 	} else {
 		// counts past the device's limit run as several dispatches, each with its group base in its argument
@@ -251,7 +228,7 @@ struct AnaSlot {
 					uint64_t argsAddr = [_cb upload:&a length:sizeof a];
 					if (!argsAddr)
 						return NO;
-					_vk->vkCmdPushConstants(cb, _pipe.layout, VK_SHADER_STAGE_ALL, 0, 8, &argsAddr);
+					_vk->vkCmdPushConstants(cb, _vk->layout, VK_SHADER_STAGE_ALL, 0, 8, &argsAddr);
 					_vk->vkCmdDispatch(cb, (uint32_t)std::min<uint64_t>(mx[0], n[0] - x), (uint32_t)std::min<uint64_t>(mx[1], n[1] - y),
 					                   (uint32_t)std::min<uint64_t>(mx[2], n[2] - z));
 				}
@@ -286,7 +263,7 @@ struct AnaSlot {
 - (void)waitForFence:(id<MTLFence>)f { [_cb fenceWaited:(AnaFence *)f]; }
 - (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u
 {
-	[_cb useIndirect:r usage:u];
+	if ([(NSObject *)r isKindOfClass:[AnaBuffer class]]) [_cb keepBuffer:(AnaBuffer *)r];
 }
 - (void)useResources:(const id<MTLResource> __unsafe_unretained *)r count:(NSUInteger)n usage:(MTLResourceUsage)u
 {
@@ -316,7 +293,6 @@ struct AnaSlot {
 	__weak AnaCommandBuffer *_cb;
 	AnaVk *_vk;
 	BOOL _ended;
-	BOOL _hostStep; // the open part of the command buffer began with this encoder's ASTC uploads, and no buffer was written in it
 }
 
 - (instancetype)initWithCommandBuffer:(AnaCommandBuffer *)cb
@@ -335,9 +311,8 @@ struct AnaSlot {
 		if (n) anaLog("copyFromBuffer: out of range");
 		return;
 	}
-	[_cb keepRead:s];
+	[_cb keepBuffer:s];
 	[_cb keepBuffer:t];
-	_hostStep = NO;
 	VkBufferCopy c{so, d, n};
 	_vk->vkCmdCopyBuffer([_cb vkcb], s.mem->a.buf, t.mem->a.buf, 1, &c);
 	fullBarrier(_vk, [_cb vkcb]); // later blits see earlier ones' writes
@@ -351,7 +326,6 @@ struct AnaSlot {
 	[_cb keepBuffer:b];
 	VkCommandBuffer cb = [_cb vkcb];
 	uint64_t lo = range.location, hi = range.location + range.length;
-	_hostStep = NO;
 	uint64_t alo = (lo + 3) & ~3ull, ahi = hi & ~3ull;
 	if (alo < ahi) {
 		_vk->vkCmdFillBuffer(cb, b.mem->a.buf, alo, ahi - alo, value * 0x01010101u);
@@ -386,7 +360,6 @@ struct AnaSlot {
 		struct { uint64_t addr; uint32_t count, value; } pc{b.gpuAddress + from, (uint32_t)(to - from), value};
 		_vk->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fill);
 		_vk->vkCmdPushConstants(cb, fillLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, &pc);
-		[_cb bound].pushed[0] = 0;
 		_vk->vkCmdDispatch(cb, 1, 1, 1);
 	};
 	edge(lo, std::min(alo, hi));
@@ -415,52 +388,6 @@ static VkImageAspectFlags copyAspects(AnaTexture *t, MTLBlitOption o)
 		if (w) [_cb wroteTexture:t];
 	}
 }
-// ASTC blocks from a buffer: decoded by the CPU between two parts of the command buffer, when all GPU work before it is done, for
-// that may be what writes the blocks. Uploads in a row share one such step
-- (void)astc:(AnaBuffer *)b offset:(NSUInteger)off bpr:(NSUInteger)bpr texture:(AnaTexture *)t slice:(NSUInteger)slice
-       level:(NSUInteger)level origin:(MTLOrigin)o size:(MTLSize)sz toImage:(BOOL)up
-{
-	const AnaFormat *f = t.format;
-	if (!up) {
-		anaLog("copyFromTexture:toBuffer: of an ASTC texture (%lu): its blocks are not kept", (unsigned long)t.pixelFormat);
-		return;
-	}
-	if (!sz.width || !sz.height) return;
-	const size_t blocks = (sz.width + f->blockW - 1) / f->blockW, rows = (sz.height + f->blockH - 1) / f->blockH, w = sz.width, h = sz.height;
-	if (!bpr) bpr = blocks * 16;
-	const size_t n = (rows - 1) * bpr + blocks * 16;
-	if (off + n > b.length) {
-		anaLog("copyFromBuffer:toTexture: out of range");
-		return;
-	}
-	[_cb keepBuffer:b];
-	[self useTex:t written:YES];
-	const uint8_t *src = (const uint8_t *)b.mem->a.map;
-	if (src) src += off;
-	else { // a private buffer: its blocks go to memory the CPU sees
-		VkBuffer vb;
-		uint64_t at;
-		uint64_t addr = [_cb upload:nullptr length:n buffer:&vb offset:&at];
-		if (!addr) return;
-		VkBufferCopy c{off, at, n};
-		_vk->vkCmdCopyBuffer([_cb vkcb], b.mem->a.buf, vb, 1, &c);
-		fullBarrier(_vk, [_cb vkcb]);
-		src = (const uint8_t *)[_cb uploadPointerFor:addr];
-		_hostStep = NO;
-	}
-	VkBufferImageCopy c{};
-	VkBuffer vb;
-	uint64_t addr = [_cb upload:nullptr length:w * h * 4 buffer:&vb offset:&c.bufferOffset];
-	if (!addr) return;
-	uint8_t *dst = (uint8_t *)[_cb uploadPointerFor:addr];
-	[_cb hostStep:^{ anaAstcDecode(f, src, bpr, w, h, dst); } newPart:!_hostStep];
-	_hostStep = YES;
-	c.imageSubresource = subres(t, slice, level, VK_IMAGE_ASPECT_COLOR_BIT);
-	c.imageOffset = {(int32_t)o.x, (int32_t)o.y, 0};
-	c.imageExtent = {(uint32_t)w, (uint32_t)h, 1};
-	_vk->vkCmdCopyBufferToImage([_cb vkcb], vb, t.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-	fullBarrier(_vk, [_cb vkcb]);
-}
 - (void)bufferImage:(AnaBuffer *)b offset:(NSUInteger)off bpr:(NSUInteger)bpr bpi:(NSUInteger)bpi texture:(AnaTexture *)t slice:(NSUInteger)slice
               level:(NSUInteger)level origin:(MTLOrigin)o size:(MTLSize)sz options:(MTLBlitOption)opt toImage:(BOOL)up
 {
@@ -469,22 +396,17 @@ static VkImageAspectFlags copyAspects(AnaTexture *t, MTLBlitOption o)
 	if (!b || !t || !t.img || !sz.width || !sz.height || !sz.depth) return; // (texture buffers: through their MTLBuffer)
 	const AnaFormat *f = t.format;
 	VkImageAspectFlags asp = copyAspects(t, opt);
-	const MTLSize full = sz;
-	if (!anaClampCopy(t, slice, level, o, &sz)) return;
-	if (f->astc) {
-		[self astc:b offset:off bpr:bpr texture:t slice:slice level:level origin:o size:sz toImage:up];
-		return;
-	}
 	uint32_t texelBytes = asp == VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : asp == VK_IMAGE_ASPECT_DEPTH_BIT && f->stencil ? 4 : f->bytes;
 	[_cb keepBuffer:b];
 	[self useTex:t written:up];
 	bool is3D = t.textureType == MTLTextureType3D;
-	NSUInteger layers = is3D ? 1 : sz.depth; // 2D copies with depth > 1 are invalid in Metal; they take that many slices
 	VkBufferImageCopy c{};
 	c.bufferOffset = off;
 	// given in full: 0 would mean the size of what is left of the copy
-	c.bufferRowLength = bpr ? (uint32_t)(bpr / texelBytes * f->blockW) : (uint32_t)((full.width + f->blockW - 1) / f->blockW * f->blockW);
-	c.bufferImageHeight = bpr && bpi ? (uint32_t)(bpi / bpr * f->blockH) : (uint32_t)((full.height + f->blockH - 1) / f->blockH * f->blockH);
+	c.bufferRowLength = bpr ? (uint32_t)(bpr / texelBytes * f->blockW) : (uint32_t)((sz.width + f->blockW - 1) / f->blockW * f->blockW);
+	c.bufferImageHeight = bpr && bpi ? (uint32_t)(bpi / bpr * f->blockH) : (uint32_t)((sz.height + f->blockH - 1) / f->blockH * f->blockH);
+	if (!anaClampCopy(t, slice, level, o, &sz)) return;
+	NSUInteger layers = is3D ? 1 : sz.depth; // 2D copies with depth > 1 are invalid in Metal; they take that many slices
 	c.imageSubresource = subres(t, slice, level, asp);
 	c.imageSubresource.layerCount = (uint32_t)layers;
 	c.imageOffset = {(int32_t)o.x, (int32_t)o.y, (int32_t)(is3D ? o.z : 0)};
@@ -492,10 +414,8 @@ static VkImageAspectFlags copyAspects(AnaTexture *t, MTLBlitOption o)
 	VkCommandBuffer cb = [_cb vkcb];
 	if (up)
 		_vk->vkCmdCopyBufferToImage(cb, b.mem->a.buf, t.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-	else {
-		_hostStep = NO;
+	else
 		_vk->vkCmdCopyImageToBuffer(cb, t.img->image, VK_IMAGE_LAYOUT_GENERAL, b.mem->a.buf, 1, &c);
-	}
 	fullBarrier(_vk, cb);
 }
 - (void)copyFromBuffer:(id<MTLBuffer>)src sourceOffset:(NSUInteger)so sourceBytesPerRow:(NSUInteger)bpr sourceBytesPerImage:(NSUInteger)bpi
@@ -529,20 +449,15 @@ destinationBytesPerImage:(NSUInteger)bpi
 	if (gTraceRes) anaTraceRes("blit tex %s (%ld,%ld %lux%lu) -> tex %s (%ld,%ld)", anaTexDesc(s), (long)so.x, (long)so.y, (unsigned long)sz.width,
 	                           (unsigned long)sz.height, anaTexDesc(t), (long)dorg.x, (long)dorg.y);
 	if (!s || !t || !s.img || !t.img || !sz.width || !sz.height || !sz.depth) return;
-	const AnaFormat *sf = s.format, *tf = t.format;
-	const bool sameBlocks = sf->blockW == tf->blockW && sf->blockH == tf->blockH;
-	if (sf->astc != tf->astc || (sf->astc && !sameBlocks)) {
-		anaLog("copyFromTexture:toTexture: from pixel format %lu to %lu: ASTC blocks are not kept", (unsigned long)s.pixelFormat, (unsigned long)t.pixelFormat);
-		return;
-	}
 	bool s3 = s.textureType == MTLTextureType3D, t3 = t.textureType == MTLTextureType3D;
 	if (!s3 || !t3) sz.depth = 1; // else it is a number of slices on one side
+	const AnaFormat *sf = s.format, *tf = t.format;
 	if (!(s.img->aspects & t.img->aspects) || sf->bytes != tf->bytes || s.img->samples != t.img->samples) {
 		anaLog("copy from texture %s to %s: formats of different sizes", anaTexDesc(s), anaTexDesc(t));
 		return;
 	}
 	if (!anaClampCopy(s, ss, sl, so, &sz)) return;
-	if (sameBlocks) {
+	if (sf->blockW == tf->blockW && sf->blockH == tf->blockH) {
 		if (!anaClampCopy(t, ds, dl, dorg, &sz)) return;
 	} else { // blocks to texels or back: the size counts in the source's texels
 		MTLSize to = MTLSizeMake((sz.width + sf->blockW - 1) / sf->blockW * tf->blockW, (sz.height + sf->blockH - 1) / sf->blockH * tf->blockH, sz.depth);
@@ -558,24 +473,7 @@ destinationBytesPerImage:(NSUInteger)bpi
 	c.dstSubresource = subres(t, ds, dl, asp);
 	c.srcOffset = {(int32_t)so.x, (int32_t)so.y, (int32_t)(s3 ? so.z : 0)};
 	c.dstOffset = {(int32_t)dorg.x, (int32_t)dorg.y, (int32_t)(t3 ? dorg.z : 0)};
-	c.extent = {(uint32_t)sz.width, (uint32_t)sz.height, (uint32_t)(s3 || t3 ? sz.depth : 1)};
-	// Vulkan takes a part of a block only where the level ends, on both sides. A block between a level that is no multiple of it and
-	// one that goes on has no such size (hasvk ends the program there), so it goes through a buffer, with the texels that exist on each side
-	if (sameBlocks && !(anaWholeBlocks(s, sl, so, sz) && anaWholeBlocks(t, dl, dorg, sz))) {
-		const MTLSize all = MTLSizeMake((sz.width + sf->blockW - 1) / sf->blockW * sf->blockW, (sz.height + sf->blockH - 1) / sf->blockH * sf->blockH, sz.depth);
-		MTLSize from = all, to = all;
-		VkBuffer vb;
-		uint64_t at;
-		if (!anaClampCopy(s, ss, sl, so, &from) || !anaClampCopy(t, ds, dl, dorg, &to)) return;
-		if (![_cb upload:nullptr length:all.width / sf->blockW * (all.height / sf->blockH) * all.depth * sf->bytes buffer:&vb offset:&at]) return;
-		const VkBufferImageCopy out{at, (uint32_t)all.width, (uint32_t)all.height, c.srcSubresource, c.srcOffset, {(uint32_t)from.width, (uint32_t)from.height, c.extent.depth}};
-		const VkBufferImageCopy in{at, (uint32_t)all.width, (uint32_t)all.height, c.dstSubresource, c.dstOffset, {(uint32_t)to.width, (uint32_t)to.height, c.extent.depth}};
-		_vk->vkCmdCopyImageToBuffer([_cb vkcb], s.img->image, VK_IMAGE_LAYOUT_GENERAL, vb, 1, &out);
-		fullBarrier(_vk, [_cb vkcb]);
-		_vk->vkCmdCopyBufferToImage([_cb vkcb], vb, t.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &in);
-		fullBarrier(_vk, [_cb vkcb]);
-		return;
-	}
+	c.extent = {(uint32_t)sz.width, (uint32_t)sz.height, (uint32_t)sz.depth};
 	_vk->vkCmdCopyImage([_cb vkcb], s.img->image, VK_IMAGE_LAYOUT_GENERAL, t.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
 	fullBarrier(_vk, [_cb vkcb]);
 }
@@ -694,55 +592,6 @@ static FrameTimes *frameTimes(AnaVk *vk)
 	return ft;
 }
 
-// On the processor a picture that moves by itself (Weather's sky) would take all it can get, and as much again in WindowServer,
-// which puts every frame on the screen in software. So a surface that is drawn again and again (one of a layer's two or three) is
-// held back until it is due (anaPictureEvery). The program waits for its earlier frames, so it draws less too. A surface drawn once
-// never waits (Preview's tiles).
-static __unsafe_unretained id *anaApp(void) // NSApp, in programs with windows
-{
-	static __unsafe_unretained id *app = (__unsafe_unretained id *)dlsym(RTLD_DEFAULT, "NSApp");
-	return app && *app ? app : nullptr;
-}
-static double anaUntouched(double now, double first) // seconds
-{
-	typedef double (*since_fn)(int32_t, uint32_t);
-	static const since_fn since = (since_fn)dlsym(RTLD_DEFAULT, "CGEventSourceSecondsSinceLastEventType");
-	static std::atomic<double> touched{0}; // what is typed and clicked while another program is in front isn't for this one
-	if (since && ((BOOL(*)(id, SEL))objc_msgSend)(*anaApp(), @selector(isActive))) touched = std::max(touched.load(), now - since(0, ~0u));
-	// what it draws while it opens is waited for, also without a touch
-	return std::min(now - touched, now - first < 10 ? 0. : now - first < 30 ? 10. : 1e9);
-}
-static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
-{
-	if (!anaApp()) return; // iconservicesagent and the like draw into files, nothing that moves
-	static std::mutex m;
-	static std::map<uint32_t, double> shown;
-	static const bool alone = anaListed(kMovesAlone, getprogname());
-	static double first, t0;
-	static unsigned count, told;
-	auto clock = [] { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; };
-	double now = clock(), last = 0, untouched;
-	{
-		std::lock_guard<std::mutex> l(m);
-		if (!first) first = t0 = now;
-		for (uint32_t id : ids)
-			if (auto it = shown.find(id); it != shown.end()) last = std::max(last, it->second);
-	}
-	// in small steps: whoever touches the program again must not wait for a picture that was due in seconds
-	while (untouched = anaUntouched(now, first), last && now < last + 3 * anaPictureEvery(untouched, cost, alone)) {
-		usleep((useconds_t)(std::min(0.03, last + 3 * anaPictureEvery(untouched, cost, alone) - now) * 1e6) + 1);
-		now = clock();
-	}
-	std::lock_guard<std::mutex> l(m);
-	if (shown.size() > 200) shown.clear();
-	for (uint32_t id : ids) shown[id] = now;
-	count++;
-	if (told < 12 && now - t0 >= 10) { // the first minutes, for whoever looks why a program is slow
-		anaLog("%u pictures in %.0f s on the processor, the last took %.0f ms, untouched for %.0f s", count, now - t0, cost * 1000, std::min(untouched, 999.));
-		told++, t0 = now, count = 0;
-	}
-}
-
 @implementation AnaCommandBuffer {
 	NSMutableDictionary *_userDictionary;
 	AnaCommandQueue *_queue;
@@ -757,11 +606,8 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 	std::vector<AnaAlloc> _uploads;
 	uint64_t _uploadUsed;
 	std::vector<AnaMemRef> _keep;
-	const void *_lately[64]; // see keptLately:
-	AnaBoundState _bound;
-	std::vector<uint64_t> _encoderMemory;
 	NSMutableArray *_objects;
-	NSMutableSet<AnaBuffer *> *_noCopy, *_noCopyOut; // copied buffers over the program's memory; those the GPU may write
+	NSMutableSet *_noCopy;
 	NSMutableArray *_scheduledHandlers, *_completedHandlers;
 	std::mutex _hlock;
 	dispatch_group_t _scheduledDone, _completedDone;
@@ -776,8 +622,6 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 	double _shapeWait;
 	AnaCallSpan _callSpan; // and from then to the commit
 	VkCommandBuffer _prologue; // IOSurface uploads, before the first segment (R4.11.3)
-	uint64_t _prologueValue;
-	BOOL _recordFailed, _prologueFailed; // the driver had no memory for the commands: no segment is submitted, the pool isn't used again
 	NSMutableArray<dispatch_block_t> *_onComplete;
 	NSMutableSet *_writtenSurfaces;
 	// a command buffer that writes IOSurface textures reports "scheduled" only once its GPU work is done and the
@@ -788,7 +632,6 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 	// ...unless the display driver holds frames of these surfaces back until complete: says idle (twin.h
 	// anaSurfaceBusy), and "scheduled" comes at submission, as on a Mac
 	std::vector<uint32_t> _busySids;
-	std::vector<uint64_t> _writeBacks; // of _writtenSurfaces, in its order
 	uint64_t _busySeq;       // their marks' submission number: the display waits only for work submitted before a frame
 	BOOL _inRenderPass;
 }
@@ -807,7 +650,6 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 	_anaFenceTicket = ++tickets;
 	_objects = [NSMutableArray array];
 	_noCopy = [NSMutableSet set];
-	_noCopyOut = [NSMutableSet set];
 	_scheduledHandlers = [NSMutableArray array];
 	_completedHandlers = [NSMutableArray array];
 	_scheduledDone = dispatch_group_create();
@@ -825,24 +667,8 @@ static void anaHoldSurfaces(const std::vector<uint32_t> &ids, double cost)
 	return self;
 }
 
-// A lost Vulkan device never comes back in its process. An app keeps its windows and sees the errors; WebKit's GPU process has nothing
-// but its drawing, and every page's WebGL would stay lost until somebody quits Safari. WebKit starts a new one when it ends, tells the
-// pages that their contexts were lost and gives them new ones; when that happens too often it ends the page instead.
-// WindowServer has nothing but its drawing either: it went on recording for nobody, and the desktop stood still until the power button
-// (HD 4600, 2026-12-26). launchd starts a new one, as after a graphics panic on a Mac: the session is over, but the PC can be used. The
-// driver's record says whether the new one draws on the chip or in software
-static void anaLeaveAfterLoss(void)
-{
-	static const bool webkit = !strcmp(getprogname(), "com.apple.WebKit.GPU"), desk = !strcmp(getprogname(), "WindowServer");
-	if (!webkit && !desk) return;
-	NSLog(@"anametal: the graphics card ended this process's work: leaving, %s starts a new one", desk ? "launchd" : "WebKit");
-	_exit(1);
-}
-
 static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 
-- (void)setProtectionOptions:(NSUInteger)o {} // (protected content; WebKit sets 0)
-- (NSUInteger)protectionOptions { return 0; }
 - (void)dealloc
 {
 	--gLiveCommandBuffers;
@@ -850,8 +676,8 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 		[_queue releaseSlot];
 	for (auto &u : _uploads)
 		_vk->giveUpload(u);
-	if (_pool) // (never committed: nobody asked the driver whether the recording went well)
-		_vk->givePool(_pool, _recordFailed || (_slotHeld && (_prologue || !_segs.empty())));
+	if (_pool)
+		_vk->givePool(_pool);
 }
 
 - (id<MTLCommandQueue>)commandQueue { return _queue; }
@@ -869,10 +695,10 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 {
 	if (_needSegment) {
 		AnaSegment s;
-		s.cb = _vk->commandBuffer(_pool);
+		s.cb = _vk->takeCommandBuffer(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		if (_vk->vkBeginCommandBuffer(s.cb, &bi) != VK_SUCCESS) _recordFailed = YES;
+		_vk->vkBeginCommandBuffer(s.cb, &bi);
 		fullBarrier(_vk, s.cb); // after everything submitted before (R4.6.26)
 		if (!_segs.empty() && _segs.back().cb == VK_NULL_HANDLE) {
 			// a segment that only carried waits/signals takes the command buffer
@@ -890,38 +716,13 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	return _segs.back().cb;
 }
 
-- (AnaBoundState &)bound
-{
-	VkCommandBuffer cb = [self vkcb];
-	if (_bound.cb != cb) {
-		_bound = AnaBoundState();
-		_bound.cb = cb;
-	}
-	return _bound;
-}
-
-- (void *)encoderMemory:(size_t)n
-{
-	if (_encoderMemory.size() * 8 < n) _encoderMemory.resize((n + 7) / 8);
-	return _encoderMemory.data();
-}
-
 - (void)endSegment
 {
 	if (!_segs.empty() && _segs.back().cb && !_needSegment) {
 		fullBarrier(_vk, _segs.back().cb, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-		if (_vk->vkEndCommandBuffer(_segs.back().cb) != VK_SUCCESS) _recordFailed = YES;
+		_vk->vkEndCommandBuffer(_segs.back().cb);
 	}
 	_needSegment = YES;
-}
-
-- (void)hostStep:(dispatch_block_t)b newPart:(BOOL)fresh
-{
-	if (fresh || _segs.empty()) {
-		[self endSegment];
-		_segs.push_back(AnaSegment()); // the next commands go into it
-	}
-	_segs.back().hostBefore.push_back(b);
 }
 
 - (uint64_t)upload:(const void *)data length:(size_t)n { return [self upload:data length:n buffer:nullptr offset:nullptr]; }
@@ -935,10 +736,10 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 - (VkCommandBuffer)prologueCb
 {
 	if (!_prologue) {
-		_prologue = _vk->commandBuffer(_pool);
+		_prologue = _vk->takeCommandBuffer(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		if (_vk->vkBeginCommandBuffer(_prologue, &bi) != VK_SUCCESS) _recordFailed = _prologueFailed = YES;
+		_vk->vkBeginCommandBuffer(_prologue, &bi);
 		fullBarrier(_vk, _prologue);
 	}
 	return _prologue;
@@ -1024,19 +825,11 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	[self keepObject:t];
 }
 
-- (void)wroteBound:(AnaTexture *__unsafe_unretained const *)bound at:(const std::vector<uint32_t> &)written
-{
-	for (uint32_t i : written)
-		if (AnaTexture *x = bound[i]) [self wroteTexture:x];
-}
-
 - (void *)uploadPointerFor:(uint64_t)addr
 {
-	for (size_t i = _uploads.size(); i--;) { // the newest one is asked for most
-		const AnaAlloc &u = _uploads[i];
+	for (auto &u : _uploads)
 		if (addr >= u.addr && addr < u.addr + u.size)
 			return (uint8_t *)u.map + (addr - u.addr);
-	}
 	return nullptr;
 }
 
@@ -1045,7 +838,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	size_t at = (_uploadUsed + 255) & ~(size_t)255;
 	if (_uploads.empty() || at + n > _uploads.back().size) {
 		AnaAlloc a;
-		if (!(n <= AnaVk::kUploadBlock ? _vk->takeUpload(a) : _vk->takeRecycled(n, a))) {
+		if (!(n <= AnaVk::kUploadBlock ? _vk->takeUpload(a) : _vk->alloc(n, true, a))) {
 			anaLog("upload of %zu bytes: out of memory", n);
 			return 0;
 		}
@@ -1060,29 +853,8 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	return _uploads.back().addr + at;
 }
 
-// true when p was among the last objects kept: a command buffer names the same few again for every draw, and each entry
-// costs an atomic count now and another when it goes. What is remembered is alive (it is kept), so no address is reused.
-- (BOOL)keptLately:(const void *)p
-{
-	const void *&at = _lately[((uintptr_t)p >> 4) * 0x9e3779b97f4a7c15ull >> 58];
-	if (at == p) return YES;
-	at = p;
-	return NO;
-}
-// a buffer the GPU may write; keepRead: one it only reads
 - (void)keepBuffer:(AnaBuffer *)b
 {
-	[self keepRead:b];
-	[self wroteBuffer:b];
-}
-- (void)wroteBuffer:(AnaBuffer *)b
-{
-	if (b.clientBytes) [_noCopyOut addObject:b];
-}
-- (void)keepRead:(AnaBuffer *)b
-{
-	if ([self keptLately:_retained ? (__bridge const void *)b : (const void *)b.mem.get()]) // what this list keeps: b itself or only its memory
-		return;
 	if ([b takeNeedsZero]) // a new Private buffer: zero before any segment of this command buffer (R4.3.6)
 		_vk->vkCmdFillBuffer([self prologueCb], b.mem->a.buf, 0, VK_WHOLE_SIZE, 0);
 	_keep.push_back(b.mem); // the Vulkan memory lives until completion, even unretained (R4.6.2)
@@ -1093,10 +865,9 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 }
 - (void)keepObject:(id)o
 {
-	if (o && _retained && ![self keptLately:(__bridge void *)o]) [_objects addObject:o];
+	if (o && _retained) [_objects addObject:o];
 }
 - (void)encoderEnded { _encoderOpen = NO; }
-- (void)recordFailed { _recordFailed = YES; }
 
 - (void)fenceUpdated:(AnaFence *)f
 {
@@ -1218,20 +989,6 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder { return nil; }
 - (void)pushDebugGroup:(NSString *)s {}
 - (void)popDebugGroup {}
-// a resource the shaders reach through an argument buffer: like a bound one, a texture over a surface or a buffer takes
-// its contents from there first and gives them back when written
-- (void)useIndirect:(id<MTLResource>)r usage:(MTLResourceUsage)u
-{
-	if (!r) return;
-	if ([(NSObject *)r isKindOfClass:[AnaBuffer class]]) {
-		[self keepBuffer:(AnaBuffer *)r];
-		return;
-	}
-	[self keepObject:r];
-	if (![(NSObject *)r isKindOfClass:[AnaTexture class]] || !((AnaTexture *)r).hasSurface) return;
-	[self useTexture:(AnaTexture *)r];
-	if (u & MTLResourceUsageWrite) [self wroteTexture:(AnaTexture *)r];
-}
 - (void)useResidencySet:(id<MTLResidencySet>)s { [self keepObject:s]; }
 - (void)useResidencySets:(const id<MTLResidencySet> __unsafe_unretained *)s count:(NSUInteger)n {}
 
@@ -1298,7 +1055,6 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 		for (AnaTexture *t in _writtenSurfaces) {
 			dispatch_block_t back = [t readbackSurfaceIn:cb];
 			if (back) [self onComplete:back];
-			_writeBacks.push_back([t lastWriteBack]);
 		}
 		if (_ftSlot) {
 			fullBarrier(_vk, cb);
@@ -1307,7 +1063,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	}
 	if (_prologue) {
 		fullBarrier(_vk, _prologue);
-		if (_vk->vkEndCommandBuffer(_prologue) != VK_SUCCESS) _recordFailed = _prologueFailed = YES;
+		_vk->vkEndCommandBuffer(_prologue);
 	}
 	[self endSegment];
 	if (gCallTimes) _callSpan = anaCallSpan(_callMark);
@@ -1323,19 +1079,10 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 		if (![w.first waitSubmitted:w.second timeoutMS:10000])
 			anaLog("waitForFence: the update was not submitted within 10 s; going on");
 	for (AnaBuffer *b in _noCopy) // the client's pages go in at commit (R4.3.10)
-		[b copyIn:[_noCopyOut containsObject:b]];
-	// test hook for r2test cbfail: a command buffer labelled as ANATHEMA_METAL_TEST_FAIL says fails while it is recorded, or, with
-	// more than one segment, at the submission of its second one
-	static const char *failLabel = getenv("ANATHEMA_METAL_TEST_FAIL");
-	const bool testFail = failLabel && self.label && !strcmp(self.label.UTF8String, failLabel);
-	if (testFail && _segs.size() < 2)
-		_recordFailed = YES;
-	bool failed = _recordFailed;
+		memcpy(b.mem->a.map, b.clientBytes, b.length);
+	bool failed = false;
 	bool first = true;
-	if (failed)
-		anaLog("the driver could not record a command buffer (out of memory?): it ends with an error");
-	// IOSurface uploads and new buffers' zeros, ordered before the segments by the queue; without the segments too: nobody does them again
-	if (_prologue && !_prologueFailed && !(_prologueValue = _vk->submit(_prologue)))
+	if (_prologue && !_vk->submit(_prologue)) // IOSurface uploads, ordered before the segments by the queue
 		failed = true;
 	// test hook for RT-1-41 (device loss surfacing) without faulting a real GPU: a command buffer labelled as
 	// ANATHEMA_METAL_TEST_LOSE says reports the device lost at its submission
@@ -1364,15 +1111,9 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	else if (stallPlist.first && _writtenSurfaces.count && ++surfaceWriters == stallPlist.first)
 		_vk->testStall(stallPlist.second);
 	for (auto &s : _segs) {
-		if (_recordFailed)
-			break;
 		for (auto &w : s.waitsBefore)
 			[w.first waitFor:w.second timeoutMS:UINT64_MAX]; // host-side wait (R4.10.21)
-		if (!s.hostBefore.empty()) {
-			_vk->wait(_vk->lastSubmitted());
-			for (dispatch_block_t b : s.hostBefore) b();
-		}
-		s.value = testFail && &s != &_segs.front() ? 0 : _vk->submit(s.cb);
+		s.value = _vk->submit(s.cb);
 		if (!s.value) {
 			failed = true;
 			break;
@@ -1388,11 +1129,8 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	bool early = _writtenSurfaces.count && !failed && anaSurfaceBusyUsable();
 	static std::atomic<uint64_t> gBusySeq{0};
 	if (early) _busySeq = ++gBusySeq;
-	size_t nth = 0;
 	if (early)
 		for (AnaTexture *t in _writtenSurfaces) {
-			const uint64_t writeBack = nth < _writeBacks.size() ? _writeBacks[nth] : 0;
-			nth++;
 			IOSurfaceRef sf = t.iosurface;   // (a texture over a buffer: written back at completion, nothing to show)
 			if (!sf) continue;
 			if (!anaSurfaceBusy(IOSurfaceGetID(sf), _busySeq, true)) {
@@ -1400,7 +1138,6 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 				break;
 			}
 			_busySids.push_back(IOSurfaceGetID(sf));
-			[t displayWaitsFor:writeBack];
 		}
 	{
 		std::lock_guard<std::mutex> g(_hlock);
@@ -1512,9 +1249,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 	// again once it is through (before, one 10 s stall in WindowServer cost the display for good). A frame for an
 	// IOSurface gets longer: until it is there the client keeps showing the last one, which beats an empty one.
 	uint64_t limit = _vk->watchdogNs;
-	// So does the processor: its first run of a big shader compiles it, and it keeps no other program's work waiting (llama.cpp
-	// on a busy machine)
-	if ((_deferScheduled || !_busySids.empty() || _vk->onProcessor()) && limit < UINT64_MAX / 6)
+	if ((_deferScheduled || !_busySids.empty()) && limit < UINT64_MAX / 6)
 		limit *= 6;
 	for (auto &s : _segs) {
 		if (failed || !s.value)
@@ -1533,7 +1268,6 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 			[sig.first raiseTo:sig.second];
 	}
 	_gEnd = hostTime();
-	_vk->collectLater();
 	{ // the slowest command buffer of the process so far, with where its time went
 		static std::atomic<uint32_t> slowest{100};
 		uint32_t ms = (uint32_t)((_gEnd - _kEnd) * 1000), was = slowest;
@@ -1549,14 +1283,8 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 			for (auto &sig : s.signalsAfter)
 				[sig.first raiseTo:sig.second];
 	}
-	for (AnaBuffer *b in _noCopyOut)
-		[b copyOut];
-	if (!failed && _writtenSurfaces.count && _vk->onProcessor()) {
-		std::vector<uint32_t> ids;
-		for (AnaTexture *t in _writtenSurfaces)
-			if (t.iosurface) ids.push_back(IOSurfaceGetID(t.iosurface));
-		if (!ids.empty()) anaHoldSurfaces(ids, _gEnd - _gStart);
-	}
+	for (AnaBuffer *b in _noCopy)
+		memcpy(b.clientBytes, b.mem->a.map, b.length);
 	if (!failed)
 		for (dispatch_block_t blk in _onComplete) // IOSurface write-back before anyone is told (R4.11.3)
 			blk();
@@ -1585,13 +1313,12 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 		if (gCallTimes) anaCallDone();
 		for (MTLCommandBufferHandler h in done)
 			h(self);
-		uint64_t last = self->_prologueValue;
-		for (auto &s : self->_segs) last = std::max(last, s.value);
-		// the GPU still uses it, after a timeout or because only a part was submitted: let go (and recycle the pool, in dealloc) when it is through
-		if (timedOut || (failed && last > self->_vk->completed())) {
+		if (timedOut) { // the GPU still uses all of it: let go (and recycle the pool, in dealloc) when it is through
+			uint64_t last = 0;
+			for (auto &s : self->_segs) last = std::max(last, s.value);
 			std::thread([self, last] {
 				while (self->_vk->waitProgress(last, 60ull * 1000000000) == AnaVk::Waited::Stuck) {}
-				anaLog("watchdog: the failed command buffer's work is over (%s)", self->_vk->lost ? "device lost" : "it finished late");
+				anaLog("watchdog: the timed-out command buffer's work is over (%s)", self->_vk->lost ? "device lost" : "it finished late");
 				self->_keep.clear();
 				[self->_objects removeAllObjects];
 			}).detach();
@@ -1602,7 +1329,6 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 		dispatch_group_leave(self->_completedDone);
 		self->_slotHeld = NO;
 		[self->_queue releaseSlot];
-		if (self->_vk->lost) anaLeaveAfterLoss();
 	});
 }
 

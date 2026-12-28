@@ -50,18 +50,6 @@ __attribute__((used)) static tentry t_draw = {lifted_draw, 0, "B40@?0{CGRect={CG
 int n_draw(void *, R);
 __asm__(".intel_syntax noprefix\nn_draw: lea r11, [rip + t_draw]\n jmp _aot_enter_typed\n.att_syntax prefix\n");
 
-/* ---- a DriverKit class's Dispatch(IORPC) (dkit.rs iorpc_entries): 24 bytes on the x86 stack, a pointer in x1 on arm64 */
-typedef struct { void *message, *reply; u32 sendSize, replySize; } IORPC;
-static IORPC got_rpc;
-static void lifted_dispatch(cpu_t *c, u32 e) {
-    got_rpc = *(IORPC *)c->x[1];
-    got_blk = c->x[0];
-    c->x[0] = 0xe00002c7; /* kIOReturnUnsupported */
-}
-__attribute__((used)) static tentry t_dispatch = {lifted_dispatch, 0, "i^v{IORPC=^v^vII}", NULL};
-int n_dispatch(void *, IORPC);
-__asm__(".intel_syntax noprefix\nn_dispatch: lea r11, [rip + t_dispatch]\n jmp _aot_enter_typed\n.att_syntax prefix\n");
-
 int main(void) {
     cpu_t *c = aot_cpu();
     blk b = {_NSConcreteGlobalBlock, 0x50000000, 0, (void *)n_draw, NULL};
@@ -80,12 +68,6 @@ int main(void) {
     check("arm caller: the stub is recognised as another image's typed entry", aot_typed_stub_call(c, (u64)n_draw));
     check("arm caller: the rect arrives through the typed entry", got.x == 1 && got.y == 2 && got.w == 3 && got.h == 4 && got_blk == (u64)&b);
     check("arm caller: the BOOL comes back", c->x[0] == 0);
-
-    /* DriverKit's OSMetaClassBase::Invoke calls the program's Dispatch */
-    c->sp = (u64)&armstack[4096];
-    r = n_dispatch(&b, (IORPC){&failed, &b, 72, 152});
-    check("x86 caller: Dispatch gets its IORPC through x1", got_rpc.message == &failed && got_rpc.reply == &b && got_rpc.sendSize == 72 && got_rpc.replySize == 152);
-    check("x86 caller: self and the result", got_blk == (u64)&b && (u32)r == 0xe00002c7);
 
     /* a plain function is left to the generic bridge */
     check("a function that is no typed entry is not taken", !aot_typed_stub_call(c, (u64)check));

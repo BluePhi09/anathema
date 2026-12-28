@@ -53,8 +53,7 @@ struct LogBundle: Equatable, Sendable {
 /// Asks the root helper for the two logs on the boot partition, reads them and removes the copies.
 struct SystemLogs: Sendable {
     var channel: HelperChannel
-    /// The helper takes names and numbers out of a long start log first, which can take minutes on a slow PC.
-    var timeout: TimeInterval = 300
+    var timeout: TimeInterval = 30
 
     var folder: URL { channel.paths.status.deletingLastPathComponent().appendingPathComponent("logs") }
 

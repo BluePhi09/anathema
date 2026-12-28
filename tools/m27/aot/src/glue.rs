@@ -42,8 +42,6 @@ pub struct Entry {
     pub first: u64,
     /// entry index, with bit 32 = returns plainly (main.rs)
     pub word: u64,
-    /// the word of a second entry, for the Swift metadata that names the function as a witness (D_ stub, swiftdoors.rs)
-    pub door: Option<u64>,
     /// ObjC type encoding when it is entered by signature (T_ stub)
     pub typed: Option<String>,
 }
@@ -57,14 +55,10 @@ pub struct In<'a> {
     pub noroom: Vec<u64>,
     pub code_lo: u64,
     pub code_hi: u64,
-    /// V8's builtins (Program::v8), offsets as above
-    pub v8: (u64, u64),
     pub name: &'a str,
     pub eh_sect: [u64; 4],
     /// the thread-local variable descriptors: {offset from the image base, end}
     pub tlv_sect: [u64; 2],
-    /// Swift functions that convert values for native callers (swiftdoors.rs)
-    pub swdoors: Vec<u64>,
     pub variadic_sel: Vec<(&'static str, u8, u8, u8)>,
     /// imports the bridges reach: (index, x86 symbol name with its underscore)
     pub targets: Vec<(usize, String)>,
@@ -156,53 +150,6 @@ fn align(v: &mut Vec<u8>, a: usize, fill: u8) {
     }
 }
 
-/// The stand-ins of a DriverKit program (dkit.rs) as an object: what `dkit::c_source` says in C.
-pub fn dkit_object(which: &[(&'static str, crate::dkit::Does)], prog: &str) -> Result<Vec<u8>, String> {
-    use crate::dkit::{message, Does};
-    let mut o = Object::new(BinaryFormat::MachO, Architecture::X86_64, Endianness::Little);
-    o.set_mangling(object::write::Mangling::None);
-    o.set_subsections_via_symbols();
-    let mut w = W { o, syms: HashMap::new() };
-    let text = w.o.add_section(b"__TEXT".to_vec(), b"__text".to_vec(), SectionKind::Text);
-    let cstr = w.o.add_section(b"__TEXT".to_vec(), b"__cstring".to_vec(), SectionKind::ReadOnlyString);
-    let fmt = w.o.append_section_data(cstr, b"%s\0", 1);
-    w.def("l_dkit_fmt", cstr, fmt, SymbolKind::Data, SymbolScope::Compilation);
-    for (name, does) in which {
-        let (code, rel): (&[u8], &[(u64, String, u8)]) = match does {
-            Does::Nothing => (&[0xc3], &[]),
-            // xor eax, eax; ret
-            Does::Null => (&[0x31, 0xc0, 0xc3], &[]),
-            Does::Stop => {
-                let l = format!("l_dkit{name}");
-                let mut s = message(name, prog).into_bytes();
-                s.push(0);
-                let at = w.o.append_section_data(cstr, &s, 1);
-                w.def(&l, cstr, at, SymbolKind::Data, SymbolScope::Compilation);
-                (
-                    &[
-                        0x55, // push rbp
-                        0x48, 0x89, 0xe5, // mov rbp, rsp
-                        0x48, 0x83, 0xe4, 0xf0, // and rsp, -16
-                        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + fmt]
-                        0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + message]
-                        0x31, 0xc0, // xor eax, eax
-                        0xe8, 0, 0, 0, 0, // call _aot_err
-                        0xe8, 0, 0, 0, 0, // call _abort
-                        0x0f, 0x0b, // ud2
-                    ],
-                    &[(11, "l_dkit_fmt".into(), R_SIGNED), (18, l, R_SIGNED), (25, "_aot_err".into(), R_BRANCH), (30, "_abort".into(), R_BRANCH)],
-                )
-            }
-        };
-        let at = w.o.append_section_data(text, code, 16);
-        w.def(name, text, at, SymbolKind::Text, SymbolScope::Linkage);
-        for (off, target, ty) in rel {
-            w.reloc(text, at + off, target, *ty, true, 2);
-        }
-    }
-    w.o.write().map_err(|e| e.to_string())
-}
-
 /// The glue object.
 pub fn emit(g: &In) -> Result<Vec<u8>, String> {
     let mut o = Object::new(BinaryFormat::MachO, Architecture::X86_64, Endianness::Little);
@@ -237,24 +184,21 @@ pub fn emit(g: &In) -> Result<Vec<u8>, String> {
     let (pe, pt, pb) = (g.parts & 1 != 0, g.parts & 2 != 0, g.parts & 4 != 0);
     let mut tsyms: Vec<(String, u64)> = if pe { vec![("_aot_stubs_lo".into(), 0)] } else { vec![] };
     let mut stub_off: HashMap<u64, u64> = HashMap::new();
-    for (e, word, second) in g.entries.iter().filter(|_| pe).flat_map(|e| [(e, Some(e.word), false), (e, e.door, true)]) {
-        let Some(word) = word else { continue };
+    for e in g.entries.iter().filter(|_| pe) {
         align(&mut t, 8, 0x90);
-        if !second {
-            stub_off.insert(e.start, t.len() as u64);
-        }
-        tsyms.push((format!("_{}_{:x}", if second { 'D' } else { 'E' }, e.start), t.len() as u64));
+        stub_off.insert(e.start, t.len() as u64);
+        tsyms.push((format!("_E_{:x}", e.start), t.len() as u64));
         // lea r11, [rip + _U_first]
         t.extend_from_slice(&[0x4c, 0x8d, 0x1d]);
         trel.push((t.len() as u64, format!("_U_{:x}", e.first), R_SIGNED));
         t.extend_from_slice(&[0; 4]);
         // mov r10, word (sign-extended imm32 when it fits, as the assembler picks)
-        if word <= 0x7fff_ffff {
+        if e.word <= 0x7fff_ffff {
             t.extend_from_slice(&[0x49, 0xc7, 0xc2]);
-            t.extend_from_slice(&(word as u32).to_le_bytes());
+            t.extend_from_slice(&(e.word as u32).to_le_bytes());
         } else {
             t.extend_from_slice(&[0x49, 0xba]);
-            t.extend_from_slice(&word.to_le_bytes());
+            t.extend_from_slice(&e.word.to_le_bytes());
         }
         // jmp _aot_enter
         t.push(0xe9);
@@ -346,12 +290,8 @@ pub fn emit(g: &In) -> Result<Vec<u8>, String> {
     put_u64(&mut c, &mut csyms, "_aot_nftab", &[g.entries.len() as u64]);
     put_u64(&mut c, &mut csyms, "_aot_code_lo", &[g.code_lo]);
     put_u64(&mut c, &mut csyms, "_aot_code_hi", &[g.code_hi]);
-    put_u64(&mut c, &mut csyms, "_aot_v8_lo", &[g.v8.0]);
-    put_u64(&mut c, &mut csyms, "_aot_v8_hi", &[g.v8.1]);
     put_u64(&mut c, &mut csyms, "_aot_eh_sect", &g.eh_sect);
     put_u64(&mut c, &mut csyms, "_aot_tlv_sect", &g.tlv_sect);
-    put_u64(&mut c, &mut csyms, "_aot_swdoors", &g.swdoors);
-    c.extend_from_slice(&[0; 8]);
     put_u64(&mut c, &mut csyms, "_aot_nvariadic_sel", &[g.variadic_sel.len() as u64]);
     csyms.push(("_aot_name".into(), c.len() as u64));
     c.extend_from_slice(g.name.as_bytes());
@@ -459,7 +399,7 @@ pub fn emit(g: &In) -> Result<Vec<u8>, String> {
     }
     let hidden = SymbolScope::Linkage;
     for (n, off) in &tsyms {
-        let global = n.starts_with("_E_") || n.starts_with("_D_") || n.starts_with("_T_") || n.starts_with("_B_") || n.starts_with("_aot_stubs") || regarg_names.contains(n.as_str());
+        let global = n.starts_with("_E_") || n.starts_with("_T_") || n.starts_with("_B_") || n.starts_with("_aot_stubs") || regarg_names.contains(n.as_str());
         w.def(n, text, toff + off, SymbolKind::Text, if global { SymbolScope::Dynamic } else { hidden });
     }
     for (n, off) in &csyms {

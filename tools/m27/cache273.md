@@ -6,6 +6,7 @@ extracted x86 caches. The SkyLight sites were re-found by hand: 27.3 decodes the
 
 | was | 27.3 file offset | bytes | becomes |
 |---|---|---|---|
+| fix40 UseIOPresentment | 127250272 (0x795af60) | 803d16 | 31c0c3 |
 | fix42 MetalDevice assert | 127477335 (0x7992657) | 740a | 9090 |
 | fix43 header byte decode call | 96363027 (0x5be6213) | e8c030faff | 0f1f440000 |
 | fix45 mode gate imm | 96365144 (0x5be6a58) | 05 | 7f |

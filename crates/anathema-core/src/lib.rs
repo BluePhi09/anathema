@@ -17,18 +17,12 @@ mod importcheck;
 mod inputs;
 mod direct;
 mod kc;
-mod kexts;
 mod media;
 mod media_manifest;
-mod metal;
-mod package;
 mod payload;
-#[cfg(unix)]
-mod prepare;
 mod report;
 mod root;
 mod rt;
-mod seals;
 mod stick;
 
 use anyhow::{bail, Context, Result};
@@ -42,14 +36,13 @@ const USAGE: &str = "usage: anathema-core <command>
   fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy] [--media PATH]
   firmware [--cache DIR] [--all] [--accept-licence SHA256[,SHA256]]    the Wi-Fi firmware this PC's cards need (--all: every card's), from
                           linux-firmware into CACHE/firmware; shows each licence, fetches only under the accepted ones
-  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--keyboard LAYOUT] [--timezone ZONE] [--region CC] [--language TAG] [--grow-to BYTES] [--test-autologin] [--allow-dev-rt] [--installed [--need-every-program]] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES] [--store target]]
+  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--keyboard LAYOUT] [--timezone ZONE] [--region CC] [--language TAG] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES] [--store target]] [--gpu]
   write-stick --disk image:PATH --confirm image:PATH --out DIR
   collection --out DIR --installed-xkc XKC [--cache DIR] [--assets DIR] [--with-parts]    only the kernel collection, as DIR/xkc-try.bin: an
                           installed system whose loader finds it in \\anathema starts with it once, then goes back to its own.
                           XKC is that system's anathema/xkc.bin: its list of system programs is taken over,
                           and a driver set that lacks one of its kexts is refused (--made FILE: only check FILE).
                           --with-parts leaves DIR/parts, which an installation keeps for its driver manager
-  assets [--assets DIR] [--no-metal]   before an installer image is made: does the bundle have every kext of data/kexts.json and the Metal layer?
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
 write-stick makes an image file; anathema-flash puts one on a USB drive";
@@ -85,7 +78,7 @@ pub fn fail<T>(code: &'static str, text: impl Into<String>, hint: impl Into<Stri
 }
 
 /// The options that take no value.
-const FLAGS: [&str; 20] = ["no-metal", "accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "all", "with-parts", "discard", "need-every-program"];
+const FLAGS: [&str; 18] = ["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "gpu", "with-parts", "all"];
 
 pub struct Args {
     opts: HashMap<String, String>,
@@ -153,28 +146,12 @@ fn run(argv: &[String]) -> Result<i32> {
         "firmware" => return firmware::run(&a),
         "build" => build::run(&a)?,
         "write-stick" => stick::run(&a)?,
-        "assets" => {
-            let dir = build::assets_dir(&a)?;
-            kexts::check(&dir)?;
-            if !a.flag("no-metal") {
-                metal::check(&dir)?;
-            }
-        }
         "report" => report::run(&a)?,
         "collection" => kc::try_once(&a)?,
-        // before an image is packed (pack-from-bundle.sh): the kernel step for every driver on trial
-        "drivers-check" => kc::drivers_check(&a)?,
         // maintainers: writes crates/anathema-mediapack/data/macos.txt
         "media-manifest" => media_manifest::run(&a)?,
         // development: the volume from the entry lists against the host tree (compare.rs)
         "compare-direct" => compare::run(&a)?,
-        // development: do two machines translate the same programs to the same bytes (root.rs)
-        "translate" => root::translate(&a)?,
-        // the update helper (anathema-update): the files of an update of the whole system
-        #[cfg(unix)]
-        "prepare" => prepare::run(&a)?,
-        #[cfg(unix)]
-        "kit-index" => prepare::kit_index(&a)?,
         _ => bail!("{USAGE}"),
     }
     Ok(0)
@@ -389,19 +366,6 @@ pub fn report(o: &ReportOptions) -> Result<()> {
         }
     }
     report::run(&a)
-}
-
-#[cfg(test)]
-mod args_tests {
-    /// An option that is also in FLAGS takes no value: `--keep DIR` ended every "prepare" of the update helper.
-    #[test]
-    fn the_update_helpers_command_line_is_understood() {
-        let line = "--kit k --parts p --out o --work w --system / --collection-sha256 0";
-        let a = super::Args::parse(&line.split(' ').map(String::from).collect::<Vec<_>>(), &super::FLAGS).unwrap();
-        for (k, v) in [("kit", "k"), ("parts", "p"), ("out", "o"), ("work", "w"), ("system", "/"), ("collection-sha256", "0")] {
-            assert_eq!(a.need(k).unwrap(), v);
-        }
-    }
 }
 
 #[cfg(test)]

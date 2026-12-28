@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // passes.cpp: LLVM-side preparation of the kernel before emission, and the scan that sizes memory.
-//  - every call is inlined (spec 02 R-AIR-35, 03 §1.7), several calls of one large function as one copy (shrink.cpp);
-//    recursion and indirect calls are refused;
+//  - every call is inlined (spec 02 R-AIR-35, 03 §1.7); recursion and indirect calls are refused;
 //  - SROA removes the allocas it can;
 //  - the CFG is made structured with LLVM's own transforms (03 §1.6): switch lowering, irreducible regions made
 //    reducible, one exit per loop, StructurizeCFG; each loop's latch then gets a block of its own so that no
@@ -9,6 +8,7 @@
 #include "abi.h"
 #include "internal.h"
 
+#include <llvm/ADT/SetVector.h>
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Dominators.h>
@@ -17,9 +17,7 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/PassManager.h>
-#include <llvm/IR/Verifier.h>
 #include <llvm/Passes/PassBuilder.h>
-#include <llvm/Support/raw_ostream.h>
 #include <llvm/Transforms/IPO/AlwaysInliner.h>
 #include <llvm/Transforms/Scalar/SROA.h>
 #include <llvm/Transforms/Scalar/StructurizeCFG.h>
@@ -74,6 +72,33 @@ void Translator::prepare()
 		g.removeFnAttr(Attribute::NoInline);
 		g.addFnAttr(Attribute::AlwaysInline);
 	}
+	// sincos(x, c) is two results in one call: sin(x), and cos(x) stored to c
+	for (Function &d : make_early_inc_range(M)) {
+		StringRef name = d.getName();
+		if (!name.consume_front("air.") || !d.isDeclaration()) continue;
+		const bool fast = name.consume_front("fast_");
+		if (!name.consume_front("sincos.")) continue;
+		const std::string pre = fast ? "air.fast_" : "air.", type = name.str();
+		// collected first, each call once: the rewrite changes the list of users. A call of another shape stays as it is
+		// and is refused later like any function that isn't known
+		SmallSetVector<CallInst *, 8> calls;
+		for (User *u : d.users())
+			if (auto *c = dyn_cast<CallInst>(u))
+				if (c->getCalledOperand() == &d && c->arg_size() == 2 && c->getArgOperand(1)->getType()->isPointerTy() &&
+				    c->getType() == c->getArgOperand(0)->getType())
+					calls.insert(c);
+		for (CallInst *c : calls) {
+			Value *x = c->getArgOperand(0);
+			auto half = [&](const char *f) {
+				CallInst *r = CallInst::Create(M.getOrInsertFunction(pre + f + "." + type, x->getType(), x->getType()), {x}, f, c->getIterator());
+				r->copyFastMathFlags(c);
+				return r;
+			};
+			new StoreInst(half("cos"), c->getArgOperand(1), c->getIterator());
+			c->replaceAllUsesWith(half("sin"));
+			c->eraseFromParent();
+		}
+	}
 	// the empty `asm sideeffect ""` MSL allows is dropped; any other inline asm is refused
 	for (Function &g : M)
 		for (Instruction &in : make_early_inc_range(instructions(g)))
@@ -94,8 +119,6 @@ void Translator::prepare()
 	PB.registerFunctionAnalyses(FAM);
 	PB.registerLoopAnalyses(LAM);
 	PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
-	if (!opt.copyCalls)
-		mergeCalls(M, F, roles, MAM); // shrink.cpp
 	{
 		ModulePassManager MPM;
 		MPM.addPass(AlwaysInlinerPass(false));
@@ -104,23 +127,14 @@ void Translator::prepare()
 	for (Instruction &in : instructions(F))
 		if (auto *ci = dyn_cast<CallInst>(&in)) {
 			Function *callee = ci->getCalledFunction();
-			if (!callee) {
-				auto *fn = dyn_cast<Function>(ci->getCalledOperand()->stripPointerCasts());
-				throw Unsupported(!fn ? "indirect calls (function pointers, T4)" : "call to '" + fn->getName().str() + "' as " + typeName(ci->getFunctionType()) +
-				                  ", which is " + typeName(fn->getFunctionType()));
-			}
+			if (!callee)
+				throw Unsupported("indirect calls (function pointers, T4)");
 			if (!callee->isDeclaration())
 				throw Unsupported("call to '" + callee->getName().str() + "' that cannot be inlined (recursion?)");
 		}
 	{
 		FunctionPassManager FPM;
 		FPM.addPass(SROAPass(SROAOptions::ModifyCFG));
-		FPM.run(F, FAM);
-	}
-	if (opt.fixedBindings && lowerPicks(M, F, roles, stage == Stage::Fragment))
-		FAM.invalidate(F, PreservedAnalyses::none());
-	{
-		FunctionPassManager FPM;
 		FPM.addPass(LowerSwitchPass());
 		FPM.run(F, FAM);
 	}
@@ -132,14 +146,6 @@ void Translator::prepare()
 		FPM.addPass(LoopSimplifyPass());
 		FPM.addPass(StructurizeCFGPass(false));
 		FPM.run(F, FAM);
-	}
-	if (!opt.keepFlow)
-		unflow(F); // shrink.cpp
-	if (opt.validate) {
-		std::string why;
-		raw_string_ostream os(why);
-		if (verifyFunction(F, &os))
-			throw Unsupported("the prepared function is not valid: " + why);
 	}
 	// a latch of its own per loop, holding only the back edge
 	{
@@ -208,9 +214,9 @@ static void serialize(const DataLayout &DL, Constant *c, uint8_t *out)
 
 void Translator::scan()
 {
-	// arrays of textures and samplers passed byval (a thread pointer to [N x ptr]): their handles live in thread memory
+	// texture arrays passed byval (a thread pointer to [N x ptr addrspace(1)]): their handles live in thread memory
 	for (unsigned i = 0; i < F.arg_size(); i++)
-		if ((roles[i].role == "air.texture" || roles[i].role == "air.sampler") && F.getArg(i)->getType()->isPointerTy() &&
+		if (roles[i].role == "air.texture" && F.getArg(i)->getType()->isPointerTy() &&
 		    F.getArg(i)->getType()->getPointerAddressSpace() == 0 && F.getArg(i)->hasByValAttr()) {
 			uint64_t n = DL.getTypeAllocSize(F.getArg(i)->getParamByValType());
 			privBytes = (privBytes + 7) & ~7u;
@@ -261,8 +267,6 @@ void Translator::scan()
 		ba.bufferSize = num("air.buffer_size");
 		ba.typeName = str("air.arg_type_name");
 		ba.argName = str("air.arg_name");
-		ba.argumentBuffer = r.role == "air.indirect_buffer";
-		if (r.has("air.struct_type_info")) structFields(cast<MDNode>(r.keys.at("air.struct_type_info")[0]), ba.fields, 0);
 		info.buffers.push_back(ba);
 	}
 
@@ -297,12 +301,6 @@ void Translator::scan()
 				StringRef n = f->getName();
 				if (n.starts_with("air.wg.barrier") || n.starts_with("air.mem_barrier"))
 					info.usesBarrier = true;
-				if (n.starts_with("air.fence_texture") || n.starts_with("air.fence_depth"))
-					textureFences = true;
-				if (n.starts_with("air.wg.barrier") || n.starts_with("air.mem_barrier")) { // flag 4: mem_texture
-					auto *flags = ci->arg_size() ? dyn_cast<ConstantInt>(ci->getArgOperand(0)) : nullptr;
-					textureFences |= !flags || (flags->getZExtValue() & 4);
-				}
 				if (n.starts_with("air.simd") || n.starts_with("air.quad"))
 					info.usesSimdgroup = true;
 				if (n.starts_with("air.atomic"))
@@ -339,7 +337,7 @@ void Translator::scan()
 			throw Unsupported("program-scope variable '" + g->getName().str() + "' in address space " + std::to_string(as));
 	}
 	info.staticThreadgroupBytes = staticTgBytes;
-	if (info.usesSimdgroup && !opt.nativeSimd()) {
+	if (info.usesSimdgroup && opt.subgroupSize != 32) {
 		info.simdEmulated = true;
 		needTg = true;
 	}
@@ -352,7 +350,7 @@ Id Translator::globalAddress(GlobalVariable *g)
 		return b.cU32(t->second);
 	auto c = constGlobalOff.find(g);
 	if (c != constGlobalOff.end())
-		return addOff(constAddr, c->second);
+		return b.op(spv::OpIAdd, tU64, {constAddr, b.cU64(c->second)});
 	throw Unsupported("global '" + g->getName().str() + "'");
 }
 

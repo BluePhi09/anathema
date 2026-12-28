@@ -17,9 +17,6 @@ fn main() -> uefi::Status {
 fn main() {}
 
 #[cfg(target_os = "uefi")]
-mod size_menu;
-
-#[cfg(target_os = "uefi")]
 mod uefi_app {
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -29,23 +26,21 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
-        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, cr4_without_cet, x2apic_msr, write_amfi_standin, tsc_hz_by_hypervisor,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
         amfi_pairing, sandbox_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
-        with_serial_log, with_vm_lock_timeout, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
+        with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
     };
-    use anathema_xboot::clock;
-    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_identity, usb_map_node};
+    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, display_pci_path, usb_map_node};
     use anathema_xboot::fwcfg;
     use anathema_xboot::fwvars;
     use anathema_xboot::usbmap;
     use anathema_xboot::tco;
     use anathema_xboot::trustlist;
-    use anathema_xboot::{commpage, tsc};
+    use anathema_xboot::tsc;
     use anathema_xboot::twin;
     use anathema_xboot::pci64;
     use anathema_xboot::rebar::{self, Config as _};
-    use anathema_xboot::screens;
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
         fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, sandbox_tables_va, KBASE,
@@ -58,7 +53,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, f16c_patches, patches_out_of_place, intel_needs_cpuid_spoof, spoof_model, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, patches_out_of_place, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, qtn_wait_ms, write_qtn_mailbox, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -180,39 +175,21 @@ mod uefi_app {
     }
 
     #[target_feature(enable = "rdrand")]
-    unsafe fn rdrand64() -> Option<u64> {
+    unsafe fn rdrand64() -> u64 {
         let mut v = 0u64;
-        (0..16).any(|_| core::arch::x86_64::_rdrand64_step(&mut v) == 1).then_some(v)
-    }
-
-    // AMD before Excavator and Intel before Ivy Bridge have no rdrand, and the instruction itself is a fault there. Then
-    // the firmware's random numbers, if it offers any, over the jitter of the processor's clock
-    fn random64() -> u64 {
-        use core::arch::x86_64::{__cpuid, _rdtsc};
-        if __cpuid(1).ecx >> 30 & 1 == 1 {
-            if let Some(v) = unsafe { rdrand64() } {
+        for _ in 0..16 {
+            if core::arch::x86_64::_rdrand64_step(&mut v) == 1 {
                 return v;
             }
         }
-        let mut b = [0u8; 8];
-        let firmware = boot::get_handle_for_protocol::<uefi::proto::rng::Rng>()
-            .and_then(boot::open_protocol_exclusive::<uefi::proto::rng::Rng>)
-            .and_then(|mut r| r.get_rng(None, &mut b));
-        if firmware.is_err() {
-            b = [0; 8];
-        }
-        // a port read takes a time of its own each round
-        u64::from_le_bytes(b) ^ anathema_xboot::jitter64(|| unsafe {
-            core::arch::asm!("in al, 0x61", out("al") _, options(nomem, nostack));
-            _rdtsc()
-        })
+        core::arch::x86_64::_rdtsc()
     }
 
     fn random_seed() -> [u8; 64] {
         let mut out = [0u8; 64];
         let mut x = unsafe { core::arch::x86_64::_rdtsc() } | 1;
         for i in 0..8 {
-            let r = random64();
+            let r = unsafe { rdrand64() };
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
@@ -252,25 +229,13 @@ mod uefi_app {
         }
     }
 
-    /// What the clock is measured with here: the counter, the port of the ACPI PM timer, the firmware's wait.
-    struct PcTimers(Option<u16>);
-
-    impl clock::Timers for PcTimers {
-        fn tsc(&mut self) -> u64 {
-            // the fence: not before the timer's port has answered
-            unsafe {
-                core::arch::x86_64::_mm_lfence();
-                core::arch::x86_64::_rdtsc()
-            }
-        }
-        fn pm(&mut self) -> Option<u32> {
-            let v: u32;
-            unsafe { core::arch::asm!("in eax, dx", out("eax") v, in("dx") self.0?, options(nomem, nostack)) };
-            Some(v)
-        }
-        fn stall(&mut self, us: u64) {
-            boot::stall(core::time::Duration::from_micros(us));
-        }
+    /// The ACPI power management timer (3.579545 MHz on every PC), None without one.
+    fn acpi_pm_timer() -> Option<u32> {
+        let port = u32::from_le_bytes(acpi_find(b"FACP")?.get(76..80)?.try_into().ok()?);
+        let port = u16::try_from(port).ok().filter(|&p| p != 0)?;
+        let v: u32;
+        unsafe { core::arch::asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack)) };
+        Some(v)
     }
 
     // every table the XSDT lists
@@ -537,52 +502,32 @@ mod uefi_app {
     }
 
     /// Local APIC timer speed at divide-by-1, counted against the tsc for 10 ms with the timer masked; the
-    /// firmware's own timer settings are put back. In x2apic mode (some firmware turns it on) the registers are MSRs, the
-    /// memory window answers nothing. None with the apic off.
+    /// firmware's own timer settings are put back. None in x2apic mode or with the apic off.
     unsafe fn lapic_timer_hz(tsc_hz: u64) -> Option<u64> {
         let (lo, hi): (u32, u32);
         core::arch::asm!("rdmsr", in("ecx") 0x1bu32, out("eax") lo, out("edx") hi, options(nomem, nostack));
         let base = lo as u64 | (hi as u64) << 32;
-        if base & (1 << 11) == 0 || tsc_hz == 0 {
+        if base & (1 << 11) == 0 || base & (1 << 10) != 0 || tsc_hz == 0 {
             return None;
         }
-        let x2apic = base & (1 << 10) != 0;
-        let reg = |off: u32| ((base & !0xfff) + off as u64) as *mut u32;
-        let read = |off: u32| -> u32 {
-            if !x2apic {
-                return reg(off).read_volatile();
-            }
-            let v: u32;
-            core::arch::asm!("rdmsr", in("ecx") x2apic_msr(off), out("eax") v, out("edx") _, options(nomem, nostack));
-            v
-        };
-        let write = |off: u32, v: u32| {
-            if !x2apic {
-                return reg(off).write_volatile(v);
-            }
-            core::arch::asm!("wrmsr", in("ecx") x2apic_msr(off), in("eax") v, in("edx") 0, options(nostack));
-        };
-        let (lvt, dcr, icr, ccr) = (0x320, 0x3e0, 0x380, 0x390);
+        let reg = |off: u64| ((base & !0xfff) + off) as *mut u32;
+        let (lvt, dcr, icr, ccr) = (reg(0x320), reg(0x3e0), reg(0x380), reg(0x390));
         let _tpl = boot::raise_tpl(boot::Tpl::HIGH_LEVEL);
         let (old_lvt, old_dcr, old_icr, old_ccr) =
-            (read(lvt) & !(1 << 12), read(dcr), read(icr), read(ccr)); // bit 12: delivery status, read only
-        write(lvt, (old_lvt | 1 << 16) & !(3 << 17));
-        write(dcr, 0xb);
-        // a pause between reading the one counter and the other makes a look wrong: two have to agree
-        let mut looks: Vec<u64> = Vec::new();
-        while looks.len() < 9 && clock::largest_group(&looks).is_none_or(|g| g.1 < 2) {
-            write(icr, u32::MAX);
-            let t0 = core::arch::x86_64::_rdtsc();
-            while core::arch::x86_64::_rdtsc() - t0 < tsc_hz / 100 {}
-            let left = read(ccr);
-            let t1 = core::arch::x86_64::_rdtsc();
-            looks.push((u32::MAX - left) as u64 * tsc_hz / (t1 - t0));
-        }
-        write(dcr, old_dcr);
-        write(lvt, old_lvt);
+            (lvt.read_volatile(), dcr.read_volatile(), icr.read_volatile(), ccr.read_volatile());
+        lvt.write_volatile((old_lvt | 1 << 16) & !(3 << 17));
+        dcr.write_volatile(0xb);
+        icr.write_volatile(u32::MAX);
+        let t0 = core::arch::x86_64::_rdtsc();
+        while core::arch::x86_64::_rdtsc() - t0 < tsc_hz / 100 {}
+        let left = ccr.read_volatile();
+        let t1 = core::arch::x86_64::_rdtsc();
+        dcr.write_volatile(old_dcr);
+        lvt.write_volatile(old_lvt);
         // periodic mode reloads from the initial count, one-shot goes on with what was left
-        write(icr, if old_lvt >> 17 & 3 == 1 { old_icr } else { old_ccr });
-        clock::largest_group(&looks).map(|g| g.0).filter(|&hz| hz > 0)
+        icr.write_volatile(if old_lvt >> 17 & 3 == 1 { old_icr } else { old_ccr });
+        let counted = (u32::MAX - left) as u64;
+        (counted > 0).then(|| counted * tsc_hz / (t1 - t0))
     }
 
     struct EspDir<'a> {
@@ -788,39 +733,6 @@ mod uefi_app {
     fn protocol<P: uefi::proto::ProtocolPointer + ?Sized>(handle: uefi::Handle) -> Option<boot::ScopedProtocol<P>> {
         let params = boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
         unsafe { boot::open_protocol::<P>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()
-    }
-
-    /// EFI_EDID_ACTIVE_PROTOCOL: what the firmware read from the monitor of an output.
-    #[uefi::proto::unsafe_protocol("bd8c1056-9f36-44ec-92a8-a6337f817986")]
-    #[repr(C)]
-    struct EdidActive {
-        size: u32,
-        edid: *const u8,
-    }
-
-    #[uefi::proto::unsafe_protocol("1c0c34f6-d380-41fa-a049-8ad06c1a66aa")]
-    #[repr(C)]
-    struct EdidDiscovered {
-        size: u32,
-        edid: *const u8,
-    }
-
-    /// The EDID of the screen the graphics output draws on. Firmware often keeps it on another handle than the one the
-    /// console's output is on: then only if exactly one screen has one, so that it can't be another screen's.
-    fn screen_edid(gop: uefi::Handle) -> Option<Vec<u8>> {
-        fn of<P: uefi::proto::ProtocolPointer + ?Sized>(gop: uefi::Handle, get: fn(&P) -> (u32, *const u8)) -> Option<Vec<u8>> {
-            let read = |h| {
-                let (size, ptr) = get(&*protocol::<P>(h)?);
-                (size >= 128 && !ptr.is_null()).then(|| unsafe { core::slice::from_raw_parts(ptr, (size as usize).min(1024)) }.to_vec())
-            };
-            read(gop).or_else(|| {
-                let all = boot::locate_handle_buffer(boot::SearchType::ByProtocol(&P::GUID)).ok()?;
-                let mut found = all.iter().filter_map(|h| read(*h));
-                let first = found.next()?;
-                found.next().is_none().then_some(first)
-            })
-        }
-        of::<EdidActive>(gop, |p| (p.size, p.edid)).or_else(|| of::<EdidDiscovered>(gop, |p| (p.size, p.edid)))
     }
 
     // a device path's nodes as bytes, without the end node
@@ -1208,67 +1120,42 @@ mod uefi_app {
         note
     }
 
-    /// The raw device path of `handle`, with its end node (at most 1 KiB).
-    fn raw_device_path(handle: uefi::Handle) -> Option<Vec<u8>> {
+    /// The PCI device path of the display behind a graphics output protocol, for AAPL,boot-display: the first
+    /// GOP handle whose device path has a PCI root and a PCI node. None in QEMU setups without one (the device
+    /// tree then keeps QEMU's -vga std slot).
+    fn gop_display_path() -> Option<Vec<u8>> {
+        use uefi::proto::console::gop::GraphicsOutput;
         use uefi::proto::device_path::DevicePath;
-        let params = boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
-        let dp = unsafe { boot::open_protocol::<DevicePath>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()?;
-        // the protocol interface is the first node; copy nodes up to the end node
-        let p = (&*dp) as *const DevicePath as *const u8;
-        let mut raw = Vec::new();
-        let mut off = 0usize;
-        unsafe {
-            while off + 4 <= 1024 {
-                let t = *p.add(off);
-                let len = u16::from_le_bytes([*p.add(off + 2), *p.add(off + 3)]) as usize;
-                if len < 4 || off + len > 1024 {
-                    break;
-                }
-                raw.extend_from_slice(core::slice::from_raw_parts(p.add(off), len));
-                off += len;
-                if t == 0x7f {
-                    break;
-                }
-            }
-        }
-        Some(raw)
-    }
-
-    /// Every graphics output of the firmware in its order, with its handle.
-    fn firmware_screens() -> (Vec<uefi::Handle>, Vec<screens::Output>) {
-        use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
         use uefi::Identify;
-        let mut found = (Vec::new(), Vec::new());
-        let Ok(handles) = boot::locate_handle_buffer(boot::SearchType::ByProtocol(&GraphicsOutput::GUID)) else { return found };
-        for &handle in handles.iter() {
-            let params = || boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
-            let Ok(mut gop) = (unsafe { boot::open_protocol::<GraphicsOutput>(params(), boot::OpenProtocolAttributes::GetProtocol) }) else {
+        let handles = boot::locate_handle_buffer(boot::SearchType::ByProtocol(&GraphicsOutput::GUID)).ok()?;
+        for &h in handles.iter() {
+            let params = boot::OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
+            let Ok(dp) = (unsafe { boot::open_protocol::<DevicePath>(params, boot::OpenProtocolAttributes::GetProtocol) }) else {
                 continue;
             };
-            let info = gop.current_mode_info();
-            let (width, height) = info.resolution();
-            let (fb, fb_len) = if info.pixel_format() == PixelFormat::BltOnly {
-                (0, 0)
-            } else {
-                let mut f = gop.frame_buffer();
-                (f.as_mut_ptr() as u64, f.size() as u64)
-            };
-            let monitor = unsafe { boot::open_protocol::<EdidActive>(params(), boot::OpenProtocolAttributes::GetProtocol) }
-                .ok()
-                .map(|e| e.size >= 128 && !e.edid.is_null());
-            found.0.push(handle);
-            found.1.push(screens::Output {
-                path: raw_device_path(handle),
-                width,
-                height,
-                stride: info.stride(),
-                format: alloc::format!("{:?}", info.pixel_format()),
-                fb,
-                fb_len,
-                monitor,
-            });
+            // the protocol interface is the first node; copy nodes up to the end node (at most 1 KiB)
+            let p = (&*dp) as *const DevicePath as *const u8;
+            let mut raw = Vec::new();
+            let mut off = 0usize;
+            unsafe {
+                while off + 4 <= 1024 {
+                    let t = *p.add(off);
+                    let len = u16::from_le_bytes([*p.add(off + 2), *p.add(off + 3)]) as usize;
+                    if len < 4 || off + len > 1024 {
+                        break;
+                    }
+                    raw.extend_from_slice(core::slice::from_raw_parts(p.add(off), len));
+                    off += len;
+                    if t == 0x7f {
+                        break;
+                    }
+                }
+            }
+            if let Some(path) = display_pci_path(&raw) {
+                return Some(path);
+            }
         }
-        found
+        None
     }
 
     /// The device tree node of the drive the loader was started from, if macOS should call it built-in; else why not.
@@ -1313,7 +1200,7 @@ mod uefi_app {
         let name = cstr16!("AnathemaPlatformUUID");
         let mut buf = [0u8; 16];
         let saved = uefi::runtime::get_variable(name, &vendor, &mut buf).ok().map(|(v, _)| &*v);
-        let (sa, sb) = (random64(), random64());
+        let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
         let mut fresh = [0u8; 16];
         fresh[..8].copy_from_slice(&sa.to_le_bytes());
         fresh[8..].copy_from_slice(&sb.to_le_bytes());
@@ -1335,7 +1222,7 @@ mod uefi_app {
         u
     }
 
-    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, display_dp: Option<&[u8]>, display_extra: &[(&str, &[u8])], extra: &[Vec<u8>], identity: Option<&anathema_xboot::macid::MacId>) -> Vec<u8> {
+    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, display_dp: Option<&[u8]>, display_extra: &[(&str, &[u8])], extra: &[Vec<u8>]) -> Vec<u8> {
         let seed = random_seed();
         let sysid = platform_uuid();
         let mut cfg_tables: Vec<([u8; 16], u64)> = Vec::new();
@@ -1353,7 +1240,7 @@ mod uefi_app {
                 }
             }
         }
-        build_device_tree_with_identity(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp, display_extra, extra, identity)
+        build_device_tree_with_display_props(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp, display_extra, extra)
     }
 
     // the DSDT (through the FADT) and every SSDT. None: no ACPI 2.0 tables or no DSDT, so nothing can be said
@@ -1638,8 +1525,6 @@ mod uefi_app {
     unsafe fn install_amd_cpuid_spoof() {
         let site = core::slice::from_raw_parts_mut(AMD_SITE_PA as *mut u8, 7);
         let cave = core::slice::from_raw_parts_mut(AMD_CAVE_PA as *mut u8, 26);
-        let max = core::arch::x86_64::__cpuid(0).eax;
-        let told = spoof_model(if max >= 7 { core::arch::x86_64::__cpuid_count(7, 0).ebx } else { 0 });
         if build_amd_cpuid_spoof_cave(
             site,
             cave,
@@ -1649,9 +1534,8 @@ mod uefi_app {
             CPUID_FAMILY_PA,
             CPUID_MODEL_PA,
             CPUID_STEPPING_PA,
-            told,
         ) {
-            com1(if told.0 == 0x3c { "anathema-xboot: cpuid spoofed to haswell\n" } else { "anathema-xboot: no avx2, cpuid spoofed to sandy bridge\n" });
+            com1("anathema-xboot: cpuid spoofed to haswell\n");
         } else {
             com1("anathema-xboot: cpuid spoof site bytes differ, not patched\n");
         }
@@ -2309,13 +2193,8 @@ mod uefi_app {
             let _ = fs.write(cstr16!("\\anathema\\update.log"), &log);
         }
         if update == anathema_xboot::update::Outcome::RolledBack {
-            let mut said = "";
-            with_volume(|v| {
-                said = anathema_xboot::update::on_screen(v);
-                true
-            });
-            println!("\n{said}");
-            boot::stall(core::time::Duration::from_secs(5));
+            println!("\nThe last system update did not start, so the version from before it is being\nput back.");
+            boot::stall(core::time::Duration::from_micros(2_000_000));
             let mut why = String::new();
             if take_back(&mut why) {
                 uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
@@ -2435,14 +2314,18 @@ mod uefi_app {
             Ok(d) => String::from_utf8_lossy(&d).trim().into(),
             Err(_) => String::from(DEFAULT_ARGS),
         };
+        // with serial=N the kernel stops drawing boot text after "kdp_core zlib memory" and writes only to com1;
+        // without a com1 port (most laptops) the screen then freezes there while the kernel goes on
+        let args = if !com1_present() && args.split_whitespace().any(|t| t.starts_with("serial=")) {
+            println!("no com1 port: serial= left out of the command line, boot text stays on screen");
+            without_serial_arg(&args)
+        } else {
+            args
+        };
         // the kernel can't see the hypervisor bit (xmark's cpuid cave clears it), so it would keep its bare-metal
         // 0.5 s lock and TLB-shootdown timeouts in a VM and panic whenever the host holds up a vcpu that long
         #[allow(unused_unsafe)]
         let hypervisor = unsafe { core::arch::x86_64::__cpuid(1) }.ecx & (1 << 31) != 0;
-        let (args, serial_note) = with_serial_log(&args, com1_present(), hypervisor);
-        if let Some(note) = serial_note {
-            println!("{}", note);
-        }
         let args = with_vm_lock_timeout(&args, hypervisor);
         if hypervisor {
             println!("hypervisor: kernel lock and tlb shootdown timeouts at the kernel's own vm value (slto_us)");
@@ -2460,22 +2343,13 @@ mod uefi_app {
         println!("{}", fwcfg_note);
         let args = anathema_xboot::update::with_started_arg(&args, started_from());
         let args = anathema_xboot::added::with_arg(&args, added.as_ref());
-        let nvidia = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0).is_some_and(|(ecam, first, last)| unsafe { rebar::nvidia_display(ecam, first, last) });
-        let args = {
-            let with = rebar::with_card_stacks(&args, nvidia);
-            if with != args {
-                println!("nvidia display card: kernel_stack_pages=8 added to the command line");
-            }
-            with
-        };
         // a graphics card that the firmware put above 4 GiB and that has no room below: macOS may leave it there
         let mut pci64_note = String::from("pci64: no MCFG, not checked");
-        // BARs too large for macOS: address, size
-        let mut too_large_bars: Vec<(u64, u64)> = Vec::new();
+        let mut too_large_card = false;
         let args = match acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
             Some((ecam, first, last)) => {
                 let survey = pci64::survey(&mut EcamPci { ecam, first }, first, last);
-                too_large_bars.extend(survey.too_large.iter().map(|b| (b.2, b.3)));
+                too_large_card = !survey.too_large.is_empty();
                 let (ram_end, reserved) = memory_below_4g();
                 let ecam = (ecam, ecam + ((last - first) as u64 + 1 << 20) - 1);
                 let (args, note) = pci64::with_places_above_4g(&args, &survey, ram_end, &reserved, ecam);
@@ -2488,7 +2362,6 @@ mod uefi_app {
             None => args,
         };
         let want_csr_internal = args.split_whitespace().any(|a| a == "anx_apple_internal=1");
-        let want_f16c_patches = f16c_patches(&args);
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
         // panic, a report and a reset back to the stable files. Both need \anathema\xreport (the log area hooks).
@@ -2548,43 +2421,17 @@ mod uefi_app {
             println!(
                 "cpu: family {:#x} model {:#x} (leaf1 eax {:#x}), amd={}, amd patches={}{}",
                 family, model, leaf1_eax, is_amd, want_amd_patch,
-                if want_intel_spoof { ", unknown to the kernel: spoofing a known one" } else { "" }
+                if want_intel_spoof { ", unknown to the kernel: spoofing haswell" } else { "" }
             );
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
-        let cpuid = |leaf| {
-            let there = leaf <= core::arch::x86_64::__cpuid(0).eax;
-            there.then(|| core::arch::x86_64::__cpuid_count(leaf, 0)).map_or((0, 0, 0), |l| (l.eax, l.ebx, l.ecx))
-        };
-        let hypervisor = core::arch::x86_64::__cpuid(1).ecx >> 31 == 1;
-        let speed = clock::measure(
-            &mut PcTimers(acpi_find(b"FACP").and_then(clock::pm_timer_port)),
-            clock::stated(hypervisor, cpuid(0x15), cpuid(0x16).0),
-        );
-        // COM1 as well: the only line that shows a wrong measurement after the fact
-        let line = alloc::format!(
-            "tsc: {} kHz by {}, {} of {} looks agree, {} kHz by the firmware's wait",
-            speed.ticks / 100,
-            match speed.by {
-                clock::By::PmTimer => "the pm timer",
-                clock::By::Cpuid => "cpuid",
-                clock::By::Stall => "the firmware's wait alone",
-            },
-            speed.agreed, speed.windows, speed.stall / 100
-        );
-        println!("{}", line);
-        com1(&alloc::format!("anathema-xboot: {}\n", line));
-        let tsc_100ms = speed.ticks;
-        let hv_leaf = |leaf| core::arch::x86_64::__cpuid(leaf).eax;
-        let tsc_100ms = match tsc_hz_by_hypervisor(core::arch::x86_64::__cpuid(1).ecx, hv_leaf(0x4000_0000), hv_leaf(0x4000_0010)) {
-            Some(hz) => {
-                // COM1 as well: the only line that shows a wrong measurement after the fact
-                com1(&alloc::format!("anathema-xboot: tsc {} kHz by the hypervisor, {} kHz measured\n", hz / 1000, tsc_100ms / 100));
-                hz / 10
-            }
-            None => tsc_100ms,
-        };
+        let (pm0, t_tsc0) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
+        boot::stall(core::time::Duration::from_micros(100_000));
+        let (pm1, t_tsc1) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
+        // some firmware stalls for too long (0.2 % on a Lenovo 83JN), and macOS's clock would be slow by as much
+        let tsc_100ms = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1).unwrap_or(t_tsc1 - t_tsc0);
+        println!("tsc: {} ticks in 100 ms, {} in the firmware's", tsc_100ms, t_tsc1 - t_tsc0);
         if !is_amd {
             let max = core::arch::x86_64::__cpuid(0).eax;
             let l15 = core::arch::x86_64::__cpuid_count(0x15, 0);
@@ -2921,7 +2768,7 @@ mod uefi_app {
                 .collect();
             let boot_apic = core::arch::x86_64::__cpuid(1).ebx >> 24;
             let made = match at[..] {
-                [Some(a), Some(b)] => tsc::build(pa, [a, b], tsc_100ms * 20, boot_apic, KBASE + LOG_AREA_PA + HDR_TSC),
+                [Some(a), Some(b)] => tsc::build(pa, [a, b], (t_tsc1 - t_tsc0) * 20, boot_apic, KBASE + LOG_AREA_PA + HDR_TSC),
                 _ => None,
             };
             match made {
@@ -2933,26 +2780,6 @@ mod uefi_app {
                     }
                 }
                 _ => tsc_note.push_str("tsc: no hooks (symbol, first instructions or room)\n"),
-            }
-        }
-        // the shared page stays writable while its address becomes public (commpage.rs). anxcommpage=0 leaves the hook out.
-        let mut commpage_site: Option<(u64, Vec<u8>, Vec<u8>)> = None;
-        let mut commpage_note = "commpage: no hook (symbol, first instructions or room)\n";
-        if args.split_whitespace().any(|a| a == "anxcommpage=0") {
-            commpage_note = "commpage: no hook (anxcommpage=0)\n";
-        } else {
-            let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
-            let at: Option<Vec<u64>> =
-                find_symbols(&kernel_file, &commpage::SYMBOLS).into_iter().map(|va| va.and_then(|v| v.checked_sub(KBASE))).collect();
-            if let Some(pa) = at.and_then(|v| <[u64; 6]>::try_from(v).ok()) {
-                let made = file_bytes(pa[0], 16).and_then(|first| Some((first, commpage::build(tramp_pa, first, pa)?)));
-                if let Some((first, (code, site))) = made {
-                    if HDR_TRAMPS + (tramps.len() + code.len()) as u64 <= HDR_TSC {
-                        tramps.extend(code);
-                        commpage_site = Some((pa[0], first[..site.len()].to_vec(), site));
-                        commpage_note = "commpage: stays writable while its address becomes public\n";
-                    }
-                }
             }
         }
         let probe = |stage: u8| {
@@ -3055,12 +2882,7 @@ mod uefi_app {
         }
         let usb_extra: Vec<Vec<u8>> = if usb_maps.is_empty() { Vec::new() } else { alloc::vec![usb_map_node(&usb_maps)] };
         let acpi_note = add_file_acpi_tables(&mut fs);
-        // one choice for both the picture and the card that is called the boot display
-        let (screen_handles, screen_list) = firmware_screens();
-        let screen = screens::choose(&screen_list);
-        let screens_note = screens::describe(&screen_list, screen);
-        print!("{}", screens_note);
-        let display_dp = screens::display_path(&screen_list, screen);
+        let display_dp = gop_display_path();
         let dp_note = match &display_dp {
             Some(dp) => {
                 let mut txt = String::new();
@@ -3090,17 +2912,7 @@ mod uefi_app {
             None => String::from("AAPL,ig-platform-id: none"),
         };
         println!("{}", igpu_note);
-        // \anathema\xmacid: the generated hardware identity the installer makes only when asked to (off by default,
-        // behind a warning); without it macOS sees the honest values. A file that does not parse is ignored whole.
-        let identity = fs.read(cstr16!("\\anathema\\xmacid")).ok().and_then(|d| {
-            let id = core::str::from_utf8(&d).ok().and_then(anathema_xboot::macid::MacId::parse);
-            println!("identity: {}", match &id {
-                Some(i) => alloc::format!("generated, model {}", i.model.id),
-                None => String::from("\\anathema\\xmacid is malformed, ignored"),
-            });
-            id
-        });
-        let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref(), &display_extra, &usb_extra, identity.as_ref());
+        let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref(), &display_extra, &usb_extra);
         // \anathema\xnosleep: the tree gets /defaults/sleep-disabled and the kernel refuses to sleep. Without an _S3
         // (Modern Standby laptops have S0ix only) that is not needed: AnathemaACPIPlatform tells macOS so, which then
         // goes no further than its dark state, display off and everything else on. After the loader's own ACPI tables are in.
@@ -3284,7 +3096,8 @@ mod uefi_app {
         checkpoint!("memory layout ready; querying graphics");
         let mut gop_note = String::new();
         // uefi framebuffer -> boot_args.Video so the kernel's console draws on the real screen
-        if let Some(h) = screen.map(|i| screen_handles[i]) {
+        if let Ok(h) = boot::get_handle_for_protocol::<uefi::proto::console::gop::GraphicsOutput>()
+        {
             let params = boot::OpenProtocolParams {
                 handle: h,
                 agent: boot::image_handle(),
@@ -3296,65 +3109,33 @@ mod uefi_app {
                     boot::OpenProtocolAttributes::GetProtocol,
                 )
             } {
-                // \anathema\xgop (e.g. 1440x900) switches the mode first; without that file the screen's own size is
-                // taken (boot_data::choose_gop_mode). The kernel then gets the new mode's size, stride and framebuffer,
-                // read below. Only a mode in the current pixel format; none found: unchanged.
-                crate::size_menu::ask(&mut gop, &mut fs);
+                // \anathema\xgop (e.g. 1440x900) switches the mode first; the kernel then gets the new mode's size,
+                // stride and framebuffer, read below. Only a mode in the current pixel format; none found: unchanged.
                 let cur = gop.current_mode_info();
                 let mut list = String::new();
                 let mut pick = None;
-                let mut old = None;
-                let mut usable = Vec::new();
                 let want = fs.read(cstr16!("\\anathema\\xgop")).ok().map(|b| anathema_xboot::boot_data::parse_gop_mode(&String::from_utf8_lossy(&b)));
                 for m in gop.modes() {
                     let (mw, mh) = m.info().resolution();
                     let _ = write!(list, " {}x{}/{:?}", mw, mh, m.info().pixel_format());
-                    if old.is_none() && (mw, mh) == cur.resolution() && m.info().stride() == cur.stride() && m.info().pixel_format() == cur.pixel_format() {
-                        old = Some(m);
-                        usable.push(((mw, mh), None));
-                    } else if m.info().pixel_format() == cur.pixel_format() && cur.pixel_format() != uefi::proto::console::gop::PixelFormat::BltOnly {
-                        usable.push(((mw, mh), Some(m)));
-                    }
-                }
-                if let Some(Some(size)) = want {
-                    if size != cur.resolution() {
-                        pick = usable.iter().position(|u| u.0 == size && u.1.is_some()).and_then(|i| usable.swap_remove(i).1);
+                    if pick.is_none()
+                        && want == Some(Some((mw, mh)))
+                        && m.info().pixel_format() == cur.pixel_format()
+                        && cur.pixel_format() != uefi::proto::console::gop::PixelFormat::BltOnly
+                    {
+                        pick = Some(m);
                     }
                 }
                 gop_note = alloc::format!("gop: modes{}\n", list);
-                let mut chosen = None;
-                if want.is_none() && cur.pixel_format() != uefi::proto::console::gop::PixelFormat::BltOnly {
-                    let edid = screen_edid(h);
-                    let sizes: Vec<(usize, usize)> = usable.iter().map(|u| u.0).collect();
-                    let native = edid.as_deref().and_then(anathema_xboot::boot_data::edid_native);
-                    let (cw, ch) = cur.resolution();
-                    let _ = writeln!(gop_note, "gop: screen's own size {:?}, firmware's mode {}x{}", native, cw, ch);
-                    if let Some(i) = anathema_xboot::boot_data::choose_gop_mode(&sizes, (cw, ch), edid.as_deref()) {
-                        chosen = usable.swap_remove(i).1.map(|m| (sizes[i], m));
-                    }
-                }
-                if let Some(((ww, wh), m)) = chosen {
-                    let r = gop.set_mode(&m);
-                    let _ = writeln!(gop_note, "gop: switched to {}x{}: set_mode {:?}", ww, wh, r.as_ref().map_err(|e| e.status()));
-                    if let (Err(_), Some(o)) = (r, old.as_ref()) {
-                        let _ = gop.set_mode(o);
-                    }
-                }
                 match (want, pick) {
                     (None, _) => {}
                     (Some(None), _) => gop_note.push_str("gop: \\anathema\\xgop is not WIDTHxHEIGHT, mode unchanged\n"),
-                    (Some(Some((ww, wh))), None) if (ww, wh) == cur.resolution() => {
-                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: already the mode", ww, wh);
-                    }
                     (Some(Some((ww, wh))), None) => {
                         let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: no such mode, unchanged", ww, wh);
                     }
                     (Some(Some((ww, wh))), Some(m)) => {
                         let r = gop.set_mode(&m);
-                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: set_mode {:?}", ww, wh, r.as_ref().map_err(|e| e.status()));
-                        if let (Err(_), Some(o)) = (r, old.as_ref()) {
-                            let _ = gop.set_mode(o);
-                        }
+                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: set_mode {:?}", ww, wh, r.map_err(|e| e.status()));
                     }
                 }
                 print!("{}", gop_note);
@@ -3534,7 +3315,6 @@ mod uefi_app {
         }
         hw.push_str(&copies_note);
         // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
-        let mut xhcis = xhci::Xhcis::default();
         if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
             println!("usb handoff: skipped, \\anathema\\no-usb-handoff exists");
             hw.push_str("usb handoff: skipped by marker\n");
@@ -3549,15 +3329,9 @@ mod uefi_app {
                 hw.push_str(s);
                 hw.push('\n');
             };
-            xhcis = unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(core::time::Duration::from_micros(us as u64)), &mut note) };
-            if xhci::reset_wanted(&args) {
-                note("reset after boot services: on (anxusbreset=1)");
-            } else {
-                note("reset after boot services: off");
-                xhcis = xhci::Xhcis::default();
-            }
+            unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(core::time::Duration::from_micros(us as u64)), &mut note) };
             let t1 = unsafe { core::arch::x86_64::_rdtsc() };
-            let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_100ms / 100));
+            let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
             note(&line);
         } else {
             println!("usb handoff: no MCFG, skipped");
@@ -3598,9 +3372,7 @@ mod uefi_app {
                             rebar::shrink(&mut c, e, gop_fb)
                         };
                         note(&alloc::format!("{}: {}", name, rebar::describe(e.bar, &outcome)));
-                        if let Some(size) = outcome.stays().filter(|_| outcome.too_large()) {
-                            too_large_bars.push((rebar::bar_base(&mut c, e.bar), size));
-                        }
+                        too_large_card |= outcome.too_large();
                     }
                 }
             } else {
@@ -3608,14 +3380,11 @@ mod uefi_app {
             }
         }
         // nothing to be done here, so at least say it while the screen still works
-        let too_large_card = rebar::hold_picture(&too_large_bars, gop_fb);
         if too_large_card {
             println!("\nThe graphics card has a memory window (BAR) over 1 GiB, which macOS cannot use.");
             println!("The picture will probably stand still in a moment. Turn Resize BAR (Smart Access Memory) off");
             println!("in the PC's firmware setup, then start again.\n");
             com1("rebar: a card's bar stays over 1 GiB, macOS will lose the picture\n");
-        } else if !too_large_bars.is_empty() {
-            com1("rebar: a card's bar stays over 1 GiB, but the picture is not in it\n");
         }
         // opt-in hardware watchdog: a hung boot resets the machine, and so does a good one after the set time
         match fs.read(cstr16!("\\anathema\\watchdog")) {
@@ -3642,10 +3411,6 @@ mod uefi_app {
                 "tsc: no hooks (no log area)\n"
             });
         }
-        if commpage_site.is_some() && !log_area {
-            commpage_note = "commpage: no hook (no log area)\n";
-        }
-        tsc_note.push_str(commpage_note);
         print!("{}", tsc_note);
         com1(&tsc_note);
         hw.push_str(&tsc_note);
@@ -3653,7 +3418,6 @@ mod uefi_app {
         hw.push_str(&fwcfg_note);
         hw.push('\n');
         hw.push_str(&nosmt_note);
-        hw.push_str(&screens_note);
         hw.push_str(&gop_note);
         if want_pat_wc {
             let _ = writeln!(hw, "pat: \\anathema\\xpat-wc: {}", if want_amd_patch {
@@ -3662,9 +3426,8 @@ mod uefi_app {
                 "no amd patches, xnu's own pat_init makes PA6 write-combining anyway"
             });
         }
-        // the first two decide whether a pc without a serial port starts at all, so they are not only reported on that
-        // port; without the third one macOS starts and then computes wrong numbers in silence
-        for p in patches_out_of_place(&[EARLY_NMI_PATCHES, KPRINTF_PATCHES, want_f16c_patches], file_bytes) {
+        // these two decide whether a pc without a serial port starts at all, so they are not only reported on that port
+        for p in patches_out_of_place(&[EARLY_NMI_PATCHES, KPRINTF_PATCHES], file_bytes) {
             println!("this kernel is not the one the loader knows, left out: {}", p.why);
             let _ = writeln!(hw, "patch does not fit this kernel: {}", p.why);
         }
@@ -3707,27 +3470,6 @@ mod uefi_app {
         crate::apple_set_os::set_os();
         let mmap = unsafe { boot::exit_boot_services(Some(MemoryType::LOADER_DATA)) };
         probe(1);
-        // before the kernel gets the memory the firmware's usb drivers used (xhci.rs, stop_and_reset)
-        for &base in xhcis.bases() {
-            // not from tsc_ratio: that counts in steps of the apic timer's speed, 1 GHz in QEMU
-            let ticks_per_us = tsc_100ms / 100_000;
-            let state = unsafe {
-                xhci::stop_and_reset_at(base, &|us| {
-                    let t0 = core::arch::x86_64::_rdtsc();
-                    while core::arch::x86_64::_rdtsc().wrapping_sub(t0) < us as u64 * ticks_per_us {
-                        core::hint::spin_loop();
-                    }
-                })
-            };
-            com1("anathema-xboot: xhci at ");
-            com1_hex(base);
-            com1(match state {
-                xhci::Stopped::Reset => " stopped and reset\n",
-                xhci::Stopped::Running => " does not halt, left alone\n",
-                xhci::Stopped::ResetPending => " halted, its reset did not finish\n",
-                xhci::Stopped::Gone => " does not answer\n",
-            });
-        }
         let raw = mmap.buffer();
         let meta = mmap.meta();
         let mut phys: u64 = 0;
@@ -3746,14 +3488,8 @@ mod uefi_app {
         // real firmware (seen on a coffee lake hp desktop) can leave loaded images mapped read-only with cr0.wp on,
         // and the kernel load area can cover one of them. the firmware is gone now: allow the writes
         unsafe {
-            let (cr0, cr4): (u64, u64);
+            let cr0: u64;
             asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
-            asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
-            // with control-flow enforcement on (firmware may use it since 11th gen intel and zen 3) the processor
-            // faults when cr0.wp is cleared, so that goes first. macOS sets up its own cr4
-            if let Some(cr4) = cr4_without_cet(cr4) {
-                asm!("mov cr4, {}", in(reg) cr4, options(nostack));
-            }
             asm!("mov cr0, {}", in(reg) cr0 & !(1u64 << 16), options(nostack));
         }
         // progress bands under the magenta handoff band, for hardware without a serial port: a photo of
@@ -3848,7 +3584,7 @@ mod uefi_app {
             // NECP_PATCHES is left out: its address is from the 27.2 kernel, and a 4-byte expect could match by
             // chance on 27.3. Re-add it with a 27.3 address once someone finds the 27.3 site.
             // the amd list stays last: the loop below finds it with lists.last()
-            let lists: [&[Patch]; 11] = [
+            let lists: [&[Patch]; 10] = [
                 EARLY_VM_PATCHES,
                 EARLY_NMI_PATCHES,
                 AMFI_STANDIN_PATCHES,
@@ -3856,7 +3592,6 @@ mod uefi_app {
                 KEXTD_BUSY_PATCHES,
                 WORK_INTERVAL_PATCHES,
                 KPRINTF_PATCHES,
-                want_f16c_patches,
                 vm_patches(hypervisor),
                 if have_kext { empty } else { NOKEXT_PATCHES },
                 if want_amd_patch { AMD_PATCHES } else { empty },
@@ -3988,13 +3723,6 @@ mod uefi_app {
                     }
                 } else {
                     com1("anathema-xboot: tsc hooks skipped (bytes differ)\n");
-                }
-                if let Some(s) = &commpage_site {
-                    if same(s) {
-                        core::ptr::copy_nonoverlapping(s.2.as_ptr(), s.0 as *mut u8, s.2.len());
-                    } else {
-                        com1("anathema-xboot: commpage hook skipped (bytes differ)\n");
-                    }
                 }
                 for (pa, site) in r_sites.iter() {
                     core::ptr::copy_nonoverlapping(site.as_ptr(), *pa as *mut u8, site.len());

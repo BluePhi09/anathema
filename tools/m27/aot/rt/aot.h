@@ -55,7 +55,6 @@ typedef struct cpu {
     struct erec *erec;
     /* setjmp (aot_rt.c): the x86 side of this thread's jmp_bufs */
     struct sjtab *sjtab;
-    u64 in_tlv; /* aot_tlv is asking for a thread-local variable: see enter_tlv */
 } cpu_t;
 
 /* A lifted frame does not unwind natively: after every call it looks at CEXC(c) and, if an exception (an
@@ -63,10 +62,6 @@ typedef struct cpu {
  * frame. The word sits just before the cpu_t (aot_cpu allocates CPU_PRE bytes in front): the check is in
  * the code after every call, and at -8 it is three bytes shorter than a field past the registers. */
 #define CPU_PRE 64
-/* Every arm stack lies in this window of 1 TB, which nothing else uses, so that any image can tell the memory of translated
- * functions, its own and other images', by the address (aot_swhook.c). */
-#define ARM_WINDOW 0x6a
-#define IN_ARM_STACK(a) ((u64)(a) >> 40 == ARM_WINDOW)
 #define CEXC(c) (((u64 *)(c))[-1])
 #define EXC __builtin_expect(CEXC(c) != 0, 0)
 /* key: the call's address - image base (or its unwind range's start), bit 0 set when the site has no
@@ -81,18 +76,11 @@ int aot_eh_unwind(cpu_t *c, u64 key);
  * caller's return site is one too: Go's gogo sets lr. */
 #define AOT_JUMP 1ull
 #define CJMP(c) (((u64 *)(c))[-2])
-/* set while aot_swlayout.c asks a value witness of the program what its own rule is: aot_swhook.c stays out of that call */
-#define CTRY(c) (((u64 *)(c))[-3])
 #define AOT_RESUME 0xffffffffu
 /* key: the call's address - image base, bit 0 set when the site has no landing pad; ret: its return site.
  * 1: land on the pad, 2: go on at the return site, 0: return. */
 int aot_go_after(cpu_t *c, u64 key, u64 ret);
 void aot_bad_resume(cpu_t *c);
-/* V8's builtins only (Program::v8). fp: x29 at the call, which tells whose frame this native one is. 0: return, 2: go on
- * at the return site, 3: go on at CJMP(c), a place of the same unit. */
-int aot_v8_after(cpu_t *c, u64 key, u64 ret, u64 fp);
-void aot_v8_throw(cpu_t *c, u64 handler);
-void aot_v8_stacksize(cpu_t *c, u64 target);
 int aot_is_go(void);
 /* after an x86 -> arm entry's function returned: what is left to run (pending jumps, returns to frames that are gone) */
 void aot_go_leave(cpu_t *c);
@@ -112,14 +100,12 @@ typedef struct erec {
 #define FSAVE (c->nzcv = (N << 3) | (Z << 2) | (C << 1) | V)
 #define FLOAD do { u64 _f = c->nzcv; N = (_f >> 3) & 1; Z = (_f >> 2) & 1; C = (_f >> 1) & 1; V = _f & 1; } while (0)
 
-/* Guest memory access: unaligned, may alias anything. Volatile: another thread may change it between two reads of one
- * address or wait for a write, and the compiler would make one access of them or move them out of a loop. 128 bits as a
- * vector: a volatile __int128 is read in two halves. */
-typedef volatile u8 __attribute__((may_alias, aligned(1))) a_u8;
-typedef volatile u16 __attribute__((may_alias, aligned(1))) a_u16;
-typedef volatile u32 __attribute__((may_alias, aligned(1))) a_u32;
-typedef volatile u64 __attribute__((may_alias, aligned(1))) a_u64;
-typedef volatile v2u64 __attribute__((may_alias, aligned(1))) a_u128;
+/* Guest memory access: unaligned, may alias anything. */
+typedef u8 __attribute__((may_alias, aligned(1))) a_u8;
+typedef u16 __attribute__((may_alias, aligned(1))) a_u16;
+typedef u32 __attribute__((may_alias, aligned(1))) a_u32;
+typedef u64 __attribute__((may_alias, aligned(1))) a_u64;
+typedef u128 __attribute__((may_alias, aligned(1))) a_u128;
 #define M8(a) (*(a_u8 *)(uintptr_t)(a))
 #define M16(a) (*(a_u16 *)(uintptr_t)(a))
 #define M32(a) (*(a_u32 *)(uintptr_t)(a))
@@ -128,7 +114,6 @@ typedef volatile v2u64 __attribute__((may_alias, aligned(1))) a_u128;
 
 /* Original image base (the Mach-O header of the recompiled binary). */
 extern char __aot_img[] __attribute__((visibility("hidden")));
-int aot_peek(u64 a, void *buf, u64 n) __attribute__((visibility("hidden"))); /* read without faulting; 1: all n bytes */
 #define IMG(off) ((u64)(uintptr_t)(__aot_img + (off)))
 
 #define MUSTTAIL __attribute__((musttail))
@@ -242,62 +227,7 @@ typedef struct xframe {
 void aot_xcall(xframe *f);
 void aot_call_generic(cpu_t *c, u64 target);
 int aot_is_entry(u64 target);
-/* aot_abi.c: before a call to a native async function: fn(arg, registers) when it goes back to its continuation, before
- * that runs. The registers: the results in rdi, rsi, rdx, rcx, r8, r9, then rax, then r13, the error of a throwing one. */
-enum { AOT_BACK_ERROR = 7 };
-void aot_when_back(cpu_t *c, void (*fn)(void *arg, u64 *regs), void *arg);
 int aot_typed_stub_call(cpu_t *c, u64 target);
-/* What a typed entry is called with (r11): the lifted function and its signature, parsed at the first call. */
-typedef struct tentry {
-    void (*fn)(cpu_t *, u32);
-    u64 entry;
-    const char *enc;
-    struct asig *sig;
-} tentry;
-/* Whether a method of these types needs one: 1, 0, or -1 when they don't tell. colons: its selector's. */
-int aot_sig_entry(const char *enc, int colons);
-int aot_sig_memory(const char *enc); /* whether it returns a struct in memory: 1, 0, or -1 */
-/* aot_get_imp's `how` (bridge.rs GetImp) */
-enum { IMP_GET, IMP_OF, IMP_SET, IMP_REPLACE, IMP_ADD, IMP_ADD_BULK, IMP_REPLACE_BULK };
-/* The arguments of the call being made, or its results, kept over a lookup or an allocation on the way: dyld's and the
- * runtime's malloc can be the program's own, which comes back in on this cpu_t and leaves x0..x18 and v0..v7 as it likes.
- * It would also take the stack word count of the coming call for its own first one, and an exception that waits for this
- * call's caller for one of its own calls'. The compiler thinks it knows
- * malloc and calloc: they change nothing it can see, so it dropped both copies around them (VS Code's first
- * CFStringGetBytes got the new memory for its string). The empty asm tells it that c may have changed. */
-typedef struct { u64 x[9]; v128 v[8]; u64 xwords, exc; } aot_args;
-static inline void aot_args_keep(aot_args *k, cpu_t *c) {
-    __builtin_memcpy(k->x, c->x, sizeof k->x), __builtin_memcpy(k->v, c->v, sizeof k->v);
-    k->xwords = c->xwords, k->exc = CEXC(c), c->xwords = 0, CEXC(c) = 0;
-    __asm__ volatile("" : : "r"(k), "r"(c) : "memory");
-}
-static inline void aot_args_back(const aot_args *k, cpu_t *c) {
-    __asm__ volatile("" : : "r"(k), "r"(c) : "memory");
-    __builtin_memcpy(c->x, k->x, sizeof k->x), __builtin_memcpy(c->v, k->v, sizeof k->v);
-    c->xwords = k->xwords, CEXC(c) = k->exc;
-}
-/* malloc, calloc and free where c holds such arguments or results (builtins: generated C includes this too) */
-static __attribute__((noinline, unused)) void *aot_kept_malloc(cpu_t *c, size_t n) {
-    aot_args k;
-    aot_args_keep(&k, c);
-    void *p = __builtin_malloc(n);
-    aot_args_back(&k, c);
-    return p;
-}
-static __attribute__((noinline, unused)) void *aot_kept_calloc(cpu_t *c, size_t m, size_t n) {
-    aot_args k;
-    aot_args_keep(&k, c);
-    void *p = __builtin_calloc(m, n);
-    aot_args_back(&k, c);
-    return p;
-}
-static __attribute__((noinline, unused)) void aot_kept_free(cpu_t *c, void *p) {
-    if (!p) return;
-    aot_args k;
-    aot_args_keep(&k, c);
-    __builtin_free(p);
-    aot_args_back(&k, c);
-}
 int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry);
 
 /* incoming frame built by aot_enter (offsets used by aot_x86.s) */

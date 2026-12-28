@@ -19,14 +19,9 @@ pub enum Cmd {
     NetStatic(String, Ipv4),
     WifiScan,
     WifiJoin(WifiNet, String),
-    WifiSignIn(WifiNet, Login),
-    /// look for certificate files on the USB drives
-    CertScan,
     FetchB43(bool),
     CheckApple,
     HwCheck,
-    /// write the hardware report to the installer's USB drive
-    SaveReport,
     LicenceFetch,
     Disks,
     /// The user confirmed erasing this disk, having agreed to the licence with this digest.
@@ -265,40 +260,18 @@ impl Backend {
 
 fn run(sh: &Arc<Shared>, cmd: Cmd) {
     match cmd {
-        Cmd::NetAuto => {
-            look_at_chips(sh);
-            net_command(sh, NetWork::Auto);
-            // drivers may have come up meanwhile
-            look_at_chips(sh);
-        }
+        Cmd::NetAuto => net_command(sh, NetWork::Auto),
         Cmd::NetDhcp(iface) => net_command(sh, NetWork::Dhcp(iface)),
         Cmd::NetStatic(iface, ip) => net_command(sh, NetWork::Static(iface, ip)),
         // also looks again for adapters that cannot work as they are (a cable having worked, nobody looked yet)
-        Cmd::WifiScan => {
-            wifi_prepare(sh);
-            look_at_chips(sh);
-        }
-        Cmd::WifiSignIn(net, login) => {
-            sh.secret(&login.password);
-            net_command(sh, NetWork::Join(net, WifiKey::Login(login)))
-        }
-        Cmd::CertScan => {
-            sh.set(|s| s.net.wifi.cert_looking = true);
-            let found = sh.platform.cert_files();
-            sh.log("info", format!("wifi: {} certificate file(s) found", found.len()));
-            sh.set(|s| {
-                s.net.wifi.cert_files = Some(found);
-                s.net.wifi.cert_looking = false;
-            });
-        }
+        Cmd::WifiScan => wifi_prepare(sh),
         Cmd::WifiJoin(net, password) => {
             sh.secret(&password);
-            net_command(sh, NetWork::Join(net, WifiKey::Password(password)))
+            net_command(sh, NetWork::Join(net, password))
         }
         Cmd::FetchB43(legacy) => fetch_b43(sh, legacy),
         Cmd::CheckApple => check_apple(sh),
         Cmd::HwCheck => guarded(&sh.busy_hw, || hw_check(sh)),
-        Cmd::SaveReport => save_report(sh),
         Cmd::LicenceFetch => guarded(&sh.busy_licence, || licence_fetch(sh)),
         Cmd::Disks => {
             let d = sh.platform.disks();
@@ -307,16 +280,10 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
             if let Some(z) = &zone {
                 sh.log("info", format!("another system on this PC is set to the time zone {z:?}"));
             }
-            let (clock, synced) = sh.platform.pc_clock();
-            if let Some(m) = clock {
-                sh.log("info", format!("this PC's clock is {m} minutes from UTC"));
-            }
             sh.set(|s| {
                 if zone.is_some() {
                     s.other_zone = zone;
                 }
-                s.clock = clock;
-                s.clock_synced = synced;
                 s.disks = d;
                 s.disks_loaded = true;
             });
@@ -423,28 +390,10 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
             if off {
                 // like menu 0 of the text installer: whatever was logged goes onto the stick before the power goes
                 save_log(sh, "poweroff");
-            } else {
-                save_log(sh, "restart");
             }
             sh.platform.power(off);
         }
     }
-}
-
-/// The last page follows the installer's drive being pulled out (and put back). A thread of its own: commands, the
-/// Restart among them, must not wait behind it.
-fn watch_start_drive(sh: &Arc<Shared>) {
-    let sh = sh.clone();
-    std::thread::spawn(move || {
-        while sh.state.lock().unwrap().install.phase == Phase::Done {
-            std::thread::sleep(Duration::from_millis(500));
-            let now = sh.platform.start_drive();
-            if sh.state.lock().unwrap().start_drive != now {
-                sh.log("info", format!("the installer's drive: {now:?}"));
-                sh.set(|s| s.start_drive = now);
-            }
-        }
-    });
 }
 
 /// Runs `f` unless the same kind of work is already under way.
@@ -519,17 +468,11 @@ enum NetWork {
     Auto,
     Dhcp(String),
     Static(String, Ipv4),
-    Join(WifiNet, WifiKey),
+    Join(WifiNet, String),
     /// a link came up, or came back; the address set by hand, if it had one
     Back(String, Option<Ipv4>),
     /// an answer that arrived after the attempt somebody waited for
     Late(String, Ipv4),
-}
-
-/// What a Wi-Fi network is joined with.
-enum WifiKey {
-    Password(String),
-    Login(Login),
 }
 
 /// Runs a network command; if another is under way (joining a Wi-Fi network takes seconds, longer with a wrong
@@ -563,7 +506,7 @@ fn net_run(sh: &Arc<Shared>) {
                 }
             }
             Some(NetWork::Static(iface, ip)) => net_static(sh, &iface, ip),
-            Some(NetWork::Join(net, key)) => wifi_join(sh, net, &key),
+            Some(NetWork::Join(net, password)) => wifi_join(sh, net, &password),
             Some(NetWork::Back(iface, fixed)) => net_back(sh, &iface, fixed),
             Some(NetWork::Late(iface, ip)) => {
                 if sh.state.lock().unwrap().net.phase == NetPhase::Offline {
@@ -728,17 +671,14 @@ fn wifi_scan(sh: &Arc<Shared>) {
     });
 }
 
-fn wifi_join(sh: &Arc<Shared>, net: WifiNet, key: &WifiKey) {
+fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
     let Some(iface) = sh.state.lock().unwrap().net.wifi.iface.clone() else { return };
     sh.set(|s| {
         s.net.wifi.joining = Some(net.ssid.clone());
         s.net.wifi.error = None;
     });
     sh.log("info", format!("wifi: joining a network ({:?}, signal {} %)", net.security, net.signal));
-    let r = match key {
-        WifiKey::Password(p) => sh.platform.wifi_join(&iface, &net, p),
-        WifiKey::Login(l) => sh.platform.wifi_sign_in(&iface, &net, l),
-    };
+    let r = sh.platform.wifi_join(&iface, &net, password);
     match r {
         Ok(()) => {
             sh.set(|s| s.net.wifi.connected = Some(net.ssid.clone()));
@@ -752,20 +692,9 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, key: &WifiKey) {
             });
         }
         Err(e) => {
-            // the server name comes from the user name's realm, which says where someone studies or works
-            match &e {
-                JoinError::ServerName(_) => sh.log("warn", "wifi: not joined: the server does not belong to the expected name"),
-                e => sh.log("warn", format!("wifi: not joined: {e:?}")),
-            }
+            sh.log("warn", format!("wifi: not joined: {e:?}"));
             let text = match e {
                 JoinError::WrongPassword => "That password did not work. Check it and try again.".to_string(),
-                JoinError::SignInRefused => "The network did not accept the sign-in. Check the user name, the password and the sign-in method.".to_string(),
-                JoinError::ServerUntrusted => match key {
-                    WifiKey::Login(Login { ca: Some(ca), .. }) => format!("The certificate file “{}” does not match this network, so your password was not sent. Use the file your school or workplace gives for this network.", ca.file),
-                    _ => "This installer can’t check that this is really your network: its certificate is not from a public authority. Your password was not sent. If your school or workplace gives a certificate file, use it below. Otherwise use a cable or a phone.".to_string(),
-                },
-                JoinError::ServerName(d) => format!("The server that answered does not belong to “{d}”, so your password was not sent. Check the user name or the server name."),
-                JoinError::ServerDate => "The network’s certificate is not valid on this PC’s date, so your password was not sent. Check the date in the PC’s firmware settings, or use a cable.".to_string(),
                 JoinError::NotFound => format!("\"{}\" is no longer in range.", net.ssid),
                 JoinError::Timeout => format!("\"{}\" did not answer in time. Try again, or move closer to the router.", net.ssid),
                 JoinError::Other(_) => format!("Couldn’t join \"{}\". Check the password and try again, or use a cable.", net.ssid),
@@ -860,15 +789,13 @@ fn net_watch(sh: &Arc<Shared>) {
             sh.platform.link_up(&i.name);
         }
         let ifs = refresh_ifaces(sh);
-        let (phase, stuck, active, index, ip, manual, wifi_known, had_phone) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.phase == NetPhase::Online && !matches!(s.net.apple, Reach::Unknown | Reach::Checking | Reach::Ok), s.net.active.clone(), s.net.active_index, s.net.ip.clone(), s.net.manual, s.net.wifi.iface.is_some(), s.net.phone) };
+        let (phase, active, index, ip, manual, wifi_known, had_phone) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.active_index, s.net.ip.clone(), s.net.manual, s.net.wifi.iface.is_some(), s.net.phone) };
         let phone = sh.platform.phone();
         if phone != had_phone {
             sh.set(|s| s.net.phone = phone);
         }
-        // a Wi-Fi adapter that appears later (a USB one plugged in, a driver that took its time) is scanned at once. So is
-        // one nobody looked at because the cable gave an address, when Apple can't be reached over it: the page then
-        // offers Wi-Fi as the way out, and said there was no adapter
-        if (phase == NetPhase::Offline || stuck) && !wifi_known && ifs.iter().any(|i| i.kind == IfKind::Wifi) {
+        // a Wi-Fi adapter that appears later (a USB one plugged in, a driver that took its time) is scanned at once
+        if phase == NetPhase::Offline && !wifi_known && ifs.iter().any(|i| i.kind == IfKind::Wifi) {
             sh.log("info", "network: a Wi-Fi adapter appeared");
             let sh = sh.clone();
             std::thread::spawn(move || wifi_prepare(&sh));
@@ -977,7 +904,6 @@ fn hw_check(sh: &Arc<Shared>) {
         Err(e) => Some(e),
     };
     sh.log("info", format!("hardware check: {} items", items.len()));
-    look_at_chips(sh);
     sh.set(|s| {
         s.hw.running = false;
         s.hw.resize_bar = sh.platform.resize_bar_on();
@@ -1042,18 +968,17 @@ fn firmware_terms(sh: &Arc<Shared>, cache: &std::path::Path) -> Vec<FirmwareTerm
     let cmd = sh.platform.core();
     let mut terms = vec![];
     let r = core::run(&cmd, &firmware_args(&cmd, cache.display().to_string()), None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
-        CoreEvent::FirmwareLicence { sha256, text, card, bytes, from } => {
+        CoreEvent::FirmwareLicence { sha256, text, card, bytes } => {
             let digest: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
             let maker = match card.split(':').next() {
                 Some("8086") => "Intel",
                 Some("14c3") => "MediaTek",
                 Some("17cb") => "Qualcomm",
                 Some("10ec") => "Realtek",
-                Some("10de") => "NVIDIA",
                 _ => "The maker",
             };
             if digest == sha256 && !text.trim().is_empty() {
-                terms.push(FirmwareTerms { maker, graphics: maker == "NVIDIA", text: text.into(), sha256, bytes, from });
+                terms.push(FirmwareTerms { maker, text: text.into(), sha256, bytes });
             } else {
                 sh.log("warn", format!("firmware: {maker}'s licence does not match its checksum"));
             }
@@ -1310,7 +1235,7 @@ impl Run<'_> {
                 *unanswered = None;
             } else if away {
                 return true;
-            } else if unanswered.get_or_insert(asked).elapsed() >= real(GIVE_UP) && !self.sh.platform.keeps_trying() {
+            } else if unanswered.get_or_insert(asked).elapsed() >= real(GIVE_UP) {
                 return false;
             } else if asked.elapsed() >= real(ASK_AGAIN) {
                 return true;
@@ -1360,10 +1285,7 @@ fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
     });
     match result {
         Ok(()) => {
-            // before the page is there, so that it never says the wrong thing first
-            let drive = sh.platform.start_drive();
             let (secs, ram, scratch) = sh.set(|s| {
-                s.start_drive = drive;
                 s.install.phase = Phase::Done;
                 s.install.fraction = 1.0;
                 s.install.eta = Some(0.0);
@@ -1371,7 +1293,6 @@ fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
             });
             sh.log("info", format!("installation finished in {}; peak RAM in use {ram} MiB, peak build area {:.1} GiB", exact_duration(secs), scratch as f64 / 1024.0));
             save_log(sh, "done");
-            watch_start_drive(sh);
         }
         Err(stage) if sh.stop.load(Ordering::SeqCst) => {
             sh.log("warn", format!("installation stopped by the user during \"{stage}\""));
@@ -1444,11 +1365,10 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         let macos = *sh.macos_size.lock().unwrap();
         let layout = match &place {
             Place::Whole => layout_with(disk.size, macos),
-            Place::Beside(r) => r.layout(macos),
+            Place::Beside(r) => layout_beside(r.size, macos),
         }
         .ok_or_else(|| fail("prepare-check", "The drive is too small for the size that was chosen.".into(), ""))?;
-        let grows = layout.grows_to().map(|b| format!(", grows to {} at the first start", human_size(b))).unwrap_or_default();
-        sh.log("info", format!("layout: macOS {}, build area {}{grows}", human_size(layout.macos), human_size(layout.scratch)));
+        sh.log("info", format!("layout: macOS {}, build area {}", human_size(layout.macos), human_size(layout.scratch)));
         let t = writing(sh, disk, || sh.platform.prepare_target(disk, layout, &place, &note)).map_err(|e| {
             let written = sh.state.lock().unwrap().written.contains(&disk.key());
             fail("prepare", format!("The drive could not be prepared: {}.", e.text), if written { "The drive may already have been erased." } else { "" })
@@ -1545,9 +1465,6 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         Some(dev) => build.extend(["--target".to_string(), dev.display().to_string()]),
         None => build.extend(["--size".to_string(), target.layout.macos.to_string()]),
     }
-    if let Some(b) = target.layout.grows_to() {
-        build.extend(["--grow-to".to_string(), b.to_string()]);
-    }
     build.extend(["--installed".to_string(), "--aot".into(), "all".into(), "--jobs".into(), jobs.to_string(), "--user".into(), account.user.clone(), "--password-stdin".into()]);
     if !cmd.build_flags.is_empty() {
         sh.log("warn", format!("test image: the core is run with {}", cmd.build_flags.join(" ")));
@@ -1571,47 +1488,12 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         return Err("build".into());
     }
 
-    // the generated hardware identity: only when it was ticked and its warning confirmed; otherwise nothing is
-    // written and the installed system has no serial number, also when an interrupted installation left one here
-    let old = out.join("esp/anathema/xmacid");
-    if old.exists() {
-        std::fs::remove_file(&old).map_err(|e| fail("write", format!("The old generated serial number could not be removed: {e}."), ""))?;
-    }
-    if account.identity {
-        write_identity(&out).map_err(|e| fail("write", format!("The generated serial number could not be written: {e}."), ""))?;
-        sh.log("info", "a generated serial number was written to the boot partition (anathema/xmacid), as asked for on the screen");
-    }
-
     // 5. onto the disk
     run.begin("write");
     sh.platform.write_system(&target, &out, &|done, total| run.progress("write", done, total, "bytes"), &note).map_err(|e| fail("write", format!("Writing macOS to the drive failed: {e}."), "The drive may be faulty."))?;
     teardown_ok(sh, &target).map_err(|e| fail("write", format!("The drive could not be finished: {e}."), ""))?;
     run.end("write");
     Ok(())
-}
-
-/// Makes a new random hardware identity and puts it among the boot files (`esp/anathema/xmacid` of the core's output),
-/// where the loader reads it on every start. Random numbers from the kernel; the values are checked before they go.
-pub fn write_identity(out: &std::path::Path) -> Result<(), String> {
-    use anathema_xboot::macid::{generate, MacId, IMAC20_1};
-    let mut failed = false;
-    let mut next = || {
-        let mut b = [0u8; 8];
-        let n = unsafe { libc::getrandom(b.as_mut_ptr().cast(), 8, 0) };
-        failed |= n != 8;
-        u64::from_le_bytes(b)
-    };
-    let id = generate(&IMAC20_1, &mut next);
-    if failed {
-        return Err("no random numbers".into());
-    }
-    let text = id.render();
-    if MacId::parse(&text).as_ref() != Some(&id) {
-        return Err("the values came out malformed".into());
-    }
-    let dir = out.join("esp/anathema");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("xmacid"), text).map_err(|e| e.to_string())
 }
 
 /// Copies the log onto the installer's USB drive, once an installation ended (done, stopped or failed) or the PC is
@@ -1629,62 +1511,9 @@ fn save_log(sh: &Arc<Shared>, reason: &str) {
         Ok(name) => sh.log("info", format!("a copy of this log was saved to the installer's USB drive as logs/{name}")),
         Err(e) => sh.log("warn", format!("the log could not be copied to the installer's USB drive: {e}")),
     }
-    if reason != "poweroff" && reason != "restart" {
+    if reason != "poweroff" {
         sh.set(|s| s.install.log_copy = Some(r));
     }
-    // the chips go along with every log that is kept
-    look_at_chips(sh);
-    if let Err(e) = sh.platform.save_report(&report_text(sh)) {
-        sh.log("warn", format!("the hardware report could not be saved: {e}"));
-    }
-}
-
-fn look_at_chips(sh: &Arc<Shared>) {
-    let inv = Arc::new(sh.platform.inventory());
-    sh.set(|s| s.inventory = inv);
-}
-
-fn report_text(sh: &Arc<Shared>) -> String {
-    let (mut inv, items, versions) = {
-        let s = sh.state.lock().unwrap();
-        ((*s.inventory).clone(), s.hw.items.clone(), s.versions.clone())
-    };
-    // the kernel's lines go through the same cleaning as the log
-    inv.kernel = inv.kernel.into_iter().map(|l| sh.clean(l)).collect();
-    crate::report::text(&inv, &items, &versions)
-}
-
-fn save_report(sh: &Arc<Shared>) {
-    let busy = sh.state.lock().unwrap().report == ReportSave::Saving;
-    if busy {
-        return;
-    }
-    sh.set(|s| s.report = ReportSave::Saving);
-    // from the network page nobody may have checked the PC yet: the report wants the verdicts
-    let (done, running) = {
-        let s = sh.state.lock().unwrap();
-        (s.hw.done, s.hw.running)
-    };
-    if !done && !running {
-        guarded(&sh.busy_hw, || hw_check(sh));
-    }
-    let t = Instant::now();
-    while sh.state.lock().unwrap().hw.running && t.elapsed().as_secs() < 30 {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    look_at_chips(sh);
-    let result = sh.platform.save_report(&report_text(sh));
-    let result = match result {
-        Ok(name) => {
-            sh.log("info", format!("the hardware report was saved to the installer's USB drive as logs/{name}"));
-            ReportSave::Saved(name)
-        }
-        Err(e) => {
-            sh.log("warn", format!("the hardware report could not be saved: {e}"));
-            ReportSave::Failed(if e.contains("not started from") { "There is no installer USB drive to write to." } else { "The installer’s USB drive can’t be written to. It may be full, write-protected or pulled out." }.into())
-        }
-    };
-    sh.set(|s| s.report = result);
 }
 
 /// Menu 9 of the text installer, as a command: erase a drive that holds only an unfinished installation of ours.

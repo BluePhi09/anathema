@@ -21,7 +21,6 @@ com.apple.driver.AppleUSBHostMergeProperties
 com.apple.iokit.IOUSBHostFamily
 com.apple.driver.usb.AppleUSBXHCI
 com.apple.driver.usb.AppleUSBXHCIPCI
-com.apple.driver.AppleUSBAudio
 com.apple.driver.usb.AppleUSBHub
 com.apple.iokit.IOUSBMassStorageDriver
 com.apple.iokit.IOReportFamily
@@ -51,33 +50,3 @@ com.apple.driver.usb.IOUSBHostHIDDevice
 com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot
 com.apple.iokit.IOHIDEventDriver
 com.apple.iokit.IOHIDEventDriverSafeBoot
-# USB serial adapters with a DriverKit driver (FTDI, CH340, PL2303): without this their driver is not found
-com.apple.driver.driverkit.serial
-# CDC ACM serial adapters and boards: /dev/cu.usbmodem*
-com.apple.driver.usb.cdc.acm
-# shares: SMB, NFS, WebDAV, and the mount points that connect by themselves
-com.apple.kext.triggers
-com.apple.filesystems.smbfs
-com.apple.filesystems.nfs
-com.apple.filesystems.autofs
-com.apple.filesystems.webdav
-# CD, DVD and Blu-ray drives on SATA and USB, their file systems, and burning
-com.apple.iokit.IOSCSIMultimediaCommandsDevice
-com.apple.iokit.IOAHCISerialATAPI
-com.apple.iokit.SCSITaskUserClient
-com.apple.filesystems.cd9660
-com.apple.filesystems.udf
-com.apple.filesystems.cddafs
-# USB 2.0 controllers (EHCI, PCs from before about 2013). Only with AnathemaUSB2.kext, which gives them memory below 4 GB: the
-# linker leaves both out when it is missing or doesn't fit (crates/anathema-kc/src/rebind.rs)
-com.apple.driver.usb.AppleUSBEHCI
-com.apple.driver.usb.AppleUSBEHCIPCI
-# VPN over L2TP, and PPPoE
-com.apple.nke.ppp
-com.apple.nke.l2tp
-com.apple.nke.pppoe
-# game controllers: a PlayStation 4 pad in games, Safari and System Settings
-com.apple.iokit.IOGameControllerFamily
-com.apple.driver.AppleGameControllerPersonality
-# the kernel side of clocksyncd: AirPlay speakers get their clock from it, without it every start of the sound fails after 4 s
-com.apple.plugin.IOgPTPPlugin

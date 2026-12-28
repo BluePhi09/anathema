@@ -287,7 +287,6 @@ Offsets are of the first patched byte; old and new are the bytes that change.
 | fix45 mode gate | main | 96365144 | 96377432 | `get_current_display_system_state+0xd21` | `05` -> `7f` |
 | fix45 record gate | main | 96366544 | 96378832 | `get_current_display_system_state+0x1299` | `04` -> `7f` |
 | fix63 `prepare_layers_roi` assert | main | 287514501 | 287489933 | `CA::OGL::prepare_layers_roi+0x103` | `0f847b0f0000` -> `660f1f440000` |
-| fix273nd stand-in display names no real display | main | - | 288381938 | `VTableDisplay::native_display+0x0` (QuartzCore) | `554889e5488b47105dc3` -> `554889e531c066905dc3` |
 | fix273m libsecinit AppSandbox | `.06` | 545962601 | 546241129 | `_libsecinit_initializer+0x89` | `741c` -> `eb1c` |
 | fix273m `sandbox_init_with_parameters` | main | 355387396 | 355342340 | `_sandbox_init_with_parameters+0x0` | `554889e5` -> `31c0c390` |
 | fix273m `sandbox_apply_bytecode` | main | 355398258 | 355353202 | `_sandbox_apply_bytecode+0x0` | `554889e5` -> `31c0c390` |
@@ -299,11 +298,6 @@ Offsets are of the first patched byte; old and new are the bytes that change.
 | fix273ci CoreImage draws in software inside WindowServer (code) | main | - | 499878720 | zeros behind Core Image's last section | 207 zeros -> `cisoft.26C62.bin` |
 | fix273ci the call that leads there | main | - | 493337625 | `-[CIContext initWithOptions:]+0xc0` | `e8ead80d00` -> `e822cf6300` |
 | unwind273 libdispatch CIE | main | 144165337 | 144140761 | `__eh_frame`, the `zPR` CIE `+0x11` | `9b04000000` -> `1b481bbcfa` |
-
-The DriverKit cache (`System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64`) has eight patches of its own,
-`DRIVERKIT_PATCHES` in `payload.rs` and `DRIVERKIT_SLOTS` in `gen_cache.py`: the calls its libdyld makes through dyld's
-function table behind `_dyld_get_main_func`, which only the macOS dyld has on x86_64, go one slot (8 bytes) further. For a
-new build, take the slot numbers from the published `DyldAPIs.h` of its dyld and find the eight displacements again.
 
 Two places still hold 26C62 offsets and need the next build's: the fix273y byte check in `pipeline/guest/apply.sh`, and
 the test `payload_caches_carry_the_11_patches` in `crates/anathema-media/src/m27_apply.rs` (`M27_WORK` with

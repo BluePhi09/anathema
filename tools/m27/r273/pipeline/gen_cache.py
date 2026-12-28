@@ -30,9 +30,8 @@ CACHE_UUID = '2faf0e8b-2109-3e8d-a587-e0885e369d8f'
 
 MAIN = 'System/Library/dyld/dyld_shared_cache_x86_64'
 SPLIT = [MAIN] + [f'{MAIN}.0{i}' for i in range(1, 7)]  # one cache in seven files
-DRIVERKIT = 'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64'
 CACHES = SPLIT + [
-    DRIVERKIT,
+    'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64',
     'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64.symbols',
 ]
 
@@ -52,7 +51,6 @@ EXF = '/System/Library/Frameworks/ExtensionFoundation.framework/Versions/A/Exten
 PKIT = '/System/Library/PrivateFrameworks/PlugInKit.framework/Versions/A/PlugInKit'
 RB = '/System/Library/PrivateFrameworks/RenderBox.framework/Versions/A/RenderBox'
 ASI = '/System/Library/PrivateFrameworks/AppleSystemInfo.framework/Versions/A/AppleSystemInfo'
-NATIVE_DISPLAY = '__ZNK12_GLOBAL__N_113VTableDisplay14native_displayEv'
 ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateEPS4_'
 
 # (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
@@ -61,20 +59,12 @@ ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateE
 # sysfolders.py puts our own code behind Security.framework and leads Security's import of statfs to it. Nor fix273ci:
 # cisoft.py puts our own code behind CoreImage.framework.
 PATCHES = [
-    # An unknown framebuffer counts as an integrated GPU's, so CoreDisplay looks for display pipes; where no driver of ours
-    # offers one it goes back to the framebuffer by itself, at every start.
-    (CD, '_GetGPUVendorForFramebufferService', 0x1bb, '4883f8ff0f94c0b90100000041bf08000000440f44f9', '4883f8ff0f94c0b90200000041bf08000000440f44f9', 'fix273gv CoreDisplay vendor of an unknown framebuffer: integrated'),
+    (CD, '__ZN11CoreDisplay16UseIOPresentmentEv', 0x0, '803d16', '31c0c3', 'fix40 CoreDisplay UseIOPresentment() -> false'),
     (CD, '_CoreDisplay_CreateDisplayForCGXDisplayDevice', 0xb1d, '80b84c01000001740a', '80b84c010000019090', 'fix42 MetalDevice assert'),
     (SL, DISPLAY_STATE, 0x4dc, 'e8c030faff41807c243401', '0f1f44000041807c243401', 'fix43 SkyLight display-state header decode'),
     (SL, DISPLAY_STATE, 0xd1b, '83bdf0fcffff05', '83bdf0fcffff7f', 'fix45 mode gate'),
     (SL, DISPLAY_STATE, 0x1293, '83bdd0fdffff04', '83bdd0fdffff7f', 'fix45 record gate'),
     (QC, ROI, 0x103, '0f847b0f0000', '660f1f440000', 'fix63 ogl prepare_layers_roi assert'),
-    # With Metal on, the microphone, camera and screen indicator and the window share picker ended the session: a colour filter
-    # asks for the real display behind the one it is drawn on, and QuartzCore's stand-in for SkyLight named SkyLight's private
-    # data as one. The stand-in never has a real display behind it, so it answers "none", which every caller accepts.
-    # Old is the whole function; xor eax, eax and a nop take the place of the load. Real displays have their own function.
-    (QC, NATIVE_DISPLAY, 0x0, '554889e5488b47105dc3', '554889e531c066905dc3',
-     'fix273nd QuartzCore: the stand-in display SkyLight draws through has no real display behind it'),
     (TCC, '_TCCAccessLaunchDisclosurePromptIfNeeded', 0x0, '554889e5', 'c34889e5', 'fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret'),
     (XPC, '__xpc_objc_main', 0xe0, '85c07510', '85c0eb10', 'fix273y libxpc _xpc_objc_main sandbox_check trap skipped'),
     (SL, '__XSecureCursorPositionTakeAssertion', 0x5e, '84c0742e', '84c0eb2e', 'fix273cs SkyLight XSecureCursorPositionTakeAssertion always refused (a UserNotificationCenter alert took it and then every app activation was denied)'),
@@ -136,19 +126,6 @@ PATCHES = [
     (ASI, '_CopyCPUKind', 0x0, '554889e54157415641554154534883ec184189fd488b059d',
      '5541574156534881ecb80000004c8d7c244849c7073f00000048b86d6163686465702e488dbc249000000048890748b86370752e6272616e4889470848b8645f737472696e674889471048c747180000000031db4c8d7424504c89f64c89fa31c94531c0e8c91c000085c00f95c1498b074883f8400f93c208ca0f8552010000c6440450004889e0410fb60e83f92874424863d385c90f849300000083f9400f848a00000080f977400f94c685db400f95c74020f74080ff017550807c02ff207559410fb6760183fe2f746383fe69745eeb48410fb6560183ca2083fa74740583fa72753641807e0229740741807e032975284c89f141807e010074094c8d710180392975ed4989ceeb1880f920750b85db7417807c02ff2074084863d3ffc3880c1449ffc6e95dffffff31dbebf4ffc34889d04883e801720effcb807c14ff204889c274eeeb0231db4989e6ba204350554c89f789dee8870000008d6bfc85c00f44eb48ba6f636573736f72004c89f789eee86b00000085c0743683c5f64889e748ba2d436f726500000089eee85000000085c0741b4863cd6aff5d4889c84883e801720c807c0cff204889c175f089c585ed7e1a89e8c60404004889e631ffba00010008e88f1a00004889c3eb0231db4889d84881c4b80000005b415e415f5dc34889d14889d048c1e83848c1e2084885c074ed89f26a015e4885c9742031c085d27e19440fbe4417ff48ffca4989c949c1f93848c1e1084539c174dcc389f0c3',
      'fix273cn AppleSystemInfo processor name from the processor'),
-]
-
-# (file offset, slot, function): calls of DriverKit's libdyld that have to go one slot further in dyld's function table;
-# why: DRIVERKIT_PATCHES in crates/anathema-core/src/payload.rs
-DRIVERKIT_SLOTS = [
-    (150021, 0x418, '_dyld_stack_range'),
-    (150078, 0x420, '_dyld_call_with_writable_tpro_memory'),
-    (148103, 0x428, '_dyld_shared_cache_file_path_containing_address'),
-    (150108, 0x430, '_dyld_lazy_load'),
-    (150132, 0x438, '_dyld_get_dyld_header'),
-    (150153, 0x440, '_dyld_shared_cache_will_check_for_image_overrides'),
-    (149832, 0x448, '_dyld_get_lib_msg_send_offsets'),
-    (149787, 0x450, '_dyld_register_dlsym_notifier_with_handle'),
 ]
 
 
@@ -292,8 +269,7 @@ def main():
     if found != CACHE_UUID:
         sys.exit(f'{root}: dyld cache {found}, not {CACHE_UUID}: this is not the 26C62 cache')
     sites = [(cache.symbol(image, func) + off, old, new, what) for image, func, off, old, new, what in PATCHES]
-    todo = {DRIVERKIT: [(at, struct.pack('<I', slot).hex(), struct.pack('<I', slot + 8).hex(), f'dext dyld slot of {what}')
-                        for at, slot, what in DRIVERKIT_SLOTS]}
+    todo = {}
     for va, old, new, what in sites + [cie_site(cache), opencl_site(cache)] + sysfolders.sites(cache) + cisoft.sites(cache):
         rel, off, _m = cache.loc(va)
         todo.setdefault(rel, []).append((off, old, new, what))

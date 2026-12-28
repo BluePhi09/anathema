@@ -22,7 +22,7 @@
 	X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements) X(vkBindImageMemory)                 \
 	X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateBufferView) X(vkDestroyBufferView) X(vkCreateSampler) X(vkDestroySampler)                       \
 	X(vkGetImageSubresourceLayout) X(vkCreateGraphicsPipelines) X(vkCmdBeginRendering) X(vkCmdEndRendering) \
-	X(vkCmdSetViewportWithCount) X(vkCmdSetScissorWithCount) X(vkCmdSetCullMode) X(vkCmdSetFrontFace)                        \
+	X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetCullMode) X(vkCmdSetFrontFace)                        \
 	X(vkCmdSetPrimitiveTopology) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable)                     \
 	X(vkCmdSetDepthCompareOp) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdSetStencilCompareMask) \
 	X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) X(vkCmdSetDepthBiasEnable) \
@@ -31,6 +31,6 @@
 	X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyImage) X(vkCmdBlitImage)                 \
 	X(vkCmdResolveImage) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage)                             \
 	X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) X(vkAllocateDescriptorSets)                    \
-	X(vkUpdateDescriptorSets) X(vkCmdPushDescriptorSetKHR) X(vkCmdBindDescriptorSets) X(vkFreeDescriptorSets) X(vkCmdPipelineBarrier2) \
+	X(vkUpdateDescriptorSets) X(vkCmdBindDescriptorSets) X(vkFreeDescriptorSets) X(vkCmdPipelineBarrier2) \
 	X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkResetQueryPool) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdCopyQueryPoolResults) \
 	X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkGetMemoryHostPointerPropertiesEXT)

@@ -150,7 +150,7 @@ fn check(weak: bool, new_cpu: bool) {
         item("network", "10ec:c821", "unsupported", "no Wi-Fi", 0x0280);
         item("gpu", "8086:3185", "partial", "Works, but graphics will be slow.", 0x0300);
         item("audio", "8086:3198", "unsupported", "no HD Audio codec driver yet: no sound", 0x0403);
-        item("usb", "8086:31a8", "supported", "xHCI works; at most 15 ports", 0x0c03);
+        item("usb", "8086:31a8", "partial", "xHCI works; at most 15 ports", 0x0c03);
     } else {
         // the shared mock's PC, plus a Wi-Fi adapter, which this installer has something to say about
         if new_cpu {
@@ -163,7 +163,7 @@ fn check(weak: bool, new_cpu: bool) {
         item("ram", "15.9 GB", "supported", "", 0);
         item("firmware", "UEFI", "supported", "", 0);
         item("secure-boot", "Secure Boot off", "supported", "", 0);
-        item("usb", "Intel xHCI [8086:8c31]", "supported", "xHCI works; at most 15 ports", 0x0c03);
+        item("usb", "Intel xHCI [8086:8c31]", "partial", "xHCI works; at most 15 ports", 0x0c03);
         item("network", "Intel I217-LM [8086:153a]", "partial", "Intel Gigabit (AnathemaEM): driver is in the build, not tried on every board", 0x0200);
         item("network", "Intel Wireless 7260 [8086:08b1]", "unsupported", "no Wi-Fi", 0x0280);
         item("gpu", "Intel HD Graphics 4600 [8086:0412]", "partial", "Works, but graphics will be slow.", 0x0300);
@@ -213,14 +213,14 @@ fn main() {
         }
         // as the real core: each licence with its text, exit 3 while one of them isn't accepted
         Some("firmware") => {
-            let cards = if std::env::var_os("FAKE_CORE_FIRMWARE").is_some() { &[("8086:2723", 1_368_100u64), ("10de:2484", 549_763_565)][..] } else { &[] };
+            let cards = if std::env::var_os("FAKE_CORE_FIRMWARE").is_some() { &[("8086:2723", 1_368_100u64), ("10ec:c852", 2_719_574)][..] } else { &[] };
             let accepted: Vec<&str> = opt(&args, "--accept-licence").map(|v| v.split(',').collect()).unwrap_or_default();
             let mut left = 0;
             for (card, bytes) in cards {
                 let text = format!("The made-up firmware licence for {card}.\nIt has a second line.");
                 let sha: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
                 left += !accepted.contains(&sha.as_str()) as u32;
-                emit(&serde_json::json!({"event": "firmware-licence", "name": card, "sha256": sha, "text": text, "files": [], "bytes": bytes, "from": if card.starts_with("10de") { "download.nvidia.com" } else { "gitlab.com" }, "cards": [card]}).to_string());
+                emit(&serde_json::json!({"event": "firmware-licence", "name": card, "sha256": sha, "text": text, "files": [], "bytes": bytes, "cards": [card]}).to_string());
             }
             emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("firmware: {} accepted", accepted.len())}).to_string());
             std::process::exit(if left > 0 { 3 } else { 0 });

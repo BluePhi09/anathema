@@ -18,15 +18,6 @@ public enum SystemUpdate {
     /// The manifest `kind` of a drivers release.
     public static let driversKind = "drivers"
     static let driversTarget = "esp:anathema/drivers/"
-    /// System programs a system update replaces (crates/anathema-update/src/programs.rs).
-    static let programsTar = "programs.tar"
-    static let programsTarget = "programs:programs.tar"
-    /// An update of the whole system: the list of its files, and what this Mac makes them with (crates/anathema-update/src/prepare.rs).
-    static let partsList = "parts.json"
-    static let partsTarget = "system:parts.json"
-    public static let kitTar = "kit.tar"
-    static let kitTarget = "system:kit.tar"
-    static let systemComponent = "system"
     public static let maxFileSize = 256 * 1024 * 1024
     static let maxManifestBytes = 1024 * 1024
 
@@ -81,17 +72,6 @@ public struct MacOSBuild: Equatable, Sendable {
     public init(version: String, build: String) { self.version = version; self.build = build }
 }
 
-/// What making the files of a whole update takes, said before it starts.
-public struct PrepareNeeds: Equatable, Sendable {
-    /// Bytes that come from Apple.
-    public var download: Int
-    /// Bytes that have to be free on the system drive.
-    public var room: Int
-    /// About how long, when it has been measured.
-    public var minutes: Int?
-    public init(download: Int, room: Int, minutes: Int? = nil) { self.download = download; self.room = room; self.minutes = minutes }
-}
-
 public struct UpdateManifest: Equatable, Sendable {
     /// nil for a system update.
     public var kind: String? = nil
@@ -101,13 +81,7 @@ public struct UpdateManifest: Equatable, Sendable {
     public var minFrom: String?
     public var files: [UpdateFile]
     public var macos: MacOSBuild? = nil
-    public var prepare: PrepareNeeds? = nil
-    /// The new system files are made on this Mac first.
-    public var whole: Bool { files.contains { $0.target == SystemUpdate.kitTarget } }
-    /// What the release itself holds. The kext collection of a whole update isn't in it: this Mac links it, the manifest has its hash.
-    public var served: [UpdateFile] { files.filter { !whole || $0.target.lowercased() != "esp:anathema/xkc.bin" } }
-    /// Everything that is downloaded, from us and from Apple.
-    public var totalSize: Int { served.reduce(0) { $0 + $1.size } + (prepare?.download ?? 0) }
+    public var totalSize: Int { files.reduce(0) { $0 + $1.size } }
 }
 
 public enum ManifestError: Error, Equatable, Sendable, CustomStringConvertible {
@@ -208,13 +182,6 @@ public enum ManifestRules {
         return MacOSBuild(version: version, build: build)
     }
 
-    static func prepareNeeds(_ v: Any) -> PrepareNeeds? {
-        // more fields may come later, and the helper doesn't read any of them
-        guard let o = v as? [String: Any], let download = integer(o["download"]), download >= 0, let room = integer(o["room"]), room >= 0,
-              download < 1 << 40, room < 1 << 40 else { return nil }
-        return PrepareNeeds(download: download, room: room, minutes: integer(o["minutes"]).flatMap { (1...1440).contains($0) ? $0 : nil })
-    }
-
     public static func parse(_ data: Data) throws -> UpdateManifest {
         func bad(_ s: String) -> ManifestError { .invalid(s) }
         guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw bad("not a JSON object") }
@@ -237,19 +204,11 @@ public enum ManifestRules {
             guard let b = macOSBuild(raw) else { throw bad("bad macos") }
             macos = b
         }
-        var prepare: PrepareNeeds?
-        if let raw = o["prepare"], !(raw is NSNull) {
-            guard kind == nil, let p = prepareNeeds(raw) else { throw bad("bad prepare") }
-            prepare = p
-        }
         guard let list = o["files"] as? [[String: Any]] else { throw bad("files must be a list") }
         guard (1...32).contains(list.count) else { throw bad("files must have 1 to 32 entries, has \(list.count)") }
         guard !app || list.count == 1 else { throw bad("an app update has exactly one file") }
         var files: [UpdateFile] = []
         var names = Set<String>(), targets = Set<String>()
-        let collection = list.contains { ($0["target"] as? String)?.lowercased() == "esp:anathema/xkc.bin" }
-        let listsSystem = list.contains { $0["target"] as? String == SystemUpdate.partsTarget }
-        let bringsPrograms = list.contains { $0["target"] as? String == SystemUpdate.programsTarget }
         for (i, f) in list.enumerated() {
             guard let name = f["name"] as? String, matches(name, max: 64),
                   ![RevocationList.listName, RevocationList.signatureName].contains(name.lowercased()) else { throw bad("file \(i + 1): bad name") }
@@ -262,25 +221,19 @@ public enum ManifestRules {
                 let stem = name.dropLast(".kext.tar".count)
                 guard name.hasSuffix(".kext.tar"), !stem.isEmpty, !stem.hasPrefix("."), match != nil else { throw bad("file \(name): not a driver") }
             }
-            // the list of system programs, which has to name them, is in the kext collection
-            let programs = kind == nil && collection && name == SystemUpdate.programsTar && f["target"] as? String == SystemUpdate.programsTarget
-            // system files, their list and the kext collection only change together
-            let system = kind == nil && collection && listsSystem && !bringsPrograms
-                && (name == SystemUpdate.partsList && f["target"] as? String == SystemUpdate.partsTarget
-                    || name == SystemUpdate.kitTar && f["target"] as? String == SystemUpdate.kitTarget)
             guard let target = f["target"] as? String,
                   app ? name == SystemUpdate.appTar && target == SystemUpdate.appTarget
-                      : drivers ? target == SystemUpdate.driversTarget + name : programs || system || validTarget(target) else { throw bad("file \(name): bad target") }
+                      : drivers ? target == SystemUpdate.driversTarget + name : validTarget(target) else { throw bad("file \(name): bad target") }
             guard let size = integer(f["size"]), size >= 0, size <= SystemUpdate.maxFileSize else { throw bad("file \(name): bad size") }
             guard let sha = f["sha256"] as? String, sha.utf8.count == 64,
                   sha.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }) else { throw bad("file \(name): bad sha256") }
-            guard let comp = f["component"] as? String, app ? comp == SystemUpdate.appKind : drivers ? comp == "kexts" : programs ? comp == "programs" : system ? comp == SystemUpdate.systemComponent : components.contains(comp) else { throw bad("file \(name): bad component") }
+            guard let comp = f["component"] as? String, app ? comp == SystemUpdate.appKind : drivers ? comp == "kexts" : components.contains(comp) else { throw bad("file \(name): bad component") }
             guard names.insert(name.lowercased()).inserted else { throw bad("file \(name): listed twice") }
             guard targets.insert(target.lowercased()).inserted else { throw bad("file \(name): target used twice") }
             files.append(UpdateFile(name: name, target: target, sha256: sha, size: size, component: comp, match: match))
         }
         return UpdateManifest(kind: kind, version: version, released: o["released"] as? String ?? "", notes: o["notes"] as? String ?? "",
-                              minFrom: minFrom, files: files, macos: macos, prepare: prepare)
+                              minFrom: minFrom, files: files, macos: macos)
     }
 }
 
@@ -309,9 +262,9 @@ public struct DownloadTransport: Sendable {
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue(PlainRequests.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("Anathema-Companion", forHTTPHeaderField: "User-Agent")
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
-        let (bytes, response) = try await PlainRequests.session.bytes(for: request)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let body = AsyncThrowingStream<Data, Error> { cont in
             let task = Task {
@@ -343,19 +296,6 @@ public enum StageError: Error, Equatable, Sendable {
     case sizeMismatch(String, expected: Int, got: Int)
     case hashMismatch(String)
     case disk(String)
-    /// The drive is too full; `needs` is what has to be free, when that is known.
-    case full(needs: Int?)
-
-    /// A failed write, told apart from a full drive.
-    static func write(_ error: Error) -> StageError {
-        var e: NSError? = error as NSError
-        while let x = e {
-            if (x.domain == NSPOSIXErrorDomain && (x.code == Int(ENOSPC) || x.code == Int(EDQUOT)))
-                || (x.domain == NSCocoaErrorDomain && x.code == NSFileWriteOutOfSpaceError) { return .full(needs: nil) }
-            e = x.userInfo[NSUnderlyingErrorKey] as? NSError
-        }
-        return .disk(error.localizedDescription)
-    }
 
     /// One plain sentence for the person using the Mac.
     public var plain: String {
@@ -366,7 +306,6 @@ public enum StageError: Error, Equatable, Sendable {
         case .network, .tooLarge: return "The update could not be downloaded."
         case .tooOld(let needs, _): return "This update needs Anathema \(needs) or newer first."
         case .disk: return "The update could not be saved on this Mac."
-        case .full: return "There is not enough free space on this Mac for the update."
         }
     }
 
@@ -384,7 +323,6 @@ public enum StageError: Error, Equatable, Sendable {
         case .sizeMismatch(let n, let e, let g): return "\(n): expected \(e) bytes, got \(g)"
         case .hashMismatch(let n): return "\(n): sha256 differs from the manifest"
         case .disk(let s): return "disk: \(s)"
-        case .full(let n): return n.map { "needs \($0) bytes of free space" } ?? "no space left on the drive"
         }
     }
 }
@@ -404,22 +342,10 @@ public struct UpdateStager: Sendable {
     public var transport: DownloadTransport
     /// The raw 32 byte public key. The app passes the embedded one; tests pass their own.
     public var key: Data
-    /// Free bytes on the drive a folder is on.
-    public var freeSpace: @Sendable (URL) -> Int?
 
-    public init(transport: DownloadTransport = .network, key: Data = SystemUpdate.projectKey,
-                freeSpace: @escaping @Sendable (URL) -> Int? = UpdateStager.freeSpace) {
-        self.transport = transport; self.key = key; self.freeSpace = freeSpace
+    public init(transport: DownloadTransport = .network, key: Data = SystemUpdate.projectKey) {
+        self.transport = transport; self.key = key
     }
-
-    @Sendable public static func freeSpace(at dir: URL) -> Int? {
-        var s = statfs()
-        guard statfs(dir.path, &s) == 0 else { return nil }
-        return Int(clamping: UInt64(s.f_bavail) * UInt64(s.f_bsize))
-    }
-
-    /// An app update is on the drive three times for a moment: the download, the helper's own copy of it and the unpacked app.
-    static func room(kind: String?, total: Int) -> Int { total * (kind == SystemUpdate.appKind ? 3 : 1) + 50_000_000 }
 
     func collect(_ url: URL, name: String, limit: Int) async throws -> Data {
         let (status, body): (Int, AsyncThrowingStream<Data, Error>)
@@ -458,38 +384,24 @@ public struct UpdateStager: Sendable {
     }
 
     /// Fresh folder `dir`: manifest, signature, then every file with its size and sha256 checked while it arrives and again at the end.
-    /// `only` limits the files to those names (matched drivers, or none at all). `keep`: a file that is already there and right,
-    /// from an earlier try, isn't downloaded again.
-    public func stage(assets: [ReleaseAsset], expectedVersion: String, installed: String?, kind: String? = nil, into dir: URL, only: Set<String>? = nil, keep: Bool = false,
+    /// `only` limits the files to those names (matched drivers, or none at all).
+    public func stage(assets: [ReleaseAsset], expectedVersion: String, installed: String?, kind: String? = nil, into dir: URL, only: Set<String>? = nil,
                       progress: @Sendable (StageProgress) async -> Void) async throws -> StagedUpdate {
         await progress(.verifyingManifest)
         let (manifest, raw, sig) = try await loadManifest(assets: assets, expectedVersion: expectedVersion, installed: installed, kind: kind)
         let fm = FileManager.default
-        let wanted = manifest.served.filter { only?.contains($0.name) ?? true }
         do {
-            if keep {
-                let names = Set(manifest.served.map(\.name))
-                for n in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where !names.contains(n) { try? fm.removeItem(at: dir.appendingPathComponent(n)) }
-            } else {
-                try? fm.removeItem(at: dir)
-            }
+            try? fm.removeItem(at: dir)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try raw.write(to: dir.appendingPathComponent(SystemUpdate.manifestName))
             try sig.write(to: dir.appendingPathComponent(SystemUpdate.signatureName))
-        } catch { throw StageError.write(error) }
+        } catch { throw StageError.disk(error.localizedDescription) }
 
-        var there = Set<String>()
-        for f in wanted where keep {
-            let p = dir.appendingPathComponent(f.name)
-            if (try? fm.attributesOfItem(atPath: p.path)[.size] as? Int) == f.size, (try? FileHash.sha256Hex(of: p)) == f.sha256 { there.insert(f.name) }
-        }
-        let missing = wanted.filter { !there.contains($0.name) }
-        let total = missing.reduce(0) { $0 + $1.size }
-        let room = Self.room(kind: kind, total: total)
-        if let free = freeSpace(dir), free < room { throw StageError.full(needs: room) }
+        let wanted = manifest.files.filter { only?.contains($0.name) ?? true }
+        let total = wanted.reduce(0) { $0 + $1.size }
         var done = 0, reported = -1
-        if !missing.isEmpty { await progress(.downloading(done: 0, total: total)) }
-        for f in missing {
+        await progress(.downloading(done: 0, total: total))
+        for f in wanted {
             guard let a = assets.first(where: { $0.name == f.name }), let url = URL(string: a.url) else { throw StageError.missingAsset(f.name) }
             let (status, body): (Int, AsyncThrowingStream<Data, Error>)
             do { (status, body) = try await transport.open(url) } catch { throw StageError.network(error.localizedDescription) }
@@ -506,7 +418,7 @@ public struct UpdateStager: Sendable {
                     got += piece.count
                     if got > f.size { throw StageError.sizeMismatch(f.name, expected: f.size, got: got) }
                     hasher.update(data: piece)
-                    do { try handle.write(contentsOf: piece) } catch { throw StageError.write(error) }
+                    do { try handle.write(contentsOf: piece) } catch { throw StageError.disk(error.localizedDescription) }
                     done += piece.count
                     if done - reported >= 256 * 1024 || done == total { reported = done; await progress(.downloading(done: done, total: total)) }
                 }
@@ -514,7 +426,7 @@ public struct UpdateStager: Sendable {
             guard got == f.size else { throw StageError.sizeMismatch(f.name, expected: f.size, got: got) }
             guard hasher.finalize().map({ String(format: "%02x", $0) }).joined() == f.sha256 else { throw StageError.hashMismatch(f.name) }
         }
-        if !missing.isEmpty { await progress(.downloading(done: total, total: total)) }
+        await progress(.downloading(done: total, total: total))
 
         // A last look at what is on disk, so a bad write cannot slip through.
         await progress(.verifyingFiles)
@@ -532,8 +444,7 @@ public struct UpdateStager: Sendable {
 
 public enum HelperAction: String, Codable, Sendable { case apply, rollback, confirm, applyApp = "apply-app", stageDrivers = "stage-drivers",
     unstageDrivers = "unstage-drivers", wantBuild = "want-build", cancelBuild = "cancel-build",
-    exportLogs = "export-logs", retryGraphics = "retry-graphics",
-    prepare, stopPrepare = "stop-prepare" }
+    exportLogs = "export-logs" }
 
 public enum HelperState: String, Sendable {
     case idle, working, done, failed, rolledBack = "rolled-back", confirmed, relaunch, unknown
@@ -622,7 +533,7 @@ public struct HelperPaths: Sendable {
         requests: URL(fileURLWithPath: "/Library/Anathema/Updates/requests", isDirectory: true),
         status: URL(fileURLWithPath: "/Library/Anathema/Updates/status.json"),
         installJSON: URL(fileURLWithPath: "/Library/Anathema/install.json"),
-        preinstalledDaemon: URL(fileURLWithPath: "/System/Library/LaunchDaemons/net.summyt.anathema.updater.plist"))
+        preinstalledDaemon: URL(fileURLWithPath: "/Library/LaunchDaemons/net.summyt.anathema.updater.plist"))
 }
 
 public enum HelperError: Error, Equatable, Sendable {
@@ -669,17 +580,15 @@ public struct HelperChannel: Sendable {
     }
 
     /// Polls until the job for `action` ends. Statuses from before the request or from another action are ignored.
-    /// `timeout` counts from the last sign of life: a job may take an hour, but a helper at work says something every half minute.
     public func wait(for action: HelperAction, since requested: Date, timeout: TimeInterval = HelperChannel.timeout,
                      onStatus: @Sendable (HelperStatus) async -> Void) async throws -> HelperStatus {
-        var alive = now(), last: HelperStatus?
+        let started = now()
         while true {
             if let s = readStatus(action, requested), !s.isStale(since: requested), s.action == nil || s.action == action {
-                if s != last { last = s; alive = now() }
                 if s.state != .idle { await onStatus(s) }
                 if s.finished { return s }
             }
-            if now().timeIntervalSince(alive) >= timeout { throw HelperError.timedOut }
+            if now().timeIntervalSince(started) >= timeout { throw HelperError.timedOut }
             await sleep(Self.interval)
             if Task.isCancelled { throw CancellationError() }
         }
@@ -693,11 +602,7 @@ public struct InstallInfo: Decodable, Equatable, Sendable {
     public struct Previous: Decodable, Equatable, Sendable {
         public var system: String
         public var components: [String: String]
-        /// Going back puts the login keychain from before the update back too. Only an update of the whole system does that.
-        public var keychain: Bool?
-        public init(system: String, components: [String: String] = [:], keychain: Bool? = nil) {
-            self.system = system; self.components = components; self.keychain = keychain
-        }
+        public init(system: String, components: [String: String] = [:]) { self.system = system; self.components = components }
     }
 
     public var system: String

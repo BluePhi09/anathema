@@ -283,7 +283,7 @@ impl Net {
                     set("psk", &quoted)?;
                 }
             }
-            WifiSecurity::Enterprise => return Err(JoinError::Other("this network asks for a user name".into())),
+            WifiSecurity::Enterprise => return Err(JoinError::Other("this network asks for a user name and a certificate".into())),
         }
         c.ask(&format!("SELECT_NETWORK {id}")).map_err(other)?;
         let mut not_found = 0;
@@ -308,48 +308,6 @@ impl Net {
         r
     }
 
-    /// Signs in to an 802.1X network. The server must show a certificate from a public authority (or from the chosen file) for a name under
-    /// the login's domain, or the handshake ends before the password is sent. There is no way around the check.
-    pub fn sign_in(&self, iface: &str, net: &WifiNet, login: &Login) -> Result<(), JoinError> {
-        let Some(chosen) = &login.ca else { return self.sign_in_with(iface, net, login, Path::new(CA_BUNDLE)) };
-        // the certificates alone, not the file they came in; in RAM
-        fs::create_dir_all("/run/anathema").and_then(|()| fs::write(CHOSEN_CA, &chosen.pem)).map_err(|e| JoinError::Other(format!("the certificate could not be kept: {e}")))?;
-        self.sign_in_with(iface, net, login, Path::new(CHOSEN_CA))
-    }
-
-    fn sign_in_with(&self, iface: &str, net: &WifiNet, login: &Login, ca: &Path) -> Result<(), JoinError> {
-        let other = |e: String| JoinError::Other(e);
-        let domain = server_domain(&login.user, &login.server).ok_or(JoinError::Other("no server name to check".into()))?;
-        if fs::metadata(ca).map_or(true, |m| m.len() == 0) {
-            return Err(JoinError::Other("the list of certificate authorities is missing from this installer".into()));
-        }
-        let c = self.supplicant(iface).map_err(other)?;
-        c.attach().map_err(other)?;
-        let _ = c.ask("REMOVE_NETWORK all");
-        let id = c.ask("ADD_NETWORK").map_err(other)?.trim().to_string();
-        for (k, v) in eap_settings(net, login, &domain, ca) {
-            let r = c.ask(&format!("SET_NETWORK {id} {k} {v}")).map_err(other)?;
-            if !r.starts_with("OK") {
-                // without this setting the check could be weaker: give up
-                let _ = c.ask(&format!("REMOVE_NETWORK {id}"));
-                return Err(JoinError::Other(format!("the adapter refused the setting {k}")));
-            }
-        }
-        c.ask(&format!("SELECT_NETWORK {id}")).map_err(other)?;
-        let mut not_found = 0;
-        let mut verdict = None;
-        c.wait_event(Duration::from_secs(40), |e| {
-            verdict = eap_verdict(e, &domain, &mut not_found);
-            verdict.is_some()
-        });
-        let r = verdict.unwrap_or(Err(JoinError::Timeout));
-        if r.is_err() {
-            // at once: a supplicant that keeps trying a wrong password can get the account locked
-            let _ = c.ask(&format!("REMOVE_NETWORK {id}"));
-        }
-        r
-    }
-
     pub fn shutdown(&self) {
         for (_, mut c) in self.dhcp.lock().unwrap().drain() {
             let _ = c.kill();
@@ -360,63 +318,6 @@ impl Net {
             let _ = c.wait();
         }
     }
-}
-
-/// The public certificate authorities (Buildroot's ca-certificates package).
-const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
-const CHOSEN_CA: &str = "/run/anathema/wifi-ca.pem";
-
-fn hex(s: &str) -> String {
-    s.bytes().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The network block of an 802.1X sign-in, as SET_NETWORK pairs.
-fn eap_settings(net: &WifiNet, login: &Login, domain: &str, ca: &Path) -> Vec<(&'static str, String)> {
-    let user = login.user.trim();
-    let mut v = vec![
-        ("ssid", hex(&net.ssid)),
-        ("scan_ssid", "1".into()),
-        ("key_mgmt", "WPA-EAP WPA-EAP-SHA256".into()),
-        ("ieee80211w", "1".into()),
-        ("eap", if login.method == EapMethod::Peap { "PEAP" } else { "TTLS" }.into()),
-        ("identity", hex(user)),
-        ("password", format!("\"{}\"", login.password)),
-        ("ca_cert", format!("\"{}\"", ca.display())),
-        ("domain_suffix_match", format!("\"{domain}\"")),
-        ("phase2", if login.method == EapMethod::TtlsPap { "\"auth=PAP\"" } else { "\"auth=MSCHAPV2\"" }.into()),
-    ];
-    // outside the encrypted tunnel only the realm is told, not who signs in
-    if let Some((_, realm)) = user.rsplit_once('@') {
-        v.push(("anonymous_identity", hex(&format!("anonymous@{realm}"))));
-    }
-    v
-}
-
-/// What an event of wpa_supplicant says about a sign-in that is under way; None: nothing yet. Only the start of an
-/// event is read, because what follows can quote the server's certificate.
-fn eap_verdict(event: &str, domain: &str, not_found: &mut u32) -> Option<Result<(), JoinError>> {
-    let e = event.strip_prefix('<').and_then(|r| r.split_once('>')).map_or(event, |(_, rest)| rest);
-    if e.starts_with("CTRL-EVENT-CONNECTED") {
-        return Some(Ok(()));
-    }
-    if let Some(r) = e.strip_prefix("CTRL-EVENT-EAP-TLS-CERT-ERROR reason=") {
-        // the numbers of wpa_supplicant's enum tls_fail_reason
-        return Some(Err(match r.split(' ').next().and_then(|n| n.parse::<u32>().ok()) {
-            Some(3 | 4) => JoinError::ServerDate,
-            Some(5 | 6 | 9 | 10) => JoinError::ServerName(domain.to_string()),
-            _ => JoinError::ServerUntrusted,
-        }));
-    }
-    if e.starts_with("CTRL-EVENT-EAP-FAILURE") || e.starts_with("CTRL-EVENT-AUTH-REJECT") {
-        return Some(Err(JoinError::SignInRefused));
-    }
-    if e.starts_with("CTRL-EVENT-NETWORK-NOT-FOUND") {
-        *not_found += 1;
-        if *not_found >= 3 {
-            return Some(Err(JoinError::NotFound));
-        }
-    }
-    None
 }
 
 /// wpa_supplicant's control interface: a datagram socket of our own, connected to the one it serves.
@@ -565,17 +466,6 @@ pub fn reach_apple() -> Reach {
     if dns_ok { Reach::Blocked } else { Reach::Dns }
 }
 
-/// Whether `sync_clock` ever got the network's time.
-static SYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The hardware clock (which Linux reads as UTC) against the time the network gave. Nothing is written to it.
-pub fn pc_clock() -> (Option<i32>, bool) {
-    let synced = SYNCED.load(std::sync::atomic::Ordering::Relaxed);
-    let rtc = fs::read_to_string("/sys/class/rtc/rtc0/since_epoch").ok().and_then(|t| t.trim().parse::<i64>().ok());
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
-    (rtc.zip(now).filter(|_| synced).and_then(|(rtc, now)| crate::region::clock_offset(rtc, now)), synced)
-}
-
 /// Sets the clock from the network. True if it moved by more than a minute.
 pub fn sync_clock() -> bool {
     let before = std::time::SystemTime::now();
@@ -595,15 +485,12 @@ pub fn sync_clock() -> bool {
             _ => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    if c.wait().is_ok_and(|s| s.success()) {
-        SYNCED.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     let after = std::time::SystemTime::now();
     let moved = after.duration_since(before).or_else(|e| Ok::<_, ()>(e.duration())).map(|d| d.as_secs()).unwrap_or(0);
     moved > 60 + t.elapsed().as_secs()
 }
 
-/// Wi-Fi chips that are there but do not work in the installer, and why.
+/// Broadcom Wi-Fi chips that are there but cannot work as shipped, and why.
 pub fn wifi_gaps(fake: &[(u16, u16)]) -> Vec<WifiGap> {
     let mut found: Vec<(u16, u16, String, bool)> = fake.iter().map(|&(v, d)| (v, d, String::new(), false)).collect();
     for e in fs::read_dir("/sys/bus/pci/devices").into_iter().flatten().flatten() {
@@ -618,15 +505,15 @@ pub fn wifi_gaps(fake: &[(u16, u16)]) -> Vec<WifiGap> {
     let b43_fw = Path::new("/lib/firmware/b43").exists() || Path::new("/lib/firmware/b43legacy").exists();
     found.into_iter().filter(|(_, _, _, has_iface)| !has_iface).filter_map(|(v, d, driver, _)| {
         if v != 0x14e4 {
-            // any other adapter with a driver but no interface: its firmware, or something else it needs, did not start
-            return (!driver.is_empty()).then(|| WifiGap::NotStarted { chip: format!("{v:04x}:{d:04x}") });
+            // any other adapter with a driver but no interface: its firmware did not load
+            return (!driver.is_empty()).then(|| WifiGap::MissingFirmware { chip: format!("{v:04x}:{d:04x}") });
         }
         let (name, class) = broadcom(d);
-        let chip = format!("Broadcom {name} [{v:04x}:{d:04x}]");
+        let chip = format!("Broadcom {name}");
         match class {
             Bcm::WlOnly => Some(WifiGap::NoDriver { chip }),
             Bcm::B43 | Bcm::B43Legacy if !b43_fw => Some(WifiGap::NeedsB43Firmware { chip, legacy: class == Bcm::B43Legacy }),
-            Bcm::Fullmac | Bcm::Softmac if !driver.is_empty() => Some(WifiGap::NotStarted { chip }),
+            Bcm::Fullmac | Bcm::Softmac if !driver.is_empty() => Some(WifiGap::MissingFirmware { chip }),
             _ => None,
         }
     }).collect()
@@ -695,42 +582,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_always_checks_the_server() {
-        let net = WifiNet { ssid: "eduroam".into(), signal: 50, security: WifiSecurity::Enterprise };
-        for method in EapMethod::ALL {
-            let login = Login { user: "ada@Example.edu".into(), password: "pa \"ss".into(), method, server: String::new(), ca: None };
-            let domain = server_domain(&login.user, &login.server).unwrap();
-            let s: HashMap<_, _> = eap_settings(&net, &login, &domain, Path::new(CA_BUNDLE)).into_iter().collect();
-            assert_eq!(s["ca_cert"], "\"/etc/ssl/certs/ca-certificates.crt\"");
-            assert_eq!(s["domain_suffix_match"], "\"example.edu\"");
-            assert_eq!(s["password"], "\"pa \"ss\"");
-            assert_eq!(s["anonymous_identity"], hex("anonymous@Example.edu"));
-            assert!(!format!("{login:?}").contains("pa "));
-        }
-        // nothing to check against: nothing is started
-        assert_eq!(server_domain("ada", ""), None);
-        assert_eq!(server_domain("ada@localhost", ""), None);
-        assert_eq!(server_domain("ada", "com"), None);
-        assert_eq!(server_domain("ada", "a.com;evil.org"), None);
-        assert_eq!(server_domain("ada@x.org", "Radius.Example.edu."), Some("radius.example.edu".into()));
-        let n = Net::default();
-        let login = Login { user: "ada".into(), password: "x".into(), ..Login::default() };
-        assert!(matches!(n.sign_in_with("none0", &net, &login, Path::new(CA_BUNDLE)), Err(JoinError::Other(_))));
-    }
-
-    #[test]
-    fn sign_in_events_are_told_apart() {
-        let mut nf = 0;
-        let mut v = |e: &str| eap_verdict(e, "example.edu", &mut nf);
-        assert!(matches!(v("<3>CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:01:00 completed"), Some(Ok(()))));
-        assert!(matches!(v("<3>CTRL-EVENT-EAP-TLS-CERT-ERROR reason=1 depth=1 subject='/CN=x' err='unable to get local issuer certificate'"), Some(Err(JoinError::ServerUntrusted))));
-        assert!(matches!(v("<3>CTRL-EVENT-EAP-TLS-CERT-ERROR reason=9 depth=0 subject='/CN=x' err='Domain suffix mismatch'"), Some(Err(JoinError::ServerName(_)))));
-        assert!(matches!(v("<3>CTRL-EVENT-EAP-TLS-CERT-ERROR reason=4 depth=0"), Some(Err(JoinError::ServerDate))));
-        assert!(matches!(v("<3>CTRL-EVENT-EAP-FAILURE EAP authentication failed"), Some(Err(JoinError::SignInRefused))));
-        assert!(v("<3>CTRL-EVENT-EAP-PEER-CERT depth=0 subject='/CN=CTRL-EVENT-CONNECTED'").is_none());
-    }
-
-    #[test]
     fn a_lease_is_read_once_it_has_an_address() {
         let ip = parse_lease("ip=192.168.1.7\nmask=255.255.255.0\nrouter=192.168.1.1 192.168.1.2\ndns=1.1.1.1 9.9.9.9\nlease=3600\n").unwrap();
         assert_eq!((ip.address.as_str(), ip.gateway.as_str(), ip.dns.as_str()), ("192.168.1.7", "192.168.1.1", "1.1.1.1 9.9.9.9"));
@@ -778,8 +629,8 @@ mod tests {
         // a simulated chip with no driver and no firmware: the two messages the wizard has
         let gaps = wifi_gaps(&[(0x14e4, 0x4315), (0x14e4, 0x43a0)]);
         if !Path::new("/lib/firmware/b43").exists() {
-            assert!(gaps.contains(&WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4312 [14e4:4315]".into(), legacy: false }));
+            assert!(gaps.contains(&WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4312".into(), legacy: false }));
         }
-        assert!(gaps.contains(&WifiGap::NoDriver { chip: "Broadcom BCM4360 [14e4:43a0]".into() }));
+        assert!(gaps.contains(&WifiGap::NoDriver { chip: "Broadcom BCM4360".into() }));
     }
 }

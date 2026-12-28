@@ -94,22 +94,6 @@ fn the_parts_make_the_same_collection_again() {
     fs::remove_dir_all(&d).unwrap();
 }
 
-/// Without AnathemaUSB2 the link leaves Apple's EHCI drivers out; the parts then lack them, and an installation links from those
-#[test]
-fn what_the_link_left_out_is_no_root_of_the_parts() {
-    let d = temp_dir("parts-left-out");
-    let mut cfg = system(&d);
-    let ehci = "com.apple.driver.usb.AppleUSBEHCI";
-    bundle(&cfg.ext[1], "AppleUSBEHCI", ehci, Some(&build_kext(&KextSpec { imports: vec!["_kernel_fn"], ext_relocs: vec![(0x4100, 1, 0, 3, false)], data: vec![0; 0x200], kmod_info_at: Some(0x4000), ..Default::default() })), &[], "");
-    cfg.roots.push(ehci.into());
-    let (rec, linked) = parts::pack(&cfg, &d.join("parts")).unwrap();
-    assert!(linked.report.lines.iter().any(|l| l.starts_with(&format!("LEFT OUT {ehci}"))), "{:?}", linked.report.lines);
-    parts::unpack(&d.join("parts"), &d.join("un")).unwrap();
-    let again = parts::complete(link(&parts::config(&d.join("un")).unwrap()).unwrap(), &list(5)).unwrap();
-    assert_eq!(parts::bare(&again).unwrap(), rec.collection);
-    fs::remove_dir_all(&d).unwrap();
-}
-
 fn walk(d: &Path) -> Vec<String> {
     fn go(d: &Path, root: &Path, out: &mut Vec<String>) {
         for e in fs::read_dir(d).unwrap().flatten() {
@@ -153,39 +137,5 @@ fn damaged_parts_are_refused() {
     assert!(!d.join("un").exists(), "nothing is unpacked from a damaged archive");
     fs::write(p.join(parts::RECORD), "{}").unwrap();
     assert!(parts::unpack(&p, &d.join("un")).is_err());
-    fs::remove_dir_all(&d).unwrap();
-}
-
-/// A PC with the card of a driver nobody has run yet has two collections; the parts give either again, with the guard in both.
-#[test]
-fn the_parts_make_the_collection_without_new_drivers_too() {
-    const NEW: &str = "net.summyt.anathema.new";
-    let d = temp_dir("parts-new");
-    let mut cfg = system(&d);
-    let exe = build_kext(&KextSpec { imports: vec!["_kernel_fn"], ext_relocs: vec![(0x4100, 1, 0, 3, false)], data: vec![3; 0x200], kmod_info_at: Some(0x4000), ..Default::default() });
-    bundle(&cfg.ext[0], "New", NEW, Some(&exe), &["com.apple.kpi.iokit"], "");
-    cfg.roots.push(NEW.into());
-    let p = d.join("parts");
-    let (rec, linked) = parts::pack_with_new(&cfg, &[NEW.into()], &p).unwrap();
-    // the second one as the build links it: from unpacked parts
-    parts::unpack(&p, &d.join("second")).unwrap();
-    parts::leave_out(&d.join("second"), &[NEW.into()]).unwrap();
-    let less = link(&parts::config(&d.join("second")).unwrap()).unwrap();
-    let ids = |o: &anathema_kc::Output| o.chosen.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
-    assert!(ids(&linked).contains(&NEW.to_string()) && !ids(&less).contains(&NEW.to_string()));
-    for (what, o) in [("all", &linked), ("without the new driver", &less)] {
-        assert!(ids(o).contains(&"net.summyt.anathema.guard".to_string()), "{what}: no guard");
-    }
-    let (all, less) = (parts::complete(linked, &list(5)).unwrap(), parts::complete(less, &list(6)).unwrap());
-    assert_eq!(rec.made(&all), Some(&[][..]));
-    assert_eq!(rec.made(&less), Some(&[NEW.to_string()][..]));
-    let mut other = less.clone();
-    *other.last_mut().unwrap() ^= 1;
-    assert_eq!(rec.made(&other), None);
-    // the record on the disk says the same, and one without a second collection knows only its own
-    assert_eq!(parts::record(&p).unwrap(), Some(rec));
-    let (one, _) = parts::pack(&cfg, &d.join("one")).unwrap();
-    assert!(one.without_new.is_none() && one.made(&less).is_none() && one.made(&all).is_some());
-    assert!(!walk(&d.join("second")).iter().any(|n| n.contains("New.kext")), "whoever adds a driver keeps what is there");
     fs::remove_dir_all(&d).unwrap();
 }

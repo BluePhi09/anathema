@@ -2,7 +2,6 @@
 //! as its scenario says and runs the fake core (src/bin/anathema-fake-core.rs), a replayed event stream.
 
 use super::*;
-use crate::cert::CertError;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
@@ -50,7 +49,7 @@ pub struct Scenario {
     pub prepare: String,
     pub battery: bool,
     pub weak_pc: bool,
-    /// an AX200 and an RTX 3070: two makers' firmware licences
+    /// an AX200 and an RTL8852CE: two makers' firmware licences
     pub firmware: bool,
     /// a PC whose Intel processor the macOS kernel does not know (12th generation and later)
     pub new_cpu: bool,
@@ -62,17 +61,12 @@ pub struct Scenario {
     pub side_by_side: bool,
     /// the processor runs hot: the sensors say so, and cool down when the work is slowed
     pub hot: bool,
-    /// the 802.1X network's certificate comes from a private authority
-    pub private_ca: bool,
     /// the USB drive's Wi-Fi firmware pack is missing
     pub no_pack: bool,
     /// the Wi-Fi scan takes several seconds, as a real one does (tests: what the installer does meanwhile)
     pub slow_scan: bool,
-    /// the installer was started over the network, so no drive of its own is in the PC
-    pub net_start: bool,
     /// the Windows drive has 220 GiB of free space after its Windows partition (installing beside it is offered)
     pub room: bool,
-    pub ours: Option<String>,
     /// the second drive holds an unfinished installation of ours, and a blank USB drive is plugged in
     pub unfinished: bool,
     /// like `room`, but the free space is just too small
@@ -98,13 +92,11 @@ pub struct Scenario {
     pub laptop: bool,
     /// the time zone another system on the PC is set to
     pub zone: Option<String>,
-    /// minutes the simulated PC's clock is from UTC
-    pub rtc: Option<i32>,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { net_start: false, boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, ours: None, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, private_ca: false, no_pack: false, slow_scan: false, room: false, unfinished: false, tight: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, rtc: None, twins: false, rebar: false, laptop: false, firmware: false }
+        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, tight: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false, firmware: false }
     }
 }
 
@@ -148,10 +140,8 @@ impl Scenario {
                 "twowindows" => (sc.other, sc.several) = (true, true),
                 "sidebyside" => sc.side_by_side = true,
                 "hot" => sc.hot = true,
-                "privateca" => sc.private_ca = true,
                 "nopack" => sc.no_pack = true,
                 "room" => sc.room = true,
-                "ours" => sc.ours = Some(v.to_string()),
                 "unfinished" => sc.unfinished = true,
                 "tight" => sc.tight = true,
                 "cut" => sc.cut = Some(v.to_string()),
@@ -160,12 +150,10 @@ impl Scenario {
                 "blankusb" => sc.blank_usb = true,
                 "nostick" => sc.no_stick = true,
                 "media" => sc.media = true,
-                "netstart" => sc.net_start = true,
                 "twins" => sc.twins = true,
                 "rebar" => sc.rebar = true,
                 "laptop" => sc.laptop = true,
                 "zone" => sc.zone = Some(v.to_string()),
-                "rtc" => sc.rtc = v.parse().ok(),
                 _ => return Err(format!("unknown scenario key {k}")),
             }
         }
@@ -180,10 +168,6 @@ pub struct Sim {
     pub no_answer: AtomicBool,
     /// tests: a laptop without its power adapter
     pub unplugged: AtomicBool,
-    /// tests: the installer's USB drive has been taken out
-    keep_trying: AtomicBool,
-    wifi_released: AtomicBool,
-    pub drive_out: AtomicBool,
     /// tests: nothing beyond the router answers, so the core's downloads fail
     no_internet: PathBuf,
     /// the interfaces that are asked for an address and have none
@@ -200,7 +184,7 @@ pub struct Sim {
     b43_fetched: AtomicBool,
     static_ok: AtomicBool,
     dir: PathBuf,
-    power: Mutex<Vec<bool>>,
+    power: Mutex<Option<bool>>,
     swapped: AtomicBool,
     /// how often a disk was erased (tests look at it)
     pub erased: std::sync::atomic::AtomicUsize,
@@ -211,14 +195,10 @@ pub struct Sim {
     pub chosen: Mutex<crate::model::Start>,
     picked: Mutex<Option<usize>>,
     pub saved_logs: Mutex<Vec<(String, String)>>,
-    /// every hardware report written to the stick
-    pub saved_reports: Mutex<Vec<String>>,
     /// every copy the running installation wrote over the one before
     pub running_logs: Mutex<Vec<String>>,
     /// the share of its speed the processor was last allowed (percent)
     pub speed: std::sync::atomic::AtomicUsize,
-    /// per write_system: the generated identity's file among the boot files, if there was one
-    pub identity_files: Mutex<Vec<Option<String>>>,
 }
 
 impl Sim {
@@ -239,31 +219,6 @@ impl Sim {
         std::fs::write(self.dir.join("hold-download"), b"").expect("the simulated PC's folder");
     }
 
-    /// Tests: lets the download go on that `hold_download` stopped.
-    pub fn release_download(&self) {
-        let _ = std::fs::remove_file(self.dir.join("hold-download"));
-    }
-
-    /// Tests that bring the connection back themselves: the installation does not give up meanwhile, however long the
-    /// test takes over it on a busy PC.
-    pub fn keep_trying(&self) {
-        self.keep_trying.store(true, Ordering::SeqCst);
-    }
-
-    /// Ends the scans and joins of the "slowscan" and "slowjoin" scenarios.
-    pub fn release_wifi(&self) {
-        self.wifi_released.store(true, Ordering::SeqCst);
-    }
-
-    /// A slow scan or join stands until a test ends it, so that the test cannot be too late for it. Nobody ends it
-    /// when the installer is only being shown: then it ends by itself.
-    fn hold_wifi(&self) {
-        let t = std::time::Instant::now();
-        while !self.wifi_released.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(120) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     /// Tests: the phone is plugged in, or unplugged (and the internet with it, unless there is a cable).
     pub fn plug_phone(&self, there: bool) {
         let n = if there { self.phone_times.fetch_add(1, Ordering::SeqCst) + 1 } else { 0 };
@@ -275,7 +230,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { keep_trying: AtomicBool::new(false), wifi_released: AtomicBool::new(false), drive_out: AtomicBool::new(false), unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::default(), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), saved_reports: Mutex::default(), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100), identity_files: Mutex::default() }
+        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -287,12 +242,7 @@ impl Sim {
     }
     /// What the last power request was (tests look at it).
     pub fn power_request(&self) -> Option<bool> {
-        self.power.lock().unwrap().last().copied()
-    }
-
-    /// All of them, in order. They come from the backend's thread, some time after the click.
-    pub fn power_requests(&self) -> Vec<bool> {
-        self.power.lock().unwrap().clone()
+        *self.power.lock().unwrap()
     }
 }
 
@@ -303,7 +253,7 @@ impl Drop for Sim {
 }
 
 fn part(number: u32, start_mib: u64, size_mib: u64, kind: &str, name: &str, fs: &str, label: &str) -> Part {
-    Part { number, start: start_mib * MIB, size: size_mib * MIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: label.into(), reserved: matches!(kind, "EFI system" | "Microsoft reserved" | "Windows recovery"), blank: false, pending: false, unique: [0; 16], our_boot: false }
+    Part { number, start: start_mib * MIB, size: size_mib * MIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: label.into(), reserved: matches!(kind, "EFI system" | "Microsoft reserved" | "Windows recovery"), blank: false, pending: false }
 }
 
 pub fn demo_disks() -> Vec<Disk> {
@@ -416,9 +366,6 @@ impl Platform for Sim {
     fn time_scale(&self) -> f64 {
         self.sc.speed
     }
-    fn keeps_trying(&self) -> bool {
-        self.keep_trying.load(Ordering::SeqCst)
-    }
 
     fn ifaces(&self) -> Vec<Iface> {
         let wired = |carrier| Iface { name: "enp3s0".into(), kind: IfKind::Wired, carrier: carrier && !self.no_link.load(Ordering::SeqCst), driver: "r8169".into(), up: true, index: 2 };
@@ -489,17 +436,17 @@ impl Platform for Sim {
     }
     fn wifi_gaps(&self) -> Vec<WifiGap> {
         match self.sc.net {
-            SimNet::B43 if !self.b43_fetched.load(Ordering::SeqCst) => vec![WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4322 [14e4:432b]".into(), legacy: false }],
-            SimNet::Wl => vec![WifiGap::NoDriver { chip: "Broadcom BCM4360 [14e4:43a0]".into() }],
+            SimNet::B43 if !self.b43_fetched.load(Ordering::SeqCst) => vec![WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4322".into(), legacy: false }],
+            SimNet::Wl => vec![WifiGap::NoDriver { chip: "Broadcom BCM4360".into() }],
             _ => vec![],
         }
     }
     fn wifi_scan(&self, _iface: &str) -> Result<Vec<WifiNet>, String> {
-        if self.sc.slow_scan { self.hold_wifi() } else { self.pause(2.0) }
+        self.pause(if self.sc.slow_scan { 60.0 } else { 2.0 });
         Ok(demo_wifi())
     }
     fn wifi_join(&self, _iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError> {
-        if self.sc.slow_join { self.hold_wifi() } else { self.pause(2.5) }
+        self.pause(if self.sc.slow_join { 40.0 } else { 2.5 });
         match net.security {
             WifiSecurity::Enterprise => Err(JoinError::Other("this network asks for a user name and a certificate".into())),
             WifiSecurity::Open => Ok(()),
@@ -508,26 +455,6 @@ impl Platform for Sim {
             _ => Err(JoinError::WrongPassword),
         }
         .map(|()| self.wifi_joined.store(true, Ordering::SeqCst))
-    }
-    fn wifi_sign_in(&self, _iface: &str, _net: &WifiNet, login: &Login) -> Result<(), JoinError> {
-        if self.sc.slow_join { self.hold_wifi() } else { self.pause(2.5) }
-        let domain = server_domain(&login.user, &login.server).ok_or(JoinError::Other("no server name to check".into()))?;
-        // the pretend network's server is radius.example.edu
-        if domain != "example.edu" && domain != "radius.example.edu" {
-            return Err(JoinError::ServerName(domain));
-        }
-        if self.sc.private_ca && login.ca.as_ref().is_none_or(|c| c.file != "school-ca.pem") {
-            return Err(JoinError::ServerUntrusted);
-        }
-        if login.password != "correct horse" {
-            return Err(JoinError::SignInRefused);
-        }
-        self.wifi_joined.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-    fn cert_files(&self) -> Vec<CertFile> {
-        let file = |name: &str, pem: Result<String, CertError>| CertFile { name: name.into(), on: "the installer’s USB drive".into(), pem };
-        vec![file("broken.cer", Err(CertError::Damaged)), file("school-ca.pem", Ok("pretend".into()))]
     }
     fn fetch_b43_firmware(&self, _legacy: bool, note: Note) -> Result<(), String> {
         note("Downloading Broadcom's driver package");
@@ -569,24 +496,8 @@ impl Platform for Sim {
             d[0].parts[2].size = 250_000 * MIB;
         }
         if self.sc.tight {
-            // the same, with 4 MiB less between than an installation needs
-            d[0].parts[2].size = 392_048 * MIB;
-        }
-        if let Some(kind) = &self.sc.ours {
-            // Windows, then one or two installations of ours, the first with free space behind it
-            d[0].parts[2].size = 150_000 * MIB;
-            let ours = |d: &mut Disk, n: u32, start: u64, size: u64| {
-                for (i, (start, size, type_, name, fs)) in [(start, 512, "EFI system", "Anathema EFI", "FAT32"), (start + 512, size, "APFS", "Anathema macOS", "APFS")].into_iter().enumerate() {
-                    let mut p = part(n + i as u32, start, size, type_, name, fs, "");
-                    (p.our_boot, p.unique) = (i == 0, [(n + i as u32) as u8; 16]);
-                    d.parts.push(p);
-                }
-            };
-            ours(&mut d[0], 5, 150_117, if kind == "full" { 324_988 } else { 120_000 });
-            if kind == "two" {
-                ours(&mut d[0], 7, 340_000, 100_000);
-            }
-            d[0].systems = vec!["Windows".into(), "macOS (Anathema)".into()];
+            // the same, with 105 GiB between: a little under what an installation needs
+            d[0].parts[2].size = 367_760 * MIB;
         }
         if self.sc.unfinished {
             let ours = |n, start_mib, size_mib, kind: &str, name: &str, fs: &str| part(n, start_mib, size_mib, kind, name, fs, "");
@@ -725,13 +636,6 @@ impl Platform for Sim {
     fn temp_dir(&self) -> PathBuf {
         self.dir.clone()
     }
-    fn start_drive(&self) -> StartDrive {
-        match (self.sc.net_start, self.drive_out.load(Ordering::SeqCst)) {
-            (true, _) => StartDrive::Network,
-            (false, false) => StartDrive::In,
-            (false, true) => StartDrive::Out,
-        }
-    }
     fn media(&self) -> Option<PathBuf> {
         self.sc.media.then(|| "/dev/sim-usb".into())
     }
@@ -771,7 +675,6 @@ impl Platform for Sim {
     fn write_system(&self, _target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + Sync), note: Note) -> Result<(), String> {
         let used: u64 = std::fs::read_to_string(out.join("apfs.used")).ok().and_then(|s| s.trim().parse().ok()).ok_or("the core left no volume size (apfs.used)")?;
         note(&format!("copying {} to the disk", human_size(used)));
-        self.identity_files.lock().unwrap().push(std::fs::read_to_string(out.join("esp/anathema/xmacid")).ok());
         // 280 s of a real PC, replayed at the scenario's speed
         let steps = 140;
         for i in 1..=steps {
@@ -783,9 +686,6 @@ impl Platform for Sim {
     }
     fn pick_other(&self, index: Option<usize>) {
         *self.picked.lock().unwrap() = index;
-    }
-    fn pc_clock(&self) -> (Option<i32>, bool) {
-        (self.sc.rtc, true)
     }
     fn other_time_zone(&self, _disks: &[Disk]) -> Option<String> {
         self.sc.zone.clone()
@@ -810,19 +710,19 @@ impl Platform for Sim {
         *self.chosen.lock().unwrap() = start;
     }
     fn outcome(&self) -> Option<crate::model::Outcome> {
-        self.sc.other.then(|| crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked: *self.chosen.lock().unwrap(), kept: self.sc.boot_entry != "none", unread: false, old: false, earlier: false })
+        self.sc.other.then(|| crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked: *self.chosen.lock().unwrap(), kept: self.sc.boot_entry != "none", unread: false, old: false })
     }
     fn start_macos_once(&self, _disk: &Disk, note: Note) -> Result<(), String> {
         note("macOS starts once");
         Ok(())
     }
     fn boot_move_plan(&self, disk: &Disk) -> Result<crate::model::BootMovePlan, String> {
-        Ok(crate::model::BootMovePlan { list: vec!["1. UEFI OS (added by your PC)".into(), "2. Windows Boot Manager".into()], can_go_back: false, several: vec![], other: Some("Windows on Samsung SSD 870".into()), earlier: false, unclear: None, found: vec![format!("Anathema on {}.", disk.friendly()), "Also found: Windows on Samsung SSD 870.".into()] })
+        Ok(crate::model::BootMovePlan { list: vec!["1. UEFI OS (added by your PC)".into(), "2. Windows Boot Manager".into()], can_go_back: false, several: vec![], other: Some("Windows on Samsung SSD 870".into()), unclear: None, found: vec![format!("Anathema on {}.", disk.friendly()), "Also found: Windows on Samsung SSD 870.".into()] })
     }
     fn boot_move(&self, _disk: &Disk, start: Option<crate::model::Start>, note: Note) -> Result<String, String> {
         note("the boot order was changed");
         Ok(match start {
-            Some(asked) => crate::model::start_text(&crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked, kept: true, unread: false, old: false, earlier: false }, "HP"),
+            Some(asked) => crate::model::start_text(&crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked, kept: true, unread: false, old: false }, "HP"),
             None => "Done.".into(),
         })
     }
@@ -843,23 +743,6 @@ impl Platform for Sim {
         }
         self.running_logs.lock().unwrap().push(text.to_string());
         Ok(())
-    }
-    fn save_report(&self, text: &str) -> Result<String, String> {
-        if self.sc.no_stick {
-            return Err("this PC was not started from the installer's USB drive".into());
-        }
-        self.saved_reports.lock().unwrap().push(text.to_string());
-        Ok(crate::model::report_file_name(1_797_000_000))
-    }
-    fn inventory(&self) -> crate::report::Inventory {
-        use crate::report::{Inventory, Pci, Usb};
-        let pci = |vendor, device, class, net| Pci { vendor, device, class, net, sub_vendor: 0x1028, sub_device: 0x087c, rev: 4, ..Default::default() };
-        let mut inv = Inventory { pci: vec![pci(0x8086, 0x153a, 0x020000, self.sc.net != SimNet::Nothing), pci(0x8086, 0x2723, 0x028000, true)], ..Default::default() };
-        if self.sc.net == SimNet::Nothing {
-            inv.pci = vec![pci(0x10ec, 0x8125, 0x020000, false), pci(0x14c3, 0x7922, 0x028000, false)];
-            inv.usb = vec![Usb { vendor: 0x0bda, device: 0x8812, interfaces: vec![0xff], ..Default::default() }];
-        }
-        inv
     }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         if self.sc.no_stick {
@@ -883,7 +766,7 @@ impl Platform for Sim {
     }
 
     fn power(&self, off: bool) {
-        self.power.lock().unwrap().push(off);
+        *self.power.lock().unwrap() = Some(off);
     }
     fn kernel_log(&self, after: u64) -> (Vec<String>, u64) {
         if after == 0 {

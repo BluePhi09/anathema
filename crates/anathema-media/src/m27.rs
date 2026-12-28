@@ -140,10 +140,6 @@ impl AssetLayout {
         Ok(out)
     }
 
-    pub(crate) fn zip_file(&self) -> Src {
-        self.zip.clone()
-    }
-
     pub fn entry(&self, name: &str) -> Option<&zip::Entry> {
         self.entries.iter().find(|e| e.name == name)
     }
@@ -255,7 +251,7 @@ impl apfs::ExternalForks for ForkRecorder {
 /// The chunk index of a cryptex patch in an installer (`src`: InstallAssistant.pkg or SharedSupport.dmg): every
 /// literal chunk with its SHA-256, and which the build needs (the APFS metadata and plain files, and the forks of
 /// every file not under `skip`). `work` holds the patch's skeleton image while the file tree is read.
-pub fn make_patch_index(src: &str, member: &str, build: &str, skip: &[String], only: &[String], work: &Path) -> Result<crate::chunkindex::Index> {
+pub fn make_patch_index(src: &str, member: &str, build: &str, skip: &[String], work: &Path) -> Result<crate::chunkindex::Index> {
     let l = AssetLayout::open(open_any(src)?)?;
     let e = l.entry(member).ok_or_else(|| anyhow!("{member}: not in {}", l.zip_name))?.clone();
     let patch = l.member_file(&e)?;
@@ -285,7 +281,7 @@ pub fn make_patch_index(src: &str, member: &str, build: &str, skip: &[String], o
             let i = vol.inode(d.id)?;
             if i.is_dir() {
                 stack.push((d.id, p));
-            } else if i.is_file() && i.compressed() && !left_out(&p, false, skip, only) {
+            } else if i.is_file() && i.compressed() && !skip.iter().any(|s| p.starts_with(s.as_str())) {
                 rec.hits.borrow_mut().clear();
                 vol.write_file(&i, &mut std::io::sink(), &mut |_| {})?;
                 for at in rec.hits.borrow().iter() {
@@ -308,7 +304,7 @@ pub fn make_patch_index(src: &str, member: &str, build: &str, skip: &[String], o
         chunks.push(crate::chunkindex::Chunk { head: k.head, stored: k.stored, len: k.len, need, sha256: k.sha256, resync: None, ranges: Vec::new() });
         at = b;
     }
-    Ok(crate::chunkindex::Index { kind: "ridiff".into(), build: build.into(), member: member.into(), size: e.csize, skip: skip.to_vec(), only: only.to_vec(), meta: Vec::new(), payload: None, chunks })
+    Ok(crate::chunkindex::Index { kind: "ridiff".into(), build: build.into(), member: member.into(), size: e.csize, skip: skip.to_vec(), meta: Vec::new(), payload: None, chunks })
 }
 
 /// Hex of the first `len` bytes of each named member of the asset zip (stored members only).
@@ -636,34 +632,23 @@ pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going
     write_tree_skipping(v, out, meta, keep_going, store, &[])
 }
 
-/// Whether a walk under `skip` and `only` passes over `rel` (root-relative). With `only`, a folder stays when it
-/// leads to one of those files.
-fn left_out(rel: &str, dir: bool, skip: &[String], only: &[String]) -> bool {
-    let rel = rel.trim_start_matches('/');
-    if skip.iter().any(|p| rel.starts_with(p.as_str())) {
-        return true;
-    }
-    !only.is_empty()
-        && !only.iter().any(|o| if dir { o.strip_prefix(rel).is_some_and(|rest| rest.starts_with('/')) } else { o == rel })
-}
-
 /// [`write_tree`] without the entries under `skip` (root-relative prefixes, matched as plain string prefixes): they
 /// are neither written nor listed, and a skipped file's contents are never read (for a cryptex, its chunks of the
 /// patch are never decoded).
 pub fn write_tree_skipping(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool, store: Store, skip: &[String]) -> Result<TreeReport> {
-    write_tree_progress(v, out, meta, keep_going, store, skip, &[], None, None)
+    write_tree_progress(v, out, meta, keep_going, store, skip, None, None)
 }
 
 /// Bytes of the files a volume walk under `skip` will write (for progress).
-fn tree_bytes(v: &apfs::Volume, skip: &[String], only: &[String]) -> Result<u64> {
+fn tree_bytes(v: &apfs::Volume, skip: &[String]) -> Result<u64> {
     let (mut n, mut stack) = (0u64, vec![(String::new(), 2u64)]);
     while let Some((dir, id)) = stack.pop() {
         for d in v.list_dir(id)? {
             let rel = format!("{dir}/{}", d.name);
-            let i = v.inode(d.id)?;
-            if left_out(&rel, i.is_dir(), skip, only) {
+            if skip.iter().any(|p| rel.trim_start_matches('/').starts_with(p.as_str())) {
                 continue;
             }
+            let i = v.inode(d.id)?;
             if i.is_dir() {
                 stack.push((rel, d.id));
             } else if i.is_file() {
@@ -676,7 +661,7 @@ fn tree_bytes(v: &apfs::Volume, skip: &[String], only: &[String]) -> Result<u64>
 
 /// [`write_tree_skipping`], reporting (bytes written, of `progress.1`) as stage `progress.0`.
 #[allow(clippy::too_many_arguments)]
-fn write_tree_progress(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool, store: Store, skip: &[String], only: &[String], progress: Option<(&str, u64)>, place: Option<std::sync::Arc<crate::apfs_place::Place>>) -> Result<TreeReport> {
+fn write_tree_progress(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool, store: Store, skip: &[String], progress: Option<(&str, u64)>, place: Option<std::sync::Arc<crate::apfs_place::Place>>) -> Result<TreeReport> {
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     meta.write_all(META_HEADER.as_bytes())?;
     let mut sink = Sink::new(store, out, place);
@@ -689,11 +674,11 @@ fn write_tree_progress(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_
     while let Some((dir, id)) = stack.pop() {
         for d in v.list_dir(id)? {
             let rel = format!("{dir}/{}", d.name);
-            let i = v.inode(d.id).with_context(|| format!("inode of {rel}"))?;
-            if left_out(&rel, i.is_dir(), skip, only) {
+            if skip.iter().any(|p| rel.trim_start_matches('/').starts_with(p.as_str())) {
                 continue;
             }
             let dest = out.join(rel.trim_start_matches('/'));
+            let i = v.inode(d.id).with_context(|| format!("inode of {rel}"))?;
             let mt = Some(i.mtime);
             if i.is_dir() {
                 if sink.tree() {
@@ -1096,8 +1081,6 @@ pub struct ExtractOpts {
     pub filter: Vec<String>,
     /// (part, prefix): entries of a cryptex part under the prefix are left out (not written, not in its TSV).
     pub skip: Vec<(String, String)>,
-    /// (part, path): a cryptex part named here writes just these files and the folders that lead to them.
-    pub only: Vec<(String, String)>,
     /// Named tree or content blobs (see [`Store`]).
     pub store: Store,
     /// Contents that go straight into the volume's partition (see [`crate::apfs_place`]): their blob column names it
@@ -1244,10 +1227,6 @@ fn tree_part(c: &apfs::Container, part: &str, out: &Path, opts: &ExtractOpts) ->
     if !skip.is_empty() {
         eprintln!("{part}: leaving out {skip:?}");
     }
-    let only: Vec<String> = opts.only.iter().filter(|(p, _)| p == part).map(|(_, x)| x.trim_start_matches('/').to_string()).collect();
-    if !only.is_empty() {
-        eprintln!("{part}: taking only {only:?}");
-    }
     let vols = c.volumes()?;
     let index = vols.iter().find(|v| v.role == 1).or(vols.first()).context("container has no volumes")?.index;
     let live = c.open_volume(index)?;
@@ -1261,8 +1240,8 @@ fn tree_part(c: &apfs::Container, part: &str, out: &Path, opts: &ExtractOpts) ->
     let t = std::time::Instant::now();
     let mut meta = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{part}.tsv")))?);
     let stage = format!("extract/{}", part.trim_start_matches("cryptex-"));
-    let total = tree_bytes(&vol, &skip, &only)?;
-    let rep = write_tree_progress(&vol, &out.join(part), &mut meta, opts.keep_going, opts.store, &skip, &only, Some((&stage, total)), opts.place.clone())?;
+    let total = tree_bytes(&vol, &skip)?;
+    let rep = write_tree_progress(&vol, &out.join(part), &mut meta, opts.keep_going, opts.store, &skip, Some((&stage, total)), opts.place.clone())?;
     crate::progress::report(&stage, total, total, "bytes");
     meta.flush()?;
     eprintln!("{part}: done in {:.0}s", t.elapsed().as_secs_f64());

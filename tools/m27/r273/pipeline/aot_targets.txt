@@ -532,7 +532,6 @@ System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/FileVault2.profil
 System/Library/CoreServices/EscrowSecurityAlert.app/Contents/MacOS/EscrowSecurityAlert
 System/Library/CoreServices/Menu Extras/AirPort.menu/Contents/MacOS/AirPort
 System/Library/CoreServices/Captive Network Assistant.app/Contents/MacOS/Captive Network Assistant
-System/Library/UserEventPlugins/CaptiveUserAgent.plugin/Contents/MacOS/CaptiveUserAgent
 System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FirewallService.xpc/Contents/MacOS/FirewallService
 System/Applications/Books.app/Contents/PlugIns/BooksEngagementExtension.appex/Contents/MacOS/BooksEngagementExtension
 System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FileVaultEscrowService.xpc/Contents/MacOS/FileVaultEscrowService
@@ -1032,10 +1031,3 @@ System/Applications/Phone.app/Contents/PlugIns/FaceTimeMacHelper.bundle/Contents
 System/Library/CoreServices/MacInCallService.app/Contents/PlugIns/FaceTimeMacHelper.bundle/Contents/MacOS/FaceTimeMacHelper
 System/Applications/Phone.app/Contents/PlugIns/RemotePeoplePicker.appex/Contents/MacOS/RemotePeoplePicker
 usr/sbin/quotaon
-# XPC service whose program is only in the arm64 system cryptex (root.rs CRYPTEX_OS_PROGRAMS takes it from there):
-# says whether an app is set up for password AutoFill; 1Password waits for it before its first window
-System/Library/PrivateFrameworks/SafariFoundation.framework/Versions/A/XPCServices/CredentialProviderExtensionHelper.xpc/Contents/MacOS/CredentialProviderExtensionHelper
-# Safari's: its password import, configuration profiles and search suggestions
-System/Library/PrivateFrameworks/SafariFoundation.framework/Versions/A/XPCServices/SafariConfigurationSubscriber.xpc/Contents/MacOS/SafariConfigurationSubscriber
-System/Library/PrivateFrameworks/SafariShared.framework/Versions/A/XPCServices/com.apple.Safari.CredentialExtractionHelper.xpc/Contents/MacOS/com.apple.Safari.CredentialExtractionHelper
-System/Library/PrivateFrameworks/SafariShared.framework/Versions/A/XPCServices/com.apple.Safari.SearchHelper.xpc/Contents/MacOS/com.apple.Safari.SearchHelper

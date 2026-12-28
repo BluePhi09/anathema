@@ -13,13 +13,8 @@ echo 0 > /proc/sys/kernel/sysrq
 echo 0 > /proc/sys/kernel/ctrl-alt-del
 
 # drivers for what is there, by modalias. Called twice: the second pass sees what the first one's buses found.
-# Some buses have no modalias file and only name it in uevent, among them MHI: a Qualcomm Wi-Fi 6 or 7 card shows
-# up on it once its firmware runs, and gets no network interface before qrtr-mhi is loaded for it.
 coldplug() {
-	{
-		find /sys/devices -name modalias -type f -exec cat {} +
-		find /sys/devices -name uevent -type f -exec sed -n 's/^MODALIAS=//p' {} +
-	} 2>/dev/null | sort -u | xargs -r modprobe -abq 2>/dev/null
+	find /sys/devices -name modalias -type f -exec cat {} + 2>/dev/null | sort -u | xargs -r modprobe -abq 2>/dev/null
 }
 
 # The firmware pack, on the installer's own stick: Wi-Fi firmware and a few large wired ones. It is mounted
@@ -72,11 +67,10 @@ if grep -q 'anathema\.boot=fs' /proc/cmdline; then
 	mountpoint -q $media && umount $media
 fi
 
-# hotplug: mdev loads the driver of whatever appears from here on (a USB network adapter, a phone, a dock). It listens
-# before the drivers are loaded, because some of them bring up a further device that is announced only once.
+coldplug
+coldplug
+# hotplug from here on: mdev loads the driver of whatever appears later (a USB network adapter, a phone, a dock)
 mdev -d
-coldplug
-coldplug
 # An iPhone shares its connection over USB only with a computer it has been told to trust: usbmuxd does that
 # pairing (the phone asks "Trust This Computer?"), after which the kernel's ipheth card gets its link.
 if [ -x /usr/sbin/usbmuxd ]; then

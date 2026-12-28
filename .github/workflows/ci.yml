@@ -366,7 +366,7 @@ jobs:
       - name: Secure Boot texts name the BitLocker key first
         run: python3 -B tools/test_secure_boot_texts.py
       - name: Boot log comparison
-        run: python3 -B tools/test_boot_compare.py && python3 -B tools/release/test_check_app_update.py && python3 -B tools/release/test_release_tags.py
+        run: python3 -B tools/test_boot_compare.py
       - name: Which parts the Mac workflow runs
         run: tools/ci/test-changes.sh
       - name: The source archive holds the drivers
@@ -379,8 +379,6 @@ jobs:
         run: python3 -B tools/m27/r273/pipeline/test_gen_cache.py
       - name: Test the shared cache's rule for system folders
         run: python3 -B tools/m27/r273/pipeline/test_sysfolders.py
-      - name: Test the shared cache's patch for empty OpenGL surfaces
-        run: python3 -B tools/m27/r273/pipeline/test_empty_gl.py
       - name: Core Image in WindowServer (its code, run here)
         run: python3 -B tools/m27/r273/pipeline/test_cisoft.py
       - name: python scripts

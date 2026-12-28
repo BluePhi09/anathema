@@ -13,44 +13,31 @@ export UBSAN_OPTIONS=print_stacktrace=1
 # one file, one program: folder, source, more compiler flags
 one() {
   echo "== $1/$2"
-  # started in its folder too: AnathemaAccel's reads the Info.plist beside it
-  (cd "$K/$1" && $CXX -std=gnu++17 -Wall -Wextra -Werror "${@:3}" -pthread $SAN -o "$T/t" "$2" && "$T/t")
+  (cd "$K/$1" && $CXX -std=gnu++17 -Wall -Wextra -Werror "${@:3}" -pthread $SAN -o "$T/t" "$2")
+  "$T/t"
 }
 
 # the two copies of the display pipe's contract (AnathemaFB is built from its folder alone)
 cmp "$K/AnathemaAccel/AnaScanout.h" "$K/AnathemaFB/AnaScanout.h"
 
 one AnathemaPS2 test.cpp
-# the new drivers' off switch (boot argument anx_off)
+# the Wi-Fi driver's off switch (boot argument anx_off)
 one shared tests/anx_off_test.cpp
 one AnathemaFB test.cpp
 one AnathemaFB busymarks_test.cpp
 one AnathemaFB guest_account_test.cpp
-one AnathemaAccel test.cpp '-DANA_METAL_MARK="0123456789abcdef"'
-bash "$K/../metal/tests/mark.sh"
-bash "$K/../metal/tests/sdk_default.sh"
-"${CC:-cc}" -I"$K/../metal/runtime" -o "$T/t" "$K/../metal/tests/filmpolicy.c" && "$T/t"
+one AnathemaAccel test.cpp
 one AnathemaAMDGPIO test.cpp
 one AnathemaCPPC test.cpp
-one AnathemaVMD test.cpp
-# these also take each rule out once and want it noticed; test_ring.py runs test_order.cpp and test_ring.cpp
-for t in test_leave test_ring; do echo "== AnathemaVMD/$t.py"; python3 "$K/AnathemaVMD/$t.py"; done
-one AnathemaRAID test.cpp
+one AnathemaDriveGuard test.cpp
 one AnathemaI2CHID test.cpp -Wno-missing-field-initializers
 one AnathemaPlatform test.cpp
 one AnathemaUSBConsole test.cpp
 one AnathemaACPIPlatform tests/ranges_test.cpp
-one AnathemaACPIPlatform tests/gpu_name_test.cpp
 one AnathemaACPIPlatform tests/irq_test.cpp
-one AnathemaACPIPlatform tests/capabilities_test.cpp
-one AnathemaACPIPlatform tests/ports_test.cpp
-one AnathemaACPIPlatform tests/rootread_test.cpp
-one AnathemaACPIPlatform tests/identity_test.cpp
 
 echo "== AnathemaACPIPlatform/ssealign/tests/run.sh"
 bash "$K/AnathemaACPIPlatform/ssealign/tests/run.sh" 5000 30
-echo "== AnathemaDriveGuard/tests/run.sh"
-bash "$K/AnathemaDriveGuard/tests/run.sh"
 echo "== AnathemaAMFI/tests/run.sh"
 ANX_SANITIZE=1 bash "$K/AnathemaAMFI/tests/run.sh"
 echo "== AnathemaSandbox/tests/run.sh"
@@ -61,16 +48,6 @@ CC=clang bash "$K/AnathemaHDA/test/run.sh" >/dev/null
 echo "ok"
 echo "== AnathemaWiFi/test/run.sh"
 bash "$K/AnathemaWiFi/test/run.sh"
-echo "== AnathemaUSB1/tests/run.sh"
-LIMIT=600 bash "$K/AnathemaUSB1/tests/run.sh"
-echo "== AnathemaUSB2/tests/run.sh"
-bash "$K/AnathemaUSB2/tests/run.sh"
-echo "== AnathemaPVSCSI/tests/run.sh"
-bash "$K/AnathemaPVSCSI/tests/run.sh" quick
-echo "== AnathemaBTFirmware/test/run.sh"
-CC=clang bash "$K/AnathemaBTFirmware/test/run.sh"
 echo "== shared/tests/run.sh"
 CC=clang bash "$K/shared/tests/run.sh"
-echo "== tests/lets-go.sh"
-bash "$K/tests/lets-go.sh"
 echo "all kext host tests passed"

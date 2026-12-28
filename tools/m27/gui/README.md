@@ -21,7 +21,7 @@ Pictures from `anathema-installer --shots` (the simulated PC and the fake core, 
 |---|---|
 | UI, every screen and state, in the project's design system | runs on a desktop against the simulated PC and the fake core (`--shots`), and on the firmware's framebuffer in QEMU |
 | Boot image (Buildroot 2026.11, kernel 7.3.7, Ubuntu's driver set, firmware with its licences) | seen in QEMU with OVMF: from the USB stick image and by PXE (one EFI file), 1280x800 and 1920x1080; netbooted on one real PC (a 2014 Dell desktop: UI, wired network, drive screen, download, unpack and translation ran; see below) |
-| Network | seen in QEMU: wired DHCP without a question; the Wi-Fi wizard against a simulated adapter (mac80211_hwsim: scan, wrong password, WPA2 join); the Broadcom b43 firmware fetch with a pretended chip; networks with a user name (PEAP/MSCHAPv2, TTLS with PAP or MSCHAPv2; the server's certificate is always checked against the realm or server name and the public authorities, or, for a network with its own private authority, against a certificate file the user gets from their school or workplace (.pem, .crt, .cer or .mobileconfig in the top folder of the installer's drive or another FAT32 USB drive); certificate-only sign-in: not yet). Not tried: a real Wi-Fi adapter, a real iPhone or Android phone |
+| Network | seen in QEMU: wired DHCP without a question; the Wi-Fi wizard against a simulated adapter (mac80211_hwsim: scan, wrong password, WPA2 join); the Broadcom b43 firmware fetch with a pretended chip. Not tried: a real Wi-Fi adapter, a real iPhone or Android phone |
 | Drives | seen in QEMU: NVMe and SATA, an empty drive, one with an earlier install, one with an unfinished install; the stick refused as the installer's own; a second drive that was not chosen came out byte for byte the same |
 | A whole installation | seen in QEMU several times (2026-12-18/19), each followed by the installed disk starting to the login window and the desktop, twice in a row. The last of them (installer `d6861d4`) used main's own engine and nothing else; the earlier ones used an engine with extra commits that are not on main. On the real PC the first run ended at 84 % when the PC switched itself off (heat or power supply suspected); the installer has since learned to watch temperatures and to keep its log on the drive |
 | Debug port and its client | works in QEMU, on a desktop (`--headless … --debug-port`) and from another PC on the same network against the real PC |
@@ -38,16 +38,13 @@ was run and seen.
 ```sh
 tools/m27/gui/e2e.py anathema-installer.img target.raw --license-sha256 HEX --out /path/to/results
 tools/m27/gui/e2e.py anathema-installer.img target.raw --license-sha256 HEX --out /path/to/results2 --stop-test
-tools/m27/gui/e2e.py anathema-installer.img target.raw --out /path/to/results --boot-only --card-only --card venus
 ```
 
 The first boots the stick image, clicks through the installer by the labels on its screen (through the debug
 port, which it switches on in its copy of the stick), waits for "Done", then starts the installed disk twice,
 typing the password at the login window each time. A second drive is attached during the installation and must
 come out unchanged. The second run stops the installation during the download and checks what the installer says
-and that the other drive was left alone. The third (or `--card venus` in the first one) starts the installed
-disk in a PC with a graphics card our drivers know, and fails when the desktop was drawn by the processor there: it needs a QEMU
-with Venus and an AMD or Intel card in this host. "Desktop" in the results means that the Dock
+and that the other drive was left alone. "Desktop" in the results means that the Dock
 is on the screen (`desktop_s`; `menu_bar_s` is the menu bar, which can come later); a system with Remote Login on is asked
 over ssh as well. `python3 tools/m27/gui/test_e2e.py` tests how pictures are read. `--license-sha256` is the digest of Apple's license as the installer
 shows it: giving it says that you read that text and accept it; any other text stops the run. Needs KVM, OVMF and
@@ -74,34 +71,6 @@ times faster than real the fake core replays), `fail=catalog|download|aot|…`, 
 The fake core (`installer/src/bin/anathema-fake-core.rs`) takes the real core's commands and replays event
 streams recorded from real runs (`fakecore/*.rec`, made by `fakecore/make-recordings.py`). Its licence text,
 limitation list and sample PC are the shared mock's (`apps/shared/mock`).
-
-## A generated serial number (optional, off by default)
-
-Anathema sets no serial number by itself. The account screen has a tick, "Give this Mac a generated serial number". It is
-off unless the user turns it on, and turning it on first shows this warning, which must be confirmed (Cancel or Escape
-leave it off):
-
-> The installer generates a Mac model, a serial number, a board serial number and a ROM value on this PC. Every program
-> on the installed Mac can read them, and Apple's services see them.
->
-> **Apple may lock your account.** Apple's services may refuse the generated number or lock the account you sign in with.
-> Using it can break Apple's terms. The number is random, but it can't be ruled out that it belongs to somebody's real
-> Mac.
->
-> It doesn't mean that signing in will work. If you turn it on, you do so at your own risk.
->
-> Without it, macOS works and has no serial number.
-
-On: once, at the end of the build, the installer makes random values (`crates/anathema-xboot/src/macid.rs`: a model, its
-board-id, a serial number, a board serial number and a ROM value, in the form OpenCorePkg's macserial gives them; the
-ROM value starts with one of Apple's network address prefixes) and writes them to the boot partition as
-`anathema/xmacid`, with a checksum in the last line. The loader reads that file on every start, so the values stay the
-same; a damaged file is ignored as a whole. Delete the file to go back. The values are never copied from a real machine
-and nothing checks them against any server. No log or report holds them, only that the tick was used and the model.
-Off: nothing is made or written, and the system says what it always did (no serial number, model Anathema1,1). The
-platform UUID is the PC's own either way.
-
-Tick or no tick, the PC's own network ports are marked built-in (IOBuiltin), as on a real Mac.
 
 ## The debug port
 
@@ -138,8 +107,8 @@ musl) and the UEFI stub, and writes `anathema-installer.efi` (USB and PXE use th
 `anathema-installer.img` (the USB stick: write it with any image writer). The work folder needs about 15 GB and
 must not be in RAM. `image/mkefi.py --in FILE --show` says what a finished file carries.
 
-`--dev-rt` marks a **test image**: the translator's runtime objects are built here without a manifest
-(tools/m27/rt-manifest.sh writes one, and checks them), so the image carries `/etc/anathema/dev-rt` and the installer passes
+`--dev-rt` marks a **test image**: the translator's runtime objects are built here on Linux instead of being
+the pinned macOS-built set, so the image carries `/etc/anathema/dev-rt` and the installer passes
 `--allow-dev-rt` to the core, which relaxes the core's check of those objects (it still warns). A release image
 must instead carry the pinned `rt` folder with its `rt.manifest` and no marker; nothing else differs.
 
@@ -154,8 +123,7 @@ text console and the first serial port (115200 baud), and what to do.
 
 **Other start-up parameters** (same places): `anathema.debug=PORT,TOKEN` (the debug port, below),
 `anathema.jobs=N` (at most N translation jobs: slower, cooler), `anathema.keyboard=LAYOUT`,
-`anathema.shell` (a root shell on the second console, Ctrl+Alt+F2), `anathema.strict` (for tests: stop when a
-program of macOS does not translate; without it that is a warning in the log, and macOS is installed without it).
+`anathema.shell` (a root shell on the second console, Ctrl+Alt+F2).
 
 So far the steps of `build.sh` were run one by one by hand while it was written; the script as a whole has not
 been run from an empty folder yet.

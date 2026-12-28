@@ -51,7 +51,7 @@ fn parents(m: &mut MemFs, key: &str, st: &mut Stats) -> Result<()> {
 /// What `root::assemble` lays out, as a memory tree, plus the ownership it records (its base manifest). With
 /// `carry`, also the installer's BSD flags (less UF_COMPRESSED: contents are stored as plain bytes) and extended
 /// attributes, which the host tree path cannot keep and so leaves out.
-pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool, strict: bool) -> Result<(MemFs, HashMap<String, Meta>, Stats)> {
+pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, HashMap<String, Meta>, Stats)> {
     let mut all = layers(inputs)?;
     let rebuilt: HashSet<String> = std::fs::read_to_string(aot_dir.join("list.tsv"))
         .with_context(|| format!("reading {}", aot_dir.join("list.tsv").display()))?
@@ -68,8 +68,6 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool, strict: bool) -> Res
     let mut m = MemFs::new();
     let mut base = HashMap::new();
     let mut st = Stats::default();
-    let failed = crate::root::failed_programs(aot_dir);
-    let mut left = crate::root::LeftOut::default();
     // one inode per extracted file: the host path hard links every name of it to the same file
     let mut by_src: HashMap<crate::inputs::Loc, usize> = HashMap::new();
     let total = all.len() as u64;
@@ -92,7 +90,6 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool, strict: bool) -> Res
                             st.recompiled += 1;
                         } else {
                             st.dropped += 1;
-                            left.add(rel, &failed);
                         }
                         continue;
                     }
@@ -133,8 +130,6 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool, strict: bool) -> Res
     }
     require_safari(matches!(m.node(&format!("/{SAFARI}")), Some(Node::File(_))))?;
     crate::ev::log(format!("root: {} recompiled, {} dropped, {} thinned, {} copied, {} implied folders", st.recompiled, st.dropped, st.thinned, st.copied, st.implied));
-    left.report_services(&all, aot_dir)?;
-    left.report(aot_dir, strict)?;
     Ok((m, base, st))
 }
 
@@ -231,8 +226,8 @@ pub fn image_tree(t: &Tree, build_time: u64) -> Result<(ATree, u64)> {
 
 /// Assembles the root from the entry lists, applies the root-apply script to it in memory and returns the APFS tree
 /// and the byte count for the container size. `pay` must stay until the image is written: the tree refers to it.
-pub fn build(inputs: &Path, aot_dir: &Path, pay: &Path, fixed: &Fixed, build_time: u64, carry: bool, strict: bool) -> Result<(ATree, u64)> {
-    let (mem, base, _) = assemble(inputs, aot_dir, carry, strict)?;
+pub fn build(inputs: &Path, aot_dir: &Path, pay: &Path, fixed: &Fixed, build_time: u64, carry: bool) -> Result<(ATree, u64)> {
+    let (mem, base, _) = assemble(inputs, aot_dir, carry)?;
     let t = anathema_rootapply::apply(Tree::in_memory(mem, base), pay, None, true, fixed)?;
     image_tree(&t, build_time)
 }
@@ -393,21 +388,6 @@ mod tests {
         ]
     }
 
-    /// The one thing the build takes from the arm64 system cryptex.
-    fn arm_rows() -> Vec<(String, char, u32, u32, u32, Vec<u8>)> {
-        let mut rows = Vec::new();
-        for p in crate::root::CRYPTEX_OS_PROGRAMS {
-            let mut at = String::new();
-            let mut names = p.split('/').peekable();
-            while let Some(n) = names.next() {
-                at = format!("{at}/{n}");
-                let dir = names.peek().is_some();
-                rows.push((at.clone(), if dir { 'd' } else { 'f' }, 0o755, 0, 0, if dir { vec![] } else { b"a service".to_vec() }));
-            }
-        }
-        rows
-    }
-
     fn rosetta_rows() -> Vec<(String, char, u32, u32, u32, Vec<u8>)> {
         vec![
             ("/System".into(), 'd', 0o755, 0, 0, vec![]),
@@ -495,7 +475,6 @@ mod tests {
         write_part(&inp, "system", &system_rows(), store);
         write_part(&inp, "cryptex-app", &app_rows(), store);
         write_part(&inp, "cryptex-rosetta", &rosetta_rows(), store);
-        write_part(&inp, "cryptex-os", &arm_rows(), store);
         let aot = dir.join("aot");
         std::fs::create_dir_all(&aot).unwrap();
         std::fs::write(aot.join("list.tsv"), "usr/bin/armonly\tusr_bin_armonly.x86\n").unwrap();
@@ -587,7 +566,7 @@ mod tests {
         // the host path, as build.rs runs it
         let tree = old_dir.join("tree");
         let base = old_dir.join("base.jsonl");
-        crate::root::assemble(&inp_t, &aot_t, &tree, &base, true).unwrap();
+        crate::root::assemble(&inp_t, &aot_t, &tree, &base).unwrap();
         let pay_t = payload(&old_dir, &aot_t);
         let mut t = Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base).unwrap());
         t.open_up().unwrap();
@@ -599,7 +578,7 @@ mod tests {
         let old_bytes = crate::build::dir_bytes(&tree).unwrap();
         // the direct path, from a blob store
         let pay_b = payload(&new_dir, &aot_b);
-        let (new, new_bytes) = build(&inp_b, &aot_b, &pay_b, &fixed(), T_BUILD, false, true).unwrap();
+        let (new, new_bytes) = build(&inp_b, &aot_b, &pay_b, &fixed(), T_BUILD, false).unwrap();
 
         let (a, b) = (describe(&old), describe(&new));
         let names = |m: &BTreeMap<String, (String, usize)>| m.iter().map(|(k, v)| format!("{k} {}", v.0)).collect::<Vec<_>>();
@@ -677,7 +656,7 @@ mod tests {
         let (inp_p, aot_p) = inputs(&pk_dir, Store::Packs);
         assert!(std::fs::read_dir(inp_p.join("system")).unwrap().count() == 1, "only p/");
         let pay_p = payload(&pk_dir, &aot_p);
-        let (packed, _) = build(&inp_p, &aot_p, &pay_p, &fixed(), T_BUILD, false, true).unwrap();
+        let (packed, _) = build(&inp_p, &aot_p, &pay_p, &fixed(), T_BUILD, false).unwrap();
         assert_eq!(names(&describe(&packed)), names(&b));
         for (i, (x, y)) in packed.inodes.iter().zip(&new.inodes).enumerate() {
             let strip = |x: &Ino| {
@@ -703,7 +682,7 @@ mod tests {
         let d = tmp("blobs");
         let (inp, aot) = inputs(&d, Store::Blobs);
         let pay = payload(&d, &aot);
-        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false, true).unwrap();
+        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false).unwrap();
         let img = d.join("v.img");
         anathema_media::apfs_tree_write::write(&t, &img, &opts()).unwrap();
         let back = read_image(&img);
@@ -769,7 +748,7 @@ mod tests {
         assert_eq!(back["/Library/Anathema/anathema-update-helper"], "f x86 anathema-update-helper n1 0:0 755");
         assert_eq!(back["/Library/Anathema/anathema-driver"], "f x86 anathema-driver n1 0:0 755");
         assert!(back["/usr/local/bin/anathema-driver"].contains("/Library/Anathema/anathema-driver"));
-        assert!(back["/System/Library/LaunchDaemons/net.summyt.anathema.driver.plist"].ends_with(" 0:0 644"));
+        assert!(back["/Library/LaunchDaemons/net.summyt.anathema.driver.plist"].ends_with(" 0:0 644"));
         assert_eq!(back["/Applications/Anathema.app/Contents/Info.plist"], "f companion info n1 0:0 644");
         assert_eq!(back["/Applications/Anathema.app/Contents/Resources/bundle.json"], "f bundle n1 0:0 644");
         let info = "{\n  \"format\": 1,\n  \"system\": \"VERSION\",\n  \"build\": \"0123abcd\",\n  \"built\": \"2026-12-06\",\n  \"components\": {\n    \"loader\": \"0.1.0\",\n    \"kexts\": \"VERSION\",\n    \"kernel\": \"27.3\"\n  },\n  \"previous\": null,\n  \"updated\": null\n}\n".replace("VERSION", anathema_rootapply::SYSTEM_VERSION);
@@ -777,7 +756,7 @@ mod tests {
         // what the driver manager joins drivers from
         assert_eq!(back["/Library/Anathema/Drivers/parts/parts.tgz"], "f parts of the collection n1 0:0 644");
         assert_eq!(back["/Library/Anathema/Drivers/parts/parts.json"], "f their record n1 0:0 644");
-        let daemon = &back["/System/Library/LaunchDaemons/net.summyt.anathema.updater.plist"];
+        let daemon = &back["/Library/LaunchDaemons/net.summyt.anathema.updater.plist"];
         assert!(daemon.contains("<string>/Library/Anathema/anathema-update-helper</string>") && daemon.ends_with(" 0:0 644"), "{daemon}");
         // nothing named by Apple was written on the host: only the blobs and our own files
         let mut stack = vec![inp.clone()];
@@ -802,9 +781,9 @@ mod tests {
         let rows: Vec<_> = app_rows().into_iter().filter(|r| !r.0.ends_with("/MacOS/Safari")).collect();
         write_part(&inp, "cryptex-app", &rows, Store::Blobs);
         let check = |e: anyhow::Error| assert!(format!("{e:#}").contains("has no Safari"), "{e:#}");
-        check(build(&inp, &aot, &payload(&d, &aot), &fixed(), T_BUILD, false, true).map(|_| ()).unwrap_err());
+        check(build(&inp, &aot, &payload(&d, &aot), &fixed(), T_BUILD, false).map(|_| ()).unwrap_err());
         #[cfg(unix)]
-        check(crate::root::assemble(&inp, &aot, &d.join("tree"), &d.join("base.jsonl"), true).unwrap_err());
+        check(crate::root::assemble(&inp, &aot, &d.join("tree"), &d.join("base.jsonl")).unwrap_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -836,7 +815,7 @@ mod tests {
             .collect();
         std::fs::write(&tsv, edited.join("\n") + "\n").unwrap();
         let pay = payload(&d, &aot);
-        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, true, true).unwrap();
+        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, true).unwrap();
         let img = d.join("v.img");
         anathema_media::apfs_tree_write::write(&t, &img, &opts()).unwrap();
         let c = anathema_media::apfs::open_image(&img).unwrap();
@@ -860,7 +839,7 @@ mod tests {
         let thing = find("/System/Library/LaunchDaemons/com.apple.thing.plist");
         assert!(v.xattrs(thing.id).unwrap().is_empty());
         // without --carry-meta nothing of it is there
-        let (t0, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false, true).unwrap();
+        let (t0, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false).unwrap();
         assert!(t0.inodes.iter().all(|i| i.flags == 0 && i.xattrs.is_empty()));
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -1,6 +1,6 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, cr4_without_cet, x2apic_msr, write_amfi_standin, tsc_hz_by_hypervisor,
+    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
     write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, sandbox_pairing, AMFI_TAKE_OVER_TEXT, SANDBOX_POLICY_TEXT, QUARANTINE_POLICY_TEXT,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
@@ -24,44 +24,17 @@ fn aligns_pages_computes_crc32_and_clamps_tsc_ratio() {
     assert_eq!(tsc_ratio_from_delta(246_000_000), 25);
     assert_eq!(tsc_ratio_from_delta(10_000_000_000), 80);
 
+    // a stall of 100.2 ms, over the end of a 24 bit timer; no timer, a dead one, one that disagrees
+    assert_eq!(tsc_100ms_by_pm_timer(200_400_000, Some(0xff_ff00), Some(358_671 - 0x100)), Some(199_999_949));
+    assert_eq!(tsc_100ms_by_pm_timer(200_400_000, None, None), None);
+    assert_eq!(tsc_100ms_by_pm_timer(200_400_000, Some(u32::MAX), Some(u32::MAX)), None);
+    assert_eq!(tsc_100ms_by_pm_timer(200_400_000, Some(0), Some(1_000_000)), None);
+
     // krackan: 1996 MHz tsc, 24 MHz apic timer
     assert_eq!(bus_for_lapic(1_996_251_000, 24_000_000), (24_051_216, 83));
     // qemu/kvm: apic timer at 1 GHz, faster than half the tsc
     assert_eq!(bus_for_lapic(1_996_251_000, 1_000_000_000), (998_125_500, 2));
     assert_eq!(bus_for_lapic(500_000_000, 1_000_000_000), (500_000_000, 1));
-}
-
-/// Core Ultra: the APIC timer runs at the 38.4 MHz crystal. With the speed known the kernel's clock is right to the
-/// ppm, with the 100 MHz bus and a rounded ratio it is not.
-#[test]
-fn core_ultra_clock_with_the_apic_timer_known() {
-    let (bus, ratio) = bus_for_lapic(2_995_200_000, 38_400_000);
-    assert_eq!((bus, ratio), (38_400_000, 78));
-    let rounded = tsc_ratio_from_delta(299_520_000) as u64 * 100_000_000;
-    assert!(rounded.abs_diff(2_995_200_000) > 4_000_000, "{rounded}");
-}
-
-/// Intel's manual, table of the x2APIC register addresses.
-#[test]
-fn x2apic_registers_are_msrs() {
-    assert_eq!([0x320, 0x380, 0x390, 0x3e0].map(x2apic_msr), [0x832, 0x838, 0x839, 0x83e]);
-}
-
-#[test]
-fn cet_goes_before_write_protection() {
-    assert_eq!(cr4_without_cet(0x80_0668), Some(0x668));
-    assert_eq!(cr4_without_cet(0x668), None);
-}
-
-#[test]
-fn tsc_speed_from_the_hypervisor() {
-    const HV: u32 = 1 << 31;
-    // VMware Workstation 26 on an i9-10850K
-    assert_eq!(tsc_hz_by_hypervisor(HV, 0x4000_0010, 3_599_999), Some(3_599_999_000));
-    assert_eq!(tsc_hz_by_hypervisor(0, 0x4000_0010, 3_599_999), None); // no hypervisor: the leaf mirrors another one
-    assert_eq!(tsc_hz_by_hypervisor(HV, 0x4000_0001, 3_599_999), None); // KVM without the timing leaf
-    assert_eq!(tsc_hz_by_hypervisor(HV, 0x4000_0010, 0), None);
-    assert_eq!(tsc_hz_by_hypervisor(HV, u32::MAX, 3_599_999), None);
 }
 
 #[test]
@@ -251,32 +224,6 @@ fn drops_only_the_serial_boot_arg() {
     assert_eq!(without_serial_arg(DEFAULT_ARGS), "-v debug=0x14e kt_fixed_zones=200 kt_var_heaps=6");
     assert_eq!(without_serial_arg("serial=3"), "");
     assert_eq!(without_serial_arg("-v  rd=md0"), "-v rd=md0");
-}
-
-#[test]
-fn the_serial_log_is_for_vms_and_for_who_asks() {
-    use anathema_xboot::boot_data::with_serial_log;
-    let installed = "-v keepsyms=1 debug=0x14e serial=3 anxlog=1";
-    let quiet = "-v keepsyms=1 debug=0x146 anxlog=1";
-    // a VM keeps it as it is
-    assert_eq!(with_serial_log(installed, true, true), (installed.into(), None));
-    // a real PC with a COM1 port: off, both ways to the port, and it says how to get it back
-    let (args, note) = with_serial_log(installed, true, false);
-    assert_eq!(args, quiet);
-    assert!(note.unwrap().contains("anxserial=1"));
-    // the switch, with the installed line and with one that has no serial=
-    let on = "-v debug=0x14e serial=3 anxserial=1";
-    assert_eq!(with_serial_log(on, true, false).0, on);
-    assert_eq!(with_serial_log("-v debug=0x14e anxserial=1", true, false).0, "-v debug=0x14e anxserial=1 serial=3");
-    assert_eq!(with_serial_log("-v serial=1 anxserial=1", true, false).0, "-v serial=1 anxserial=1");
-    // off by the switch, in a VM too
-    assert_eq!(with_serial_log("serial=3 debug=0x14e anxserial=0", true, true).0, "debug=0x146 anxserial=0");
-    // no port: nothing brings it back, or the screen would freeze
-    assert_eq!(with_serial_log(on, false, false).0, "-v debug=0x146 anxserial=1");
-    assert!(with_serial_log(installed, false, true).1.unwrap().starts_with("no com1 port"));
-    // nothing to leave out, nothing to say; other forms of debug= stay
-    assert_eq!(with_serial_log("-v debug=0x144", true, false), ("-v debug=0x144".into(), None));
-    assert_eq!(with_serial_log("debug=334 debug=0xzz", true, false).0, "debug=334 debug=0xzz");
 }
 
 #[test]

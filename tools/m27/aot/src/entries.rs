@@ -20,7 +20,17 @@ pub struct Plan {
 
 /// `patch`: function starts with the bytes available at each; `data`: ranges inside code that are read at run time.
 pub fn plan(patch: &[(u64, u64)], data: &[(u64, u64)]) -> Plan {
-    let mut slots = slots(patch, data);
+    // The arm bytes after the 5 of a `jmp rel32` are never executed: 5-byte slots for the short entries.
+    let mut slots: BTreeSet<u64> = BTreeSet::new();
+    for &(f, size) in patch.iter().filter(|p| p.1 >= 5) {
+        let mut s = f + 5;
+        while s + 5 <= f + size {
+            if !data.iter().any(|&(a, b)| s < b && a < s + 5) {
+                slots.insert(s);
+            }
+            s += 5;
+        }
+    }
     let mut out = Plan::default();
     for &(f, _) in patch.iter().filter(|p| p.1 < 5) {
         let lo = (f + 2).saturating_sub(128);
@@ -39,38 +49,6 @@ pub fn plan(patch: &[(u64, u64)], data: &[(u64, u64)]) -> Plan {
             None => {
                 out.noroom.insert(f);
             }
-        }
-    }
-    out
-}
-
-/// The arm bytes after the 5 of a `jmp rel32` are never executed: 5-byte slots for the short entries, where no data lies.
-fn slots(patch: &[(u64, u64)], data: &[(u64, u64)]) -> BTreeSet<u64> {
-    let data = joined(data);
-    let mut slots = BTreeSet::new();
-    for &(f, size) in patch.iter().filter(|p| p.1 >= 5) {
-        let mut s = f + 5;
-        while s + 5 <= f + size {
-            // Zed has millions of places and many thousands of ranges: a look at every range each time took over 10 minutes
-            let next = data.partition_point(|&(_, b)| b <= s);
-            if data.get(next).is_none_or(|&(a, _)| a >= s + 5) {
-                slots.insert(s);
-            }
-            s += 5;
-        }
-    }
-    slots
-}
-
-/// The same ranges in order, those that touch or overlap as one.
-fn joined(ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
-    let mut v: Vec<(u64, u64)> = ranges.to_vec();
-    v.sort_unstable();
-    let mut out: Vec<(u64, u64)> = vec![];
-    for (a, b) in v {
-        match out.last_mut() {
-            Some(l) if a <= l.1 => l.1 = l.1.max(b),
-            _ => out.push((a, b)),
         }
     }
     out
@@ -295,38 +273,6 @@ fn put_uleb(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
-/// The addresses (offsets from the image base) of the exports in `trie` that are this image's own.
-pub fn exports(trie: &[u8]) -> Vec<u64> {
-    let uleb = |p: usize| if p < trie.len() && trie[p..].iter().take(10).any(|b| b & 0x80 == 0) { Some(crate::macho::uleb(trie, p)) } else { None };
-    let mut out = vec![];
-    let mut seen = BTreeSet::from([0usize]);
-    let mut todo = vec![0usize];
-    let mut node = |at: usize, todo: &mut Vec<usize>| -> Option<()> {
-        let (size, p) = uleb(at)?;
-        let end = p.checked_add(size as usize)?;
-        if size > 0 {
-            let (flags, q) = uleb(p)?;
-            if flags & 0x08 == 0 && flags & 3 != 2 {
-                out.push(uleb(q)?.0);
-            }
-        }
-        let mut p = end + 1;
-        for _ in 0..*trie.get(end)? {
-            p += trie.get(p..)?.iter().position(|&b| b == 0)? + 1;
-            let (off, q) = uleb(p)?;
-            p = q;
-            if seen.insert(off as usize) {
-                todo.push(off as usize);
-            }
-        }
-        Some(())
-    };
-    while let Some(at) = todo.pop() {
-        node(at, &mut todo);
-    }
-    out
-}
-
 /// `trie` with every export that names a key of `stubs` (both are offsets from the image base) moved to its value,
 /// and how many there were.
 pub fn retarget_exports(trie: &[u8], stubs: &HashMap<u64, u64>) -> Result<(Vec<u8>, usize), String> {
@@ -432,31 +378,6 @@ mod tests {
         (s, r.untracked.iter().map(|a| (a - CODE) / 4).collect())
     }
 
-    /// Slots keep off the data, also where its ranges overlap, lie inside each other or come out of order.
-    #[test]
-    fn slots_keep_off_every_data_range() {
-        let mut r = 12345u64;
-        let mut rnd = |n: u64| {
-            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (r >> 33) % n
-        };
-        for _ in 0..200 {
-            let data: Vec<(u64, u64)> = (0..12)
-                .map(|_| {
-                    let a = 0x1000 + rnd(900);
-                    (a, a + rnd(40))
-                })
-                .collect();
-            let want: BTreeSet<u64> = (0..179).map(|k| 0x1005 + 5 * k).filter(|&s| !data.iter().any(|&(a, b)| s < b && a < s + 5)).collect();
-            assert_eq!(slots(&[(0x1000, 900)], &data), want, "{data:x?}");
-        }
-        // as many as in a big app: under a second, minutes if every place looks at every range
-        let data: Vec<(u64, u64)> = (0..100_000).map(|i| (0x1000 + 50 * i, 0x1005 + 50 * i)).collect();
-        let t = std::time::Instant::now();
-        assert_eq!(slots(&[(0xffb, 5_000_005)], &data).len(), 900_000);
-        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
-    }
-
     #[test]
     fn short_entries_take_the_nearest_slot_until_none_is_in_range() {
         // a 12-byte function (one slot at +5), then 60 thunks of 4 bytes
@@ -544,9 +465,5 @@ mod tests {
         assert_eq!((n, find(&out, "_ab"), find(&out, "_ac")), (1, 0x10, 0x1234_5678));
         assert_eq!(retarget_exports(&t, &HashMap::from([(0x30, 1)])).unwrap(), (t.clone(), 0));
         assert!(retarget_exports(&t[..8], &HashMap::from([(0x20, 1)])).is_err(), "a trie that ends early");
-        let mut e = exports(&out);
-        e.sort();
-        assert_eq!(e, vec![0x10, 0x1234_5678]);
-        assert_eq!(exports(&t[..8]), vec![], "a trie that ends early");
     }
 }

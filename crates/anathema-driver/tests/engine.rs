@@ -47,21 +47,9 @@ impl Write for Disk {
     }
 }
 
-/// Set: the partition is mounted.
-static MOUNTED: AtomicBool = AtomicBool::new(false);
-
-/// Set: the partition of the test "slow" gives no answer.
-static SLOW: AtomicBool = AtomicBool::new(false);
-
 struct Image(PathBuf, Arc<AtomicI64>);
 impl EspOpener for Image {
     fn open(&self) -> Result<Box<dyn Dev>, String> {
-        if MOUNTED.load(SeqCst) && self.0.parent().is_some_and(|p| p.to_string_lossy().contains("mounted")) {
-            return Err("Could not open the boot partition: Resource busy (os error 16)".into());
-        }
-        while SLOW.load(SeqCst) && self.0.to_string_lossy().contains("slow-look") {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
         let f = fs::OpenOptions::new().read(true).write(true).open(&self.0).map_err(|e| e.to_string())?;
         Ok(Box::new(Aligned::new(Disk(f, self.1.clone()), None).map_err(|e| e.to_string())?))
     }
@@ -77,9 +65,6 @@ struct Fake {
     /// drivers of ours for the same device, and who runs devices
     shared: Mutex<Vec<String>>,
     used: Mutex<Vec<String>>,
-    /// set: who asks which drivers run gets no answer, and says here that it asked
-    stuck: AtomicBool,
-    asking: AtomicBool,
 }
 
 impl World for Fake {
@@ -108,10 +93,6 @@ impl World for Fake {
         Device { fits: "unknown", name: None, shared }
     }
     fn in_use(&self) -> Option<Vec<String>> {
-        while self.stuck.load(SeqCst) {
-            self.asking.store(true, SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
         Some(self.used.lock().unwrap().clone())
     }
     fn login_window(&self, on: bool) {
@@ -143,7 +124,7 @@ struct Sys {
     power: Arc<AtomicI64>,
 }
 
-const ADMIN: Peer = Peer { uid: 501, admin: true, sandboxed: false };
+const ADMIN: Peer = Peer { uid: 501, admin: true };
 
 fn pw() -> Proof {
     Proof::Password { user: "a".into(), password: "b".into() }
@@ -151,13 +132,6 @@ fn pw() -> Proof {
 
 /// The parts of a system whose own driver has this version, and its installed collection.
 fn make_parts(d: &Path, version: &str) -> Vec<u8> {
-    collections(d, version, &[]).0
-}
-
-const NEW: &str = "net.summyt.anathema.new";
-
-/// The same with these drivers of ours that nobody has run yet (named by id), and the second collection, without them.
-fn collections(d: &Path, version: &str, new: &[String]) -> (Vec<u8>, Vec<u8>) {
     let s = d.join(format!("in-{version}"));
     fs::create_dir_all(&s).unwrap();
     let kernel = s.join("kernel");
@@ -168,21 +142,11 @@ fn collections(d: &Path, version: &str, new: &[String]) -> (Vec<u8>, Vec<u8>) {
     slot[0x210..0x214].copy_from_slice(&256u32.to_le_bytes());
     kext(&s, "AnathemaAMFI", "net.summyt.anathema.amfi", "1.0", "", slot, "_kernel_fn");
     kext(&s, "AnathemaRE", "net.summyt.anathema.re", version, "__ZN4Ours10gMetaClassE", vec![0; 0x200], "_kernel_fn");
-    let mut roots: Vec<String> = vec!["net.summyt.anathema.re".into(), "net.summyt.anathema.amfi".into()];
-    for id in new {
-        kext(&s, "AnathemaNew", id, "1.0", "__ZN3New10gMetaClassE", vec![4; 0x200], "_kernel_fn");
-        roots.push(id.clone());
-    }
-    let cfg = Config { kernel, ext: vec![s], base: 0xffff_ff80_0200_0000, roots, ..Default::default() };
+    let cfg = Config { kernel, ext: vec![s], base: 0xffff_ff80_0200_0000, roots: vec!["net.summyt.anathema.re".into(), "net.summyt.anathema.amfi".into()], ..Default::default() };
     let to = d.join("Drivers/parts");
-    let (_, linked) = parts::pack_with_new(&cfg, new, &to).unwrap();
+    let (_, linked) = parts::pack(&cfg, &to).unwrap();
     let list = tc::encode(&[7; 16], &[tc::Entry { cdhash: [9; 20], hash_type: tc::HASH_SHA256, flags: tc::FLAG_M27AOT }]).unwrap();
-    let second = d.join("second");
-    parts::unpack(&to, &second).unwrap();
-    parts::leave_out(&second, new).unwrap();
-    let less = anathema_kc::link(&parts::config(&second).unwrap()).unwrap();
-    fs::remove_dir_all(&second).unwrap();
-    (parts::complete(linked, &list).unwrap(), parts::complete(less, &list).unwrap())
+    parts::complete(linked, &list).unwrap()
 }
 
 fn put_file(img: &Path, path: &str, data: &[u8]) {
@@ -203,8 +167,8 @@ fn system(tag: &str) -> Sys {
     fatfs::FileSystem::new(f, fatfs::FsOptions::new()).unwrap().root_dir().create_dir("anathema").unwrap();
     put_file(&img, USUAL, &xkc);
     let power = Arc::new(AtomicI64::new(i64::MAX));
-    let world = Fake { esp: Image(img, power.clone()), session: AtomicU32::new(1), args: Mutex::new(String::new()), accepts: AtomicBool::new(true), asked: AtomicU32::new(0), window: AtomicBool::new(false), shared: Mutex::default(), used: Mutex::new(vec!["net.summyt.anathema.re".into()]), stuck: AtomicBool::new(false), asking: AtomicBool::new(false) };
-    let e = Engine { dir: d.join("Drivers"), update_pending: d.join("none"), world, work: Mutex::new(()), changes: Mutex::new(()) };
+    let world = Fake { esp: Image(img, power.clone()), session: AtomicU32::new(1), args: Mutex::new(String::new()), accepts: AtomicBool::new(true), asked: AtomicU32::new(0), window: AtomicBool::new(false), shared: Mutex::default(), used: Mutex::new(vec!["net.summyt.anathema.re".into()]) };
+    let e = Engine { dir: d.join("Drivers"), update_pending: d.join("none"), world, work: Mutex::new(()) };
     e.new_start().unwrap();
     Sys { d, e, power }
 }
@@ -242,7 +206,7 @@ impl Sys {
     /// A restart: the real loader's choice, then the service, unless the start `dies` before it.
     fn restart(&self, dies: bool) -> Option<added::Kind> {
         self.power.store(i64::MAX, SeqCst);
-        drop(self.e.stop());
+        self.e.end(true);
         self.fall(dies)
     }
     /// The same after the PC went down by itself.
@@ -368,37 +332,6 @@ fn drivers_that_bring_the_pc_down_later() {
     assert_eq!(s.states(), ["1.0 off-bad-starts false"]);
 }
 
-/// A program in a sandbox is answered nothing, and what it sends is not looked at.
-#[cfg(unix)]
-#[test]
-fn a_sandboxed_program_gets_nothing() {
-    use std::os::unix::net::UnixStream;
-    let s = system("sandbox");
-    let (name, files) = ("My Driver.kext", from_folder(&s.mine("1.0")).unwrap());
-    let ask = |sandboxed: bool, what: &str| {
-        let (mut mine, theirs) = UnixStream::pair().unwrap();
-        std::thread::scope(|t| {
-            t.spawn(|| anathema_driver::serve::one(&s.e, &Peer { sandboxed, ..ADMIN }, theirs));
-            let list: Vec<Value> = files.iter().map(|(p, d)| json!({"path": p, "size": d.len()})).collect();
-            writeln!(mine, "{}", json!({"v": 1, "do": what, "id": "x", "sha256": "y", "name": name, "files": list})).unwrap();
-            if what == "check" {
-                // the service may stop listening half way
-                let _ = files.iter().try_for_each(|(_, d)| mine.write_all(d));
-            }
-            let mut all = String::new();
-            mine.shutdown(std::net::Shutdown::Write).ok();
-            mine.read_to_string(&mut all).ok();
-            serde_json::from_str::<Value>(all.lines().last().unwrap()).unwrap()
-        })
-    };
-    for what in ["state", "list", "check", "try", "keep", "remove", "cancel", "report"] {
-        assert_eq!(ask(true, what)["code"], "sandboxed", "{what}");
-    }
-    assert!(!s.d.join("Drivers/work/staged").exists(), "the upload was taken");
-    let c = ask(false, "check");
-    assert!(c["ok"] == true && s.d.join("Drivers/work/staged").exists(), "{c}");
-}
-
 #[test]
 fn nobody_gets_past_the_password() {
     let s = system("pw");
@@ -411,8 +344,8 @@ fn nobody_gets_past_the_password() {
     s.e.world.accepts.store(false, SeqCst);
     assert_eq!(code(s.e.try_it(&ADMIN, sha, &pw(), &mut |_| {})), "password");
     s.e.world.accepts.store(true, SeqCst);
-    assert_eq!(code(s.e.try_it(&Peer { uid: 502, admin: false, sandboxed: false }, sha, &pw(), &mut |_| {})), "not-admin");
-    assert_eq!(code(s.e.try_it(&Peer { uid: 503, admin: true, sandboxed: false }, sha, &pw(), &mut |_| {})), "check-first");
+    assert_eq!(code(s.e.try_it(&Peer { uid: 502, admin: false }, sha, &pw(), &mut |_| {})), "not-admin");
+    assert_eq!(code(s.e.try_it(&Peer { uid: 503, admin: true }, sha, &pw(), &mut |_| {})), "check-first");
     assert_eq!(code(s.e.try_it(&ADMIN, &"../".repeat(22)[..64], &pw(), &mut |_| {})), "check-first");
     // the checked files were changed afterwards
     fs::write(s.d.join(format!("Drivers/work/staged/501-{sha}/My Driver.kext/Contents/x")), "x").unwrap();
@@ -425,90 +358,6 @@ fn nobody_gets_past_the_password() {
     s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
     assert_eq!(code(s.e.remove(&ADMIN, "org.example.mine", &Proof::None, &mut |_| {})), "password");
     assert_eq!(s.states(), ["1.0 kept true"]);
-}
-
-/// The macOS drive takes no more writes (here: a folder nobody may write to): "keep" says so and the boot partition is
-/// as it was, so "nothing was changed" is true.
-#[cfg(unix)]
-#[test]
-fn keep_on_a_drive_that_takes_no_writes() {
-    use std::os::unix::fs::PermissionsExt;
-    let s = system("nowrite");
-    s.try_it(&s.mine("1.0"));
-    s.restart(false);
-    let dir = s.d.join("Drivers");
-    let mode = |m| fs::set_permissions(&dir, fs::Permissions::from_mode(m)).unwrap();
-    mode(0o500);
-    let before = fs::read(s.img()).unwrap();
-    let r = line(s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}));
-    mode(0o700);
-    assert_eq!(r["ok"], false, "{r}");
-    assert!(fs::read(s.img()).unwrap() == before, "the boot partition was written: {r}");
-    assert_eq!(s.restart(false), None);
-    assert_eq!(s.states(), ["1.0 trial-over false"]);
-}
-
-#[test]
-fn a_mounted_boot_partition() {
-    let s = system("mounted");
-    let k = s.mine("1.0");
-    MOUNTED.store(true, SeqCst);
-    let (c, st) = (s.check(&k), s.state());
-    MOUNTED.store(false, SeqCst);
-    assert_eq!((c["code"].clone(), st["why_not"].clone()), (json!("boot-partition-open"), json!("boot-partition-open")));
-    assert!(anathema_driver::words::fault(&c).contains("drive called EFI"));
-}
-
-/// Small enough for one driver, too big for the collection the loader can take: said at the check, not after the password.
-#[test]
-fn too_big_for_the_collection() {
-    let s = system("huge");
-    let k = kext(&s.d.join("big"), "Big", "org.example.big", "1.0", "", vec![0; (64 << 20) - 0x10000], "_kernel_fn");
-    let c = s.check(&k);
-    assert_eq!(c["refused"]["code"], "too-big", "{c}");
-}
-
-#[test]
-fn a_second_try_names_the_one_it_replaces() {
-    let s = system("second");
-    let first = s.try_it(&s.mine("1.0"));
-    assert!(first["ok"] == true && first["replaced_waiting"].is_null(), "{first}");
-    let other = kext(&s.d.join("o"), "Other", "org.example.other", "1.0", "", vec![2; 0x200], "_kernel_fn");
-    assert_eq!(s.try_it(&other)["replaced_waiting"], "My Driver");
-    // the same one again pushes nothing out
-    assert!(s.try_it(&other)["replaced_waiting"].is_null());
-}
-
-#[test]
-fn two_drivers_of_one_name() {
-    let s = system("names");
-    let named = |name: &str, id: &str, at: &str| kext(&s.d.join(at), name, id, "1.0", "", vec![3; 0x200], "_kernel_fn");
-    let c = s.check(&named("AnathemaRE", "org.example.other-re", "a"));
-    assert_eq!((c["warnings"].clone(), c["same_name"][0]["id"].clone()), (json!(["not-from-anathema", "private-functions", "same-name"]), json!("net.summyt.anathema.re")), "{c}");
-    for (id, at) in [("org.example.one", "b"), ("org.example.two", "c")] {
-        s.try_it(&named("Twin", id, at));
-        s.restart(false);
-        s.restart(false);
-    }
-    let r = line(s.e.remove(&ADMIN, "Twin", &pw(), &mut |_| {}));
-    assert_eq!((r["code"].clone(), r["ids"].clone()), (json!("several-named"), json!(["org.example.one", "org.example.two"])), "{r}");
-    assert_eq!(line(s.e.remove(&ADMIN, "org.example.two", &pw(), &mut |_| {}))["ok"], true);
-    assert_eq!(line(s.e.remove(&ADMIN, "Twin", &pw(), &mut |_| {}))["ok"], true);
-}
-
-#[test]
-fn what_the_report_and_the_list_say() {
-    let s = system("says");
-    s.try_it(&s.mine("1.0"));
-    s.restart(false);
-    let text = || line(s.e.report(&ADMIN))["text"].as_str().unwrap().to_string();
-    assert!(text().contains("failed starts 0"), "the running start is no failed one: {}", text());
-    s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
-    s.restart(false);
-    *s.e.world.used.lock().unwrap() = Vec::new();
-    s.e.remove(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
-    let d = s.state()["drivers"][0].clone();
-    assert_eq!((d["state"].clone(), d["in_use"].clone(), anathema_driver::words::unused(&d)), (json!("removing"), json!(false), String::new()));
 }
 
 #[test]
@@ -577,45 +426,6 @@ fn an_update_joins_them_again_or_says_so() {
     assert_eq!(s.check(&s.mine("2.0"))["code"], "parts-other");
     fs::remove_file(s.d.join("Drivers/parts/parts.json")).unwrap();
     assert_eq!((s.check(&s.mine("2.0"))["code"].clone(), s.state()["why_not"].clone()), (json!("no-parts"), json!("no-parts")));
-}
-
-/// The loader went back to the collection without the new drivers: a kept driver is joined to that one, and the driver
-/// that stopped the start doesn't come back with it.
-#[test]
-fn after_the_loader_took_the_new_drivers_out() {
-    let s = system("rolled-back");
-    let (all, less) = collections(&s.d, "1.2", &[NEW.into()]);
-    assert!(all != less);
-    let has_new = |x: &[u8]| x.windows(NEW.len()).any(|w| w == NEW.as_bytes());
-    assert!(has_new(&all) && !has_new(&less));
-    let joined = |record: &str| {
-        let boot = Boot(&s.e.world.esp);
-        boot.read(&boot.record(record).unwrap().unwrap().file).unwrap().unwrap()
-    };
-    let ours = || s.state()["builtin"].as_array().unwrap().iter().map(|b| b["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    put_file(s.img(), USUAL, &all);
-    fs::remove_file(s.d.join("Drivers/builtin.json")).unwrap();
-    s.restart(false);
-    assert!(ours().contains(&"AnathemaNew".to_string()), "{:?}", ours());
-    s.try_it(&s.mine("1.0"));
-    s.restart(false);
-    assert!(s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).is_ok());
-    assert!(has_new(&joined(added::KEPT)));
-
-    put_file(s.img(), USUAL, &less);
-    // the list of our drivers is still the one written with the new driver in it
-    assert!(!ours().contains(&"AnathemaNew".to_string()), "{:?}", ours());
-    assert_eq!(s.restart(false), None);
-    let st = s.state();
-    assert_eq!((st["ready"].clone(), s.states(), st["notice"]["code"].clone()), (json!(true), vec!["1.0 kept false".to_string()], json!("rejoined")));
-    assert_eq!(s.restart(false), Some(added::Kind::Kept));
-    assert_eq!(s.states(), ["1.0 kept true"]);
-    assert!(!has_new(&joined(added::KEPT)), "the driver that stopped the start is back");
-    assert!(ours().contains(&"AnathemaRE".to_string()) && !ours().contains(&"AnathemaNew".to_string()), "{:?}", ours());
-    // and another one can be tried
-    let t = s.try_it(&kext(&s.d.join("t2"), "Second", "org.example.second", "1.0", "", vec![2; 0x200], "_kernel_fn"));
-    assert_eq!(t["ok"], true, "{t}");
-    assert!(!has_new(&joined(added::TRIAL)));
 }
 
 #[test]
@@ -748,235 +558,4 @@ fn archives() {
     f.add("Contents/Info.plist", info.to_vec()).unwrap();
     f.add("contents/info.plist", info.to_vec()).unwrap();
     assert!(f.write(&temp_dir("twice").join("x")).is_err());
-}
-
-const RE: &str = "net.summyt.anathema.re";
-
-/// A system whose own driver is 1.0, on which somebody added and kept a kit's 1.1 of it, and `both`: one of somebody else's.
-fn with_kit(tag: &str, both: bool) -> Sys {
-    let s = system(tag);
-    put_file(s.img(), USUAL, &make_parts(&s.d, "1.0"));
-    s.restart(false);
-    let kit = kext(&s.d.join("kit"), "AnathemaRE", RE, "1.1", "__ZN4Ours10gMetaClassE", vec![1; 0x200], "_kernel_fn");
-    let mut add = vec![(kit, RE)];
-    if both {
-        add.push((s.mine("1.0"), "org.example.mine"));
-    }
-    for (k, id) in add {
-        assert_eq!(s.try_it(&k)["ok"], true);
-        s.restart(false);
-        assert!(s.e.keep(&ADMIN, id, &pw(), &mut |_| {}).is_ok());
-    }
-    assert_eq!(s.restart(false), Some(added::Kind::Kept));
-    s
-}
-
-fn update_to(s: &Sys, builtin: &str) {
-    put_file(s.img(), USUAL, &make_parts(&s.d, builtin));
-}
-
-fn on_drive(s: &Sys) -> Value {
-    serde_json::from_slice(&fs::read(s.d.join("Drivers/store.json")).unwrap()).unwrap()
-}
-
-#[test]
-fn an_update_with_the_same_or_a_newer_driver_sets_the_kept_one_aside() {
-    for builtin in ["1.1", "1.2"] {
-        let s = with_kit(&format!("aside-{builtin}"), true);
-        update_to(&s, builtin);
-        assert_eq!(s.restart(false), None);
-        let st = s.state();
-        assert_eq!((s.states(), st["notice"]["code"].clone()), (vec!["1.1 set-aside false".to_string(), "1.0 kept false".to_string()], json!("set-aside")), "{builtin}");
-        // the one of somebody else's is joined again, without ours
-        assert_eq!(s.restart(false), Some(added::Kind::Kept));
-        assert_eq!(s.states(), ["1.1 set-aside false", "1.0 kept true"]);
-        // a driver manager that somebody rolls back to reads a kept driver
-        let d = &on_drive(&s)["drivers"][0];
-        assert_eq!((d["state"].clone(), d["aside"].clone()), (json!("kept"), json!(true)));
-        assert_eq!(fs::read_dir(s.d.join("Drivers/added")).unwrap().count(), 2);
-        // and it can be brought back, until removed
-        let r = line(s.e.keep(&ADMIN, "AnathemaRE", &pw(), &mut |_| {}));
-        assert!(r["ok"] == true && r["state"]["restart_needed"] == true, "{r}");
-        assert_eq!(s.restart(false), Some(added::Kind::Kept));
-        assert_eq!(s.states(), ["1.1 kept true", "1.0 kept true"]);
-        assert!(on_drive(&s)["drivers"][0].get("aside").is_none());
-    }
-}
-
-#[test]
-fn a_kept_driver_newer_than_the_systems_stays() {
-    let s = with_kit("newer", true);
-    update_to(&s, "1.0.5");
-    assert_eq!(s.restart(false), None);
-    assert_eq!(s.state()["notice"]["code"], "rejoined");
-    assert_eq!(s.restart(false), Some(added::Kind::Kept));
-    assert_eq!(s.states(), ["1.1 kept true", "1.0 kept true"]);
-}
-
-/// Interrupted anywhere in the first start after the update, the next start ends at the same place.
-#[test]
-fn setting_aside_cut_short_is_done_again() {
-    let s = with_kit("aside-cut", false);
-    update_to(&s, "1.2");
-    let store = s.d.join("Drivers/store.json");
-    let (before, esp, session) = (fs::read(&store).unwrap(), fs::read(s.img()).unwrap(), s.e.world.session.load(SeqCst));
-    let args = s.e.world.args.lock().unwrap().clone();
-    let back = || {
-        fs::write(&store, &before).unwrap();
-        fs::write(s.img(), &esp).unwrap();
-        s.e.world.session.store(session, SeqCst);
-        *s.e.world.args.lock().unwrap() = args.clone();
-    };
-    s.restart(false);
-    let all = i64::MAX - s.power.load(SeqCst);
-    for n in 0..=all.min(40) {
-        back();
-        s.fall(true);
-        s.power.store(n, SeqCst);
-        let _ = s.e.new_start();
-        s.fall(false);
-        assert_eq!(s.states(), ["1.1 set-aside false"], "cut after {n} of {all} writes");
-    }
-    // the boot partition was written, the memory not yet
-    back();
-    s.restart(false);
-    fs::write(&store, &before).unwrap();
-    s.restart(false);
-    assert_eq!(s.states(), ["1.1 set-aside false"]);
-}
-
-/// Back on the older system, its driver manager doesn't know "aside": it sees a kept driver without a record.
-#[test]
-fn after_a_rollback_the_set_aside_driver_is_kept_again() {
-    let s = with_kit("aside-back", true);
-    update_to(&s, "1.2");
-    s.restart(false);
-    let mut old = on_drive(&s);
-    old["drivers"][0].as_object_mut().unwrap().remove("aside");
-    fs::write(s.d.join("Drivers/store.json"), serde_json::to_vec(&old).unwrap()).unwrap();
-    update_to(&s, "1.0");
-    assert_eq!(s.restart(false), None);
-    assert_eq!(s.restart(false), Some(added::Kind::Kept));
-    assert_eq!(s.states(), ["1.1 kept true", "1.0 kept true"]);
-}
-
-/// launchd gives 5 s: a shutdown doesn't wait for the look at this start, which reads for up to a minute.
-#[test]
-fn a_shutdown_during_the_look_at_a_start() {
-    let s = system("slow-look");
-    s.try_it(&s.mine("1.0"));
-    s.restart(false);
-    s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
-    s.restart(false);
-    s.e.world.session.fetch_add(1, SeqCst);
-    SLOW.store(true, SeqCst);
-    let (tell, told) = std::sync::mpsc::channel();
-    let e = &s.e;
-    std::thread::scope(|t| {
-        t.spawn(|| e.new_start());
-        while e.work.try_lock().is_ok() {
-            std::thread::yield_now();
-        }
-        t.spawn(move || {
-            drop(e.stop());
-            let _ = tell.send(());
-        });
-        let gone = told.recv_timeout(std::time::Duration::from_secs(5));
-        SLOW.store(false, SeqCst);
-        assert!(gone.is_ok(), "the shutdown waited for the look");
-    });
-}
-
-/// The list everybody reads takes long too. A shutdown comes while it is made: after the look, and when macOS is up.
-#[test]
-fn a_shutdown_while_the_list_is_made() {
-    let s = system("slow-list");
-    let e = &s.e;
-    let leaves = |what: &str, work: &(dyn Fn() + Sync)| {
-        e.world.asking.store(false, SeqCst);
-        e.world.stuck.store(true, SeqCst);
-        let (tell, told) = std::sync::mpsc::channel();
-        std::thread::scope(|t| {
-            t.spawn(work);
-            while !e.world.asking.load(SeqCst) {
-                std::thread::yield_now();
-            }
-            t.spawn(move || {
-                drop(e.stop());
-                let _ = tell.send(());
-            });
-            let gone = told.recv_timeout(std::time::Duration::from_secs(5));
-            e.world.stuck.store(false, SeqCst);
-            assert!(gone.is_ok(), "the shutdown waited for the list {what}");
-        });
-    };
-    e.world.session.fetch_add(1, SeqCst);
-    leaves("after the look", &|| {
-        let _ = e.new_start().unwrap();
-    });
-    leaves("of a good start", &|| e.good_start().unwrap());
-    // the list was made in the end, from what was saved
-    assert_eq!(e.state().unwrap()["state"]["session"], e.world.session().as_str());
-}
-
-/// Starts that are over before the look at them was done are no sudden ends: the kept driver stays.
-#[test]
-fn short_starts_are_no_sudden_ends() {
-    let s = system("short");
-    s.try_it(&s.mine("1.0"));
-    s.restart(false);
-    s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
-    s.restart(false);
-    s.e.good_start().unwrap();
-    for _ in 0..4 {
-        s.restart(true);
-        s.restart(false);
-        s.e.good_start().unwrap();
-        assert_eq!(s.states(), ["1.0 kept true"]);
-    }
-}
-
-/// Of two kept drivers one is removed: it is gone with the next start, and doesn't come back into the list.
-#[test]
-fn removing_one_of_two_kept_drivers() {
-    let s = with_kit("one-of-two", true);
-    let store = s.d.join("Drivers/store.json");
-    let (before, esp) = (fs::read(&store).unwrap(), fs::read(s.img()).unwrap());
-    let r = line(s.e.remove(&ADMIN, "AnathemaRE", &pw(), &mut |_| {}));
-    assert!(r["ok"] == true && r["state"]["restart_needed"] == true, "{r}");
-    assert_eq!(s.states(), ["1.1 removing true", "1.0 kept true"]);
-    for _ in 0..2 {
-        assert_eq!(s.restart(false), Some(added::Kind::Kept));
-        assert_eq!(s.states(), ["1.0 kept true"]);
-    }
-    // cut short before the boot partition was written: the driver still runs, and the list says so
-    let mut cut: Value = serde_json::from_slice(&before).unwrap();
-    let kept = cut["kept"].clone();
-    cut["drivers"][0]["state"] = json!("removing");
-    cut["drivers"][0]["removed_from"] = kept;
-    fs::write(&store, serde_json::to_vec(&cut).unwrap()).unwrap();
-    fs::write(s.img(), &esp).unwrap();
-    assert_eq!(s.restart(false), Some(added::Kind::Kept));
-    assert_eq!(s.states(), ["1.1 kept true", "1.0 kept true"]);
-    // and it can be removed after all
-    assert_eq!(line(s.e.remove(&ADMIN, "AnathemaRE", &pw(), &mut |_| {}))["ok"], true);
-    s.restart(false);
-    assert_eq!(s.states(), ["1.0 kept true"]);
-}
-
-/// Two kits are set aside by one update: the notice names both.
-#[test]
-fn a_notice_names_every_driver_set_aside() {
-    let s = with_kit("aside-two", false);
-    let kit = kext(&s.d.join("kit2"), "AnathemaNew", NEW, "1.0", "__ZN3New10gMetaClassE", vec![4; 0x200], "_kernel_fn");
-    assert_eq!(s.try_it(&kit)["ok"], true);
-    s.restart(false);
-    assert!(s.e.keep(&ADMIN, NEW, &pw(), &mut |_| {}).is_ok());
-    s.restart(false);
-    put_file(s.img(), USUAL, &collections(&s.d, "1.2", &[NEW.into()]).0);
-    s.restart(false);
-    let st = s.state();
-    assert_eq!(s.states(), ["1.1 set-aside false", "1.0 set-aside false"]);
-    assert_eq!((st["notice"]["name"].clone(), st["notice"]["more"].clone()), (json!("AnathemaRE"), json!(["AnathemaNew"])));
-    assert_eq!(anathema_driver::words::window(&st).unwrap().0, "Drivers AnathemaRE and AnathemaNew");
 }

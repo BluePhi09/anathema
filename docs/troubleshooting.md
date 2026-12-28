@@ -2,7 +2,7 @@
 
 Find what your screen shows. In each list, try the first thing first.
 
-These pages are about the Anathema installer 0.2.0 (beta). The website has the same answers with pictures: [anathema.summyt.net/help](https://anathema.summyt.net/help/).
+These pages are about the Anathema installer 0.1.3 (beta). The website has the same answers with pictures: [anathema.summyt.net/help](https://anathema.summyt.net/help/).
 
 - [Making the USB drive](#making-the-usb-drive)
 - [While you install](#while-you-install)
@@ -107,7 +107,6 @@ It asks instead of guessing. Choose your system.
 - **"This PC does not restart into the other system by itself."** Choose the entry that ends in "started from here", or use the PC's boot menu. You also see this after eight starts in a row within a few minutes, for example during Windows updates. Then nothing is wrong. With Windows and BitLocker, "started from here" may ask for your recovery key.
 - **A drive could not be read, or holds an older kind of system.** Start that system from the PC's boot menu.
 - **Your other system was not found.** Take other USB drives out, then look for it in the PC's boot menu.
-- **"A drive in this PC could not be read."** The drive of the system you start first gives errors. The menu waits, so that macOS does not take its place by itself. macOS starts with Enter. Check the drive's cable, and save what is on it while you can.
 - Some systems start only from a drive's standard start-up file and have no entry of their own. With such a system the menu waits at each start, unless you chose macOS first.
 
 ## At the login window
@@ -153,7 +152,7 @@ Widgets don't show up yet on a PC without a graphics driver.
 
 ### Animations are slow
 
-Graphics are not accelerated on most PCs. Some NVIDIA RTX 30 and RTX 50 cards have a driver, but only if NVIDIA's firmware was downloaded during the installation. Without it, install again and say yes to the download. Only one screen works on PCs without a graphics driver.
+Graphics are not accelerated on most PCs. Only one screen works on PCs without a graphics driver.
 
 ### You unplugged a USB keyboard or mouse
 
@@ -175,8 +174,8 @@ Choose your time zone in System Settings, under General, then Date & Time.
 
 ### There is no network
 
-1. Use an Ethernet cable if you can. Built-in Wi-Fi is new and slow; earlier builds of the drivers have joined networks on real PCs, this one has not run on one. It needs the maker's firmware: say yes when the installer offers to download it. See [which cards have a driver](hardware.md#wi-fi).
-2. No network with a cable either? Realtek 2.5 Gbit Ethernet (RTL8125) has a driver since 0.1.3. We have seen it work on one real PC, at 1 Gbit. If yours doesn't work, use another network adapter and tell us.
+1. Use an Ethernet cable. Built-in Wi-Fi works with [some cards](hardware.md#wi-fi-cards) only, and only if you agreed to the maker's license during the installation.
+2. No network with a cable either? Realtek 2.5 Gbit Ethernet (RTL8125) has a new driver in 0.1.3. We have seen it work on one real PC, at 1 Gbit. If yours doesn't work, use another network adapter and tell us.
 
 ### There is no sound
 

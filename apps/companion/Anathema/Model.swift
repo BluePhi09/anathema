@@ -83,17 +83,6 @@ struct PCFacts {
     var updateProblem: InstallProblem?
     /// The system version the last update replaced, when it can be put back.
     var earlier: String?
-    /// Going back puts the passwords from before the update back too.
-    var earlierHasOwnPasswords = false
-    /// An update of the whole system is offered: its version, and what it takes on this PC.
-    var wholeVersion: String?
-    var whole: WholeNeeds?
-    /// How much has to be freed before it can start. Nil when there is enough.
-    var roomToFree: Int64?
-    /// Only administrators can install, and this person isn't one.
-    var needsAdministrator = false
-    /// What a graphics driver wrote down when the card didn't work out.
-    var graphics: GraphicsRecord?
     /// This PC has nothing that could add a driver.
     var noDriverService = false
     /// The engine's hardware report, for the copy on Help.
@@ -105,11 +94,6 @@ struct PCFacts {
 /// What a person can ask for.
 enum PCAction {
     case update([Component]), finishUpdate, goBack(Save), saveNow, makeInstaller(USBDrive, version: String), stopInstaller, newInstaller, checkAgain, undoUpdate
-    /// Stop making the files of a whole update, and put them in place once they are made.
-    case stopMaking, placeUpdate
-    /// The offers were on the screen, and the automatic look was switched on or off.
-    case sawUpdates, automaticChanged
-    case retryGraphics
     case tryDriver(DriverFile), keepDriver(AddedDriver), removeDriver(AddedDriver), restartForDrivers, readDriverNotice(Int)
 }
 
@@ -276,7 +260,6 @@ final class PCModel {
         if let driver = driverOnTrial, driver.state == .trying { all.append(Notice(title: "Keep the New Driver?", page: .drivers)) }
         else if driversWaitForRestart { all.append(Notice(title: "Restart for a Driver", page: .drivers)) }
         if updateStep == .ready { all.append(Notice(title: "Restart to Update", page: .updates)) }
-        else if updateStep == .made { all.append(Notice(title: "Finish the Update", page: .updates)) }
         else if !updates.isEmpty { all.append(Notice(title: updates.count == 1 ? "Update Available" : "Updates Available", page: .updates, count: updates.count)) }
         return all
     }
@@ -328,17 +311,11 @@ final class PCModel {
     }
 
     /// What the top of Software Update shows.
-    enum UpdatesTop: Equatable { case offline, loading, restart, installing, making, paused, made, available, upToDate, partly, failed, never }
+    enum UpdatesTop: Equatable { case offline, loading, restart, installing, available, upToDate, partly, failed, never }
     var updatesTop: UpdatesTop {
         // what is already downloaded needs no internet and no new look
-        switch updateStep {
-        case .ready: return .restart
-        case .installing: return .installing
-        case .making: return .making
-        case .paused: return .paused
-        case .made: return .made
-        case .waiting: break
-        }
+        if updateStep == .ready { return .restart }
+        if case .installing = updateStep { return .installing }
         if situation == .offline { return .offline }
         if situation == .loading || facts.checking { return .loading }
         if !updates.isEmpty { return .available }
@@ -422,35 +399,10 @@ final class PCModel {
 
     // MARK: What a person can do
 
-    enum UpdateStep: Equatable {
-        case waiting, installing(Double), ready
-        /// An update of the whole system: this PC makes the new files, with what it is at. That takes long and can be stopped.
-        case making(String, Double), paused
-        /// The new files are made. They change places when the person says so.
-        case made
-    }
+    enum UpdateStep: Equatable { case waiting, installing(Double), ready }
     /// The names of what is being updated right now.
     var updating: Set<String> = []
     var updateStep = UpdateStep.waiting
-    /// The person asked to stop, and the helper gets to a good moment for it.
-    var stopping = false
-    /// This PC restarts by itself now: twice after an update of the whole system, once after going back.
-    enum Restarting { case twice, once }
-    var restarting: Restarting?
-    /// The helper is putting the earlier app back, so nothing can be installed for a moment.
-    var updatesHeld = false
-    enum GraphicsRetry { case offered, working, ready, failed }
-    var graphicsRetry = GraphicsRetry.offered
-
-    /// Whether these can be installed right now.
-    func canStart(_ chosen: [Component]) -> Bool {
-        guard updateStep == .waiting || updateStep == .paused, !updatesHeld, !facts.needsAdministrator else { return false }
-        // the app goes first, and it fits
-        return facts.roomToFree == nil || chosen.contains { $0.name == "Anathema App" }
-    }
-    var canGoBack: Bool { (updateStep == .waiting || updateStep == .paused) && !updatesHeld && !facts.needsAdministrator }
-    /// The app is updated first and opens again, and only then offers the whole system.
-    var inTwoSteps: Bool { facts.whole != nil && updates.contains { $0.name == "Anathema App" } }
     var lastCheck: Date?
     /// How much an update would download.
     var downloadSize: Int64 { facts.downloadBytes ?? updates.reduce(0) { $0 + $1.bytes } }
@@ -464,12 +416,6 @@ final class PCModel {
     func startUpdate(_ chosen: [Component]) { source.perform(.update(chosen), on: self) }
     func finishUpdate() { source.perform(.finishUpdate, on: self) }
     func undoUpdate() { source.perform(.undoUpdate, on: self) }
-    func stopMaking() { source.perform(.stopMaking, on: self) }
-    func continueUpdate() { source.perform(.update(updates.filter { $0.name != "Anathema App" }), on: self) }
-    func placeUpdate() { source.perform(.placeUpdate, on: self) }
-    func sawUpdates() { source.perform(.sawUpdates, on: self) }
-    func automaticChanged() { source.perform(.automaticChanged, on: self) }
-    func retryGraphics() { source.perform(.retryGraphics, on: self) }
     func goBack(to save: Save) { source.perform(.goBack(save), on: self) }
     func saveNow() { source.perform(.saveNow, on: self) }
     func makeInstaller(onto drive: USBDrive, version: String) { source.perform(.makeInstaller(drive, version: version), on: self) }

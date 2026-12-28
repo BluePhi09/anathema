@@ -17,7 +17,6 @@ char *strchr(const char *, int);
 char *strrchr(const char *, int);
 char *strstr(const char *, const char *);
 char *strerror(int);
-char *strdup(const char *);
 /* _FORTIFY_SOURCE=2 as the macOS SDK does it, so objects match an SDK build: with a known destination
  * size the call becomes libSystem's __memcpy_chk (clang folds it back to memcpy when provably safe). */
 int strcoll(const char *, const char *);
@@ -35,7 +34,6 @@ char *strtok(char *, const char *);
 #define memcpy(d, s, n) __builtin___memcpy_chk(d, s, n, __builtin_object_size(d, 0))
 #define memmove(d, s, n) __builtin___memmove_chk(d, s, n, __builtin_object_size(d, 0))
 #define memset(d, c, n) __builtin___memset_chk(d, c, n, __builtin_object_size(d, 0))
-#define strlcpy(d, s, n) __builtin___strlcpy_chk(d, s, n, __builtin_object_size(d, 0))
 #endif
 #ifdef __cplusplus
 }

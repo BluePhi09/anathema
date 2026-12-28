@@ -1,5 +1,4 @@
 #if DEBUG
-import AnathemaEngine
 import SwiftUI
 
 /// `Anathema -snapshots FOLDER` draws pages without showing a window, saves them as PNG and quits. For tests.
@@ -45,30 +44,6 @@ enum Snapshots {
             for (i, looking) in [other.lookingAt!, .found(files[2]), .found(files[4])].enumerated() {
                 await save(DriverSheet(looking: looking).environment(other), nil, after: 0.4, folder, "Drivers sheet \(i + 1)")
             }
-        }
-        if only == nil || only == "Updates" {
-            func picture(_ name: String, _ change: (PCModel) -> Void) async {
-                let pc = Demo()
-                let system = Newer(version: "0.2.0", page: URL(string: "https://example.com")!, notes: ["Faster graphics"], bytes: 14_800_000_000, loader: true, drivers: true, macOS: "27.3",
-                                   whole: WholeNeeds(minutes: 45, room: 42_000_000_000, fromApple: 14_300_000_000))
-                RealSource.apply(UpdateAnswer(system: system, systemChecked: true), to: &pc.facts)
-                pc.facts.earlier = "0.1.3"
-                change(pc)
-                await save(UpdatesPage().formStyle(.grouped).environment(pc).environment(log), CGSize(width: 508, height: 900), after: 0.5, folder, "Updates \(name)")
-            }
-            await picture("whole") { _ in }
-            await picture("full drive") { $0.facts.roomToFree = 9_000_000_000 }
-            await picture("not an administrator") { $0.facts.needsAdministrator = true }
-            await picture("making") { $0.updateStep = .making("Making the system files. About 30 minutes left.", 0.4) }
-            await picture("paused") { $0.updateStep = .paused }
-            await picture("made") { $0.updateStep = .made }
-            await picture("restarting") { $0.updateStep = .ready; $0.restarting = .twice }
-            for (i, stopped) in [false, true].enumerated() {
-                let pc = Demo()
-                pc.facts.graphics = GraphicsRecord(state: stopped ? .off : .rest, changed: .now, stopped: stopped)
-                await save(YourPCPage().formStyle(.grouped).environment(pc).environment(log), CGSize(width: 508, height: 900), after: 0.5, folder, "Graphics note \(i + 1)")
-            }
-            await save(NoticeView(text: NoticeText(versions: ["0.2.0"]), open: {}, later: {}), nil, after: 0.4, folder, "message")
         }
         await save(MenuBarView().environment(model).environment(log), nil, after: 3, folder, "menu")
         NSApp.terminate(nil)

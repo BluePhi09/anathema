@@ -109,7 +109,7 @@ enum { SYSTEM_SETTINGS = 1 }; // client types, as the framework logs them; Safar
 
 static NSError *not_from_apple(void) { // `softwareupdate -l` prints the text
 	return [NSError errorWithDomain:@"com.anathema.sustub" code:1 userInfo:[NSDictionary
-		dictionaryWithObject:@"macOS updates come with Anathema. Open the Anathema app to check for updates. Apple offers its Command Line Tools for macOS 27 for Apple silicon only." forKey:@"NSLocalizedDescription"]];
+		dictionaryWithObject:@"macOS updates come with Anathema. Open the Anathema app to check for updates." forKey:@"NSLocalizedDescription"]];
 }
 
 @interface Nothing : NSObject <Updates, OSUpdates> {

@@ -40,18 +40,6 @@ impl Paths {
     pub fn applied(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/applied.json")
     }
-    /// Programs an update replaces: the new ones, the ones they replaced, and what was done so far. Root only.
-    pub fn programs(&self) -> PathBuf {
-        self.abs("/Library/Anathema/Updates/programs")
-    }
-    /// An update of the whole system: prepared files, the replaced ones, the journal, copies of keychains. Root only.
-    pub fn whole_system(&self) -> PathBuf {
-        self.abs("/Library/Anathema/Updates/system")
-    }
-    /// A path of the running system.
-    pub fn system(&self, p: &str) -> PathBuf {
-        self.abs(p)
-    }
     pub fn install(&self) -> PathBuf {
         self.abs("/Library/Anathema/install.json")
     }
@@ -90,10 +78,6 @@ impl Paths {
     pub fn driver_manager(&self) -> PathBuf {
         self.abs("/Library/Anathema/anathema-driver")
     }
-    /// The notes of the graphics drivers that a card did not work (NVClean, src/kext/accelstate.h, and AnathemaHSW). Without them the next start tries again.
-    pub fn graphics_records(&self) -> [PathBuf; 2] {
-        ["nvclean", "anathema-hsw"].map(|d| self.abs(&format!("/private/var/db/{d}.accel")))
-    }
     /// There once the home of the account `uid` has been looked at (`home`).
     pub fn home_repaired(&self, uid: u32) -> PathBuf {
         self.abs(&format!("/Library/Anathema/home-repaired-{uid}"))
@@ -101,11 +85,6 @@ impl Paths {
     /// There once an old installer's log on the boot partition has been looked at (`oldlog`).
     pub fn install_log_cleared(&self) -> PathBuf {
         self.abs("/Library/Anathema/install-log-cleared")
-    }
-
-    /// what has been copied into this account's containers
-    pub fn boxes(&self, uid: u32) -> PathBuf {
-        self.abs(&format!("Library/Anathema/Updates/boxes-{uid}.json"))
     }
     pub fn users(&self) -> PathBuf {
         self.abs("/Users")

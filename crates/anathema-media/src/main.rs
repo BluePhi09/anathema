@@ -675,15 +675,8 @@ fn run(args: Vec<String>) -> Result<()> {
             }
         }
         "fsmanifest" => {
-            let img = a.pos.first().context("usage: fsmanifest <image>[@pN] [--volume N] [--snapshot live|XID]")?;
-            let source = match img.rsplit_once("@p") {
-                Some((_, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
-                    let (disk, base, _) = anathema_media::apfs_edit::dev::locate(img)?;
-                    Box::new(anathema_media::readat::Offset { inner: open_source(&disk.to_string_lossy())?, base }) as Box<dyn ReadAt>
-                }
-                _ => open_source(img)?,
-            };
-            let c = apfs::Container::open(source)?;
+            let img = a.pos.first().context("usage: fsmanifest <image> [--volume N] [--snapshot live|XID]")?;
+            let c = apfs::Container::open(open_source(img)?)?;
             let v = pick_volume(&c, &a)?;
             let out = std::io::stdout();
             let mut out = BufWriter::new(out.lock());
@@ -738,48 +731,15 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         "m27-index" => {
             // the pinned chunk index of a cryptex patch (crates/anathema-media/index/)
-            let usage = "usage: m27-index <InstallAssistant.pkg|SharedSupport.dmg> --build BUILD --out FILE [--member MEMBER] [--skip PREFIX[,...]] [--only PATH[,...]] [--work DIR]";
+            let usage = "usage: m27-index <InstallAssistant.pkg|SharedSupport.dmg> --build BUILD --out FILE [--member MEMBER] [--skip PREFIX[,...]] [--work DIR]";
             let src = a.pos.first().context(usage)?;
             let member = a.opt("member").unwrap_or("AssetData/payloadv2/image_patches/cryptex-system-rosetta");
             let skip: Vec<String> = a.opt("skip").unwrap_or("System/Library/dyld/aot_shared_cache").split(',').filter(|x| !x.is_empty()).map(str::to_string).collect();
-            let only: Vec<String> = a.opt("only").unwrap_or("").split(',').filter(|x| !x.is_empty()).map(str::to_string).collect();
             let work = PathBuf::from(a.opt("work").unwrap_or("."));
-            let ix = anathema_media::m27::make_patch_index(src, member, a.opt("build").context(usage)?, &skip, &only, &work)?;
+            let ix = anathema_media::m27::make_patch_index(src, member, a.opt("build").context(usage)?, &skip, &work)?;
             std::fs::write(a.opt("out").context(usage)?, ix.format())?;
             let need: u64 = ix.chunks.iter().filter(|c| c.need).map(|c| c.stored + 16).sum();
             println!("{} chunks, {} needed ({:.3} GB of {:.3} GB)", ix.chunks.len(), ix.chunks.iter().filter(|c| c.need).count(), need as f64 / 1e9, ix.size as f64 / 1e9);
-        }
-        "system-index" => {
-            // where single files of the system volume are in Apple's package (sysindex.rs)
-            let usage = "usage: system-index <InstallAssistant.pkg|SharedSupport.dmg> --build BUILD --paths FILE --out FILE";
-            let src = anathema_media::m27::open_any(a.pos.first().context(usage)?)?;
-            let list = std::fs::read_to_string(a.opt("paths").context(usage)?)?;
-            let want: std::collections::BTreeSet<&str> = list.lines().map(|l| l.trim_start_matches('/')).filter(|l| !l.is_empty()).collect();
-            let ix = anathema_media::sysindex::make(src, a.opt("build").context(usage)?, &|p| want.contains(p))?;
-            std::fs::write(a.opt("out").context(usage)?, ix.format())?;
-            // the App cryptex is an image of its own: anathema-core reads its programs from there
-            for p in want.iter().filter(|p| !ix.files.contains_key(**p)) {
-                println!("NOT in the system's archive: {p}");
-            }
-            let chunks = ix.needed(ix.files.keys().map(String::as_str))?;
-            let bytes = anathema_media::sysindex::Files::open(anathema_media::m27::open_any(&a.pos[0])?, &ix)?.cost(&chunks)?;
-            println!("{} of {} files, {:.3} GB; {} chunks, {:.3} GB to fetch", ix.files.len(), want.len(), ix.files.values().map(|p| p.size).sum::<u64>() as f64 / 1e9, chunks.len(), bytes as f64 / 1e9);
-        }
-        "system-files" => {
-            // those files, fetching only the chunks they are in
-            let usage = "usage: system-files <InstallAssistant.pkg|SharedSupport.dmg|url> --index FILE --out DIR [PATH...]";
-            let src = anathema_media::m27::open_any(a.pos.first().context(usage)?)?;
-            let ix = anathema_media::sysindex::Index::parse(&std::fs::read_to_string(a.opt("index").context(usage)?)?)?;
-            let out = PathBuf::from(a.opt("out").context(usage)?);
-            let paths: Vec<&str> = if a.pos.len() > 1 { a.pos[1..].iter().map(|p| p.trim_start_matches('/')).collect() } else { ix.files.keys().map(String::as_str).collect() };
-            let files = anathema_media::sysindex::Files::open(src, &ix)?;
-            let chunks = ix.needed(paths.iter().copied())?;
-            eprintln!("{} files from {} chunks, {:.1} MB", paths.len(), chunks.len(), files.cost(&chunks)? as f64 / 1e6);
-            files.read(paths, &mut |path, data| {
-                let to = out.join(path);
-                std::fs::create_dir_all(to.parent().context("no folder")?)?;
-                std::fs::write(&to, data).with_context(|| to.display().to_string())
-            })?;
         }
         "kdk-index" => {
             let usage = "usage: kdk-index <KDK.dmg> --build BUILD --out FILE";
@@ -800,7 +760,7 @@ fn run(args: Vec<String>) -> Result<()> {
             println!("{} files, {} bytes", r.files, r.bytes);
         }
         "m27-extract" => {
-            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]] [--skip PART:PREFIX[,...]] [--only PART:PATH[,...]] [--store tree|blobs|packs] [--full-images 1]";
+            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]] [--skip PART:PREFIX[,...]] [--store tree|blobs|packs] [--full-images 1]";
             let src = a.pos.first().context(usage)?;
             let plan = a.opt("plan").is_some_and(|v| v != "0");
             let outp = match a.opt("out") {
@@ -817,7 +777,6 @@ fn run(args: Vec<String>) -> Result<()> {
                 plan,
                 filter: a.opts.iter().filter(|(k, _)| k == "filter").flat_map(|(_, v)| v.split(',')).filter(|x| !x.is_empty()).map(str::to_string).collect(),
                 skip: a.opts.iter().filter(|(k, _)| k == "skip").flat_map(|(_, v)| v.split(',')).filter_map(|x| x.split_once(':')).map(|(p, x)| (p.to_string(), x.to_string())).collect(),
-                only: a.opts.iter().filter(|(k, _)| k == "only").flat_map(|(_, v)| v.split(',')).filter_map(|x| x.split_once(':')).map(|(p, x)| (p.to_string(), x.to_string())).collect(),
                 store: match a.opt("store") {
                     None | Some("tree") => anathema_media::m27::Store::Tree,
                     Some("blobs") => anathema_media::m27::Store::Blobs,
@@ -1019,7 +978,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C60> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS] [--autologin (test builds only)]\n  m27-trust-cache <tree> --uuid UUID --aot-list list.tsv --orig-root DIR --out FILE [--report FILE] [--jobs N]\n  trust-cache-info <file> [--uuid UUID]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-edit IMAGE[@BYTES|@pN] [--volume NAME|ROLE] [--dry-run] [put|mkdir|rm|chmod|chown|xattr|stat|ls|get ...] (apfs-edit --help)\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--preboot no] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>[@pN]\n  m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]]\n  apfs-mkimage <tree> <manifest|-> <out.img> [--size 40G] [--uuid UUID] [--name M27] [--role none|system|data] [--container-only 1]\n  apfs-export <image> <outdir> <manifest.jsonl> [--volume N] [--snapshot live|XID]\n  extract <image> <path> --out FILE"
+                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C60> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS] [--autologin (test builds only)]\n  m27-trust-cache <tree> --uuid UUID --aot-list list.tsv --orig-root DIR --out FILE [--report FILE] [--jobs N]\n  trust-cache-info <file> [--uuid UUID]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-edit IMAGE[@BYTES|@pN] [--volume NAME|ROLE] [--dry-run] [put|mkdir|rm|chmod|chown|xattr|stat|ls|get ...] (apfs-edit --help)\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--preboot no] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]]\n  apfs-mkimage <tree> <manifest|-> <out.img> [--size 40G] [--uuid UUID] [--name M27] [--role none|system|data] [--container-only 1]\n  apfs-export <image> <outdir> <manifest.jsonl> [--volume N] [--snapshot live|XID]\n  extract <image> <path> --out FILE"
             );
         }
     }

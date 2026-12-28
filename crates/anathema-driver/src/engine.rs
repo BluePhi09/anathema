@@ -12,7 +12,7 @@ use anathema_xboot::added::{self, KEPT, TRIAL};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 /// The loader puts the collection below its log.
@@ -24,8 +24,6 @@ const CHECK_LASTS: Duration = Duration::from_secs(3600);
 pub struct Peer {
     pub uid: u32,
     pub admin: bool,
-    /// The process put a sandbox on itself (or could not be asked). It gets nothing.
-    pub sandboxed: bool,
 }
 
 /// How somebody shows that an administrator is there, now.
@@ -73,12 +71,7 @@ fn bad<T>(code: &'static str) -> Result<T, Bad> {
 }
 
 fn internal(e: impl std::fmt::Display) -> Bad {
-    let e = e.to_string();
-    // ENOSPC, however deep it comes from: a full drive is nothing that "went wrong"
-    if e.contains("(os error 28)") {
-        return Bad("disk-full", json!({}));
-    }
-    Bad("internal", json!({"detail": e}))
+    Bad("internal", json!({"detail": e.to_string()}))
 }
 
 fn boot_fault(e: Fault) -> Bad {
@@ -89,12 +82,7 @@ fn boot_fault(e: Fault) -> Bad {
 }
 
 fn no_esp(e: String) -> Bad {
-    Bad(esp_fault(&e), json!({"detail": e}))
-}
-
-/// EBUSY: macOS has the partition mounted.
-fn esp_fault(e: &str) -> &'static str {
-    if e.contains("(os error 16)") { "boot-partition-open" } else { "no-boot-partition" }
+    Bad("no-boot-partition", json!({"detail": e}))
 }
 
 /// The last line of every answer.
@@ -120,9 +108,6 @@ pub struct Engine<W> {
     pub update_pending: PathBuf,
     pub world: W,
     pub work: Mutex<()>,
-    /// Held while something lasting is changed; taken after `work`. A shutdown waits for this one alone: launchd kills
-    /// whoever isn't gone after 5 s, and reading the boot partition takes up to a minute after a start.
-    pub changes: Mutex<()>,
 }
 
 /// The parts unpacked, with the installed collection they belong to.
@@ -147,21 +132,11 @@ impl<W: World> Engine<W> {
     }
 
     pub fn load(&self) -> Store {
-        fs::read(self.dir.join("store.json")).ok().and_then(|b| Store::from_disk(&b)).unwrap_or_default()
+        fs::read(self.dir.join("store.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     fn save(&self, s: &Store) -> Result<(), Bad> {
-        self.remember(s)?;
-        self.publish(s)
-    }
-
-    fn remember(&self, s: &Store) -> Result<(), Bad> {
-        write_atomic(&self.dir.join("store.json"), &s.to_disk().map_err(internal)?, 0o600).map_err(internal)
-    }
-
-    /// What follows from a saved store: the list everybody reads, and the window after login. It reads the whole
-    /// installed collection, so what runs at every start calls it without [`Self::changing`]: a shutdown waits for that.
-    fn publish(&self, s: &Store) -> Result<(), Bad> {
+        write_atomic(&self.dir.join("store.json"), &serde_json::to_vec_pretty(s).map_err(internal)?, 0o600).map_err(internal)?;
         let state = self.state_of(s);
         write_atomic(&self.dir.join("state.json"), &serde_json::to_vec_pretty(&state).map_err(internal)?, 0o644).map_err(internal)?;
         let news = s.notice.is_some() && s.notice_session == s.session;
@@ -175,26 +150,25 @@ impl<W: World> Engine<W> {
         self.boot().read(USUAL).map_err(no_esp)?.ok_or_else(|| no_esp("it has no kernel collection".into()))
     }
 
-    /// Whether a driver can be added: the drivers of the parts that the installed collection does without, or why not.
-    fn left_out(&self) -> Result<Vec<String>, &'static str> {
+    fn why_not(&self) -> Option<&'static str> {
         let record = match parts::record(&self.dir.join("parts")) {
             Ok(Some(r)) => r,
-            Ok(None) => return Err("no-parts"),
-            Err(_) => return Err("parts-other"),
+            Ok(None) => return Some("no-parts"),
+            Err(_) => return Some("parts-other"),
         };
-        let x = self.installed().map_err(|b| b.0)?;
-        record.made(&x).map(<[String]>::to_vec).ok_or("parts-other")
+        match self.installed() {
+            Err(_) => Some("no-boot-partition"),
+            Ok(x) => (parts::bare(&x).ok().as_deref() != Some(record.collection.as_str())).then_some("parts-other"),
+        }
     }
 
     fn builtin_names(&self) -> Vec<Value> {
         fs::read(self.dir.join("builtin.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    fn builtin(&self, s: &Store, left_out: &[String]) -> Vec<Value> {
+    fn builtin(&self, s: &Store) -> Vec<Value> {
         let used = self.world.in_use();
         let mut all = self.builtin_names();
-        // the list was written before the loader went back to the collection without the new drivers
-        all.retain(|b| !left_out.iter().any(|l| b["id"] == l.as_str()));
         for b in all.iter_mut() {
             let id = b["id"].as_str().unwrap_or("").to_string();
             let by = s.drivers.iter().find(|d| d.running && (d.id == id || d.replaces.contains(&id)));
@@ -205,8 +179,7 @@ impl<W: World> Engine<W> {
     }
 
     pub fn state_of(&self, s: &Store) -> Value {
-        let left_out = self.left_out();
-        let why = left_out.as_ref().err();
+        let why = self.why_not();
         let used = self.world.in_use();
         // in the collection is not at work: with two drivers for a device macOS takes one of them
         let in_use = |d: &Driver| used.as_ref().map(|u| d.running && u.contains(&d.id));
@@ -236,7 +209,7 @@ impl<W: World> Engine<W> {
             "v": 1, "written": now_rfc3339(), "ready": why.is_none(), "why_not": why, "restart_needed": restart,
             "this_start": if trial { "trial" } else { "normal" }, "drivers": drivers,
             "notice": s.notice, "notice_new": s.notice.is_some() && s.notice_session == s.session, "session": s.session,
-            "builtin": left_out.as_ref().map(|l| self.builtin(s, l)).unwrap_or_default(),
+            "builtin": if why.is_none() { self.builtin(s) } else { Vec::new() },
         })
     }
 
@@ -256,13 +229,14 @@ impl<W: World> Engine<W> {
             Ok(Some(r)) => r,
         };
         let installed = self.installed()?;
-        // the loader may have gone back to the collection without the new drivers: a driver joins that one then
-        let Some(left_out) = record.made(&installed) else { return bad("parts-other") };
+        if parts::bare(&installed).ok().as_deref() != Some(record.collection.as_str()) {
+            return bad("parts-other");
+        }
         let dir = self.work_dir("parts");
         let _ = fs::remove_dir_all(&dir);
         private(&dir).map_err(internal)?;
         let p = Parts { dir, installed };
-        parts::unpack(&from, &p.dir).and_then(|_| parts::leave_out(&p.dir, left_out)).map_err(|e| match e.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+        parts::unpack(&from, &p.dir).map_err(|e| match e.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
             Some(std::io::ErrorKind::StorageFull) => Bad("disk-full", json!({})),
             _ => Bad("parts-other", json!({"detail": format!("{e:#}")})),
         })?;
@@ -350,16 +324,6 @@ impl<W: World> Engine<W> {
                 let mut warn = vec!["not-from-anathema"];
                 let has = [(f.replaces.iter().any(|r| r.older), "older-than-builtin"), (!f.replaces.is_empty(), "replaces-builtin"), (!f.private.is_empty(), "private-functions"), (!f.versions.is_empty(), "other-version")];
                 warn.extend(has.iter().filter(|(h, _)| *h).map(|(_, w)| w));
-                // a name is what people type and read: the same one with another id is another driver
-                let namesakes: Vec<Value> = Self::ours(&p.dir).iter().map(|(k, _)| (&k.id, &k.name, true))
-                    .chain(s.drivers.iter().map(|d| (&d.id, &d.name, false)))
-                    .filter(|(id, name, _)| kexts.first().is_some_and(|(mine, b)| mine != *id && add::describe(mine, b).name.eq_ignore_ascii_case(name)))
-                    .map(|(id, name, builtin)| json!({"id": id, "name": name, "builtin": builtin}))
-                    .collect();
-                if !namesakes.is_empty() {
-                    warn.push("same-name");
-                }
-                out["same_name"] = json!(namesakes);
                 out["warnings"] = json!(warn);
                 out["replaces"] = f.replaces.iter().map(|r| json!({"id": r.kext.id, "name": r.kext.name, "version": r.kext.version, "builtin": true})).collect();
                 out["trial_uses_mb"] = (f.linked.xkc.len().div_ceil(1 << 20)).into();
@@ -367,12 +331,6 @@ impl<W: World> Engine<W> {
                 out["fits_this_pc"] = on.fits.into();
                 out["device"] = on.name.into();
                 out["instead_of"] = shared.iter().map(|k| json!({"id": k.id, "name": k.name, "version": k.version})).collect();
-                // the same limit "try" has: nobody types a password for a driver that can't go in
-                match Self::collection(f.linked, &p.installed) {
-                    Ok(_) => {}
-                    Err(Bad("refused", r)) => out["refused"] = r["refused"].clone(),
-                    Err(e) => return Err(e),
-                }
             }
         }
         Ok(out)
@@ -455,7 +413,6 @@ impl<W: World> Engine<W> {
         tell("password");
         self.world.password(peer, proof, &format!("Anathema wants to add the driver \"{}\" (checksum {}...) for one start on trial.", main.name, &sha[..12])).map_err(|c| Bad(c, json!({})))?;
         tell("writing");
-        let _changes = self.changing();
         let _held = self.quiet()?;
         if sha256(&self.installed()?) != base {
             return bad("update-waiting");
@@ -476,13 +433,11 @@ impl<W: World> Engine<W> {
             private(&self.dir.join("added")).map_err(internal)?;
             fs::rename(&dir, &to).map_err(internal)?;
         }
-        // only one can wait: whoever adds another is told which one it pushed out
-        let pushed_out = s.drivers.iter().find(|d| d.state == store::WAITING && d.sha256 != sha).map(|d| d.name.clone());
         s.drivers.retain(|d| d.state != store::WAITING && !(d.id == main.id && ![store::KEPT, store::REMOVING].contains(&d.state.as_str())));
         let info = kexts[0].1.info.get("NSHumanReadableCopyright").and_then(Plist::as_str).map(short);
         s.drivers.push(Driver {
             id: main.id, name: main.name, version: main.version, file: fs::read_to_string(to.join("file")).unwrap_or_default(), sha256: sha.into(), anathema: false,
-            signer: signer_of(&files), copyright: info, replaces, instead_of, state: store::WAITING.into(), reason: None, since: now_rfc3339(), running: false, aside: false, removed_from: None,
+            signer: signer_of(&files), copyright: info, replaces, instead_of, state: store::WAITING.into(), reason: None, since: now_rfc3339(), running: false,
         });
         s.trial = Some(sha256(&xkc));
         // first the memory, then the record: with the record alone a start would have a driver nobody can name
@@ -498,9 +453,7 @@ impl<W: World> Engine<W> {
             return Err(boot_fault(e));
         }
         self.sweep(&s);
-        let mut out = self.answer(&s)?;
-        out["replaced_waiting"] = pushed_out.into();
-        Ok(out)
+        self.answer(&s)
     }
 
     pub fn keep(&self, peer: &Peer, name: &str, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {
@@ -510,34 +463,19 @@ impl<W: World> Engine<W> {
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = self.load();
         let Some(i) = s.find(name, &[store::ON_TRIAL]) else {
-            if let Some(i) = s.find(name, &[store::SET_ASIDE]) {
-                return self.take_back(peer, s, i, proof, tell);
-            }
             return bad(if s.find(name, &[store::WAITING, store::KEPT, store::TRIAL_OVER, store::TRIAL_FAILED]).is_some() { "not-in-trial" } else { "unknown-driver" });
         };
         tell("password");
         self.world.password(peer, proof, &format!("Anathema wants to keep the driver \"{}\" for every start.", s.drivers[i].name)).map_err(|c| Bad(c, json!({})))?;
         tell("writing");
-        let _changes = self.changing();
         let _held = self.quiet()?;
         let r = self.boot().record(TRIAL).map_err(no_esp)?;
         if r.map(|r| r.sha256) != s.trial || s.trial.is_none() {
             return bad("not-in-trial");
         }
+        self.boot().keep_trial().map_err(internal)?;
         s.keep(&now_rfc3339());
-        // The new memory takes its place on the drive before the boot partition is touched: a full drive must be able to
-        // say "nothing was changed" and be right.
-        let next = self.dir.join("store.next");
-        write_atomic(&next, &s.to_disk().map_err(internal)?, 0o600).map_err(internal)?;
-        if let Err(e) = self.boot().keep_trial() {
-            // the record may be there in spite of the error: then the next start takes it for kept (Store::new_start)
-            let _ = fs::remove_file(&next);
-            return Err(internal(e));
-        }
-        // It is kept now, whatever fails from here on: the next start reads the same from the boot partition.
-        if fs::rename(&next, self.dir.join("store.json")).is_ok() {
-            let _ = self.publish(&s);
-        }
+        self.save(&s)?;
         self.sweep(&s);
         self.answer(&s)
     }
@@ -547,7 +485,6 @@ impl<W: World> Engine<W> {
         // the first request can be faster than the look at this start
         self.new_start()?;
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
-        let _changes = self.changing();
         let mut s = self.load();
         if !s.drivers.iter().any(|d| d.state == store::WAITING) {
             return bad("unknown-driver");
@@ -565,21 +502,16 @@ impl<W: World> Engine<W> {
     pub fn remove(&self, peer: &Peer, name: &str, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {
         self.admin(peer)?;
         self.new_start()?;
-        let ids = self.load().named(name);
-        if ids.len() > 1 {
-            return Err(Bad("several-named", json!({"ids": ids})));
-        }
         if self.load().find(name, &[store::WAITING]).is_some() {
             return self.cancel(peer);
         }
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = self.load();
-        let Some(i) = s.find(name, &[store::ON_TRIAL, store::KEPT, store::TRIAL_OVER, store::TRIAL_FAILED, store::OFF_UPDATE, store::OFF_BAD, store::SET_ASIDE]) else {
+        let Some(i) = s.find(name, &[store::ON_TRIAL, store::KEPT, store::TRIAL_OVER, store::TRIAL_FAILED, store::OFF_UPDATE, store::OFF_BAD]) else {
             return bad("unknown-driver");
         };
         let (id, was) = (s.drivers[i].id.clone(), s.drivers[i].state.clone());
         if was != store::ON_TRIAL && was != store::KEPT {
-            let _changes = self.changing();
             s.drivers.remove(i);
             self.save(&s)?;
             self.sweep(&s);
@@ -603,11 +535,9 @@ impl<W: World> Engine<W> {
         tell("password");
         self.world.password(peer, proof, &format!("Anathema wants to remove the driver \"{}\".", s.drivers[i].name)).map_err(|c| Bad(c, json!({})))?;
         tell("writing");
-        let _changes = self.changing();
         let _held = self.quiet()?;
         let runs = s.drivers[i].running;
         s.drivers[i].state = store::REMOVING.into();
-        s.drivers[i].removed_from = s.kept.clone().filter(|_| was == store::KEPT);
         s.drivers[i].since = now_rfc3339();
         self.save(&s)?;
         if was == store::KEPT {
@@ -650,15 +580,9 @@ impl<W: World> Engine<W> {
             t += &format!("built in: {} {} in use {} replaced by {}\n", d["name"], d["version"], d["in_use"], d["replaced_by"]);
         }
         let boot = self.boot();
-        let args = self.world.boot_args();
-        let running = added::started_with(&args);
         for p in [TRIAL, KEPT] {
             match boot.record(p) {
-                // the loader counts a start before it uses the collection: the one that runs now hasn't failed
-                Ok(Some(r)) => {
-                    let failed = r.tries.saturating_sub(running.is_some_and(|(_, sum)| r.sha256.starts_with(sum)).into());
-                    t += &format!("{p}: {} {} made for {} failed starts {failed}\n", r.file, &r.sha256[..16], &r.base[..16]);
-                }
+                Ok(Some(r)) => t += &format!("{p}: {} {} made for {} failed starts {}\n", r.file, &r.sha256[..16], &r.base[..16], r.tries),
                 Ok(None) => t += &format!("{p}: off\n"),
                 Err(e) => t += &format!("{p}: {e}\n"),
             }
@@ -680,24 +604,16 @@ impl<W: World> Engine<W> {
         }
         let _ = fs::remove_dir_all(self.work_dir("staged"));
         let boot = self.boot();
-        // only added drivers are compared with it, and it is the long part of this look
-        let base = if s.drivers.is_empty() { String::new() } else { sha256(&self.installed()?) };
+        let installed = self.installed()?;
+        let base = sha256(&installed);
         let now = now_rfc3339();
         let todo = s.new_start(&Start {
             session: &session, now: &now, with, base: &base, ended_well: self.ended_well(&s.session.clone()),
             trial: boot.record(TRIAL).map_err(no_esp)?, kept: boot.record(KEPT).map_err(no_esp)?,
         });
-        // all that takes long comes before the changes. Joining unpacks the parts too, which writes this list.
-        if !self.dir.join("builtin.json").exists() && !todo.join_again {
-            let _ = self.unpacked();
-        }
-        let mut changes = None;
         if todo != Default::default() {
             // not "quiet": a system update that waits for its restart has nothing to do with these files
             let _held = self.world.hold_boot().ok_or(Bad("busy", json!({})))?;
-            let told = todo.join_again && self.set_aside(&mut s, &now);
-            let joined = (todo.join_again && s.drivers.iter().any(|d| d.state == store::KEPT)).then(|| self.joined(&s));
-            changes = Some(self.changing());
             if todo.trial_off {
                 boot.off(TRIAL).map_err(no_esp)?;
             }
@@ -705,87 +621,32 @@ impl<W: World> Engine<W> {
                 boot.off(KEPT).map_err(no_esp)?;
             }
             if todo.join_again {
-                self.join_again(&mut s, joined, told, &now)?;
+                self.join_again(&mut s, &now)?;
             }
             boot.tidy().map_err(no_esp)?;
         }
-        let changes = changes.unwrap_or_else(|| self.changing());
-        self.remember(&s)?;
+        if !self.dir.join("builtin.json").exists() || todo.join_again {
+            let _ = self.unpacked();
+        }
+        self.save(&s)?;
         self.sweep(&s);
-        drop(changes);
-        self.publish(&s)?;
         Ok(with.is_some())
     }
 
-    /// The kept drivers that Anathema now brings itself, as new or newer, stop being kept. A driver is only ever
-    /// judged by its own identifiers: anything that Anathema doesn't have under the same one stays as it is.
-    fn set_aside(&self, s: &mut Store, now: &str) -> bool {
-        let Ok(p) = self.unpacked() else { return false };
-        let ours = Self::ours(&p.dir);
-        let covered = |id: &str, b: &_| {
-            let theirs = add::version(&add::describe(id, b).version);
-            ours.iter().any(|(k, _)| k.id == id && theirs.is_some() && add::version(&k.version) >= theirs)
-        };
-        let mut gone = Vec::new();
-        for d in s.drivers.iter_mut().filter(|d| d.state == store::KEPT) {
-            let Ok(kext) = Self::kext_in(&self.dir.join("added").join(&d.sha256)) else { continue };
-            let kexts = add::kexts_of(&kext);
-            if !kexts.is_empty() && kexts.iter().all(|(id, b)| covered(id, b)) {
-                d.state = store::SET_ASIDE.into();
-                d.since = now.into();
-                d.running = false;
-                gone.push(d.clone());
-            }
-        }
-        s.say(store::SET_ASIDE, &gone, now);
-        !gone.is_empty()
-    }
-
-    /// The user wants a set aside driver after all. It stays until an update decides again.
-    fn take_back(&self, peer: &Peer, mut s: Store, i: usize, proof: &Proof, tell: &mut dyn FnMut(&str)) -> Answer {
-        tell("password");
-        self.world.password(peer, proof, &format!("Anathema wants to use the driver \"{}\" instead of its own.", s.drivers[i].name)).map_err(|c| Bad(c, json!({})))?;
-        tell("writing");
-        let changes = self.changing();
-        let _held = self.quiet()?;
-        s.drivers[i].state = store::KEPT.into();
-        s.drivers[i].since = now_rfc3339();
-        let (xkc, base) = self.joined(&s)?;
-        let names: Vec<&str> = s.drivers.iter().filter(|d| d.state == store::KEPT).map(|d| d.name.as_str()).collect();
-        self.boot().put(KEPT, &xkc, &base, &names.join(", ")).map_err(boot_fault)?;
-        s.kept = Some(sha256(&xkc));
-        self.remember(&s)?;
-        drop(changes);
-        self.publish(&s)?;
-        self.sweep(&s);
-        self.answer(&s)
-    }
-
-    /// The collection of now with the kept drivers, and the checksum of the one without them. Only reads.
-    fn joined(&self, s: &Store) -> Result<(Vec<u8>, String), Bad> {
-        self.unpacked().and_then(|p| match add::join(&p.dir, &self.kept_kexts(s, None)?).map_err(|e| internal(format!("{e:#}")))? {
+    /// An update brought another xkc.bin: with its parts the kept drivers go into the new one, or they are out.
+    fn join_again(&self, s: &mut Store, now: &str) -> Result<(), Bad> {
+        let first = s.drivers.iter().find(|d| d.state == store::KEPT).cloned();
+        let joined = self.unpacked().and_then(|p| match add::join(&p.dir, &self.kept_kexts(s, None)?).map_err(|e| internal(format!("{e:#}")))? {
             Ok(l) => Ok((Self::collection(l, &p.installed)?, sha256(&p.installed))),
             Err((_, r)) => Err(refused(r.code, r.count, &r.names)),
-        })
-    }
-
-    /// An update brought another xkc.bin: with its parts the kept drivers go into the new one, or they are out.
-    fn join_again(&self, s: &mut Store, joined: Option<Result<(Vec<u8>, String), Bad>>, told: bool, now: &str) -> Result<(), Bad> {
-        // every kept one was set aside
-        let Some(joined) = joined else {
-            self.boot().off(KEPT).map_err(no_esp)?;
-            s.kept = None;
-            return Ok(());
-        };
-        let kept: Vec<Driver> = s.drivers.iter().filter(|d| d.state == store::KEPT).cloned().collect();
-        let names: Vec<&str> = kept.iter().map(|d| d.name.as_str()).collect();
+        });
+        let names: Vec<&str> = s.drivers.iter().filter(|d| d.state == store::KEPT).map(|d| d.name.as_str()).collect();
         let why = match joined {
             Ok((xkc, base)) => match self.boot().put(KEPT, &xkc, &base, &names.join(", ")) {
                 Ok(()) => {
                     s.kept = Some(sha256(&xkc));
-                    // the window shows one thing: that a driver was set aside matters more
-                    if !told {
-                        s.say("rejoined", &kept, now);
+                    if let Some(d) = first {
+                        s.say("rejoined", &d, now);
                     }
                     return Ok(());
                 }
@@ -797,8 +658,9 @@ impl<W: World> Engine<W> {
         };
         self.boot().off(KEPT).map_err(no_esp)?;
         s.kept = None;
-        let off: Vec<Driver> = s.kept_become(store::OFF_UPDATE, Some(&why), now).into_iter().map(|(_, d)| d).collect();
-        s.say(store::OFF_UPDATE, &off, now);
+        for (code, d) in s.kept_become(store::OFF_UPDATE, Some(&why), now) {
+            s.say(code, &d, now);
+        }
         Ok(())
     }
 
@@ -816,31 +678,14 @@ impl<W: World> Engine<W> {
         }
     }
 
-    fn changing(&self) -> MutexGuard<'_, ()> {
-        self.changes.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// macOS goes down. What is being changed ends whole and nothing new begins while the answer is held; what is only
-    /// read is given up, the next start looks again.
-    pub fn stop(&self) -> MutexGuard<'_, ()> {
-        // A start that was not looked at yet leaves the word about the one before it, which the next look asks for.
-        if self.load().session == self.world.session() {
-            self.end(true);
-        }
-        self.changing()
-    }
-
     /// macOS is up and stays up.
     pub fn good_start(&self) -> Result<(), Bad> {
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = self.load();
         let _held = self.world.hold_boot().ok_or(Bad("busy", json!({})))?;
-        let changes = self.changing();
         self.boot().good_start().map_err(no_esp)?;
         s.good = true;
-        self.remember(&s)?;
-        drop(changes);
-        self.publish(&s)
+        self.save(&s)
     }
 
     /// Files of drivers nobody lists any more.
@@ -879,16 +724,4 @@ pub fn private(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(dir)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{internal, line};
-
-    #[test]
-    fn a_full_drive_is_said_plainly() {
-        let e = std::io::Error::from_raw_os_error(28);
-        let said = crate::words::fault(&line(Err(internal(e))));
-        assert_eq!(said, "The macOS drive is full. Free some space and try again. Nothing was changed.");
-    }
 }

@@ -30,9 +30,7 @@ impl Stage {
     pub fn new(scenario: &str, width: usize, height: usize) -> Result<Stage, String> {
         let sim = Arc::new(Sim::new(Scenario::parse(scenario)?));
         let backend = Backend::new(sim.clone(), Arc::new(|| {}));
-        let mut run = Runner::new(backend, width, height);
-        run.stepped_clock();
-        Ok(Stage { run, sim })
+        Ok(Stage { run: Runner::new(backend, width, height), sim })
     }
 
     /// One frame, a second later: animations are at rest in every picture, and waits for quiet have passed.
@@ -149,7 +147,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.full_name = "Ada Lovelace".into();
         st.app.user = "ada".into();
         if account {
-            st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::RegionChoice { zone: "Europe/London".into(), country: "GB".into(), language: "en".into() }, identity: false }));
+            st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::guess("gb", None) }));
         }
         Ok(())
     };
@@ -187,43 +185,6 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         let net = st.app.backend.state(|s| s.net.wifi.nets[0].clone());
         st.app.net_view = NetView::Password(net);
         st.app.wifi_password = "correct horse".into();
-        Ok(())
-    })?;
-    shot("06b-network-wifi-sign-in", "net=wifi", &|st| {
-        offline(st)?;
-        st.app.go(Screen::Network);
-        let net = st.app.backend.state(|s| s.net.wifi.nets[4].clone());
-        st.app.net_view = NetView::SignIn(net);
-        st.app.wifi_login.user = "ada@example.edu".into();
-        st.app.wifi_password = "correct horse".into();
-        st.app.wifi_more = true;
-        Ok(())
-    })?;
-    shot("06c-network-wifi-sign-in-refused", "net=wifi", &|st| {
-        offline(st)?;
-        st.app.go(Screen::Network);
-        let net = st.app.backend.state(|s| s.net.wifi.nets[4].clone());
-        let login = Login { user: "ada@other.org".into(), password: "correct horse".into(), ..Login::default() };
-        st.app.backend.send(Cmd::WifiSignIn(net.clone(), login));
-        st.app.net_view = NetView::SignIn(net);
-        st.app.wifi_login.user = "ada@other.org".into();
-        st.app.wifi_password = "correct horse".into();
-        st.wait("the sign-in to fail", |s| s.net.wifi.error.is_some())
-    })?;
-    shot("06d-network-wifi-certificate-file", "net=wifi,privateca", &|st| {
-        offline(st)?;
-        st.app.go(Screen::Network);
-        let net = st.app.backend.state(|s| s.net.wifi.nets[4].clone());
-        st.app.net_view = NetView::SignIn(net);
-        st.app.wifi_login.user = "ada@example.edu".into();
-        st.app.wifi_password = "correct horse".into();
-        st.app.wifi_certs = true;
-        st.app.backend.send(Cmd::CertScan);
-        st.wait("the files", |s| s.net.wifi.cert_files.is_some())?;
-        st.app.wifi_cert_error = Some("“broken.cer” is not a certificate file, or it is damaged. Get a fresh copy from your school or workplace.".into());
-        let down = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -600.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
-        st.step_dt(vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0)), down], 0.05);
-        st.settle();
         Ok(())
     })?;
     shot("07-network-wifi-wrong-password", "net=wifi", &|st| {
@@ -279,30 +240,6 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.go(Screen::Network);
         Ok(())
     })?;
-    shot("13d-network-report-saved", "net=none", &|st| {
-        offline(st)?;
-        st.app.go(Screen::Network);
-        st.app.backend.send(Cmd::SaveReport);
-        st.wait("the report", |s| matches!(s.report, ReportSave::Saved(_)))?;
-        Ok(())
-    })?;
-    shot("13e-network-report-failed", "net=none,nostick", &|st| {
-        offline(st)?;
-        st.app.go(Screen::Network);
-        st.app.backend.send(Cmd::SaveReport);
-        st.wait("the report", |s| matches!(s.report, ReportSave::Failed(_)))?;
-        Ok(())
-    })?;
-    shot("14c-this-pc-offline", "net=none,weak", &|st| {
-        offline(st)?;
-        st.app.go(Screen::Network);
-        st.step(vec![]);
-        if !st.click("Check this PC") {
-            return Err("no way to the check without a connection".into());
-        }
-        st.wait("the hardware check", |s| s.hw.done)?;
-        Ok(())
-    })?;
     shot("14-this-pc", "", &|st| {
         online(st)?;
         st.wait("the hardware check", |s| s.hw.done)?;
@@ -334,7 +271,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.go(Screen::Licence);
         Ok(())
     })?;
-    for (name, page) in [("16b-firmware-wifi", 1), ("16c-firmware-graphics", 2)] {
+    for (name, page) in [("16b-firmware-wifi", 1), ("16c-firmware-second", 2)] {
         shot(name, "firmware", &|st| {
             online(st)?;
             st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. }))?;
@@ -391,41 +328,18 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.go(Screen::Disk);
         st.wait("the disks", |s| s.disks_loaded)
     })?;
-    shot("21b-region", "speed=4,zone=Mountain Standard Time,rtc=-420", &|st| {
+    shot("21b-region", "speed=4,zone=W. Europe Standard Time", &|st| {
         start_install(st, false)?;
         st.app.screen = Screen::Region;
-        st.app.layout_id = "us".into();
+        st.app.layout_id = "de".into();
         st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
-    })?;
-    shot("21d-region-not-chosen", "speed=4", &|st| {
-        start_install(st, false)?;
-        st.app.go(Screen::Region);
-        st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
-    })?;
-    shot("21e-region-list-by-clock", "speed=4,rtc=-420", &|st| {
-        start_install(st, false)?;
-        st.app.screen = Screen::Region;
-        st.settle();
-        st.click("Choose the time zone");
-        Ok(())
     })?;
     shot("21c-region-time-zone", "speed=4", &|st| {
         start_install(st, false)?;
         st.app.screen = Screen::Region;
         st.settle();
-        st.click("Choose the time zone");
+        st.click("Change the time zone");
         Ok(())
-    })?;
-    shot("21f-region-city-chosen", "speed=4", &|st| {
-        start_install(st, false)?;
-        st.app.go(Screen::Region);
-        st.settle();
-        st.click("Choose the time zone");
-        st.settle();
-        st.type_text("seattle");
-        st.key(egui::Key::Enter, 0.05);
-        st.settle();
-        st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
     })?;
     shot("22-account", "speed=4", &|st| {
         start_install(st, false)?;
@@ -441,26 +355,6 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.password = "a<b>c^".into();
         st.app.password2 = "a<b>c^".into();
         st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
-    })?;
-    shot("22c-account-identity-warning", "speed=4", &|st| {
-        start_install(st, false)?;
-        st.app.screen = Screen::Account;
-        st.settle();
-        st.click(IDENTITY_TICK);
-        st.step_dt(vec![], 2.5);
-        Ok(())
-    })?;
-    shot("22d-account-identity-on", "speed=4", &|st| {
-        start_install(st, false)?;
-        st.app.screen = Screen::Account;
-        st.app.password = "analytical".into();
-        st.app.password2 = "analytical".into();
-        st.settle();
-        st.click(IDENTITY_TICK);
-        st.step_dt(vec![], 2.5);
-        st.click(IDENTITY_CONFIRM);
-        st.settle();
-        Ok(())
     })?;
     shot("23-account-errors", "speed=4", &|st| {
         start_install(st, false)?;
@@ -536,14 +430,6 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.screen = Screen::Install;
         st.wait("the hardware check", |s| s.hw.done)?;
         st.wait("the end", |s| s.install.phase == Phase::Done)
-    })?;
-    shot("30a-done-drive-out", "speed=400", &|st| {
-        start_install(st, true)?;
-        st.app.screen = Screen::Install;
-        st.wait("the hardware check", |s| s.hw.done)?;
-        st.wait("the end", |s| s.install.phase == Phase::Done)?;
-        st.sim.drive_out.store(true, std::sync::atomic::Ordering::SeqCst);
-        st.wait("the drive to be gone", |s| s.start_drive == StartDrive::Out)
     })?;
     // installing beside other systems, starting over, a blank USB drive
     let pick = |st: &mut Stage, id: &str| -> Result<Disk, String> {
@@ -632,7 +518,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.backend.send(Cmd::InstallStart { disk: d, licence_sha256: sha, firmware: vec![], macos: None, place: Place::Beside(r) });
         st.app.full_name = "Ada Lovelace".into();
         st.app.user = "ada".into();
-        st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::RegionChoice { zone: "Europe/London".into(), country: "GB".into(), language: "en".into() }, identity: false }));
+        st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into(), region: crate::region::guess("gb", None) }));
         st.app.screen = Screen::Install;
         st.wait("the end", |s| s.install.phase == Phase::Done)?;
         st.wait("the copy of the log", |s| s.install.log_copy.is_some())

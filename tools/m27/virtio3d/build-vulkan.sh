@@ -11,8 +11,8 @@
 #   DRIVERS="venus lavapipe"  which drivers (default both; lavapipe needs LLVM, built once into $OUT/llvm, ~7 min)
 #   SDK=path   the macOS SDK (default ${WORK:-~/m27}/sdk/MacOSX.sdk; tools/m27/kext/fetch_kernel_headers.py)
 #   FORCE_LLVM=1  build LLVM again even if $OUT/llvm is complete
-#   needs: clang/lld/llvm-ar 17+ (lavapipe: the host's llvm-config and libLLVM of the same 23.1, which run the target's
-#     llvm-config; llvm-tblgen is taken from the host only if it is exactly the LLVM below, else it is built, ~2 min), meson >= 1.4,
+#   needs: clang/lld/llvm-ar 17+ (lavapipe: llvm-tblgen and the host libLLVM 23.1.5, the LLVM version below: the
+#     host tblgen generates the target's tables and the host libLLVM runs the target's llvm-config), meson >= 1.4,
 #     ninja, cmake, python3 with mako and yaml, glslc, curl
 #   output: $OUT/pkg (a tree to unpack at / in the guest) and $OUT/anathema-vulkan-macos-x86_64.tar.gz:
 #     /Library/Anathema/Vulkan/lib/libvulkan_virtio.dylib (Venus), libvulkan_lvp.dylib (lavapipe), libvulkan.1.dylib
@@ -46,10 +46,15 @@ done
 [ -f "$SDK/usr/lib/libSystem.tbd" ] || die "no macOS SDK with libSystem.tbd at $SDK"
 python3 -c 'import mako, yaml' 2>/dev/null || die "python3 needs mako and yaml (Mesa's generators)"
 if want lavapipe; then
-	command -v llvm-config >/dev/null || die "missing tool: llvm-config (lavapipe)"
-	# the host's libLLVM only runs the built LLVM's llvm-config (linked by soname, libLLVM.so.MAJOR.MINOR)
+	for t in llvm-tblgen llvm-config; do command -v $t >/dev/null || die "missing tool: $t (lavapipe)"; done
+	# the host's llvm-tblgen generates the target LLVM's tables, so building that LLVM needs the same version; once it
+	# is built, the host's libLLVM only runs its llvm-config (linked by soname, libLLVM.so.MAJOR.MINOR)
 	host=$(llvm-config --version)
-	[ "${host%.*}" = "${LLVM%.*}" ] || die "lavapipe: host LLVM is $host, need ${LLVM%.*}.x for the built LLVM's llvm-config"
+	if [ -n "${FORCE_LLVM:-}" ] || [ ! -f "$OUT/llvm/.done" ]; then
+		[ "$host" = "$LLVM" ] || die "lavapipe: host LLVM is $host, need $LLVM to build LLVM $LLVM"
+	else
+		[ "${host%.*}" = "${LLVM%.*}" ] || die "lavapipe: host LLVM is $host, need ${LLVM%.*}.x for the built LLVM's llvm-config"
+	fi
 fi
 want venus || want lavapipe || die "DRIVERS names neither venus nor lavapipe"
 mkdir -p "$OUT/dl" "$OUT/src" "$OUT/build"
@@ -117,9 +122,6 @@ set(CMAKE_ASM_COMPILER clang)
 set(CMAKE_C_COMPILER_TARGET x86_64-apple-macos13)
 set(CMAKE_CXX_COMPILER_TARGET x86_64-apple-macos13)
 set(CMAKE_ASM_COMPILER_TARGET x86_64-apple-macos13)
-# paths of the builder (__FILE__) stay out of the programs
-set(CMAKE_C_FLAGS_INIT "-ffile-prefix-map=$OUT=.")
-set(CMAKE_CXX_FLAGS_INIT "-ffile-prefix-map=$OUT=.")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "-fuse-ld=lld")
@@ -146,32 +148,15 @@ if want lavapipe && { [ -n "${FORCE_LLVM:-}" ] || [ ! -f "$L/.done" ]; }; then
 	# etc. are most of the tarball
 	tar -C "$S" -xf "$OUT/dl/llvm-project-$LLVM.src.tar.xz" llvm-project-$LLVM.src/llvm llvm-project-$LLVM.src/cmake \
 		llvm-project-$LLVM.src/third-party llvm-project-$LLVM.src/libc
-	# llvm-tblgen generates the target's tables and has to be of the same version. Distributions move on (23.1.7 while we
-	# stay at 23.1.5), so another one than ours is not used: ours is built for the host from the same sources
-	tblgen=$(command -v llvm-tblgen || true)
-	if [ -z "$tblgen" ] || [ -n "${OWN_TBLGEN:-}" ] || ! "$tblgen" --version | grep -qw "$LLVM"; then
-		log "llvm-tblgen $LLVM for the host (there: ${tblgen:-none}, LLVM $host)"
-		rm -rf "$B/llvm-host"
-		cmake -S "$S/llvm-project-$LLVM.src/llvm" -B "$B/llvm-host" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-			-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_ENABLE_ASSERTIONS=OFF \
-			-DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
-			-DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF \
-			>"$B/llvm-host.log" 2>&1 || { tail -30 "$B/llvm-host.log"; die "llvm-tblgen configure failed"; }
-		nice -n 10 ninja -C "$B/llvm-host" -j"$JOBS" llvm-tblgen >>"$B/llvm-host.log" 2>&1 \
-			|| { grep -E "error|FAILED" "$B/llvm-host.log" | head -20; die "llvm-tblgen build failed"; }
-		tblgen=$B/llvm-host/bin/llvm-tblgen
-	fi
-	mkdir -p "$B/native-tools"
-	ln -sfn "$tblgen" "$B/native-tools/llvm-tblgen"   # a folder with nothing else, so cmake finds no other version's tools
 	log "LLVM configure"
-	# this llvm-tblgen stands in for every tablegen (llvm-min-tblgen too), so no other native tools are built;
+	# the host's llvm-tblgen stands in for every tablegen (llvm-min-tblgen too), so no native tools are built;
 	# LLVM_CONFIG_PATH keeps cmake from planning a native llvm-config build. No zlib/zstd/xml/ffi: nothing here
 	# reads compressed sections, and each would be one more macOS library to link.
 	cmake -S "$S/llvm-project-$LLVM.src/llvm" -B "$B/llvm" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$B/darwin-x86_64.cmake" \
 		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$L" -DLLVM_ENABLE_ASSERTIONS=OFF \
 		-DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_HOST_TRIPLE=x86_64-apple-darwin22.0.0 \
 		-DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-apple-darwin22.0.0 \
-		-DLLVM_TABLEGEN="$B/native-tools/llvm-tblgen" -DLLVM_NATIVE_TOOL_DIR="$B/native-tools" -DLLVM_CONFIG_PATH="$(command -v llvm-config)" \
+		-DLLVM_TABLEGEN=/usr/bin/llvm-tblgen -DLLVM_NATIVE_TOOL_DIR=/usr/bin -DLLVM_CONFIG_PATH=/usr/bin/llvm-config \
 		-DLLVM_ENABLE_RTTI=ON -DLLVM_ENABLE_EH=OFF -DLLVM_ENABLE_PROJECTS= -DLLVM_ENABLE_RUNTIMES= \
 		-DLLVM_BUILD_TOOLS=OFF -DLLVM_BUILD_UTILS=OFF -DLLVM_INCLUDE_UTILS=OFF -DLLVM_INCLUDE_TESTS=OFF \
 		-DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF -DLLVM_BUILD_DOCS=OFF \
@@ -242,29 +227,8 @@ rm -rf "$B/mesa"
 # Mesa's device-select layer: the loader lists drivers in no particular order on macOS (it sorts them on Linux
 # only), so with both drivers the CPU could come first; the layer puts a GPU first (MESA_VK_DEVICE_SELECT works too)
 MESA_TARGETS="$MESA_TARGETS src/vulkan/device-select-layer/libVkLayer_MESA_device_select.dylib"
-mesa() {
-	nice ninja -C "$B/mesa" -j"$JOBS" $MESA_TARGETS >"$B/mesa-build.log" 2>&1 ||
-		{ grep -E "error|FAILED" "$B/mesa-build.log" | head -20; die "mesa build failed"; }
-}
-# Mesa leaves the entry points that nothing implements undefined and weak: null at run time. On macOS dyld looks for each
-# of those names, over 1800 in a driver, in every library of the process: 0.5 to 1.4 s of processor time in every program
-# that starts Vulkan. So a first link says which they are, and a second one, for each driver with its own list, has NULL
-# in their places (mesa/0006). The finished drivers go into $B/drivers: the next one's list changes the shared code.
-undefined() { llvm-nm -m -u "$1" | sed -n 's/.*weak external _\([A-Za-z0-9_]*\) (dynamically looked up)$/\1/p' | sort; }
-all=$MESA_TARGETS
-mesa
-rm -rf "$B/drivers"; mkdir -p "$B/drivers"
-for t in $all; do case $t in */libvulkan_*.dylib) ;; *) continue ;; esac
-	log "$(basename "$t") again, without the names nothing implements"
-	undefined "$B/mesa/$t" >"$B/nulls"
-	[ -s "$B/nulls" ] || die "$(basename "$t"): no name without an implementation: has Mesa changed?"
-	find "$B/mesa" -name '*entrypoints.c' -delete
-	MESA_TARGETS=$t VK_ENTRYPOINTS_MISSING=$B/nulls mesa
-	cp "$B/mesa/$t" "$B/drivers/"
-	left=$(undefined "$B/drivers/$(basename "$t")" | wc -l)
-	log "$(basename "$t"): $(wc -l <"$B/nulls") names for dyld to look up before, $left now"
-	[ "$left" = 0 ] || die "$(basename "$t") still makes dyld look for $left names"
-done
+nice ninja -C "$B/mesa" -j"$JOBS" $MESA_TARGETS \
+	>"$B/mesa-build.log" 2>&1 || { grep -E "error|FAILED" "$B/mesa-build.log" | head -20; die "mesa build failed"; }
 
 log "Vulkan loader $VK"
 rm -rf "$B/loader"
@@ -303,7 +267,7 @@ rm -rf "$P"
 mkdir -p "$P$PREFIX/lib" "$P$PREFIX/bin" "$P$PREFIX/icd.d" "$P/usr/local/share/vulkan/icd.d" "$P/usr/local/lib"
 cp -a "$B/stage$PREFIX/lib/"libvulkan*.dylib "$P$PREFIX/lib/"
 if want venus; then
-	cp "$B/drivers/libvulkan_virtio.dylib" "$P$PREFIX/lib/"
+	cp "$B/mesa/src/virtio/vulkan/libvulkan_virtio.dylib" "$P$PREFIX/lib/"
 	cp "$B/mesa/src/virtio/vulkan/virtio_icd.x86_64.json" "$P$PREFIX/icd.d/anathema_venus_icd.x86_64.json"
 	cp "$B/mesa/src/virtio/vulkan/virtio_icd.x86_64.json" "$P/usr/local/share/vulkan/icd.d/anathema_venus_icd.x86_64.json"
 fi
@@ -315,7 +279,7 @@ sed "s|\"library_path\": *\"[^\"]*\"|\"library_path\": \"$PREFIX/lib/libVkLayer_
 grep -q "$PREFIX/lib/libVkLayer_MESA_device_select.dylib" "$P/usr/local/share/vulkan/implicit_layer.d/VkLayer_MESA_device_select.json" \
 	|| die "device-select manifest: library_path not set"
 if want lavapipe; then
-	cp "$B/drivers/libvulkan_lvp.dylib" "$P$PREFIX/lib/"
+	cp "$B/mesa/src/gallium/targets/lavapipe/libvulkan_lvp.dylib" "$P$PREFIX/lib/"
 	cp "$B/mesa/src/gallium/targets/lavapipe/lvp_icd.x86_64.json" "$P$PREFIX/icd.d/anathema_lvp_icd.x86_64.json"
 	cp "$B/mesa/src/gallium/targets/lavapipe/lvp_icd.x86_64.json" "$P/usr/local/share/vulkan/icd.d/anathema_lvp_icd.x86_64.json"
 fi

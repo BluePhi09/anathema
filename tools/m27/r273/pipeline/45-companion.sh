@@ -10,12 +10,10 @@
 #             Library/Anathema/install.json        what this image is (the dashboard reads it, the updater rewrites it)
 #             Library/Anathema/Updates/requests/   the updater's launchd spool, writable by admins (root:admin 1770, sticky)
 #             Library/Logs/Anathema/
-#             System/Library/LaunchDaemons/net.summyt.anathema.updater.plist   the root update helper's launch daemon
-#             Library/LaunchAgents/net.summyt.anathema.update-check.plist   the daily look for updates, as the user (the app
-#                                                  writes the same job for users of older installations: DailyCheck.swift)
+#             Library/LaunchDaemons/net.summyt.anathema.updater.plist   the root update helper's launch daemon
 #   81-install-host.sh unpacks it after the overlay and signed tars. Without COMPANION_APP the step only warns, so a
 #   build without a Mac-built app still works (no companion in that image).
-# Version facts: SYSTEM_VERSION (anathema-rootapply's, its only place) names the whole system and is what system-update-vX.Y.Z releases compare to;
+# Version facts: SYSTEM_VERSION (anathema-rootapply's, its only place) names the whole system and is what system-vX.Y.Z releases compare to;
 # the loader version is anathema-xboot's crate version; the kernel is the source tree's SystemVersion.plist.
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
@@ -54,13 +52,6 @@ printf 'Applications/Anathema.app/Contents/MacOS/Anathema\tAnathema.x86\nApplica
 SRC_ROOT=$SRC_ROOT M27AOT=$AOT PATH="$P/portable/bin:$PATH" python3 "$M27T/importcheck.py" aot "$O/ic" > "$O/importcheck.log" 2> "$O/importcheck.err" \
 	|| { cat "$O/importcheck.err" >&2; die "importcheck failed"; }
 for exe in Anathema anathema-update-helper anathema-driver; do cp "$O/ic/$exe.x86" "$O/Anathema.app/Contents/MacOS/$exe"; done
-# sealed last: the seal names the translated programs. SEAL_APP: a built seal_app, for hosts without cargo
-if [ -z "${SEAL_APP:-}" ]; then
-	command -v cargo > /dev/null || die "set SEAL_APP to a built seal_app (crates/anathema-translate/examples), or install cargo"
-	( cd "$REPO" && CARGO_TARGET_DIR=$WORK/aot-target cargo build --release -q -p anathema-translate --example seal_app )
-	SEAL_APP=$WORK/aot-target/release/examples/seal_app
-fi
-"$SEAL_APP" "$O/Anathema.app" || die "can't seal Anathema.app"
 # the driver manager's launch daemon has one place, the installer's
 DRIVER_PLIST=$O/driver.plist
 sed -n '/^const DRIVER_PLIST/,/^"#;/p' "$REPO/crates/anathema-rootapply/src/lib.rs" | sed -e '1s/^.*r#"//' -e '$d' > "$DRIVER_PLIST"
@@ -110,14 +101,8 @@ daemon = """<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 """
-entry('System/Library/LaunchDaemons', tarfile.DIRTYPE, 0o755)
-entry('System/Library/LaunchDaemons/net.summyt.anathema.updater.plist', tarfile.REGTYPE, 0o644, data=daemon.encode())
-agent = plistlib.dumps({"Label": "net.summyt.anathema.update-check",
-                        "ProgramArguments": ["/Applications/Anathema.app/Contents/MacOS/Anathema", "--check-updates"],
-                        "AssociatedBundleIdentifiers": ["net.summyt.anathema"], "RunAtLoad": True, "StartInterval": 7200,
-                        "ProcessType": "Background", "LimitLoadToSessionType": "Aqua"})
-entry('Library/LaunchAgents', tarfile.DIRTYPE, 0o755)
-entry('Library/LaunchAgents/net.summyt.anathema.update-check.plist', tarfile.REGTYPE, 0o644, data=agent)
+entry('Library/LaunchDaemons', tarfile.DIRTYPE, 0o755)
+entry('Library/LaunchDaemons/net.summyt.anathema.updater.plist', tarfile.REGTYPE, 0o644, data=daemon.encode())
 entry('Library/Anathema/install.json', tarfile.REGTYPE, 0o644, data=(json.dumps(info, indent=2) + '\n').encode())
 # the helper trusts this over the Info.plist in /Applications, which admins can edit
 with open(os.path.join(app, 'Contents/Info.plist'), 'rb') as f:
@@ -127,7 +112,7 @@ entry('Library/Anathema/app-version', tarfile.REGTYPE, 0o600, data=(version + '\
 entry('Library/Anathema/anathema-update-helper', tarfile.REGTYPE, 0o755,
       data=open(os.path.join(app, 'Contents/MacOS/anathema-update-helper'), 'rb').read())
 entry('Library/Anathema/anathema-driver', tarfile.REGTYPE, 0o755, data=open(os.path.join(app, 'Contents/MacOS/anathema-driver'), 'rb').read())
-entry('System/Library/LaunchDaemons/net.summyt.anathema.driver.plist', tarfile.REGTYPE, 0o644, data=open(driver_plist, 'rb').read())
+entry('Library/LaunchDaemons/net.summyt.anathema.driver.plist', tarfile.REGTYPE, 0o644, data=open(driver_plist, 'rb').read())
 for d in ('usr/local', 'usr/local/bin'):
     entry(d, tarfile.DIRTYPE, 0o755)
 ti = tarfile.TarInfo('usr/local/bin/anathema-driver'); ti.type = tarfile.SYMTYPE; ti.linkname = '/Library/Anathema/anathema-driver'; ti.mtime = now

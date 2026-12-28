@@ -6,7 +6,7 @@
 	<string>com.anathema.bootfix</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Library/Anathema/anathema-bootfix</string>
+		<string>/usr/local/sbin/anathema-bootfix</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

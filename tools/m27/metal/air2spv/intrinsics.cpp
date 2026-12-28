@@ -68,48 +68,28 @@ Id Translator::call(CallInst *ci)
 		case Intrinsic::umax: return ext(UMax, {arg(0), arg(1)});
 		case Intrinsic::abs: return ext(SAbs, {arg(0)});
 		case Intrinsic::ctpop: return bitCount(arg(0), t);
+		case Intrinsic::usub_sat: // max(x, y) - y
+			return b.op(spv::OpISub, mapType(t), {ext(UMax, {arg(0), arg(1)}), arg(1)});
+		case Intrinsic::fshl: { // the high half of x:y shifted left by z % 32
+			if (t->getScalarSizeInBits() != 32)
+				throw Unsupported("LLVM intrinsic " + n);
+			Id ty = mapType(t), c31 = splatConst(b, b.cU32(31), ty, t);
+			Id k = b.op(spv::OpBitwiseAnd, ty, {arg(2), c31});
+			// y goes right in two steps: SPIR-V leaves a shift by 32 undefined
+			Id low = b.op(spv::OpShiftRightLogical, ty, {b.op(spv::OpShiftRightLogical, ty, {arg(1), splatConst(b, b.cU32(1), ty, t)}), b.op(spv::OpISub, ty, {c31, k})});
+			return b.op(spv::OpBitwiseOr, ty, {b.op(spv::OpShiftLeftLogical, ty, {arg(0), k}), low});
+		}
 		case Intrinsic::bitreverse: return b.op(spv::OpBitReverse, mapType(t), {arg(0)});
-		case Intrinsic::fshl: case Intrinsic::fshr: { // (a:b) shifted, the upper or the lower half kept
-			const unsigned w = t->getScalarSizeInBits();
-			const bool left = ci->getIntrinsicID() == Intrinsic::fshl;
-			Id ty = mapType(t), bits = b.cInt(mapType(t->getScalarType()), w), mask = b.cInt(mapType(t->getScalarType()), w - 1);
-			if (auto *vt = dyn_cast<FixedVectorType>(t)) {
-				bits = b.cComposite(ty, std::vector<Id>(vt->getNumElements(), bits));
-				mask = b.cComposite(ty, std::vector<Id>(vt->getNumElements(), mask));
-			}
-			Id n = b.op(spv::OpBitwiseAnd, ty, {arg(2), mask}), one = b.op(spv::OpISub, ty, {bits, mask});
-			// the other half moves by w - n: in two steps, for a shift by w is undefined
-			Id rest = b.op(spv::OpISub, ty, {mask, n});
-			Id hi = left ? b.op(spv::OpShiftLeftLogical, ty, {arg(0), n})
-			             : b.op(spv::OpShiftLeftLogical, ty, {b.op(spv::OpShiftLeftLogical, ty, {arg(0), one}), rest});
-			Id lo = left ? b.op(spv::OpShiftRightLogical, ty, {b.op(spv::OpShiftRightLogical, ty, {arg(1), one}), rest})
-			             : b.op(spv::OpShiftRightLogical, ty, {arg(1), n});
-			return b.op(spv::OpBitwiseOr, ty, {hi, lo});
-		}
-		case Intrinsic::uadd_sat: // the compiler makes these of "a > b ? a - b : 0" and the like
-			return b.op(spv::OpIAdd, mapType(t), {ext(UMin, {arg(0), b.op(spv::OpNot, mapType(t), {arg(1)})}), arg(1)});
-		case Intrinsic::usub_sat: return b.op(spv::OpISub, mapType(t), {ext(UMax, {arg(0), arg(1)}), arg(1)});
-		case Intrinsic::sadd_sat: case Intrinsic::ssub_sat: { // the first operand is brought where the sum still fits
-			const bool add = ci->getIntrinsicID() == Intrinsic::sadd_sat;
-			const unsigned w = t->getScalarSizeInBits();
-			Id ty = mapType(t), x = arg(0), y = arg(1), zero = b.cNull(ty);
-			Id top = splatConst(b, b.cInt(b.tInt(w), (1ull << (w - 1)) - 1), ty, t), low = splatConst(b, b.cInt(b.tInt(w), 1ull << (w - 1)), ty, t);
-			const spv::Op there = add ? spv::OpIAdd : spv::OpISub, back = add ? spv::OpISub : spv::OpIAdd;
-			Id neg = b.op(spv::OpSLessThan, mapType(CmpInst::makeCmpResultType(t)), {y, zero});
-			Id upper = ext(SMin, {x, b.op(back, ty, {top, y})}), lower = ext(SMax, {x, b.op(back, ty, {low, y})});
-			return b.op(there, ty, {b.op(spv::OpSelect, ty, {neg, add ? lower : upper, add ? upper : lower}), y});
-		}
 		case Intrinsic::copysign: {
 			// |x| with y's sign bit
 			unsigned w = t->getScalarSizeInBits();
-			Type *ity = IntegerType::get(t->getContext(), w);
-			if (auto *vt = dyn_cast<FixedVectorType>(t)) ity = FixedVectorType::get(ity, vt->getNumElements());
-			Id it = mapType(ity);
+			Id it = b.tInt(w);
+			if (auto *vt = dyn_cast<FixedVectorType>(t)) it = b.tVec(it, vt->getNumElements());
 			Id sign = splatConst(b, b.cInt(b.tInt(w), 1ull << (w - 1)), it, t);
-			Id x = bitcast(arg(0), t, ity), y = bitcast(arg(1), t, ity);
+			Id x = b.op(spv::OpBitcast, it, {arg(0)}), y = b.op(spv::OpBitcast, it, {arg(1)});
 			Id r = b.op(spv::OpBitwiseOr, it, {b.op(spv::OpBitwiseAnd, it, {x, b.op(spv::OpNot, it, {sign})}),
 			                                  b.op(spv::OpBitwiseAnd, it, {y, sign})});
-			return bitcast(r, ity, t);
+			return b.op(spv::OpBitcast, mapType(t), {r});
 		}
 		case Intrinsic::memcpy: case Intrinsic::memmove: case Intrinsic::memset: {
 			auto *len = dyn_cast<ConstantInt>(ci->getArgOperand(2));
@@ -143,7 +123,7 @@ Id Translator::call(CallInst *ci)
 					fill = byte;
 			}
 			auto off = [&](Id base, unsigned as, uint64_t o) {
-				return wide(as) ? addOff(base, o) : b.op(spv::OpIAdd, tU32, {base, b.cU32((uint32_t)o)});
+				return wide(as) ? b.op(spv::OpIAdd, tU64, {base, b.cU64(o)}) : b.op(spv::OpIAdd, tU32, {base, b.cU32((uint32_t)o)});
 			};
 			// memmove of overlapping ranges: load everything first
 			std::vector<Id> loaded;

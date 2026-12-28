@@ -73,11 +73,9 @@ def make_gpt(path, size, parts, disk_guid=None):
         f.write(bytes(ent) + header(sectors - 1, 1, sectors - 33))
 
 
-def make_other_system(path, gib, known=None):
+def make_other_system(path, gib):
     """A drive somebody else's PC starts from: an EFI system partition with a boot loader file, a Linux partition with
-    data in it (ext4's magic number and random data in several places), and the rest free. The installer knows no
-    system by its loader EFI/other/loader.efi, so it sets up no start menu; `known` (--other-loader) is a program put
-    where Ubuntu has its loader, for the start menu."""
+    data in it (ext4's magic number and random data in several places), and the rest free."""
     size = gib << 30
     esp = (2048, 2048 + (300 << 20) // 512 - 1)
     root = (esp[1] + 1, esp[1] + (16 << 30) // 512)
@@ -88,9 +86,6 @@ def make_other_system(path, gib, known=None):
     note = Path(str(path) + ".note")
     note.write_bytes(os.urandom(150000))
     subprocess.run(["mcopy", "-i", fat, str(note), "::EFI/other/loader.efi"], check=True, env=ENV)
-    if known:
-        subprocess.run(["mmd", "-i", fat, "::EFI/ubuntu"], check=True, env=ENV)
-        subprocess.run(["mcopy", "-i", fat, str(known), "::EFI/ubuntu/shimx64.efi"], check=True, env=ENV)
     note.unlink()
     with open(path, "r+b") as f:
         f.seek(root[0] * 512 + 1080)
@@ -217,7 +212,7 @@ class Run:
         self.stick = self.out / f"{name}-stick.img"
         shutil.copyfile(a.image, self.stick)
         line = self.out / "cmdline.txt"
-        line.write_text(f"anathema.debug=7000,{self.token} anathema.strict\r\n")
+        line.write_text(f"anathema.debug=7000,{self.token}\r\n")
         subprocess.run(["mcopy", "-o", "-i", f"{self.stick}@@1048576", str(line), "::anathema/cmdline.txt"], check=True, env=ENV)
         line.unlink()
         disks = ["-drive", f"if=none,id=stick,format=raw,file={self.stick}", "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0"]
@@ -282,7 +277,8 @@ class Run:
 
     def account(self, password):
         d = self.d
-        e2e.region_page(d, "New York")
+        d.wait(test=lambda s: s["ui"]["screen"] == "Region")
+        d.click("Next")
         d.wait(test=lambda s: s["ui"]["screen"] == "Account")
         d.click("Full name"); d.type("Ada Lovelace")
         d.click("Password"); d.type(password)
@@ -305,7 +301,7 @@ def region_tick(d, word):
 def beside(a):
     out = a.out
     other, bystander = out / "other.raw", out / "bystander.raw"
-    parts = make_other_system(other, a.size_gib, a.other_loader)
+    parts = make_other_system(other, a.size_gib)
     e2e.make_bystander(bystander, a.size_gib)
     before = {"sector0": sha_range(other, 0, 0), "parts": [sha_range(other, *p) for p in parts], "table": read_table(other),
               "bystander": digest_whole(bystander), "whole": digest_whole(other)}
@@ -331,11 +327,6 @@ def beside(a):
         run.shot("disk-beside-chosen")
         d.click("Install…")
         time.sleep(2.8)
-        if d.state()["ui"].get("dialog") == "Which":      # a system the installer knows: it stays the one that starts first
-            run.shot("which-first")
-            result["which_first"] = [w["label"] for w in d.widgets()][-4:]
-            d.click("Continue")
-            time.sleep(2.8)
         run.shot("beside-confirm")
         asked = d.state()["ui"].get("dialog_drive") or {}
         if asked.get("serial") != "OTHEROS000001" or asked.get("replaces_partition") is not None:
@@ -639,7 +630,6 @@ def main():
     ap.add_argument("disk", nargs="?", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--license-sha256", required=True)
-    ap.add_argument("--other-loader", type=Path, help="beside: an EFI program that stands where Ubuntu has its loader, so that the installer finds another system")
     ap.add_argument("--size-gib", type=int, default=150)
     ap.add_argument("--mem", type=int, default=6144)
     ap.add_argument("--smp", type=int, default=4)

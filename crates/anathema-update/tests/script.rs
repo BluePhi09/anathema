@@ -38,7 +38,7 @@ fn release_script_output_verifies_with_the_library() {
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/system-update.sh");
     let out = Command::new("bash")
         .arg(&script)
-        .args(["--private", "--notes"]).arg(p("notes.txt"))
+        .args(["--notes"]).arg(p("notes.txt"))
         .args(["--min-from", "0.3.1", "0.4.0"])
         .arg(p("out")).arg(p("key.pem"))
         .arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display()))
@@ -69,8 +69,7 @@ fn release_script_output_verifies_with_the_library() {
     // a loader for systems whose update helper may not know where the loader is (before 0.1.1) is refused: 0.1.3, the
     // floor for every boot file, covers it
     for extra in [&[][..], &["--min-from", "0.1.0"][..], &["--min-from", "0.1.1"][..]] {
-        let out = Command::new("bash").arg(&script).arg("--private").args(extra).arg("0.4.0").arg(p("o3")).arg(p("key.pem")).arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display()))
-            .arg(format!("{}=esp:anathema/xkc.bin:kexts", p("xkc.bin").display())).output().unwrap();
+        let out = Command::new("bash").arg(&script).args(extra).arg("0.4.0").arg(p("o3")).arg(p("key.pem")).arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display())).output().unwrap();
         if extra.is_empty() {
             // left out: the script fills 0.1.3 in
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -200,9 +199,8 @@ fn system_release_script_records_a_macos_build() {
     std::fs::write(p("xkc.bin"), b"k").unwrap();
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/system-update.sh");
     let run = |extra: &[&str], out: &str| {
-        Command::new("bash").arg(&script).arg("--private").args(extra).arg("0.4.0").arg(p(out)).arg(&key)
-            .arg(format!("{}=esp:anathema/xkc.bin:kexts", p("xkc.bin").display()))
-            .arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", key.display())).output().unwrap()
+        Command::new("bash").arg(&script).args(extra).arg("0.4.0").arg(p(out)).arg(&key)
+            .arg(format!("{}=esp:anathema/xkc.bin:kexts", p("xkc.bin").display())).output().unwrap()
     };
     let out = run(&["--macos-version", "27.3", "--macos-build", "26C62"], "out");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -225,20 +223,11 @@ fn boot_files_are_only_for_installs_that_can_start_them() {
     let t = tempfile::tempdir().unwrap();
     let p = |n: &str| t.path().join(n);
     let (key, _) = throwaway_key(t.path());
-    std::fs::write(p("f"), listed_kc(b"x")).unwrap();
-    std::fs::write(p("g"), b"y").unwrap();
+    std::fs::write(p("f"), b"x").unwrap();
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/system-update.sh");
     let min_from = |extra: &[&str], version: &str, target: &str| -> Result<Option<String>, String> {
-        let mut c = Command::new("bash");
-        let _ = std::fs::remove_dir_all(p("out"));
-        c.arg(&script).arg("--private").args(extra).arg(version).arg(p("out")).arg(&key).arg(format!("{}={target}", p("f").display()));
-        // the loader and the kext collection only go together
-        for (one, other) in [("BOOTX64", "esp:anathema/xkc.bin:kexts"), ("xkc", "esp:EFI/BOOT/BOOTX64.EFI:loader")] {
-            if target.contains(one) && !target.ends_with("alone") {
-                c.arg(format!("{}={other}", p("g").display()));
-            }
-        }
-        let o = c.output().unwrap();
+        let o = Command::new("bash").arg(&script).args(extra).arg(version).arg(p("out")).arg(&key)
+            .arg(format!("{}={target}", p("f").display())).output().unwrap();
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).into_owned());
         }
@@ -255,349 +244,18 @@ fn boot_files_are_only_for_installs_that_can_start_them() {
     // written another way the name can't slip past the floor: the script takes it for a boot file, the updater refuses it
     assert!(min_from(&[], "0.1.2", "esp:anathema/XCP3.BIN").unwrap_err().contains("no install could take"));
     // what the released installers write into an installation: 0.1.0 and 0.1.1 both "0.1.0"
-    // (a version far ahead, so that this holds with every SYSTEM_VERSION to come)
-    min_from(&[], "0.99.0", "esp:anathema/xkc.bin:kexts").unwrap();
+    min_from(&[], "0.1.4", "esp:anathema/xkc.bin:kexts").unwrap();
     let m = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
     for old in ["0.1.0", "0.1.2"] {
         assert!(manifest::check_applies(&m, old).unwrap_err().contains("needs 0.1.3 or newer"), "{old}");
     }
     assert_eq!(manifest::check_applies(&m, "0.1.3"), Ok(()));
-    let system = anathema_rootapply::SYSTEM_VERSION;
-    let (front, last) = system.rsplit_once('.').unwrap();
-    min_from(&[], &format!("{front}.{}", last.parse::<u32>().unwrap() + 1), "esp:anathema/xkc.bin:kexts").unwrap();
-    let next = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest::check_applies(&next, system), Ok(()), "a new installation gets the next update");
+    assert_eq!(manifest::check_applies(&m, anathema_rootapply::SYSTEM_VERSION), Ok(()), "a new installation gets the next update");
     // without a collection: 0.1.2 would call itself 0.1.4 after it, and the next collection would not start there
     let args = "esp:anathema/xargs.txt:boot-args";
     assert_eq!(min_from(&[], "0.1.4", args), Ok(Some("0.1.3".into())));
     assert!(min_from(&["--min-from", "0.1.0"], "0.1.4", args).unwrap_err().contains("needs 0.1.3 or newer"));
     assert_eq!(min_from(&[], "0.1.2", args), Ok(None));
-    for target in ["esp:EFI/BOOT/BOOTX64.EFI:alone", "esp:anathema/xkc.bin:alone"] {
-        assert!(min_from(&[], "0.2.1", target).unwrap_err().contains("only change together"), "{target}");
-    }
-
-    // with the whole system the list of system programs comes along, for installs that have none
-    let list = p("list.json");
-    std::fs::write(&list, r#"{"format":1,"version":"0.2.1","files":[{"path":"/bin/x","old":[],"new":"00"}]}"#).unwrap();
-    started_with(t.path(), &list, &p("f"), b"y");
-    let system = ["--system", list.to_str().unwrap(), "--started", p("started.json").to_str().unwrap().to_string().leak(), "--macos-version", "27.3", "--macos-build", "26C62"];
-    let kc = "esp:anathema/xkc.bin:kexts";
-    assert_eq!(min_from(&system, "0.2.1", kc), Ok(Some("0.1.2".into())));
-    assert_eq!(std::fs::read(p("out/parts.json")).unwrap(), std::fs::read(&list).unwrap());
-    fn with<'a>(a: &[&'a str], more: &[&'a str]) -> Vec<&'a str> {
-        [a, more].concat()
-    }
-    assert!(min_from(&with(&system, &["--min-from", "0.1.1"]), "0.2.1", kc).unwrap_err().contains("needs 0.1.2 or newer"));
-    // read from an installation of 0.1.0 as well
-    let read = std::fs::read_to_string(p("started.json")).unwrap();
-    std::fs::write(p("started.json"), read.replace(r#""from":"0.1.2""#, r#""from":"0.1.0""#)).unwrap();
-    assert_eq!(min_from(&system, "0.2.1", kc), Ok(Some("0.1.0".into())));
-    std::fs::write(p("started.json"), read).unwrap();
-    assert!(min_from(&with(&system, &["--programs", "a", "b"]), "0.2.1", kc).is_err());
-    assert!(min_from(&system, "0.2.2", kc).unwrap_err().contains("not a list for version 0.2.2"));
-    assert!(min_from(&system[..4], "0.2.1", kc).unwrap_err().contains("--macos-build"));
-    assert!(min_from(&system, "0.2.1", "esp:anathema/xkernel:kernel").unwrap_err().contains("needs a kext collection"));
-
-    // 0.1.2 to 0.1.3: this way and no other
-    std::fs::write(&list, r#"{"format":1,"version":"0.1.3","files":[{"path":"/bin/x","old":[],"new":"00"}]}"#).unwrap();
-    started_with(t.path(), &list, &p("f"), b"y");
-    let low = ["--min-from", "0.1.2"];
-    assert_eq!(min_from(&with(&system, &low), "0.1.3", kc), Ok(Some("0.1.2".into())));
-    let m = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest::check_applies(&m, "0.1.2"), Ok(()));
-    assert!(manifest::check_applies(&m, "0.1.0").is_err());
-    let macos = ["--macos-version", "27.3", "--macos-build", "26C62"];
-    let unstarted = with(&with(&system[..2], &macos), &low);
-    assert!(min_from(&unstarted, "0.1.3", kc).unwrap_err().contains("--system needs --started"));
-    // a program was packed: the script itself has to say no
-    std::fs::write(p("pack"), "#!/bin/sh\necho x > \"$3\"\n").unwrap();
-    std::fs::set_permissions(p("pack"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    std::env::set_var("PACK_PROGRAMS", p("pack"));
-    for (extra, target) in [(&[][..], kc), (&[], "esp:anathema/xkernel:kernel"), (&[], "esp:anathema/xargs.txt:boot-args"), (&["--programs", "a", "b"], kc)] {
-        let e = min_from(&with(extra, &low), "0.1.3", target).unwrap_err();
-        assert!(e.contains("needs 0.1.3 or newer"), "{extra:?} {target}: {e}");
-    }
-}
-
-/// The kit of a whole system: checked against the list, and the kext collection is named but never handed out.
-#[cfg(unix)]
-#[test]
-fn a_kit_goes_out_without_the_kext_collection() {
-    if openssl_major().is_none_or(|m| m < 3) {
-        eprintln!("skipped: needs OpenSSL 3 or newer");
-        return;
-    }
-    let t = tempfile::tempdir().unwrap();
-    let p = |n: &str| t.path().join(n);
-    let (key, _) = throwaway_key(t.path());
-    std::fs::write(p("xkc.bin"), listed_kc(b"apple's kexts")).unwrap();
-    std::fs::write(p("BOOTX64.EFI"), b"MZ our loader").unwrap();
-    let script = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/anathema-rootapply/data/init_featureflags.sh")).unwrap();
-    let made = sha_hex(b"Apple's program, translated");
-    let list = &r#"{"format":1,"version":"0.1.3","files":[{"path":"/bin/x.real","old":[],"new":"MADE"},{"path":"/c/cache","old":[],"new":"00"},{"path":"/l/b.plist","old":[],"new":"00"},{"path":"/usr/libexec/init_featureflags","old":[],"new":"00"},{"path":"/l/ws.plist","old":[],"new":"00"},{"path":"/l/gone","old":["11"]}]}"#.replace("MADE", &made);
-    std::fs::write(p("parts.json"), &list).unwrap();
-    let recipe = serde_json::json!({"format":1,"source":"https://swcdn.apple.com/a/InstallAssistant.pkg","spare":1000,"download":50,
-        "translate":{"bin/x":70},"place":{"bin/x":"bin/x.real"},"minutes":45,"patch":{"/c/cache":[{"at":1,"new":"ff"}]},"insert":{"/l/ws.plist":[{"at":1,"new":"61"}]},"copy":{"/l/b.plist":"/l/a.plist"}});
-    let index = format!("anathema file index 1\nbuild 26C62\nchunks 2\n0\t12\t9\t16\t0\t{0}\n1\t40\t9\t16\t16\t{0}\t77\t9\nfiles 2\n0\t30\t{0}\tbin/x\n30\t5\t{1}\tbin/other\n", "0".repeat(64), sha_hex(b"Apple's own"));
-    let sums = |kit: &std::collections::BTreeMap<&str, Vec<u8>>| {
-        let loader = std::iter::once(("BOOTX64.EFI", sha_hex(b"MZ our loader")));
-        let l: String = kit.iter().map(|(n, d)| (*n, sha_hex(d))).chain(loader).map(|(n, h)| format!("{h}  {n}\n")).collect();
-        std::fs::write(p("sums"), l).unwrap();
-    };
-    let kit = |change: &dyn Fn(&mut std::collections::BTreeMap<&str, Vec<u8>>)| {
-        let mut files = std::collections::BTreeMap::from([("bin/anathema-core", b"core".to_vec()), ("bin/m27aot", b"aot".to_vec()), ("trustcache.bin", program_list()),
-            ("files/usr/libexec/init_featureflags", script.clone()), ("files.txt", index.clone().into_bytes()), ("recipe.json", recipe.to_string().into_bytes())]);
-        change(&mut files);
-        sums(&files);
-        let mut b = tar::Builder::new(std::fs::File::create(p("made.tar")).unwrap());
-        for (n, data) in files {
-            let mut h = tar::Header::new_gnu();
-            h.set_size(data.len() as u64);
-            h.set_mode(0o755);
-            b.append_data(&mut h, n, &data[..]).unwrap();
-        }
-        b.finish().unwrap();
-    };
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/system-update.sh");
-    let run = |with_list: bool| -> Result<serde_json::Value, String> {
-        let mut c = Command::new("bash");
-        c.arg(&script).args(["--macos-version", "27.3", "--macos-build", "26C62", "--sums"]).arg(p("sums")).arg("--kit").arg(p("made.tar"));
-        if with_list {
-            started_with(t.path(), &p("parts.json"), &p("xkc.bin"), b"MZ our loader");
-            c.arg("--system").arg(p("parts.json")).arg("--started").arg(p("started.json"));
-        }
-        let o = c.arg("0.1.3").arg(p("out")).arg(&key).arg(format!("{}=esp:anathema/xkc.bin:kexts", p("xkc.bin").display()))
-            .arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display())).output().unwrap();
-        if !o.status.success() {
-            return Err(String::from_utf8_lossy(&o.stderr).into_owned());
-        }
-        let b = std::fs::read(p("out/manifest.json")).unwrap();
-        manifest::parse(&b).unwrap();
-        Ok(serde_json::from_slice(&b).unwrap())
-    };
-    // the Metal layer belongs to the collection
-    let mark = "0123456789abcdef";
-    let lib = format!("/System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents/Resources/Vulkan/lib/libvulkan_lvp.dylib");
-    std::fs::write(p("xkc.bin"), listed_kc(format!("kexts /System/Library/Extensions/AnathemaMetal-{mark}.bundle/Contents/MacOS/AnathemaMetalGate").as_bytes())).unwrap();
-    kit(&|_| ());
-    let e = run(true).unwrap_err();
-    assert!(e.contains("wants the Metal layer 0123456789abcdef, the update brings none"), "{e}");
-    let with: serde_json::Value = serde_json::from_str(&list).unwrap();
-    let with = |sha: String| {
-        let mut l = with.clone();
-        l["layer"] = serde_json::json!({"mark": mark, "files": [{"path": lib, "sha256": sha, "mode": 0o755}]});
-        std::fs::write(p("parts.json"), l.to_string()).unwrap();
-    };
-    with(sha_hex(b"driver"));
-    assert!(run(true).unwrap_err().contains("are not those of the list"));
-    // any licence may come along, but nothing that is no text
-    kit(&|f| drop(f.insert("layer/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/LICENSES/x", b"\0".to_vec())));
-    assert!(run(true).unwrap_err().contains("is not a text"));
-    kit(&|f| drop(f.insert("layer/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_lvp.dylib", b"driver".to_vec())));
-    run(true).unwrap();
-    std::fs::write(p("xkc.bin"), listed_kc(b"apple's kexts")).unwrap();
-    assert!(run(true).unwrap_err().contains("wants the Metal layer none"));
-    std::fs::write(p("parts.json"), &list).unwrap();
-    // left there by a run without a kit
-    std::fs::create_dir_all(p("out")).unwrap();
-    std::fs::write(p("out/xkc.bin"), b"apple's kexts").unwrap();
-    kit(&|_| ());
-    let m = run(true).unwrap();
-    assert!(!p("out/xkc.bin").exists(), "Apple's kexts would be uploaded");
-    let kc = m["files"].as_array().unwrap().iter().find(|f| f["target"] == "esp:anathema/xkc.bin").unwrap();
-    assert_eq!((kc["size"].as_u64(), kc["sha256"].as_str().map(str::len)), (Some(listed_kc(b"apple's kexts").len() as u64), Some(64)));
-    assert!(m["files"].as_array().unwrap().iter().any(|f| f["target"] == manifest::KIT_TARGET));
-    assert_eq!(std::fs::read(p("out/kit.tar")).unwrap(), std::fs::read(p("made.tar")).unwrap());
-    assert_eq!(m["prepare"], serde_json::json!({"download":50,"room":1100,"minutes":45}));
-
-    assert!(run(false).unwrap_err().contains("--kit goes with --system"));
-    let refused = |why: &str, change: &dyn Fn(&mut std::collections::BTreeMap<&str, Vec<u8>>)| {
-        kit(change);
-        let e = run(true).unwrap_err();
-        assert!(e.contains(why), "{why}: {e}");
-    };
-    refused("holds Apple's kexts", &|f| drop(f.insert("keep/xkc.bin", b"x".to_vec())));
-    refused("nothing in the kit makes /usr/libexec/init_featureflags", &|f| drop(f.remove("files/usr/libexec/init_featureflags")));
-    refused("no bin/m27aot in the kit", &|f| drop(f.remove("bin/m27aot")));
-    refused("names a home folder: /Users/someone/", &|f| drop(f.insert("bin/m27aot", b"\0/Users/someone/src/a.rs\0".to_vec())));
-    refused("not from Apple", &|f| drop(f.insert("recipe.json", recipe.to_string().replace("swcdn.apple.com", "10.0.2.2").into_bytes())));
-    refused("does not know bin/x", &|f| drop(f.insert("files.txt", index.replace("bin/x", "bin/y").into_bytes())));
-
-    // nothing but our own work. The first is how it nearly went out: a finished program, because the kit had no way to make it
-    let unmade = recipe.to_string().replace(r#""place":{"bin/x":"bin/x.real"},"#, "");
-    refused("files/bin/x.real in the kit is not on the list", &|f| {
-        f.insert("recipe.json", unmade.clone().into_bytes());
-        f.insert("files/bin/x.real", b"Apple's program, translated".to_vec());
-    });
-    refused("nothing in the kit makes /bin/x.real", &|f| drop(f.insert("recipe.json", unmade.clone().into_bytes())));
-    // under a name of ours, with a hash in the build's list
-    let kext = "assets/AnathemaFB.kext/Contents/MacOS/AnathemaFB";
-    kit(&|f| drop(f.insert(kext, b"our driver".to_vec())));
-    run(true).unwrap();
-    refused("is a file of Apple's", &|f| drop(f.insert(kext, b"Apple's program, translated".to_vec())));
-    refused("is a file of Apple's", &|f| drop(f.insert(kext, b"Apple's own".to_vec())));
-    refused("is Apple's com.apple.thing", &|f| drop(f.insert(kext, signed("com.apple.thing"))));
-    refused("is Apple's com.apple.thing", &|f| drop(f.insert(kext, universal(signed("com.apple.thing")))));
-    kit(&|f| drop(f.insert(kext, signed("net.summyt.thing"))));
-    run(true).unwrap();
-    refused("is not crates/anathema-rootapply/data/init_featureflags.sh of this checkout", &|f| drop(f.insert("files/usr/libexec/init_featureflags", b"#!/bin/sh".to_vec())));
-    refused("is not a list of programs", &|f| f.get_mut("trustcache.bin").unwrap().extend(b"more"));
-    refused("is not a file index", &|f| f.get_mut("files.txt").unwrap().extend(b"more\n"));
-    refused("too long to be ours", &|f| drop(f.insert("recipe.json", recipe.to_string().replace(r#""new":"ff""#, &format!(r#""new":"{}""#, "ff".repeat(2000))).into_bytes())));
-    refused("holds more than a recipe", &|f| drop(f.insert("recipe.json", recipe.to_string().replace(r#""minutes":45"#, r#""more":"x""#).into_bytes())));
-    // a file that nobody built
-    kit(&|_| ());
-    let l = std::fs::read_to_string(p("sums")).unwrap();
-    std::fs::write(p("sums"), l.lines().filter(|l| !l.ends_with("m27aot")).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-    assert!(run(true).unwrap_err().contains("is not what the build of tools/m27/aot made"));
-    std::fs::write(p("sums"), l.lines().filter(|l| !l.ends_with("BOOTX64.EFI")).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-    assert!(run(true).unwrap_err().contains("where does it come from?"));
-    std::fs::write(p("sums"), l).unwrap();
-    std::fs::write(p("out/programs.tar"), b"of an earlier run").unwrap();
-    assert!(run(true).unwrap_err().contains("is not part of this release"));
-}
-
-/// The list of system programs as anathema-media writes it, with none in it.
-fn program_list() -> Vec<u8> {
-    let mut b = b"ANTC\x01\0\0\0".to_vec();
-    b.resize(32, 0);
-    let sha = sha_hex(&b);
-    b.extend((0..32).map(|i| u8::from_str_radix(&sha[i * 2..i * 2 + 2], 16).unwrap()));
-    b
-}
-
-/// A kext collection with a list of system programs (none) in the place for it.
-fn listed_kc(kexts: &[u8]) -> Vec<u8> {
-    let l = program_list();
-    let n = (l.len() as u32).to_le_bytes();
-    [kexts, b"AnathemaTCSlot1\0", &n, &n, &l].concat()
-}
-
-/// `started.json` as started-set.py writes it for an installation that is just this release; the list gets its boot files.
-fn started_with(dir: &std::path::Path, list: &std::path::Path, kc: &std::path::Path, loader: &[u8]) {
-    let mut l: serde_json::Value = serde_json::from_slice(&std::fs::read(list).unwrap()).unwrap();
-    let mut before = serde_json::json!({});
-    for f in ["EFI/BOOT/BOOTX64.EFI", "anathema/xcp.bin", "anathema/xcp2.bin", "anathema/xcp3.bin", "anathema/xmark.bin", "anathema/xkernel"] {
-        before[f] = sha_hex(f.as_bytes()).into();
-    }
-    let mut boot = before.clone();
-    boot["EFI/BOOT/BOOTX64.EFI"] = sha_hex(loader).into();
-    l["boot"] = boot.clone();
-    std::fs::write(list, l.to_string()).unwrap();
-    let mut bare = std::fs::read(kc).unwrap();
-    let at = bare.windows(16).position(|w| w == b"AnathemaTCSlot1\0").unwrap();
-    bare[at + 20..].fill(0);
-    let files: serde_json::Map<String, serde_json::Value> = l["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().into(), serde_json::json!([f["new"], f["mode"].as_u64().unwrap_or(0), false, f["was"]]))).collect();
-    let layer: serde_json::Map<String, serde_json::Value> = l["layer"]["files"].as_array().into_iter().flatten().map(|f| (f["path"].as_str().unwrap().into(), f["sha256"].clone())).collect();
-    let s = serde_json::json!({"from": "0.1.2", "files": files, "boot": boot, "boot_before": before, "collection": sha_hex(&bare), "programs": [], "layer": layer});
-    std::fs::write(dir.join("started.json"), s.to_string()).unwrap();
-}
-
-/// A set out of two builds: each file is fine by itself, and the system never started with them. On 2026-12-24 the list,
-/// the cache and xcp3.bin of one were a test image's and the programs main's, and every start ended in a restart.
-#[cfg(unix)]
-#[test]
-fn a_set_from_two_installations_never_goes_out() {
-    let t = tempfile::tempdir().unwrap();
-    let p = |n: &str| t.path().join(n);
-    let list = r#"{"format":1,"version":"0.1.3","files":[{"path":"/bin/x","old":[],"new":"01"},{"path":"/bin/gone","old":["11"]}]}"#;
-    let check = |change: &dyn Fn(&mut serde_json::Value, &mut serde_json::Value), kc: &[u8], more: &[(&str, &[u8])]| {
-        std::fs::write(p("list"), list).unwrap();
-        std::fs::write(p("kc"), listed_kc(b"kexts")).unwrap();
-        started_with(t.path(), &p("list"), &p("kc"), b"loader");
-        let read = |n: &str| serde_json::from_slice::<serde_json::Value>(&std::fs::read(p(n)).unwrap()).unwrap();
-        let (mut l, mut s) = (read("list"), read("started.json"));
-        change(&mut l, &mut s);
-        std::fs::write(p("list"), l.to_string()).unwrap();
-        std::fs::write(p("started.json"), s.to_string()).unwrap();
-        std::fs::write(p("kc"), kc).unwrap();
-        let mut c = Command::new("python3");
-        c.arg("-I").arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/check-started.py")).args([p("started.json"), p("list"), p("kc")]);
-        for (i, (to, data)) in more.iter().enumerate() {
-            std::fs::write(p(&i.to_string()), data).unwrap();
-            c.arg(format!("{to}={}", p(&i.to_string()).display()));
-        }
-        let o = c.output().unwrap();
-        (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
-    };
-    let kc = listed_kc(b"kexts");
-    let loader = ("EFI/BOOT/BOOTX64.EFI", &b"loader"[..]);
-    let (ok, said) = check(&|_, _| (), &kc, &[loader]);
-    assert!(ok, "{said}");
-    let refused = |why: &str, r: (bool, String)| assert!(!r.0 && r.1.contains(why), "{why}: {}", r.1);
-    refused("xcp3.bin is not the installation's", check(&|_, _| (), &kc, &[loader, ("anathema/xcp3.bin", b"a test image's")]));
-    refused("xcp3.bin is missing", check(&|l, s| (l["boot"]["anathema/xcp3.bin"], s["boot"]["anathema/xcp3.bin"]) = ("22".into(), "22".into()), &kc, &[loader]));
-    refused("BOOTX64.EFI is missing", check(&|_, _| (), &kc, &[]));
-    refused("does not name the installation's boot files", check(&|l, _| drop(l.as_object_mut().unwrap().remove("boot")), &kc, &[loader]));
-    refused("collection is not the installation's", check(&|_, _| (), &listed_kc(b"other kexts"), &[loader]));
-    refused("lacks 1 programs", check(&|_, s| s["programs"] = serde_json::json!(["ab"]), &kc, &[loader]));
-    refused("/bin/x is not the installation's", check(&|l, _| l["files"][0]["new"] = "02".into(), &kc, &[loader]));
-    // launchd refuses a program without x
-    refused("/bin/x has mode 644 in the list and 0 in", check(&|l, _| l["files"][0]["mode"] = 0o644.into(), &kc, &[loader]));
-    refused("/bin/x: is it on the list of system programs", check(&|l, _| l["files"][0]["own"] = true.into(), &kc, &[loader]));
-    refused("/bin/gone is another one in the installation and not in the list", check(&|l, _| drop(l["files"].as_array_mut().unwrap().pop()), &kc, &[loader]));
-    refused("/v/x of the Metal layer is not", check(&|_, s| s["layer"]["/v/x"] = "02".into(), &kc, &[loader]));
-    refused("/v/x of the Metal layer is not", check(&|l, _| l["layer"] = serde_json::json!({"files": [{"path": "/v/x", "sha256": "02"}]}), &kc, &[loader]));
-    refused("/bin/x is in the list and is no change", check(&|_, s| drop(s["files"].as_object_mut().unwrap().remove("/bin/x")), &kc, &[loader]));
-}
-
-/// A thin program that is nothing but a signature with this identifier.
-fn signed(id: &str) -> Vec<u8> {
-    let mut b = thin(X86_64);
-    b[16] = 1;
-    for n in [0x1d_u32, 16, 48, 0] {
-        b.extend_from_slice(&n.to_le_bytes());
-    }
-    for n in [0xfade_0cc0_u32, 0, 1, 0, 20, 0xfade_0c02, 0, 0, 0, 0, 24] {
-        b.extend_from_slice(&n.to_be_bytes());
-    }
-    b.extend_from_slice(id.as_bytes());
-    b.push(0);
-    b
-}
-
-fn universal(one: Vec<u8>) -> Vec<u8> {
-    let mut b: Vec<u8> = [0xcafe_babe_u32, 1, X86_64, 3, 28, one.len() as u32, 0].iter().flat_map(|n| n.to_be_bytes()).collect();
-    b.extend(one);
-    b
-}
-
-/// Without --private no kext collection, kernel or program of Apple's gets into the folder to upload.
-#[cfg(unix)]
-#[test]
-fn apples_code_never_goes_out() {
-    if openssl_major().is_none_or(|m| m < 3) {
-        eprintln!("skipped: needs OpenSSL 3 or newer");
-        return;
-    }
-    let t = tempfile::tempdir().unwrap();
-    let p = |n: &str| t.path().join(n);
-    let (key, _) = throwaway_key(t.path());
-    std::fs::write(p("f"), b"x").unwrap();
-    std::fs::write(p("macho"), thin(X86_64)).unwrap();
-    std::fs::write(p("list.json"), r#"{"format":1,"version":"0.3.0","files":[{"path":"/bin/x","old":[],"new":"00"}]}"#).unwrap();
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/system-update.sh");
-    let run = |extra: &[&str], files: &[(&str, &str)]| {
-        let _ = std::fs::remove_dir_all(p("out"));
-        let mut c = Command::new("bash");
-        c.current_dir(t.path()).arg(&script).args(extra).args(["0.3.0", "out"]).arg(&key);
-        let o = c.args(files.iter().map(|(f, to)| format!("{f}=esp:{to}"))).output().unwrap();
-        let left = std::fs::read_dir(p("out")).map_or(0, |d| d.count());
-        (o.status.success(), String::from_utf8_lossy(if o.status.success() { &o.stdout } else { &o.stderr }).into_owned(), left)
-    };
-    std::fs::write(p("g"), b"y").unwrap();
-    let both = [("f", "anathema/XKC.bin:kexts"), ("g", "EFI/BOOT/BOOTX64.EFI:loader")];
-    let (kernel, kc) = ([("f", "anathema/xkernel:kernel")], [("macho", "anathema/drivers.bin")]);
-    let system = ["--system", "list.json", "--macos-version", "27.3", "--macos-build", "26C62"];
-    let programs = ["--programs", "a", "b"];
-    for (extra, files, why) in [(&[][..], &both[..], "holds Apple's kexts"), (&[], &kernel, "Apple's kernel"), (&[], &kc, "is a Mach-O file"), (&system, &both, "hands out Apple's kexts"), (&programs, &both, "packs Apple's programs")] {
-        let (ok, said, left) = run(extra, files);
-        assert!(!ok && said.contains(why) && left == 0, "{why}: {said}, {left} files");
-    }
-    let (ok, said, _) = run(&["--private"], &both);
-    assert!(ok && said.contains("never upload it"), "{said}");
-    let (ok, said, _) = run(&[], &[("f", "anathema/xargs.txt:boot-args")]);
-    assert!(ok && !said.contains("PRIVATE"), "{said}");
 }
 
 #[cfg(unix)]

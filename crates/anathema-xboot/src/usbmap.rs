@@ -548,11 +548,7 @@ pub struct KeepPort {
 /// port that macOS does not create still trains its SuperSpeed link, so a USB 3 device in that connector shows up
 /// nowhere: it does not fall back to the USB 2 half. A USB 2 port it does not create costs only USB 2 devices there.
 ///
-/// With 15 ports or fewer all of them stay. They still need a map when one has a number above 15: the USB 3 ports of a
-/// small Intel chipset keep the numbers of the big ones (H110: USB 2 on 1-10, USB 3 on 17-20), and macOS starts such a
-/// port only with a usb-port-location, see `dt::usb_map_node`.
-///
-/// None means nothing to change: no ports, or every port stays, none is numbered above 15 and no type is set.
+/// None means nothing to change: no ports, at most 15 and no override, or every port stays.
 pub fn select_ports(
     protos: &[ProtoRange],
     acpi: &[AcpiPort],
@@ -569,8 +565,7 @@ pub fn select_ports(
         }
     }
     let total = cand.len();
-    let high = cand.keys().any(|&p| p as usize > MAX_PORTS);
-    if total <= MAX_PORTS && !high && keep.is_none() {
+    if total <= MAX_PORTS && keep.is_none() {
         return None;
     }
     // a node that has the port's number as _ADR before one that only has it by its name
@@ -604,9 +599,8 @@ pub fn select_ports(
         kept.retain(|p| k.iter().any(|kp| kp.port == *p));
         types.extend(k.iter().filter_map(|kp| kp.connector.map(|c| (kp.port, c))));
     } else {
-        // with room for all of them the tables get no say: they are wrong on some boards
         kept.retain(|&p| {
-            let drop = total > MAX_PORTS && dead(p) && !held.contains(&p);
+            let drop = dead(p) && !held.contains(&p);
             if drop {
                 log(&format!("port {} dropped: _UPC says not connectable", p));
             }
@@ -649,7 +643,7 @@ pub fn select_ports(
             kept.retain(|&p| p != victim);
         }
     }
-    if kept.is_empty() || (kept.len() == total && total <= MAX_PORTS && !high && types.is_empty()) {
+    if kept.is_empty() || (kept.len() == total && total <= MAX_PORTS && types.is_empty()) {
         return None;
     }
     log(&format!("keeping {} of {} ports: {}", kept.len(), total, fmt_ports(&kept)));

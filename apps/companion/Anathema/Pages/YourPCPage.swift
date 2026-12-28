@@ -1,4 +1,3 @@
-import AnathemaEngine
 import SwiftUI
 
 /// About, for this PC.
@@ -7,7 +6,6 @@ struct YourPCPage: View {
 
     var body: some View {
         Form {
-            if let graphics = model.facts.graphics { GraphicsNote(record: graphics) }
             Section {
                 if let broken = model.broken {
                     Row(title: model.headline, about: broken.problem, symbol: "exclamationmark.triangle.fill", color: .orange) {
@@ -54,29 +52,6 @@ struct YourPCPage: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 14).padding(.bottom, 14)
-    }
-}
-
-/// The graphics driver switched to basic graphics by itself, and why.
-private struct GraphicsNote: View {
-    let record: GraphicsRecord
-    @Environment(PCModel.self) private var model
-
-    var body: some View {
-        Section {
-            Row(title: record.message, symbol: "exclamationmark.triangle.fill", color: .orange) {
-                if record.state == .off, model.can(.update), model.graphicsRetry != .ready {
-                    Button("Try Again") { model.retryGraphics() }.disabled(model.graphicsRetry == .working)
-                }
-            }
-            if record.state == .off, model.can(.update) {
-                switch model.graphicsRetry {
-                case .offered, .working: Text(record.hint).font(.subheadline).foregroundStyle(.secondary)
-                case .ready: Row(title: record.ready, symbol: "checkmark.circle.fill", color: .green) {}
-                case .failed: Row(title: GraphicsRecord.retryFailed, symbol: "exclamationmark.triangle.fill", color: .orange) {}
-                }
-            }
-        }
     }
 }
 

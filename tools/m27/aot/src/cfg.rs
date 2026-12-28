@@ -34,14 +34,6 @@ pub struct Program {
     pub unit_of: HashMap<u64, usize>,
     /// indirect branch/call instruction address -> what it resolves to
     pub resolved: HashMap<u64, Resolved>,
-    /// those of `resolved` that are every table the function has the address of, not one known to be right (`any_base_tables`)
-    pub guessed: BTreeSet<u64>,
-    /// `br`s whose target is a table's sum kept in a stack slot, with the stores of such sums into it (address, register):
-    /// V8's CopyChars, inlined, works the target out once before its loop and has no register left for it (Node's
-    /// Factory::NewStringFromOneByte: `add x12, x12, x10, lsl #2; str x12, [sp, #0x1c8] ... ldr x23, [sp, #0x1c8]; br x23`)
-    pub parked: HashMap<u64, Vec<(u64, u8)>>,
-    /// `blr`s through a table of offsets, and the labels they call (`called_labels`)
-    pub called: Vec<(u64, Vec<u64>)>,
     /// function starts too small to patch with a 5-byte jmp
     pub tiny: Vec<u64>,
     /// data inside code sections (jump tables, data-in-code): read at run time, so the
@@ -57,13 +49,6 @@ pub struct Program {
     pub fpflags: bool,
     /// per unit, in Go programs: the return sites of its calls that are in the unit (labels the unit can be entered at)
     pub resume: Vec<Vec<u64>>,
-    /// V8's builtins (Node, Electron), first and past the last: code that changes stacks as Go's does. A JS exception that
-    /// is caught sets sp and x29 to the catching frame and branches into the middle of a builtin, a catch block or the
-    /// place behind a call (InterpreterEnterAtBytecode: `add x17, x1, #0x124; br x17`). Their units have `resume` too
-    /// (Cranelift's v8_check, the runtime's aot_v8_after).
-    pub v8: Option<(u64, u64)>,
-    /// the `br`s of the CEntry ones: they go to the handler of an exception
-    pub v8_throws: BTreeSet<u64>,
 }
 
 /// True for a Go program: its build info section is there.
@@ -135,17 +120,12 @@ impl Program {
             entry_of: HashMap::new(),
             unit_of: HashMap::new(),
             resolved: HashMap::new(),
-            guessed: BTreeSet::new(),
-            called: vec![],
-            parked: HashMap::new(),
             tiny: vec![],
             data: dic.iter().map(|&(a, l)| (a, a + l)).collect(),
             eh: crate::eh::EhInfo::parse(m),
             go: is_go(m),
             fpflags: reads_fpsr || reads_fpflags(m),
             resume: vec![],
-            v8: None,
-            v8_throws: BTreeSet::new(),
         };
         // Function starts.
         let mut starts: BTreeSet<u64> = BTreeSet::new();
@@ -199,30 +179,22 @@ impl Program {
             }
         }
         // bl targets
-        let bls: Vec<(u64, u64)> = p
+        let bls: Vec<u64> = p
             .insns
             .iter()
-            .filter_map(|(&a, (_, i))| if let Insn::Bl { off } = i { Some((a, (a as i64 + off) as u64)) } else { None })
+            .filter_map(|(&a, (_, i))| if let Insn::Bl { off } = i { Some((a as i64 + off) as u64) } else { None })
             .collect();
-        for (a, t) in bls {
-            if p.in_code(t) && !starts.contains(&t) && !p.among_constants(a) {
+        for t in bls {
+            if p.in_code(t) {
                 starts.insert(t);
             }
-        }
-        if m.func_starts.is_empty() {
-            let trie = m.exports_trie.and_then(|(o, n)| m.data.get(o as usize..(o as usize).checked_add(n as usize)?)).unwrap_or(&[]);
-            let exports = crate::entries::exports(trie).into_iter().map(|o| m.base.wrapping_add(o));
-            // (a method list holds distances, not pointers; the unwind info names the first of the functions with equal rules)
-            let methods = crate::objc::method_types(m).into_keys();
-            let known = exports.chain(methods).chain(p.eh.ranges.keys().copied());
-            starts.extend(known.filter(|&t| t % 4 == 0 && p.in_code(t) && p.runs_as_code(t)));
         }
         let bases = p.label_bases(m, &starts);
         for (l, _) in &bases {
             starts.remove(l);
         }
         p.starts = starts;
-        let mut reads = p.resolve_indirect(m);
+        p.resolve_indirect(m);
         // a label whose function still has a jump to somewhere unknown may be where it goes
         let back: Vec<u64> = bases
             .into_iter()
@@ -234,18 +206,8 @@ impl Program {
         if !back.is_empty() {
             p.starts.extend(back);
             p.data.retain(|&(s, e)| m.data_in_code.iter().any(|d| d.0 == s && d.0 + d.1 == e));
-            reads = p.resolve_indirect(m);
+            p.resolve_indirect(m);
         }
-        // (after the last pass: it takes the constants out of the code, and a second pass did not find them again. They
-        // stayed functions without an instruction: Blender's .Lcoeffs_it8 of FFmpeg)
-        p.constants_in_code(m, reads.0, reads.1);
-        // (after the scans too: as starts they would cut the function in two)
-        p.called = p.called_labels(m);
-        p.starts.extend(p.called.iter().flat_map(|c| &c.1));
-        if m.func_starts.is_empty() {
-            p.starts.extend(p.formed_functions());
-        }
-        p.data.sort();
         // jump tables and data-in-code are read at run time: never treat them as functions
         // (an entry jmp patched there would corrupt the data)
         let data = p.data.clone();
@@ -255,23 +217,10 @@ impl Program {
             eprintln!("m27aot: dropped {} function starts inside code data", before - p.starts.len());
         }
         p.make_units();
-        let builtins = || m.syms.iter().filter(|(n, a, _)| n.starts_with("_Builtins_") && p.starts.contains(a)).map(|s| s.1);
-        p.v8 = builtins().min().zip(builtins().max().map(|a| p.range_end(a)));
-        // by the symbols, not by unit: one unit can hold several builtins
-        let of: BTreeMap<u64, bool> = m.syms.iter().filter(|(n, ..)| n.starts_with("_Builtins_")).map(|(n, a, _)| (*a, n.starts_with("_Builtins_CEntry"))).collect();
-        if let Some((lo, hi)) = p.v8 {
-            let brs = p.insns.range(lo..hi).filter(|(_, (_, i))| matches!(i, Insn::Br { .. })).map(|(&a, _)| a);
-            p.v8_throws = brs.filter(|a| of.range(..=a).next_back().is_some_and(|(_, &throws)| throws)).collect();
-        }
-        if p.go || p.v8.is_some() {
+        if p.go {
             p.resume_sites();
         }
         p
-    }
-
-    /// Is this unit one of V8's builtins (`v8`)?
-    pub fn is_v8(&self, u: usize) -> bool {
-        self.v8.is_some_and(|(lo, hi)| (lo..hi).contains(&self.units[u].entries[0]))
     }
 
     /// Go: every call (bl, blr) and its return site become labels the unit can be entered at (the runtime's resume
@@ -281,16 +230,7 @@ impl Program {
     fn resume_sites(&mut self) {
         let mut resume = vec![vec![]; self.units.len()];
         for u in 0..self.units.len() {
-            if !self.go && !self.is_v8(u) {
-                continue;
-            }
-            let mut ends = false;
             for &a in &self.units[u].addrs {
-                // V8: code that nothing before it runs into and no branch leads to is a catch block
-                if ends && !self.go && !self.units[u].labels.contains(&a) {
-                    resume[u].push(a);
-                }
-                ends = matches!(self.insns[&a].1, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Exc { .. } | Insn::Unsup(_));
                 if matches!(self.insns[&a].1, Insn::Bl { .. } | Insn::Blr { .. }) {
                     resume[u].push(a);
                     if self.unit_of.get(&(a + 4)) == Some(&u) {
@@ -319,14 +259,8 @@ impl Program {
             }
             match *ins {
                 Insn::Adrp { rd, imm } if rd < 31 => page[rd as usize] = Some(((a & !0xfff) as i64 + imm) as u64),
-                Insn::Ld { size: 3, sext: 0, rn, addr: addr @ (Addr::Imm { mode: Mode::Offset, .. } | Addr::Lit { .. }), .. } => {
-                    let slot = match addr {
-                        Addr::Imm { off, .. } if rn < 31 => page[rn as usize].map(|b| (b as i64 + off) as u64),
-                        // `nop; ldr x9, slot`: adrp + ldr of a near slot after the linker
-                        Addr::Lit { off } => Some((a as i64 + off) as u64),
-                        _ => None,
-                    };
-                    let Some(slot) = slot else { continue };
+                Insn::Ld { size: 3, sext: 0, rn, addr: Addr::Imm { off, mode: Mode::Offset }, .. } if rn < 31 => {
+                    let Some(slot) = page[rn as usize].map(|b| (b as i64 + off) as u64) else { continue };
                     if !matches!(m.fixups.get(&slot), Some(Fixup::Rebase { .. })) || !m.sect_at(slot).is_some_and(|s| s.name == "__const") {
                         continue;
                     }
@@ -382,10 +316,9 @@ impl Program {
             idx_of.get(&s).copied()
         };
         let mut unions = vec![];
-        let mut returns = HashMap::new();
         for (ri, &s) in starts.iter().enumerate() {
             let e = self.range_end(s);
-            let mut last: Option<(u64, &Insn)> = None;
+            let mut last: Option<&Insn> = None;
             for (&a, (_, ins)) in self.insns.range(s..e) {
                 let tgt = match *ins {
                     Insn::B { off } | Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => {
@@ -411,16 +344,15 @@ impl Program {
                         }
                     }
                 }
-                last = Some((a, ins));
+                last = Some(ins);
             }
-            // fallthrough into the next range. A call at the end is one that never returns, but not in dav1d's
-            // sum_y_lag1_left_neon: it calls a local function and runs on into the next one.
+            // fallthrough into the next range
             let falls = match last {
                 None => false,
-                Some((a, &Insn::Bl { off })) => starts.get(ri + 1) == Some(&(a + 4)) && self.surely_returns((a as i64 + off) as u64, 0, &mut returns),
-                // (the runtime ends the program at an instruction it has no translation for. V8 fills up behind each of its
-                // builtins with 0xcccccccc: all 2415 of Node's were one unit, with frames of 816 bytes)
-                Some((_, i)) => !matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Exc { .. } | Insn::Eret | Insn::Unsup(_)),
+                Some(i) => !matches!(
+                    i,
+                    Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Bl { .. } | Insn::Exc { .. } | Insn::Eret
+                ),
             };
             if falls && ri + 1 < starts.len() && starts[ri + 1] == e {
                 unions.push((ri, ri + 1));
@@ -505,9 +437,7 @@ impl Program {
     /// branch target, where another path with other register values may arrive (ionodecache
     /// loads kIOMasterPortDefault's GOT slot into x8, branches over a block, and the
     /// branch-only block it skipped calls through a different x8: it resolved to the data import).
-    /// Returns what loads read from the code and where branches go, for constants_in_code.
-    fn resolve_indirect(&mut self, m: &Macho) -> (Vec<(u64, u64)>, BTreeSet<u64>) {
-        self.parked = self.parked_targets();
+    fn resolve_indirect(&mut self, m: &Macho) {
         let starts: Vec<u64> = self.starts.iter().copied().collect();
         let mut res: HashMap<u64, Resolved> = HashMap::new();
         let mut tabs: Vec<(u64, u64)> = vec![];
@@ -539,7 +469,7 @@ impl Program {
             if let Insn::B { off } | Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } = *ins {
                 let t = (a as i64 + off) as u64;
                 let rs = self.starts.range(..=a).next_back().copied().unwrap_or(0);
-                if (t < rs || t >= self.range_end(rs)) && !external.contains(&t) && !self.among_constants(a) {
+                if t < rs || t >= self.range_end(rs) {
                     external.insert(t);
                 }
             }
@@ -550,13 +480,8 @@ impl Program {
                 joins.insert((a as i64 + off) as u64);
             }
         }
-        joins.extend(self.eh.pads.iter().copied());
-        // The cases of a jump table may lie in another range (hand-written code): jumps from another range like `external`,
-        // but only the scans find them. A range that got a new one is scanned again.
-        let mut guessed: BTreeSet<u64> = BTreeSet::new();
-        let mut ranges: BTreeMap<u64, (HashMap<u64, Resolved>, Vec<(u64, u64)>, Vec<(u64, u64)>)> = BTreeMap::new();
-        let mut todo = starts;
-        while let Some(s) = todo.pop() {
+        let mut reads: Vec<(u64, u64)> = vec![];
+        for &s in &starts {
             let e = self.range_end(s);
             // Which paths reach a join depends on where the range's jump tables go, and those are what the scan finds.
             // The first scan assumes a table dispatch it has not resolved yet goes nowhere; the scan runs again,
@@ -575,13 +500,9 @@ impl Program {
             let mut stops: BTreeSet<u64> = BTreeSet::new();
             let mut same: DefVals = HashMap::new();
             let mut now = vec![]; // what the scan's loads read from the code
-            // The cases that are joins, by `br`: a table read on past its end has cases that do not exist, and one of them
-            // between the write of a table's base and its dispatch lost that table (expat's little2_contentTok).
-            let mut cases: HashMap<u64, Vec<u64>> = HashMap::new();
-            let mut seen: HashMap<u64, (Vec<u64>, Option<(u64, u64)>)> = HashMap::new(); // each table as last found
             for round in 0.. {
                 let mut passed = std::collections::HashSet::new();
-                let (mut r, mut t, vals, retry, near) = self.scan_range(m, s, e, &joins, &external, &formed, &cases, &stops, &mut passed, &same, &calls, &mut now);
+                let (r, t, vals, retry) = self.scan_range(m, s, e, &joins, &known, &stops, &mut passed, &same, &calls, &mut now);
                 same = vals;
                 let n = stops.len();
                 stops.extend(t.iter().map(|&(tab, _)| tab));
@@ -595,14 +516,6 @@ impl Program {
                         }
                     }
                 }
-                // (also when no path into a join went through it: the case before a case may run into it)
-                for (a, ts, all, at) in near {
-                    seen.insert(a, (all, at));
-                    if cases.get(&a) != Some(&ts) {
-                        again = true;
-                        cases.insert(a, ts);
-                    }
-                }
                 // a dispatch still unresolved: once more with this scan's values, which joins may recover
                 if round == 0 && !again && self.insns.range(s..e).any(|(&a, _)| self.table_dispatch(a) && !r.contains_key(&a)) {
                     again = true;
@@ -610,11 +523,9 @@ impl Program {
                 if !again || round == 8 {
                     // dispatches still unresolved: the optimistic pass (table bases kept in other registers and
                     // copied back, which the walk above never sees as one value)
-                    #[cfg(test)]
-                    let second = !tests::FIRST_PASS_ONLY.get();
-                    #[cfg(not(test))]
-                    let second = true;
-                    if second && self.insns.range(s..e).any(|(&a, _)| self.table_dispatch(a) && !r.contains_key(&a)) {
+                    let mut r = r;
+                    let mut t = t;
+                    if self.insns.range(s..e).any(|(&a, _)| self.table_dispatch(a) && !r.contains_key(&a)) {
                         let mut tables: HashMap<u64, Vec<u64>> = r.iter().filter_map(|(&a, v)| if let Resolved::Table(ts) = v { Some((a, ts.clone())) } else { None }).collect();
                         let stops2: BTreeSet<u64> = stops.iter().copied().chain(t.iter().map(|&(tab, _)| tab)).collect();
                         for (a, ts, tab, end) in self.optimistic_tables(m, s, e, &mut tables, &stops2, &calls, &external, &formed) {
@@ -622,204 +533,17 @@ impl Program {
                             t.push((tab, end));
                         }
                     }
-                    // A table an earlier round found and a false case then lost (Qt: a table with no known end before it): as it was.
-                    for (a, (ts, at)) in std::mem::take(&mut seen) {
-                        if second && !r.contains_key(&a) {
-                            r.insert(a, Resolved::Table(ts));
-                            t.extend(at);
-                        }
-                    }
-                    #[cfg(test)]
-                    let guess = tests::GUESS.get();
-                    #[cfg(not(test))]
-                    let guess = true;
-                    let left: Vec<u64> = self.insns.range(s..e).map(|(&a, _)| a).filter(|&a| guess && self.table_dispatch(a) && !r.contains_key(&a)).collect();
-                    if !left.is_empty() {
-                        let stops2: BTreeSet<u64> = stops.iter().copied().chain(t.iter().map(|&(tab, _)| tab)).collect();
-                        for (a, ts, at) in self.any_base_tables(m, s, &left, &same, &stops2, &calls, &formed) {
-                            r.insert(a, Resolved::Table(ts));
-                            t.extend(at);
-                            guessed.insert(a);
-                        }
-                    }
-                    for (a, v) in &r {
-                        let Resolved::Table(ts) = v else { continue };
-                        for &c in cases.get(a).unwrap_or(ts).iter().filter(|&&c| c < s || c >= e) {
-                            if external.insert(c) {
-                                let to = self.starts.range(..=c).next_back().copied().unwrap_or(c);
-                                if ranges.remove(&to).is_some() {
-                                    todo.push(to);
-                                }
-                            }
-                        }
-                    }
-                    ranges.insert(s, (r, t, std::mem::take(&mut now)));
+                    res.extend(r);
+                    tabs.extend(t);
+                    reads.append(&mut now);
                     break;
                 }
             }
-        }
-        let mut reads: Vec<(u64, u64)> = vec![];
-        for (r, t, n) in ranges.into_values() {
-            res.extend(r);
-            tabs.extend(t);
-            reads.extend(n);
         }
         self.resolved = res;
-        self.guessed = guessed;
         self.data.extend(tabs);
-        (reads, joins)
-    }
-
-    /// The labels that `blr`s call through a table of offsets, by `blr`: dav1d's save_tmvs_neon picks one of five local
-    /// routines by block size (`add x11, x8, w11, uxtw #3; ldrsw x11, [x11, #4]; add x11, x8, x11; blr x11`). The labels are
-    /// no functions of any list, and the runtime ended the program at the first call.
-    fn called_labels(&self, m: &Macho) -> Vec<(u64, Vec<u64>)> {
-        let mut out = vec![];
-        for (&a, (_, ins)) in &self.insns {
-            let Insn::Blr { rn } = *ins else { continue };
-            // the last write of a register before `to`, on the straight way there
-            let def = |reg: u8, to: u64| {
-                for (&x, (_, i)) in self.insns.range(to.saturating_sub(256)..to).rev() {
-                    let mut w = vec![];
-                    writes(i, &mut w);
-                    if w.contains(&reg) {
-                        return Some((x, i));
-                    }
-                    if matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Bl { .. } | Insn::Blr { .. } | Insn::Ret { .. }) {
-                        break;
-                    }
-                }
-                None
-            };
-            let sum = |i: &Insn| match *i {
-                Insn::AddSubSh { sf: true, sub: false, set: false, rn, rm, sh: crate::decode::Sh::Lsl, amt, .. } => Some((rn, rm, amt)),
-                Insn::AddSubExt { sf: true, sub: false, set: false, rn, rm, amt, .. } => Some((rn, rm, amt)),
-                _ => None,
-            };
-            let Some((x, i)) = def(rn, a) else { continue };
-            let Some((p, q, 0)) = sum(i) else { continue };
-            for (base, off) in [(p, q), (q, p)] {
-                let Some((y, &Insn::Ld { size: 2, sext, rn: at, addr, .. })) = def(off, x) else { continue };
-                let (first, step) = match addr {
-                    Addr::Reg { amt: 2, .. } if at == base => (0, 4),
-                    Addr::Imm { off, mode: Mode::Offset } => match def(at, y).and_then(|(_, i)| sum(i)) {
-                        Some((b, _, k)) if b == base && k >= 2 => (off as u64, 1 << k),
-                        _ => continue,
-                    },
-                    _ => continue,
-                };
-                let Some(tab) = self.only_constant(m, base, a).filter(|_| sext != 0) else { continue };
-                let (lo, hi) = self.listed(m, a);
-                let mut ts = BTreeSet::new();
-                for k in 0..256 {
-                    let e = tab + first + k * step;
-                    if k > 0 && self.starts.contains(&e) || m.sect_at(e).map(|s| s.addr) != m.sect_at(tab).map(|s| s.addr) {
-                        break;
-                    }
-                    let Some(t) = m.r32(e).map(|v| tab.wrapping_add(v as i32 as i64 as u64)) else { break };
-                    // a routine of its own, in the same function: nothing before it runs on into it
-                    let ends = self.insns.range(..t).next_back().is_some_and(|(_, (_, i))| matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. }));
-                    if t < lo || t >= hi || !self.insns.contains_key(&t) || !ends {
-                        break;
-                    }
-                    ts.insert(t);
-                }
-                if !ts.is_empty() {
-                    out.push((a, ts.into_iter().collect()));
-                    break;
-                }
-            }
-        }
-        out
-    }
-
-    /// Functions of a program without LC_FUNCTION_STARTS (Chromium and Electron link that way) that only have their address
-    /// taken in code: every callback. Nothing else says they are functions, and the runtime ended the program at the first
-    /// one it called. An address too many is an entry nobody uses, but constants must not get an entry jump written over them.
-    fn formed_functions(&self) -> BTreeSet<u64> {
-        let cases: std::collections::HashSet<u64> = self.resolved.values().flat_map(|r| if let Resolved::Table(ts) = r { &ts[..] } else { &[] }).copied().collect();
-        let mut formed: BTreeSet<u64> = BTreeSet::new();
-        let mut page = [None::<u64>; 32];
-        for (&a, (_, ins)) in &self.insns {
-            let t = match *ins {
-                Insn::Adr { imm, .. } => Some((a as i64 + imm) as u64),
-                Insn::AddSubImm { sf: true, sub: false, set: false, rn, imm, .. } => page.get(rn as usize).copied().flatten().map(|p| p.wrapping_add(imm as u64)),
-                Insn::Ret { .. } | Insn::B { .. } | Insn::Br { .. } => {
-                    page = [None; 32];
-                    continue;
-                }
-                _ => None,
-            };
-            let mut w = vec![];
-            writes(ins, &mut w);
-            w.iter().filter(|&&r| r < 32).for_each(|&r| page[r as usize] = None);
-            if let Insn::Adrp { rd, imm } = *ins {
-                page[rd as usize & 31] = Some(((a & !0xfff) as i64 + imm) as u64);
-            }
-            formed.extend(t.filter(|&t| t % 4 == 0 && self.insns.contains_key(&t) && !self.starts.contains(&t) && !cases.contains(&t)));
-        }
-        let known = |t: u64| self.data.iter().any(|&(s, e)| t >= s && t < e);
-        // (a call that never returns ends a function too)
-        let ends = |t: u64| {
-            let before = self.insns.range(..t).rev().find(|(_, (w, _))| *w != 0xd503_201f && *w != 0);
-            before.map_or(true, |(_, (_, i))| matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Bl { .. } | Insn::Exc { .. } | Insn::Unsup(_)))
-        };
-        // (constants a load reads are data already, `constants_in_code`)
-        formed.retain(|&t| !known(t) && ends(t) && self.runs_as_code(t));
-        formed
-    }
-
-    /// True if the words from `t` on, up to where the flow ends, are all instructions.
-    fn runs_as_code(&self, t: u64) -> bool {
-        for k in 0..32 {
-            match self.insns.get(&(t + 4 * k)) {
-                None | Some((_, Insn::Unsup(_) | Insn::Exc { kind: crate::decode::ExcKind::Udf, .. })) => return false,
-                Some((_, Insn::Ret { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Exc { .. })) => return true,
-                _ => {}
-            }
-        }
-        true
-    }
-
-    /// The function around `a` by LC_FUNCTION_STARTS; without that list its range and the neighbourhood.
-    fn listed(&self, m: &Macho, a: u64) -> (u64, u64) {
-        let sect = self.code.iter().find(|c| a >= c.0 && a < c.1).copied().unwrap_or((a, a + 4));
-        if m.func_starts.is_empty() {
-            let s = self.starts.range(..=a).next_back().copied().unwrap_or(a);
-            return (s.saturating_sub(Self::NEAR).max(sect.0), (self.range_end(s) + Self::NEAR).min(sect.1));
-        }
-        let i = m.func_starts.partition_point(|&f| f <= a);
-        let lo = if i > 0 { m.func_starts[i - 1] } else { sect.0 };
-        (lo.max(sect.0), m.func_starts.get(i).map_or(sect.1, |&n| n.min(sect.1)))
-    }
-
-    /// The address a register holds at `a` if every write of it in the function before `a` gives the same one.
-    fn only_constant(&self, m: &Macho, reg: u8, a: u64) -> Option<u64> {
-        let (mut page, mut val) = (None, None);
-        for (&x, (_, i)) in self.insns.range(self.listed(m, a).0..a) {
-            let v = match *i {
-                Insn::Adrp { rd, imm } if rd == reg => {
-                    page = Some(((x & !0xfff) as i64 + imm) as u64);
-                    continue;
-                }
-                Insn::Adr { rd, imm } if rd == reg => (x as i64 + imm) as u64,
-                Insn::AddSubImm { sf: true, sub: false, set: false, rd, rn, imm } if rd == reg && rn == reg && page.is_some() => page.take()? + imm as u64,
-                _ => {
-                    let mut w = vec![];
-                    writes(i, &mut w);
-                    if w.contains(&reg) {
-                        // another function's, or a value we don't know
-                        (page, val) = (None, None);
-                    }
-                    continue;
-                }
-            };
-            if val.is_some_and(|o| o != v) {
-                return None;
-            }
-            val = Some(v);
-        }
-        val.filter(|_| page.is_none())
+        self.constants_in_code(m, reads, joins);
+        self.data.sort();
     }
 
     /// Constants between functions that hand-written assembly loads by address (`adr x2, coeffs; ld1 {v0.4s-v3.4s}, [x2]`),
@@ -835,10 +559,7 @@ impl Program {
         }
         let mut code = jumps;
         code.extend(self.eh.pads.iter().copied());
-        code.extend(self.insns.iter().filter_map(|(&a, (_, i))| match i {
-            Insn::Bl { off } if !self.among_constants(a) => Some((a as i64 + off) as u64),
-            _ => None,
-        }));
+        code.extend(self.insns.iter().filter_map(|(&a, (_, i))| if let Insn::Bl { off } = i { Some((a as i64 + off) as u64) } else { None }));
         code.extend(m.fixups.iter().filter_map(|(_, f)| if let Fixup::Rebase { target, .. } = f { Some(*target) } else { None }));
         code.extend(self.resolved.values().flat_map(|r| if let Resolved::Table(ts) = r { ts.clone() } else { vec![] }));
         let mut found = vec![];
@@ -865,8 +586,8 @@ impl Program {
         self.data.extend(found);
     }
 
-    /// One scan of [s, e) for resolve_indirect. `cases`: jump tables of the range (br address -> targets) whose cases
-    /// the paths into a join follow; `external`: where other ranges jump into this one; `stops`: where tables of the range begin (no table reads past one). `passed` gets
+    /// One scan of [s, e) for resolve_indirect. `known`: jump tables of the range (br address -> targets) whose cases
+    /// the paths into a join follow; `stops`: where tables of the range begin (no table reads past one). `passed` gets
     /// the `br`s a path into a join went through. `same`: the values the writes left in the previous scan. Returns
     /// the resolved branches, the tables, the values the writes left in this scan, and whether to scan again.
     fn scan_range(
@@ -875,19 +596,16 @@ impl Program {
         s: u64,
         e: u64,
         joins: &BTreeSet<u64>,
-        external: &BTreeSet<u64>,
-        formed: &BTreeSet<u64>,
-        cases: &HashMap<u64, Vec<u64>>,
+        known: &HashMap<u64, Vec<u64>>,
         stops: &BTreeSet<u64>,
         passed: &mut std::collections::HashSet<u64>,
         same: &DefVals,
         calls: &Calls,
         reads: &mut Vec<(u64, u64)>,
-    ) -> (HashMap<u64, Resolved>, Vec<(u64, u64)>, DefVals, bool, Vec<(u64, Vec<u64>, Vec<u64>, Option<(u64, u64)>)>) {
+    ) -> (HashMap<u64, Resolved>, Vec<(u64, u64)>, DefVals, bool) {
         reads.clear();
         let mut res: HashMap<u64, Resolved> = HashMap::new();
         let mut tabs: Vec<(u64, u64)> = vec![];
-        let mut near = vec![];
         // At a join a register keeps its value if the write that gave it (D) reaches the join on every path: no path
         // from the start or from another write of the register gets there without passing D. A table base loaded
         // before a loop and used in it (Maccy's Sauce: `adrp/add x19, table` before the loop, `ldrb w9, [x19, x23];
@@ -903,10 +621,7 @@ impl Program {
             }
         }
         let mut lastdef: [Option<u64>; 33] = [None; 33];
-        // where paths begin: nothing is known there. A case is a join like the target of a branch.
-        let begin: Vec<u64> = std::iter::once(s).chain(external.range(s..e).copied()).collect();
-        let joined: std::collections::HashSet<u64> = cases.values().flatten().copied().collect();
-        let mut bad: HashMap<(usize, u64), Reach> = HashMap::new();
+        let mut bad: HashMap<(usize, u64), std::collections::HashSet<u64>> = HashMap::new();
         // the table bases of the range's dispatches (`ldrb/ldrh/ldrsw ..., [base, index]` just before a `br`): the only
         // registers a join tries to recover (trying every register at every join tripled the scan's time)
         let mut want = 0u64;
@@ -917,19 +632,6 @@ impl Program {
                 }
             }
         }
-        // the stores of targets that are kept on the stack, and the `br`s that take them from there
-        let mut parks: HashMap<u64, (u8, Vec<u64>)> = HashMap::new();
-        if !self.parked.is_empty() {
-            for (&a, _) in self.insns.range(s..e).filter(|(a, _)| self.parked.contains_key(a)) {
-                for &(st, k) in &self.parked[&a] {
-                    parks.entry(st).or_insert((k, vec![])).1.push(a);
-                    if !same.is_empty() {
-                        want |= self.sum_base(st, k).map_or(0, |rn| 1 << rn);
-                    }
-                }
-            }
-        }
-        let mut from_slots: BTreeMap<u64, (Vec<u64>, Vec<u64>, Option<(u64, u64)>)> = BTreeMap::new();
         let mut vals: DefVals = HashMap::new();
         // writes taken to give a value (write, register, value), and registers lost at a join (register, D, value)
         let mut assumed: Vec<(u64, u8, V)> = vec![];
@@ -938,7 +640,7 @@ impl Program {
         let get = |r: &[V; 33], n: u8| if n == ZR { V::Const(0) } else { r[n as usize] };
         let mut prev: Option<(u64, bool)> = None; // previous instruction: address, falls through
         for (&a, (_, ins)) in self.insns.range(s..e) {
-            if joins.contains(&a) || joined.contains(&a) || external.contains(&a) || prev.map_or(false, |(p, falls)| !falls || p + 4 != a) {
+            if joins.contains(&a) || prev.map_or(false, |(p, falls)| !falls || p + 4 != a) {
                 for k in 0..33 {
                     let v = r[k];
                     let keep = v != V::Unk
@@ -951,12 +653,11 @@ impl Program {
                                         assumed.push((w, k as u8, v));
                                     }
                                 }
-                                let mut seeds = begin.clone();
-                                let given: std::collections::HashSet<u64> = avoid.iter().copied().collect();
-                                seeds.extend(wrote[k].iter().filter(|w| !given.contains(w)).flat_map(|&w| self.after(w)));
-                                self.reach_avoiding(&seeds, s, e, &avoid, cases, passed, calls)
+                                let mut seeds = vec![s];
+                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).map(|&w| w + 4));
+                                self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
                             });
-                            let ok = !set.contains(a);
+                            let ok = !set.contains(&a);
                             if !ok {
                                 lost.push((k, d, v));
                             }
@@ -983,22 +684,21 @@ impl Program {
                         for (c, w0) in cands {
                             let set = bad.entry((k, w0 | 1 << 63)).or_insert_with(|| {
                                 let avoid: Vec<u64> = wrote[k].iter().copied().filter(|&w| same.get(&(w, k as u8)) == Some(&V::Const(c))).collect();
-                                let mut seeds = begin.clone();
-                                let given: std::collections::HashSet<u64> = avoid.iter().copied().collect();
-                                seeds.extend(wrote[k].iter().filter(|w| !given.contains(w)).flat_map(|&w| self.after(w)));
-                                self.reach_avoiding(&seeds, s, e, &avoid, cases, passed, calls)
+                                let mut seeds = vec![s];
+                                seeds.extend(wrote[k].iter().filter(|w| !avoid.contains(w)).map(|&w| w + 4));
+                                self.reach_avoiding(&seeds, s, e, &avoid, known, passed, calls)
                             });
                             // and that value gets there at all (not a place no path reaches, case 0 of the
                             // dispatch itself, or what a later write to the same register changes)
-                            let flows = (!set.contains(a))
+                            let flows = (!set.contains(&a))
                                 && bad
                                     .entry((k, w0 | 1 << 62))
                                     .or_insert_with(|| {
                                         let (giving, others): (Vec<u64>, Vec<u64>) = wrote[k].iter().partition(|&&w| same.get(&(w, k as u8)) == Some(&V::Const(c)));
-                                        let from: Vec<u64> = giving.iter().flat_map(|&w| self.after(w)).collect();
-                                        self.reach_avoiding(&from, s, e, &others, cases, passed, calls)
+                                        let from: Vec<u64> = giving.iter().map(|&w| w + 4).collect();
+                                        self.reach_avoiding(&from, s, e, &others, known, passed, calls)
                                     })
-                                    .contains(a);
+                                    .contains(&a);
                             if flows {
                                 for &w in &wrote[k] {
                                     if same.get(&(w, k as u8)) == Some(&V::Const(c)) {
@@ -1013,22 +713,6 @@ impl Program {
                 }
             }
             prev = Some((a, !matches!(ins, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret) && !calls.noret.contains(&a)));
-            if let Some((k, brs)) = parks.get(&a) {
-                if let V::Tgt { base, tab, lg, signed, sh } = get(&r, *k) {
-                    let (ts, near_ts) = self.read_cases(m, (base, tab, lg, signed, sh), a, s, stops, formed);
-                    if !ts.is_empty() {
-                        let at = (tab, tab + ((ts.len() as u64) << lg));
-                        tabs.push(at);
-                        // several stores into one slot: the `br` gets the cases of them all
-                        for &br in brs {
-                            let x = from_slots.entry(br).or_default();
-                            x.0.extend(&ts);
-                            x.1.extend(&near_ts);
-                            x.2 = Some(at);
-                        }
-                    }
-                }
-            }
             defs.clear();
             defs_of(a, ins, calls, &mut defs);
             for &d in &defs {
@@ -1041,10 +725,9 @@ impl Program {
                             res.insert(a, Resolved::Import(i));
                         }
                         V::Tgt { base, tab, lg, signed, sh } if matches!(ins, Insn::Br { .. }) => {
-                            let (ts, near_ts) = self.read_cases(m, (base, tab, lg, signed, sh), a, s, stops, formed);
+                            let stop = stops.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
+                            let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop);
                             if !ts.is_empty() {
-                                // where it ends at the latest, by the index's bound and the next address the code forms
-                                near.push((a, near_ts, ts.clone(), Some((tab, tab + ((ts.len() as u64) << lg)))));
                                 tabs.push((tab, tab + ((ts.len() as u64) << lg)));
                                 res.insert(a, Resolved::Table(ts));
                             }
@@ -1052,7 +735,6 @@ impl Program {
                         V::Row { base } if matches!(ins, Insn::Br { .. }) => {
                             let ts = self.branch_row(base);
                             if ts.len() > 1 {
-                                near.push((a, ts.clone(), ts.clone(), None));
                                 res.insert(a, Resolved::Table(ts));
                             }
                         }
@@ -1082,30 +764,21 @@ impl Program {
                 }
             }
         }
-        for (br, (mut ts, mut near_ts, at)) in from_slots {
-            for v in [&mut ts, &mut near_ts] {
-                v.sort();
-                v.dedup();
-            }
-            near.push((br, near_ts, ts.clone(), at));
-            res.insert(br, Resolved::Table(ts));
-        }
         // again if a write taken to give a value gave another, or if a lost register's value is one another write gave
         // (and that write was not taken into account yet)
         let retry = assumed.iter().any(|&(w, k, v)| vals.get(&(w, k)) != Some(&v))
             || lost.iter().any(|&(k, d, v)| {
                 wrote[k].iter().any(|&w| w != d && vals.get(&(w, k as u8)) == Some(&v) && same.get(&(w, k as u8)) != Some(&v))
             });
-        (res, tabs, vals, retry, near)
+        (res, tabs, vals, retry)
     }
 
     /// Tables the scan above left unresolved in [s, e), found by optimistic constant propagation over the range's
     /// branches: every instruction starts unknown-yet (not visited), values meet at joins (equal or unknown), and the
     /// loop runs to a fixpoint, so a value that goes round a loop through copies stays known if nothing else reaches.
     /// Chiri keeps a table base in x27 and parks it in x21 inside the loop (`mov x21, x27 ... mov x27, x21`), KeyEcho
-    /// in x17 and x28: the walk above loses those at the loop head. Entries (the start, jumps from other ranges)
-    /// start with nothing known, a landing pad with x19..x28 as they were at the calls that unwind to it (the unwinder
-    /// restores those; a base parked there across a `try` comes back in the catch); a call that never returns has no successor, other calls clobber what
+    /// in x17 and x28: the walk above loses those at the loop head. Entries (the start, jumps from other ranges,
+    /// landing pads) start with nothing known; a call that never returns has no successor, other calls clobber what
     /// `calls` says. A dispatch whose index is bounded (`and #mask`, `ubfx`, a byte or halfword load, or `cmp #n` with
     /// `b.hi` before it) reads no more entries than that. Returns (br, cases, table start, table end).
     #[allow(clippy::too_many_arguments)]
@@ -1120,10 +793,12 @@ impl Program {
         external: &BTreeSet<u64>,
         formed: &BTreeSet<u64>,
     ) -> Vec<(u64, Vec<u64>, u64, u64)> {
-        // entries: the start, branch targets from outside the range, landing pads of calls outside it
+        // entries: the start, branch targets from outside the range, landing pads
         let mut entries: BTreeSet<u64> = external.range(s..e).copied().collect();
         entries.insert(s);
-        entries.extend(self.eh.sites.iter().filter(|&(&from, &(to, p))| p >= s && p < e && (from < s || to > e)).map(|(_, &(_, p))| p));
+        for &p in self.eh.pads.range(s..e) {
+            entries.insert(p);
+        }
         let dispatches: Vec<(u64, u8)> = self
             .insns
             .range(s..e)
@@ -1186,13 +861,7 @@ impl Program {
                     }
                     _ => self.transfer(m, a, ins, &mut r, calls),
                 }
-                let mut next: Vec<(u64, [V; 33])> = succ(a, ins).into_iter().map(|t| (t, r)).collect();
-                if let Some(p) = self.pad_of(a).filter(|p| *p >= s && *p < e) {
-                    let mut at = [V::Unk; 33];
-                    at[19..29].copy_from_slice(&r[19..29]);
-                    next.push((p, at));
-                }
-                for (t, r) in next {
+                for t in succ(a, ins) {
                     match st.get_mut(&t) {
                         None => {
                             st.insert(t, r);
@@ -1231,8 +900,12 @@ impl Program {
             let mut now: HashMap<u64, (u64, Vec<u64>, u64)> = HashMap::new();
             for &(a, rn) in &dispatches {
                 let Some(V::Tgt { base, tab, lg, signed, sh }) = st.get(&a).map(|r| if rn == ZR { V::Unk } else { r[rn as usize] }) else { continue };
-                let stop = self.table_stop(a, tab, lg, &bases, formed);
-                let ts = self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, stop, formed);
+                let mut stop = bases.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
+                stop = stop.min(formed.range(tab + 1..).next().copied().unwrap_or(u64::MAX));
+                if let Some(n) = self.index_bound(a) {
+                    stop = stop.min(tab + (n << lg));
+                }
+                let ts = self.read_table(m, base, tab, lg, signed, sh, s, stop);
                 if !ts.is_empty() {
                     now.insert(a, (tab, ts.clone(), tab + ((ts.len() as u64) << lg)));
                 }
@@ -1260,121 +933,25 @@ impl Program {
         vec![]
     }
 
-    /// Tables of dispatches both passes gave up on: read at every constant the range writes to the register with the
-    /// table's address, wherever that is. The translated `br` looks its real target up among the cases and ends the
-    /// program if it isn't there, so a case too many costs some code and can't lead anywhere wrong, while a table not
-    /// found is certain to end the program. a function of Electron's framework sets x27 to a table and on one path to
-    /// a flag, which leaves it unknown where the paths meet; only the table's path gets to the dispatch.
-    /// Returns (br, cases, the tables).
-    #[allow(clippy::too_many_arguments)]
-    fn any_base_tables(&self, m: &Macho, s: u64, left: &[u64], vals: &DefVals, stops: &BTreeSet<u64>, calls: &Calls, formed: &BTreeSet<u64>) -> Vec<(u64, Vec<u64>, Vec<(u64, u64)>)> {
-        // the constants written to each register, but for the page an `add` right behind it completes
-        let mut written: BTreeSet<(u8, u64)> = BTreeSet::new();
-        for (&(a, k), v) in vals {
-            let page = matches!(self.insns.get(&a), Some((_, Insn::Adrp { .. })))
-                && matches!(self.insns.get(&(a + 4)), Some((_, Insn::AddSubImm { sub: false, rd, rn, .. })) if *rd == k && *rn == k);
-            if let (V::Const(c), false) = (v, page) {
-                written.insert((k, *c));
-            }
-        }
-        let to = |k: u8| written.range((k, 0)..=(k, u64::MAX)).map(|&(_, c)| c).take(64).collect::<Vec<_>>();
-        let mut out = vec![];
-        for &a in left {
-            let Some(tabreg) = self.dispatch_base(a) else { continue };
-            let Some((_, Insn::Br { rn })) = self.insns.get(&a) else { continue };
-            // the straight way to the `br`, as `dispatch_base` looked at it
-            let mut way: Vec<(u64, &Insn)> = vec![];
-            for (&x, (_, i)) in self.insns.range(a.saturating_sub(64)..a).rev() {
-                if matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Blr { .. } | Insn::Ret { .. } | Insn::Eret) {
-                    break;
-                }
-                way.push((x, i));
-            }
-            way.reverse();
-            // the other side of the sum, if it isn't set on that way
-            let sum = way.iter().rev().find_map(|(_, i)| match **i {
-                Insn::AddSubSh { sub: false, set: false, rd, rn: x, rm, .. } | Insn::AddSubExt { sub: false, set: false, rd, rn: x, rm, .. } if rd == *rn => Some([x, rm]),
-                _ => None,
-            });
-            let sides: Vec<(u8, u64)> = sum.iter().flatten().filter(|&&k| k != tabreg).flat_map(|&k| to(k).into_iter().map(move |c| (k, c))).collect();
-            let (mut cases, mut tabs) = (BTreeSet::new(), BTreeSet::new());
-            let mut at = to(tabreg);
-            // a table in the code is kept out of the translation, so there it has to be the right one
-            if at.len() > 1 {
-                at.retain(|&t| !self.in_code(t));
-            }
-            for tab in at {
-                for side in std::iter::once(None).chain(sides.iter().copied().map(Some)) {
-                    let mut r = [V::Unk; 33];
-                    for &(x, i) in &way {
-                        // also after a write of something else on the way: another path may join behind it
-                        for (k, c) in std::iter::once((tabreg, tab)).chain(side) {
-                            if r[k as usize] == V::Unk {
-                                r[k as usize] = V::Const(c);
-                            }
-                        }
-                        self.transfer(m, x, i, &mut r, calls);
-                    }
-                    let V::Tgt { base, tab, lg, signed, sh } = r[*rn as usize] else { continue };
-                    let stop = self.table_stop(a, tab, lg, stops, formed);
-                    let ts = self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, stop, formed);
-                    if !ts.is_empty() {
-                        tabs.insert((tab, tab + ((ts.len() as u64) << lg)));
-                    }
-                    cases.extend(ts);
-                }
-            }
-            if !cases.is_empty() {
-                out.push((a, cases.into_iter().collect(), tabs.into_iter().collect()));
-            }
-        }
-        out
-    }
-
     /// The number of entries the index of the table dispatch `br` at `a` can select, when the code bounds it just before:
     /// `and wI, wX, #(2^k - 1)`, `ubfx`/`uxtb`/`uxth`, a byte or halfword load, or `cmp wI, #n` with a `b.hi` (n + 1) or
     /// `b.hs` (n) shortly before the dispatch.
     fn index_bound(&self, a: u64) -> Option<u64> {
-        self.index_limit(a).map(|(n, _)| n)
-    }
-
-    /// Where the table at `tab` of the dispatch at `a` ends at the latest: at the end the code compares the index with, or
-    /// else at the next table of the range (`stops`), the next address the code forms and the last entry the index can
-    /// select. The compare comes first because an address in the middle of a table can be formed too (one of eleven
-    /// cases of Electron's c-ares was lost).
-    fn table_stop(&self, a: u64, tab: u64, lg: u8, stops: &BTreeSet<u64>, formed: &BTreeSet<u64>) -> u64 {
-        let limit = self.index_limit(a).map(|(n, exact)| (tab.saturating_add(n << lg), exact));
-        if let Some((end, true)) = limit {
-            return end;
-        }
-        let next = |of: &BTreeSet<u64>| of.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
-        next(stops).min(next(formed)).min(limit.map_or(u64::MAX, |l| l.0))
-    }
-
-    /// `index_bound`, and whether the code compares the index with it: then the table has that many entries.
-    fn index_limit(&self, a: u64) -> Option<(u64, bool)> {
         let back: Vec<(u64, &Insn)> = self.insns.range(a.saturating_sub(64)..a).rev().map(|(&x, (_, i))| (x, i)).collect();
-        let mut idx = back.iter().find_map(|(_, i)| match **i {
+        let idx = back.iter().find_map(|(_, i)| match **i {
             Insn::Ld { addr: Addr::Reg { rm, .. }, .. } => Some(rm),
             _ => None,
         })?;
         for &(x, i) in &back {
-            // the compare may be on the register the index was copied from (Qt's metacalls: `cmp w1, #5; b.hi; mov w8, w1`)
-            if let Insn::LogSh { op: crate::decode::LogOp::Orr, inv: false, rd, rn: ZR, rm, amt: 0, .. } = *i {
-                if rd == idx && rm != ZR {
-                    idx = rm;
-                    continue;
-                }
-            }
             match *i {
-                Insn::LogImm { op: crate::decode::LogOp::And, rd, imm, .. } if rd == idx && imm != 0 && (imm & (imm + 1)) == 0 => return Some((imm + 1, false)),
-                Insn::Bfm { op: 2, rd, immr: 0, imms, .. } if rd == idx => return Some((1u64 << (imms as u64 + 1).min(32), false)),
-                Insn::Ld { size, rt, .. } if rt == idx && size <= 1 => return Some((1u64 << (8 << size), false)),
+                Insn::LogImm { op: crate::decode::LogOp::And, rd, imm, .. } if rd == idx && imm != 0 && (imm & (imm + 1)) == 0 => return Some(imm + 1),
+                Insn::Bfm { op: 2, rd, immr: 0, imms, .. } if rd == idx => return Some(1u64 << (imms as u64 + 1).min(32)),
+                Insn::Ld { size, rt, .. } if rt == idx && size <= 1 => return Some(1u64 << (8 << size)),
                 Insn::Bcond { cond, .. } if cond == 8 || cond == 2 => {
                     // b.hi / b.hs: the compare before it
                     if let Some((_, Insn::AddSubImm { sub: true, set: true, rd: ZR, rn, imm, .. })) = self.insns.get(&(x - 4)).map(|(w, i)| (w, i)) {
                         if *rn == idx {
-                            return Some((if cond == 8 { *imm as u64 + 1 } else { *imm as u64 }, true));
+                            return Some(if cond == 8 { *imm as u64 + 1 } else { *imm as u64 });
                         }
                     }
                 }
@@ -1387,20 +964,6 @@ impl Program {
             }
         }
         None
-    }
-
-    /// What an 8-byte load from `slot` gives, for the scan.
-    fn loaded(&self, m: &Macho, slot: u64) -> V {
-        match m.fixups.get(&slot) {
-            Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
-            // the address of a label out of the constant pool: `goto *(&&x + t[k])` (interpreters, with a table of label
-            // differences) has it for the base its entries are added to
-            Some(Fixup::Rebase { .. }) if m.sect_at(slot).is_some_and(|s| s.name == "__const") => match m.ptr_at(slot) {
-                Some(t) if self.insns.contains_key(&t) => V::Const(t),
-                _ => V::Unk,
-            },
-            _ => V::Unk,
-        }
     }
 
     /// One instruction's effect on the scan's register values (all but `br`/`blr`, which resolve).
@@ -1427,13 +990,32 @@ impl Program {
             }
             Insn::Ld { size: 3, sext: 0, rt, rn, addr: Addr::Imm { off, mode: Mode::Offset } } if rn != SP => {
                 let v = match get(r, rn) {
-                    V::Const(c) => self.loaded(m, (c as i64 + off) as u64),
+                    V::Const(c) => {
+                        let slot = (c as i64 + off) as u64;
+                        match m.fixups.get(&slot) {
+                            Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
+                            // the address of a label out of the constant pool: `goto *(&&x + t[k])` (interpreters,
+                            // with a table of label differences) has it for the base its entries are added to
+                            Some(Fixup::Rebase { .. }) if m.sect_at(slot).is_some_and(|s| s.name == "__const") => match m.ptr_at(slot) {
+                                Some(t) if self.insns.contains_key(&t) => V::Const(t),
+                                _ => V::Unk,
+                            },
+                            _ => V::Unk,
+                        }
+                    }
                     _ => V::Unk,
                 };
                 set(r, rt, v)
             }
             // `nop; ldr x16, slot; br x16`: what the linker makes of adrp + ldr when the slot is near
-            Insn::Ld { size: 3, sext: 0, rt, addr: Addr::Lit { off }, .. } => set(r, rt, self.loaded(m, (a as i64 + off) as u64)),
+            Insn::Ld { size: 3, sext: 0, rt, addr: Addr::Lit { off }, .. } => {
+                let slot = (a as i64 + off) as u64;
+                let v = match m.fixups.get(&slot) {
+                    Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
+                    _ => V::Unk,
+                };
+                set(r, rt, v)
+            }
             Insn::Ld { size, sext, rt, rn, addr: Addr::Reg { rm: _, ext: _, amt } } if size <= 2 && amt == size => {
                 let v = match get(r, rn) {
                     V::Const(c) => V::Ent { tab: c, lg: size, signed: sext != 0 },
@@ -1510,16 +1092,11 @@ impl Program {
         known: &HashMap<u64, Vec<u64>>,
         passed: &mut std::collections::HashSet<u64>,
         calls: &Calls,
-    ) -> Reach {
-        // a set: a big function writes a register thousands of times (Blender)
-        let mut stop = Reach::new(s, e);
-        for &a in avoid.iter().filter(|&&a| a >= s && a < e) {
-            stop.insert(a);
-        }
-        let mut seen = Reach::new(s, e);
+    ) -> std::collections::HashSet<u64> {
+        let mut seen = std::collections::HashSet::new();
         let mut todo = from.to_vec();
         while let Some(a) = todo.pop() {
-            if a < s || a >= e || stop.contains(a) || !seen.insert(a) {
+            if avoid.contains(&a) || a < s || a >= e || !seen.insert(a) {
                 continue;
             }
             let Some((_, ins)) = self.insns.get(&a) else { continue };
@@ -1534,28 +1111,15 @@ impl Program {
                     match known.get(&a) {
                         Some(ts) => todo.extend(ts),
                         None if self.table_dispatch(a) || self.tail_call(a) => {}
-                        None => return Reach::all(s, e),
+                        None => return self.insns.range(s..e).map(|(&a, _)| a).collect(),
                     }
                 }
                 Insn::Ret { .. } | Insn::Eret => {}
-                Insn::Bl { .. } if calls.noret.contains(&a) => todo.extend(self.pad_of(a)),
-                _ => todo.extend(self.after(a)),
+                Insn::Bl { .. } if calls.noret.contains(&a) => {}
+                _ => todo.push(a + 4),
             }
         }
         seen
-    }
-
-    /// The landing pad an exception out of the call at `a` goes to.
-    fn pad_of(&self, a: u64) -> Option<u64> {
-        match self.insns.get(&a) {
-            Some((_, Insn::Bl { .. } | Insn::Blr { .. })) => self.eh.site(a).pad,
-            _ => None,
-        }
-    }
-
-    /// Where the code goes on after `a`, which is no jump: the next instruction, and a call's landing pad.
-    fn after(&self, a: u64) -> impl Iterator<Item = u64> {
-        std::iter::once(a + 4).chain(self.pad_of(a))
     }
 
     /// True if the `br` at `a` leaves the function: a tail call, after the epilogue put the caller's return address back
@@ -1588,62 +1152,9 @@ impl Program {
         v
     }
 
-    /// True if the word at `a` lies among constants: words that are no instructions close before it and close behind it.
-    /// Tables of numbers in the code (the elliptic curves of ring and OpenSSL) have
-    /// words that look like jumps and calls to anywhere. Taken for real, a jump into a loop lost the loop's jump table, and
-    /// a call made a function start, cut a function in two there or had an entry jump written over other constants.
-    /// Code with SVE or SME looks the same, but never runs: the processor m27aot shows has neither.
-    fn among_constants(&self, a: u64) -> bool {
-        let odd = |r: std::ops::Range<u64>| self.insns.range(r).filter(|(_, (_, i))| matches!(i, Insn::Unsup(_) | Insn::Exc { kind: crate::decode::ExcKind::Udf, .. })).count() >= 4;
-        odd(a.saturating_sub(128)..a) && odd(a + 4..a + 132)
-    }
-
     /// True if the `br` at `a` dispatches through a jump table.
     fn table_dispatch(&self, a: u64) -> bool {
-        self.dispatch_base(a).is_some() || self.parked.contains_key(&a)
-    }
-
-    /// See `Program::parked`. Whatever the function stores into the slot counts, wherever the store is: a case too many is
-    /// dead code. The slot is told by its offset from sp, which stays put between a function's prologue and epilogue.
-    fn parked_targets(&self) -> HashMap<u64, Vec<(u64, u8)>> {
-        let mut slots: BTreeMap<u64, BTreeMap<i64, Vec<u64>>> = BTreeMap::new(); // range -> slot -> its `br`s
-        for (&a, (_, i)) in &self.insns {
-            let Insn::Br { rn } = *i else { continue };
-            for (_, (_, i)) in self.insns.range(a.saturating_sub(64)..a).rev() {
-                match *i {
-                    Insn::B { .. } | Insn::Br { .. } | Insn::Bl { .. } | Insn::Blr { .. } | Insn::Ret { .. } | Insn::Eret => break,
-                    Insn::Ld { size: 3, rt, rn: SP, addr: Addr::Imm { off, mode: Mode::Offset }, .. } if rt == rn => {
-                        let s = self.starts.range(..=a).next_back().copied().unwrap_or(0);
-                        slots.entry(s).or_default().entry(off).or_default().push(a);
-                        break;
-                    }
-                    _ => {}
-                }
-                let mut w = vec![];
-                writes(i, &mut w);
-                if w.contains(&rn) {
-                    break;
-                }
-            }
-        }
-        let mut out: HashMap<u64, Vec<(u64, u8)>> = HashMap::new();
-        for (s, slots) in slots {
-            for (&a, (_, i)) in self.insns.range(s..self.range_end(s)) {
-                let stored = match *i {
-                    Insn::St { size: 3, rt, rn: SP, addr: Addr::Imm { off, mode: Mode::Offset } } => [Some((off, rt)), None],
-                    Insn::Stp { sz: 3, rt, rt2, rn: SP, off, mode: Mode::Offset } => [Some((off, rt)), Some((off + 8, rt2))],
-                    _ => continue,
-                };
-                for (off, k) in stored.into_iter().flatten() {
-                    if let Some(brs) = slots.get(&off).filter(|_| self.sum_base(a, k).is_some()) {
-                        for &br in brs {
-                            out.entry(br).or_default().push((a, k));
-                        }
-                    }
-                }
-            }
-        }
-        out
+        self.dispatch_base(a).is_some()
     }
 
     /// The register with the table's address, if the `br` at `a` dispatches through a jump table: the target is a sum, and
@@ -1652,12 +1163,7 @@ impl Program {
     /// with -Oz calls of outlined ones.
     fn dispatch_base(&self, a: u64) -> Option<u8> {
         let Some((_, Insn::Br { rn })) = self.insns.get(&a) else { return None };
-        self.sum_base(a, *rn)
-    }
-
-    /// The same for the value register `k` has at `a`.
-    fn sum_base(&self, a: u64, k: u8) -> Option<u8> {
-        let mut want = vec![k];
+        let mut want = vec![*rn];
         let mut summed = false;
         for (_, (_, i)) in self.insns.range(a.saturating_sub(64)..a).rev() {
             match *i {
@@ -1680,24 +1186,6 @@ impl Program {
         None
     }
 
-    /// All cases of the table (label base, table, entry size as a shift, signed, shift of an entry) whose target is
-    /// worked out just before `a`, and those up to where the table ends at the latest.
-    fn read_cases(&self, m: &Macho, (base, tab, lg, signed, sh): (u64, u64, u8, bool, u8), a: u64, s: u64, stops: &BTreeSet<u64>, formed: &BTreeSet<u64>) -> (Vec<u64>, Vec<u64>) {
-        let near_end = self.table_stop(a, tab, lg, stops, formed);
-        let stop = stops.range(tab + 1..).next().copied().unwrap_or(u64::MAX);
-        let near_ts = self.read_table(m, base, tab, lg, signed, sh, s, Self::NEAR, near_end, formed);
-        // The program gets every case up to the next table: one too many is dead code, one too few its
-        // end, and `near_end` may be an address formed in the middle of the table.
-        let mut ts = self.read_table(m, base, tab, lg, signed, sh, s, 0, stop, formed);
-        ts.extend(&near_ts);
-        ts.sort();
-        ts.dedup();
-        (ts, near_ts)
-    }
-
-    /// How far outside its own range a table's cases are looked for in a program without LC_FUNCTION_STARTS.
-    const NEAR: u64 = 0x4000;
-
     /// The cases of a `br` into a row of `b` instructions, as hand-written assembly has them (tract's kernels, in every
     /// Rust program that runs a network with it: `adr x3, row; add x3, x3, x2, lsl #2; br x3`). There is no table to
     /// read: the row is code, and ends at the first instruction that is not a `b`.
@@ -1706,36 +1194,19 @@ impl Program {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn read_table(&self, m: &Macho, base: u64, tab: u64, lg: u8, signed: bool, sh: u8, fstart: u64, around: u64, stop: u64, formed: &BTreeSet<u64>) -> Vec<u64> {
+    fn read_table(&self, m: &Macho, base: u64, tab: u64, lg: u8, signed: bool, sh: u8, fstart: u64, stop: u64) -> Vec<u64> {
         let sect = match m.sect_at(tab) {
             Some(s) => s.clone(),
             None => return vec![],
         };
         let mut out = vec![];
         let esz = 1u64 << lg;
-        // The function LC_FUNCTION_STARTS lists around an address: hand-written code calls local functions in the middle of
-        // one, and what is called is a start (dav1d's put_8tap_neon has its cases behind them).
-        let listed = |x: u64, or: (u64, u64)| {
-            let i = m.func_starts.partition_point(|&f| f <= x);
-            let lo = if i > 0 { m.func_starts[i - 1] } else { return or };
-            let sect = self.code.iter().find(|c| x >= c.0 && x < c.1).map_or(or, |c| *c);
-            (lo.max(sect.0), m.func_starts.get(i).map_or(sect.1, |&n| n.min(sect.1)))
-        };
-        let own = (fstart, self.range_end(fstart));
-        let mut func = listed(fstart, own);
-        func = (func.0.min(own.0), func.1.max(own.1));
-        // Without that list (Electron's framework has none) the ranges are all there is, and a call into the middle of a
-        // hand-written function cuts one: dav1d's cases lay outside, and the table wasn't followed or lost its rest. So the
-        // neighbourhood counts too (`around`), but only as far into the table as `table_stop` says.
-        if m.func_starts.is_empty() {
-            let sect = self.code.iter().find(|c| fstart >= c.0 && fstart < c.1).map_or(own, |c| *c);
-            func = (own.0.saturating_sub(around).max(sect.0), (own.1 + around).min(sect.1));
-        }
+        let fend = self.range_end(fstart);
         let mut a = tab;
         // A table never spans more than 64k entries; stop at the first entry that does not
         // land on an instruction near this function.
         // A table also ends at the next function start after it.
-        let mut end = self.starts.range(tab + 1..).next().copied().unwrap_or(u64::MAX).min(sect.addr + sect.size).min(stop);
+        let end = self.starts.range(tab + 1..).next().copied().unwrap_or(u64::MAX).min(sect.addr + sect.size).min(stop);
         while a + esz <= end && out.len() < 65536 {
             let off = match m.off_of(a) {
                 Some(o) => o,
@@ -1756,19 +1227,13 @@ impl Program {
                 raw as i64
             };
             let t = (base as i64).wrapping_add(v << sh) as u64;
-            // All cases in one other function: dav1d's fgy_32x32_8bpc_neon ends in the dispatch and the cases are in
-            // fgy_loop_neon behind it, a symbol of its own. Such a table ends at the next address the code forms, too.
-            if a == tab && self.in_code(t) && (t < func.0 || t >= func.1) {
-                func = listed(t, func);
-                end = end.min(formed.range(tab + 1..).next().copied().unwrap_or(u64::MAX));
-            }
             // a target inside the table read so far means we already ran past its end
             if !self.insns.contains_key(&t)
                 || (t >= tab && t < a + esz)
                 // the cases are in the function: reading on past the table's end otherwise found "targets" in the next
                 // functions, which joined thousands of them into one unit (KeyEcho: 702k instructions in one, 12 GB)
-                || t < func.0
-                || t >= func.1
+                || t < fstart
+                || t >= fend
             {
                 break;
             }
@@ -2198,7 +1663,7 @@ impl Program {
             }
             // any other callee keeps x19..x28, but for a fragment of the machine outliner, which may set one for its caller
             // and end in a call: `ldr x20, [x8, #40]; mov w0, #2; b scratch`
-            let kept = self.sets_kept(t, 0, &mut frag).set;
+            let kept = self.sets_kept(t, 0, &mut frag).0;
             if kept != 0 {
                 c.clobbers.insert(a, 0x7ffff | kept);
             }
@@ -2208,29 +1673,15 @@ impl Program {
 
     /// Of x19..x28: the ones the code at `t` changes for its caller, that is writes without having stored them on the
     /// stack before, and the ones it leaves stored there (an outlined prologue). Along the way that takes no conditional
-    /// branch, for 64 instructions: a function saves what it uses before that. A load is a restore only from the place the
-    /// register was saved to: plist's read_xml_event loads a local into x23, which it had saved, writes it again, and
-    /// counted as changing it. Its callers lost the table base they keep there, and the update helper stopped at its
-    /// first property list. So the caller of an outlined prologue has to learn how far that moved sp and where it put them:
-    /// OhMyShot's functions load locals into x19 after one, too.
-    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, Kept>) -> Kept {
+    /// branch, for 64 instructions: a function saves what it uses before that.
+    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, (u32, u32)>) -> (u32, u32) {
         const KEPT: u32 = 0x1ff8_0000;
         if let Some(&v) = memo.get(&t) {
             return v;
         }
-        memo.insert(t, Kept { set: 0, saved: 0, sp: Some(0), places: [None; 32] }); // a cycle
-        let (mut set, mut saved, mut x, mut end, mut tail) = (0u32, 0u32, t, false, false);
+        memo.insert(t, (0, 0)); // a cycle
+        let (mut set, mut saved, mut x, mut end) = (0u32, 0u32, t, false);
         let mut defs = vec![];
-        // how far sp has moved, and where from there each saved register lies; None: not known, any load may be the restore
-        let (mut sp, mut places) = (Some(0i64), [None::<i64>; 32]);
-        // the address a load or store through sp uses; moves sp as it does
-        let slot = |sp: &mut Option<i64>, off: i64, mode: Mode| {
-            let (old, new) = (*sp, sp.map(|s| s + off));
-            if mode != Mode::Offset {
-                *sp = new;
-            }
-            if mode == Mode::Post { old } else { new }
-        };
         for _ in 0..64 {
             let Some((_, i)) = self.insns.get(&x) else { break };
             let pair = |a: u8, b: u8| (1u32 << (a & 31) | 1 << (b & 31)) & KEPT;
@@ -2239,115 +1690,32 @@ impl Program {
                     end = true;
                     break;
                 }
-                Insn::Br { .. } => {
-                    tail = true;
-                    break;
-                }
-                Insn::Eret | Insn::Unsup(_) => break,
+                Insn::Br { .. } | Insn::Eret | Insn::Unsup(_) => break,
                 Insn::B { off } => {
                     x = (x as i64 + off) as u64;
                     continue;
                 }
                 Insn::Bl { off } if depth < 3 => {
-                    let k = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
-                    set |= k.set & !saved;
-                    for r in (19..29).filter(|r| k.saved & !saved & 1 << r != 0) {
-                        places[r] = sp.zip(k.places[r]).map(|(s, p)| s + p);
-                    }
-                    saved |= k.saved;
-                    // an outlined prologue moves sp
-                    sp = sp.zip(k.sp).map(|(s, d)| s + d);
+                    let (w, s) = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
+                    set |= w & !saved;
+                    saved |= s;
                 }
-                Insn::St { size: 3, rt, rn: SP, addr: Addr::Imm { off, mode } } => {
-                    let at = slot(&mut sp, off, mode);
-                    if pair(rt, rt) & !set & !saved != 0 {
-                        saved |= pair(rt, rt);
-                        places[rt as usize] = at;
-                    }
-                }
-                Insn::Stp { sz: 3, rt, rt2, rn: SP, off, mode } => {
-                    let at = slot(&mut sp, off, mode);
-                    for (r, at) in [(rt, at), (rt2, at.map(|a| a + 8))] {
-                        if pair(r, r) & !set & !saved != 0 {
-                            saved |= pair(r, r);
-                            places[r as usize] = at;
-                        }
-                    }
-                }
-                // back from the stack, or something else that is loaded into a register that is saved
-                Insn::Ld { size: 3, rt, rn: SP, addr: Addr::Imm { off, mode }, .. } if pair(rt, rt) & !saved == 0 => {
-                    let at = slot(&mut sp, off, mode);
-                    if pair(rt, rt) != 0 && (at.is_none() || places[rt as usize].is_none() || at == places[rt as usize]) {
-                        saved &= !pair(rt, rt);
-                    }
-                }
-                Insn::Ldp { sz: 3, rt, rt2, rn: SP, off, mode, .. } if pair(rt, rt2) & !saved == 0 => {
-                    let at = slot(&mut sp, off, mode);
-                    for (r, at) in [(rt, at), (rt2, at.map(|a| a + 8))] {
-                        if pair(r, r) != 0 && (at.is_none() || places[r as usize].is_none() || at == places[r as usize]) {
-                            saved &= !pair(r, r);
-                        }
-                    }
-                }
+                Insn::St { size: 3, rt, rn: SP, .. } => saved |= pair(rt, rt) & !set,
+                Insn::Stp { rt, rt2, rn: SP, .. } => saved |= pair(rt, rt2) & !set,
+                // back from the stack
+                Insn::Ld { size: 3, rt, rn: SP, .. } if pair(rt, rt) & !saved == 0 => saved &= !pair(rt, rt),
+                Insn::Ldp { rt, rt2, rn: SP, .. } if pair(rt, rt2) & !saved == 0 => saved &= !pair(rt, rt2),
                 ref i => {
                     defs.clear();
                     writes(i, &mut defs);
                     set |= defs.iter().filter(|&&d| d < 31).fold(0, |m, &d| m | 1 << d) & KEPT & !saved;
-                    match *i {
-                        Insn::AddSubImm { sf: true, sub, rd: SP, rn: SP, imm, .. } => sp = sp.map(|s| if sub { s - imm as i64 } else { s + imm as i64 }),
-                        Insn::Ldp { rn: SP, off, mode, .. } | Insn::Stp { rn: SP, off, mode, .. } | Insn::VLdp { rn: SP, off, mode, .. } | Insn::VStp { rn: SP, off, mode, .. } => {
-                            slot(&mut sp, off, mode);
-                        }
-                        Insn::Ld { rn: SP, addr: Addr::Imm { off, mode }, .. }
-                        | Insn::St { rn: SP, addr: Addr::Imm { off, mode }, .. }
-                        | Insn::VLd { rn: SP, addr: Addr::Imm { off, mode }, .. }
-                        | Insn::VSt { rn: SP, addr: Addr::Imm { off, mode }, .. } => {
-                            slot(&mut sp, off, mode);
-                        }
-                        _ if defs.contains(&SP) => sp = None,
-                        _ => {}
-                    }
                 }
             }
             x += 4;
         }
-        // no end within reach: a whole function, which gives sp back as it was
-        let v = Kept { set, saved: if end { saved } else { 0 }, sp: if end || tail { sp } else { Some(0) }, places };
+        let v = (set, if end { saved } else { 0 });
         memo.insert(t, v);
         v
-    }
-
-    /// True if a path from `f` gets to a `ret` without a call, or only with calls that surely return too.
-    fn surely_returns(&self, f: u64, depth: u32, memo: &mut HashMap<u64, bool>) -> bool {
-        if let Some(&v) = memo.get(&f) {
-            return v;
-        }
-        if depth > 4 {
-            return false;
-        }
-        memo.insert(f, false); // a cycle proves nothing
-        let mut seen = std::collections::HashSet::new();
-        let mut todo = vec![f];
-        let mut found = false;
-        while let Some(a) = todo.pop() {
-            if seen.len() > 1000 || !seen.insert(a) {
-                continue;
-            }
-            let Some((_, ins)) = self.insns.get(&a) else { continue };
-            match *ins {
-                Insn::Ret { .. } => {
-                    found = true;
-                    break;
-                }
-                Insn::B { off } => todo.push((a as i64 + off) as u64),
-                Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => todo.extend([(a as i64 + off) as u64, a + 4]),
-                Insn::Bl { off } if !self.surely_returns((a as i64 + off) as u64, depth + 1, memo) => {}
-                Insn::Br { .. } | Insn::Blr { .. } | Insn::Exc { .. } | Insn::Eret | Insn::Unsup(_) => {}
-                _ => todo.push(a + 4),
-            }
-        }
-        memo.insert(f, found);
-        found
     }
 
     /// True if no path of the function at `f` returns: no `ret`, `br` or jump out of its range, and its last
@@ -2391,18 +1759,6 @@ impl Program {
     }
 }
 
-/// What a callee does to x19..x28 (`Program::sets_kept`).
-#[derive(Clone, Copy)]
-struct Kept {
-    /// changed for the caller
-    set: u32,
-    /// still stored on the stack at its `ret`
-    saved: u32,
-    /// how far it moved sp, None: not known; and where from the sp it was called with each saved register lies
-    sp: Option<i64>,
-    places: [Option<i64>; 32],
-}
-
 /// General registers an instruction writes (approximate; used only to kill tracked values).
 /// The general registers an instruction may change, calls and system calls included (x0..x18 and x30).
 fn defs_of(a: u64, ins: &Insn, calls: &Calls, out: &mut Vec<u8>) {
@@ -2425,33 +1781,6 @@ fn defs_of(a: u64, ins: &Insn, calls: &Calls, out: &mut Vec<u8>) {
         out.push(30);
     }
     out.retain(|&d| d != ZR);
-}
-
-/// Which instructions of a range a walk reached, one bit each (a hash set took most of the time of Blender's analysis).
-struct Reach {
-    s: u64,
-    e: u64,
-    bits: Vec<u64>,
-}
-
-impl Reach {
-    fn new(s: u64, e: u64) -> Reach {
-        Reach { s, e, bits: vec![0; ((e - s) / 256 + 1) as usize] }
-    }
-    fn all(s: u64, e: u64) -> Reach {
-        Reach { bits: vec![u64::MAX; ((e - s) / 256 + 1) as usize], ..Reach::new(s, e) }
-    }
-    fn contains(&self, a: u64) -> bool {
-        let i = (a.wrapping_sub(self.s) / 4) as usize;
-        a >= self.s && a < self.e && self.bits[i / 64] >> (i % 64) & 1 != 0
-    }
-    /// Whether it is new.
-    fn insert(&mut self, a: u64) -> bool {
-        let new = !self.contains(a);
-        let i = ((a - self.s) / 4) as usize;
-        self.bits[i / 64] |= 1 << (i % 64);
-        new
-    }
 }
 
 /// What resolve_indirect knows about the image's direct calls to its own functions, by call address. `clobbers`: the
@@ -2613,35 +1942,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_local_loaded_into_a_saved_register_is_not_that_register_back() {
-        // plist's XmlReader::next, a loop that calls read_next and dispatches with its table's base in x27; read_next saves
-        // x27 and then uses it for a local of its own loop. The base was lost: "indirect branch ... is not a known
-        // function start" (Anathema's own update helper, at every start).
-        //   0: adrp x27  1: add x27, x27, #0x100  2: bl 12  3: and x8, x8, #7  4: adr x9, 8  5: ldrb w10, [x27, x8]
-        //   6: add x9, x9, x10, lsl #2  7: br x9  8: nop  9: b 2  10: b 2  11: ret
-        //   12: stp x28, x27, [sp, #-32]!  13: ldr x27, [sp, #16]  14: cbz x0, 16  15: b 13  16: ldp x28, x27, [sp], #32  17: ret
-        let code = [
-            0x9000_003b, 0x9104_037b, 0x9400_000a, 0x9240_0908, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, 0xd503_201f, b(-7), b(-8), RET,
-            0xa9be_6ffc, 0xf940_0bfb, cbz_x0(2), b(-2), 0xa8c2_6ffc, RET,
-        ];
-        let p = with_table(&code, &[CODE, CODE + 48], &[0, 2]);
-        assert!(p.unresolved_tables().is_empty());
-        match p.resolved.get(&(CODE + 28)) {
-            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 32, CODE + 40]),
-            other => panic!("br x9 not resolved: {:?}", other.is_some()),
-        }
-        // the same without a loop: 15: add x27, x27, #256
-        let mut c = code;
-        c[15] = 0x9104_037b;
-        assert!(with_table(&c, &[CODE, CODE + 48], &[0, 2]).unresolved_tables().is_empty());
-        // the callee really changes x27: put back (`ldp x28, x27, [sp], #32`) and then written (`add x27, x27, #256`)
-        let mut c = code;
-        (c[13], c[15], c[16]) = (0xa8c2_6ffc, 0xd503_201f, 0x9104_037b);
-        let p = with_table(&c, &[CODE, CODE + 48], &[0, 2]);
-        assert_eq!(p.unresolved_tables(), vec![CODE + 28]);
-    }
-
-    #[test]
     fn saturating_adds_set_the_flag_where_fpsr_is_read() {
         const SQADD: u32 = 0x4ea1_0c00; // sqadd v0.4s, v0.4s, v1.4s
         const MRS_FPSR: u32 = 0xd53b_4420; // mrs x0, fpsr
@@ -2789,224 +2089,6 @@ pub(crate) mod tests {
         assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 32)]);
     }
 
-    thread_local! {
-        /// Leaves the optimistic pass out: it finds the tables of small tests that the first pass loses (not expat's).
-        pub(super) static FIRST_PASS_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        /// Lets `any_base_tables` run: it would hide what the two passes lose.
-        pub(super) static GUESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
-    /// The dispatch of the tests below: adrp x8, table page; add x8, x8, #0x100; ldrb w9, [x8, x1]; adr x10, <7 words on>;
-    /// add x10, x10, x9, lsl #2; br x10
-    const FAR: [u32; 6] = [0x9000_0028, 0x9104_0108, 0x3861_6909, 0x1000_00ea, 0x8b09_094a, 0xd61f_0140];
-
-    fn cases(p: &Program, br: u64) -> Option<Vec<u64>> {
-        match p.resolved.get(&(CODE + 4 * br)) {
-            Some(Resolved::Table(t)) => Some(t.iter().map(|t| (t - CODE) / 4).collect()),
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn jump_table_cases_behind_a_local_function() {
-        // dav1d's put_8tap_neon: hand-written code calls short local functions that lie in the middle of it. What a `bl`
-        // calls is a start and cut the function in two, and the cases behind it counted as another function's.
-        //   0: bl 10  1..6: dispatch  7: ret  8: ret  9: ret  10: ret (called)  11: ret (case)  12: ret (case)   13: another function
-        let mut code = vec![0x9400_000a];
-        code.extend(FAR);
-        code.extend([RET; 7]);
-        let p = with_table(&code, &[CODE, CODE + 52], &[0, 1, 2]);
-        assert_eq!(cases(&p, 6), Some(vec![11, 12]));
-        assert_eq!(p.unit_of[&CODE], p.unit_of[&(CODE + 44)]);
-        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 52)]);
-        // some of the cases before the local function: the rest was lost without a word
-        let p = with_table(&code, &[CODE, CODE + 52], &[0, 1]);
-        assert!(p.unresolved_tables().is_empty());
-        code[4] = 0x1000_008a; // adr x10, 8
-        let p = with_table(&code, &[CODE, CODE + 52], &[0, 1, 3, 4]);
-        assert_eq!(cases(&p, 6), Some(vec![8, 9, 11, 12]));
-        // Electron's framework has no LC_FUNCTION_STARTS: what is called is all that says where a function begins
-        let p = with_table(&code, &[], &[0, 1, 3, 4]);
-        assert_eq!(cases(&p, 6), Some(vec![8, 9, 11, 12]));
-        // An address formed in the middle of a table that no compare gives an end does not cut it (no local function here).
-        //   0: adrp x11, table  1: add x11, x11, #0x102 (table + 2)  2..7: dispatch (adr x10, 9)  8..14: ret
-        code[0] = 0x9000_002b;
-        code.insert(1, 0x9104_096b);
-        let p = with_table(&code, &[], &[0, 1, 3, 4]);
-        assert_eq!(cases(&p, 7), Some(vec![9, 10, 12, 13]));
-    }
-
-    #[test]
-    fn a_call_at_the_end_of_a_function_that_returns() {
-        // dav1d's sum_y_lag1_left_neon: 0: bl 3  1: mov x0, x1 (a listed function)  2: ret  3: ret (called)
-        let mut code = [0x9400_0003, 0xaa01_03e0, RET, RET];
-        let all = [CODE, CODE + 4, CODE + 12];
-        let p = with_table(&code, &all, &[]);
-        assert_eq!(p.unit_of[&CODE], p.unit_of[&(CODE + 4)]);
-        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 12)]);
-        // called, but it never returns: what follows is another function
-        code[3] = 0x1400_0000;
-        let p = with_table(&code, &all, &[]);
-        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 4)]);
-    }
-
-    #[test]
-    fn labels_called_through_a_table_of_offsets() {
-        // dav1d's save_tmvs_neon. The table: {number, label - table} for each block size
-        //   0: adrp x8, table  1: add x8, x8, #0x100  2: add x11, x8, w0, uxtw #3  3: ldrsw x11, [x11, #4]
-        //   4: add x11, x8, x11  5: blr x11  6: ret  7: nop; ret (label)  9: ret (label)  10: another function
-        let mut code = vec![0x9000_0028, 0x9104_0108, 0x8b20_4d0b, 0xb980_056b, 0x8b0b_010b, 0xd63f_0160];
-        code.extend([RET, 0xd503_201f, RET, RET, RET]);
-        let to = |i: u64| ((CODE + 4 * i) as u32).wrapping_sub(0x4100).to_le_bytes();
-        let table: Vec<u8> = [[7, 0, 0, 0], to(7), [9, 0, 0, 0], to(9), [1, 0, 0, 0], to(10)].concat();
-        let p = with_table(&code, &[CODE, CODE + 40], &table);
-        assert_eq!(p.called, vec![(CODE + 20, vec![CODE + 28, CODE + 36])]);
-        assert!(p.entry_of.contains_key(&(CODE + 28)) && p.entry_of.contains_key(&(CODE + 36)));
-    }
-
-    #[test]
-    fn callbacks_of_a_program_without_function_starts() {
-        //   0: adrp x0, code page  1: mov x2, x3  2: add x0, x0, 9  3: adr x1, 10  4: adr x3, 12  5: ldr w4, [x3]  6: ret
-        //   7: nop  8: ret  9: ret (callback)  10: nop  11: ret (10: callback)  12: 1.0, ret (constant)
-        let mut code = vec![0x9000_0000, 0xaa03_03e2, 0x9104_9000, 0x1000_00e1, 0x1000_0103, 0xb940_0064];
-        code.extend([RET, 0xd503_201f, RET, RET, 0xd503_201f, RET, 0x3f80_0000, RET]);
-        let is = |p: &Program, i: u64| p.entry_of.contains_key(&(CODE + 4 * i));
-        let p = with_table(&code, &[], &[]);
-        assert_eq!([7, 9, 10, 12].map(|i| is(&p, i)), [false, true, true, false]);
-        // a constant that looks like an instruction, but is read
-        code[12] = 0xd503_201f;
-        assert!(!is(&with_table(&code, &[], &[]), 12));
-        code[5] = 0xd503_201f;
-        assert!(is(&with_table(&code, &[], &[]), 12));
-        // the list says it all where there is one
-        assert!(!is(&with_table(&code, &[CODE], &[]), 9));
-    }
-
-    #[test]
-    fn methods_of_a_program_without_function_starts() {
-        // Electron's +load: only the distance in the method list says that there is a function. 0: ret  1: nop  2: ret (method)
-        let mut m = image(&[RET, 0xd503_201f, RET]);
-        m.func_starts.clear();
-        let list = 0x1_0000_4100u64;
-        let mut put = |a: u64, v: u32| m.data[(a - 0x1_0000_0000) as usize..][..4].copy_from_slice(&v.to_le_bytes());
-        for (k, v) in [0x8000_000c, 1, 0, (0x40i64 - 0xc) as u32, (CODE as i64 + 4 - (list as i64 + 16)) as u32].into_iter().enumerate() {
-            put(list + 4 * k as u64, v);
-        }
-        put(list + 0x40, u32::from_le_bytes(*b"v@:\0"));
-        // __objc_classlist -> class -> class_ro_t -> the list
-        for (a, to) in [(0x60u64, 0x80u64), (0x80 + 32, 0xc0), (0xc0 + 32, 0)] {
-            m.fixups.insert(list + a, Fixup::Rebase { target: list + to, high8: 0 });
-        }
-        let sect = |name: &str, addr: u64, size: u64| Sect { seg: "__DATA".into(), name: name.into(), addr, size, offset: (addr - 0x1_0000_0000) as u32, align: 3, flags: 0, reserved1: 0, reserved2: 0, reserved3: 0 };
-        m.segs[1].sects.extend([sect("__objc_const", list, 0x60), sect("__objc_classlist", list + 0x60, 8)]);
-        assert!(Program::build(&m).entry_of.contains_key(&(CODE + 4)));
-        m.func_starts = vec![CODE];
-        assert!(!Program::build(&m).entry_of.contains_key(&(CODE + 4)));
-    }
-
-    #[test]
-    fn jump_table_cases_in_another_function() {
-        // dav1d's fgy_32x32_8bpc_neon ends in the dispatch, and its cases are in fgy_loop_neon, which has a symbol of its own
-        let mut code = vec![0xd503_201f];
-        code.extend(FAR);
-        code.extend([RET; 7]);
-        let p = with_table(&code, &[CODE, CODE + 40, CODE + 52], &[0, 1, 2]);
-        assert_eq!(cases(&p, 6), Some(vec![11, 12]), "the cases of one function");
-        assert_eq!(p.unit_of[&CODE], p.unit_of[&(CODE + 48)]);
-        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 52)]);
-    }
-
-    #[test]
-    fn a_case_another_case_runs_into_has_both_values() {
-        //   0: mov x21, x0  1..6: dispatch (adr x10, 7)  7: adrp x21, GOT page  8: ldr x21, [x21, #0x10]  9: blr x21  10: ret
-        // case 1 is 9: x21 is the argument there or the import
-        let mut code = vec![0xaa00_03f5];
-        code.extend(FAR);
-        code[4] = 0x1000_006a;
-        code.extend([0x9000_0035, 0xf940_0ab5, 0xd63f_02a0, RET]);
-        let p = with_table(&code, &[CODE], &[0, 2]);
-        assert_eq!(cases(&p, 6), Some(vec![7, 9]));
-        assert!(!p.resolved.contains_key(&(CODE + 36)), "blr x21 taken for a call of the import");
-    }
-
-    #[test]
-    fn a_case_behind_the_end_of_a_table_is_no_join() {
-        // expat's little2_contentTok: read on past its end, the table has "cases" between the write of its base and the
-        // dispatch (2 and 4), and as joins they lost the base, and with it the table.
-        //   0..5: dispatch (adr x10, 0)  6: adrp x11, table page  7: add x11, x11, #0x102 (what follows the table)  8: ret
-        let mut code = FAR.to_vec();
-        code[3] = 0x10ff_ffaa;
-        code.extend([0x9000_002b, 0x9104_096b, RET]);
-        FIRST_PASS_ONLY.set(true);
-        let p = with_table(&code, &[CODE], &[6, 8, 2, 4]);
-        FIRST_PASS_ONLY.set(false);
-        let got = cases(&p, 5).expect("the table is lost");
-        assert!(got.contains(&6) && got.contains(&8));
-    }
-
-    #[test]
-    fn the_bound_of_a_copied_index() {
-        // Qt's metacalls: only the compare before `mov w3, w1` tells where table B ends. Read on, it has a case at table A's
-        // loop head, which brings another base there, and A is lost.
-        //   0: cbz x0, 12  1: adrp x8  2: add x8, x8, #0x100 (table A)  3: nop (loop head)  4..7: dispatch A (adr x10, 3)
-        //   8: b 3  9: ret  10: nop  11: ret  12: cmp w1, #1  13: b.hi 11  14: mov w3, w1  15: adrp x8
-        //   16: add x8, x8, #0x102 (table B)  17..20: dispatch B by x3 (adr x10, 3)  21: ret
-        let mut code = vec![0xb400_0180, FAR[0], FAR[1], 0xd503_201f, FAR[2], 0x10ff_ffca, FAR[4], FAR[5], b(-5), RET, 0xd503_201f, RET];
-        code.extend([0x7100_043f, 0x54ff_ffc8, 0x2a01_03e3, FAR[0], 0x9104_0908, 0x3863_6909, 0x10ff_fe2a, FAR[4], FAR[5], RET]);
-        FIRST_PASS_ONLY.set(true);
-        let p = with_table(&code, &[CODE], &[5, 6, 7, 18, 0, 0]);
-        FIRST_PASS_ONLY.set(false);
-        assert_eq!(cases(&p, 7), Some(vec![8, 9]));
-        let b = cases(&p, 20).expect("table B is lost");
-        assert!(b.contains(&10) && b.contains(&21));
-    }
-
-    #[test]
-    fn a_case_behind_the_end_of_a_table_is_no_path() {
-        // expat's 150ec and QtSvg: a second table read on past its end had a case at the loop head of the first, a path that
-        // brings another base.
-        //   0: cbz x0, 12  1: adrp x8  2: add x8, x8, #0x100 (table A)  3: nop (loop head)  4..7: dispatch A (adr x10, 3)
-        //   8: b 3  9: ret  10: nop  11: ret  12: adrp x8  13: add x8, x8, #0x102 (table B)  14..17: dispatch B (adr x10, 3)
-        //   18: adrp x11, table page  19: add x11, x11, #0x104 (what follows table B)  20: ret
-        let mut code = vec![0xb400_0180, FAR[0], FAR[1], 0xd503_201f, FAR[2], 0x10ff_ffca, FAR[4], FAR[5], b(-5), RET, 0xd503_201f, RET];
-        code.extend([FAR[0], 0x9104_0908, FAR[2], 0x10ff_fe8a, FAR[4], FAR[5], 0x9000_002b, 0x9104_116b, RET]);
-        FIRST_PASS_ONLY.set(true);
-        let p = with_table(&code, &[CODE], &[5, 6, 15, 17, 0, 0]);
-        FIRST_PASS_ONLY.set(false);
-        assert_eq!(cases(&p, 7), Some(vec![8, 9]));
-        let b = cases(&p, 17).expect("table B is lost");
-        assert!(b.contains(&18) && b.contains(&20));
-    }
-
-    #[test]
-    fn a_jump_from_another_function_brings_its_own_values() {
-        //   0: adrp x21, GOT page  1: ldr x21, [x21, #0x10]  2: blr x21  3: ret   4 (another function): mov x21, x0  5: b 2
-        let mut m = image(&[0x9000_0035, 0xf940_0ab5, 0xd63f_02a0, RET, 0xaa00_03f5, b(-3)]);
-        m.func_starts = vec![CODE, CODE + 16];
-        assert!(!Program::build(&m).resolved.contains_key(&(CODE + 8)), "blr x21 taken for a call of the import");
-    }
-
-    #[test]
-    fn a_jump_among_constants_is_none() {
-        // VSCodium's tunnel (Rust with ring): a word of a constant table looked like `cbz` into a loop with a jump table,
-        // another like `bl` into the middle of the function.
-        //   0: adrp x8  1: add x8, x8, #0x100  2: nop (loop head)  3..6: dispatch (adr x10, 2)  7: b 2  8: ret   9..: constants
-        let odd = 0x0123_4567u32;
-        let mut code = vec![FAR[0], FAR[1], 0xd503_201f, FAR[2], 0x10ff_ffca, FAR[4], FAR[5], b(-5), RET];
-        code.extend([odd; 8]);
-        code.extend([0xb400_0000 | (2u32.wrapping_sub(17) & 0x7_ffff) << 5, 0x9400_0000 | 7u32.wrapping_sub(18) & 0x3ff_ffff]); // 17: cbz x0, 2  18: bl 7
-        code.extend([odd; 8]);
-        FIRST_PASS_ONLY.set(true);
-        let p = with_table(&code, &[CODE, CODE + 36], &[5, 6]);
-        // the same two words in code are what they look like
-        code[9..17].fill(0xd503_201f);
-        let q = with_table(&code, &[CODE, CODE + 36], &[5, 6]);
-        FIRST_PASS_ONLY.set(false);
-        assert_eq!(cases(&p, 6), Some(vec![7, 8]));
-        assert!(!p.starts.contains(&(CODE + 28)));
-        assert!(q.starts.contains(&(CODE + 28)) && cases(&q, 6).is_none());
-    }
-
     #[test]
     fn constants_a_load_reads_are_no_function() {
         // tract's sigmoid: 0: adr x2, 4  1: ld1 {v0.4s-v3.4s}, [x2]  2: ret  3: nop  4..: 16 floats, listed as a function
@@ -3025,39 +2107,6 @@ pub(crate) mod tests {
         let mut m = image(&code);
         m.func_starts.push(CODE + 16);
         assert!(Program::build(&m).starts.contains(&(CODE + 16)));
-    }
-
-    #[test]
-    fn constants_stay_constants_when_a_label_comes_back() {
-        // Blender: FFmpeg's coefficients, listed as a function, and somewhere else a label that is back among the starts,
-        // so the branches are resolved a second time.
-        //   0: adr x2, 8  1: ld1 {v0.4s-v3.4s}, [x2]  2: ret   3: adrp x9, 1_0000_4000  4: ldr x9, [x9, #0x120] (&&7)
-        //   5: add x8, x9, x8  6: br x8  7: the label: ret  8..: 16 floats  24: ret
-        let mut code = vec![0x1000_0102, 0x4c40_2840, RET, 0x9000_0029, 0xf940_9129, 0x8b08_0128, 0xd61f_0100, RET];
-        code.extend([0xc194_cccd; 16]);
-        code.push(RET);
-        let mut m = image(&code);
-        let label = CODE + 28;
-        m.func_starts.extend([CODE + 12, CODE + 32, CODE + 96]);
-        m.fixups.insert(0x1_0000_4120, Fixup::Rebase { target: label, high8: 0 });
-        m.data[0x4120..0x4128].copy_from_slice(&label.to_le_bytes());
-        m.segs[1].sects.push(Sect {
-            seg: "__DATA_CONST".into(),
-            name: "__const".into(),
-            addr: 0x1_0000_4100,
-            size: 0x28,
-            offset: 0x4100,
-            align: 0,
-            flags: 0,
-            reserved1: 0,
-            reserved2: 0,
-            reserved3: 0,
-        });
-        let p = Program::build(&m);
-        assert!(p.starts.contains(&label), "the label is not back: the test tests nothing");
-        assert!(p.data.contains(&(CODE + 32, CODE + 96)), "{:x?}", p.data);
-        assert!(!p.starts.contains(&(CODE + 32)));
-        assert!(p.units.iter().flat_map(|u| &u.entries).all(|e| p.insns.contains_key(e)), "an entry without an instruction");
     }
 
     #[test]
@@ -3237,14 +2286,6 @@ pub(crate) mod tests {
         let p = Program::build(&m);
         assert!(matches!(p.resolved.get(&(CODE + 24)), Some(Resolved::Table(t)) if *t == [x, x + 4, x + 8]));
         assert!(!p.starts.contains(&x));
-        // the slot is near: the linker makes `nop; ldr x9, slot` of the two (every small program)
-        for (i, w) in [(3, 0xd503_201f), (4, 0x5800_0009 | (((slot - CODE - 16) / 4) as u32) << 5)] {
-            let at = (CODE - 0x1_0000_0000) as usize + 4 * i;
-            m.data[at..at + 4].copy_from_slice(&u32::to_le_bytes(w));
-        }
-        let p = Program::build(&m);
-        assert!(matches!(p.resolved.get(&(CODE + 24)), Some(Resolved::Table(t)) if *t == [x, x + 4, x + 8]));
-        assert!(!p.starts.contains(&x));
         // with a second pointer to the label it may be reached some other way: it stays a function of its own
         m.fixups.insert(slot + 0x100, Fixup::Rebase { target: x, high8: 0 });
         assert!(Program::build(&m).starts.contains(&x));
@@ -3389,176 +2430,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// `with_table`, where the calls of `sites` (instruction indices: first, one past the last, landing pad) unwind to a pad of
-    /// the first function, which has `len` instructions.
-    fn with_pads(code: &[u32], len: u32, sites: &[(u8, u8, u8)], table: &[u8]) -> Program {
-        let mut m = image(code);
-        let (u, l) = (0x1000usize, 0x1800usize);
-        let mut put = |p: usize, words: &[u32]| {
-            for (i, w) in words.iter().enumerate() {
-                m.data[p + 4 * i..p + 4 * i + 4].copy_from_slice(&w.to_le_bytes());
-            }
-        };
-        put(u, &[1, 0x20, 0, 0x20, 0, 0x20, 2]);
-        put(u + 0x20, &[0x100, 0x60, 0x40, 0x100 + 4 * len, 0, 0x48]); // the function's page, and the end
-        put(u + 0x40, &[0x100, l as u32]); // its LSDA
-        put(u + 0x60, &[2, 8 | 1 << 16, 0x100, 0x0400_0000]); // a regular page with one entry
-        let mut lsda = vec![0xff, 0xff, 1, 4 * sites.len() as u8];
-        for &(from, to, pad) in sites {
-            lsda.extend([4 * from, 4 * (to - from), 4 * pad, 0]);
-        }
-        m.data[l..l + lsda.len()].copy_from_slice(&lsda);
-        m.data[0x4100..0x4100 + table.len()].copy_from_slice(table);
-        let sect = |seg: &str, name: &str, off: u64, size: u64| Sect {
-            seg: seg.into(),
-            name: name.into(),
-            addr: 0x1_0000_0000 + off,
-            size,
-            offset: off as _,
-            align: 0,
-            flags: 0,
-            reserved1: 0,
-            reserved2: 0,
-            reserved3: 0,
-        };
-        m.segs[0].sects.push(sect("__TEXT", "__unwind_info", u as u64, 0x100));
-        m.segs[0].sects.push(sect("__TEXT", "__gcc_except_tab", l as u64, 0x100));
-        m.segs[1].sects.push(sect("__DATA_CONST", "__const", 0x4100, table.len().max(1) as u64));
-        let p = Program::build(&m);
-        assert_eq!(p.eh.pads.len(), sites.iter().map(|s| s.2).collect::<BTreeSet<_>>().len());
-        p
-    }
-
-    #[test]
-    fn table_base_put_back_by_a_landing_pad() {
-        // Random program 91225965: the base (x20) is parked in x19 across a `try`, x20 is used for something else, and the
-        // catch puts the base back and goes round. The unwinder restores x19..x28 to what they were at the call.
-        //   0: adrp x20  1: add x20, x20, #0x100  2: and x8, x8, #1  3: adr x9, 7  4: ldrb w10, [x20, x8]
-        //   5: add x9, x9, x10, lsl #2  6: br x9  7: mov x19, x20  8: bl 16  9: mov x20, x0  10: bl 16
-        //  11: mov x20, x19  12: b 2  13: mov x20, x19 (pad of 8 and 10)  14: b 2  15: ret      16: ret
-        let mut code = [
-            0x9000_0034, 0x9104_0294, 0x9240_0108, 0x1000_0089, 0x3868_6a8a, 0x8b0a_0929, 0xd61f_0120, 0xaa14_03f3, 0x9400_0008, 0xaa00_03f4, 0x9400_0006,
-            0xaa13_03f4, b(-10), 0xaa13_03f4, b(-12), RET, RET,
-        ];
-        let p = with_pads(&code, 16, &[(8, 11, 13)], &[0, 8]);
-        assert!(p.unresolved_tables().is_empty());
-        match p.resolved.get(&(CODE + 24)) {
-            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 60]),
-            other => panic!("br x9 not resolved: {:?}", other.is_some()),
-        }
-        // x19 holds something else at the second call: the pad may bring either, so nobody knows the cases   9: mov x19, x0
-        code[9] = 0xaa00_03f3;
-        assert_eq!(with_pads(&code, 16, &[(8, 11, 13)], &[0, 8]).unresolved_tables(), vec![CODE + 24]);
-    }
-
-    #[test]
-    fn a_landing_pad_has_the_registers_of_its_calls() {
-        // The pad comes last in the code, after x21 got another use; it has x21 as it was at the call that threw. The scan
-        // did not know that a call goes to its pad, and took what the code before the pad in address order left in x21.
-        //   0: mov x21, x2  1: bl 8  2: adrp x21, GOT page  3: ldr x21, [x21, #0x10]  4: blr x21  5: ret
-        //   6: blr x21 (pad of 1)  7: ret      8: ret
-        let code = [0xaa02_03f5, 0x9400_0007, 0x9000_0035, 0xf940_0ab5, 0xd63f_02a0, RET, 0xd63f_02a0, RET, RET];
-        let p = with_pads(&code, 8, &[(1, 2, 6)], &[]);
-        assert!(matches!(p.resolved.get(&(CODE + 16)), Some(Resolved::Import(0))));
-        assert!(p.resolved.get(&(CODE + 24)).is_none(), "the pad calls the function the other path loaded");
-        // the call that throws comes after the load: there it is that function
-        let p = with_pads(&code, 8, &[(4, 5, 6)], &[]);
-        assert!(matches!(p.resolved.get(&(CODE + 24)), Some(Resolved::Import(0))));
-    }
-
-    #[test]
-    fn a_saved_register_that_a_local_is_loaded_into_is_still_saved() {
-        // The update helper (Rust, plist's reader): the loop keeps the table's base in x27 and calls a function that saves
-        // x27, loads a local into it, writes it once more and puts it back. The load was taken for the end of saving, the
-        // second write for one the caller sees.
-        //    0: adrp x27, table  1: add x27, x27, #0x100  2: bl 11  3: and x8, x8, #1  4: adr x9, 8
-        //    5: ldrb w10, [x27, x8]  6: add x9, x9, x10, lsl #2  7: br x9  8: b 2  9: ret  10: ret
-        //   11: sub sp, sp, #32  12: stp x28, x27, [sp, #16]  13: cbz x0, 14  14: ldr x27, [sp, #8]  15: mov x27, x0
-        //   16: ldp x28, x27, [sp, #16]  17: add sp, sp, #32  18: ret
-        let code = |local: u32| {
-            [
-                0x9000_003b, 0x9104_037b, 0x9400_0009, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, b(-6), RET, RET, 0xd100_83ff, 0xa901_6ffc, cbz_x0(1),
-                local, 0xaa00_03fb, 0xa941_6ffc, 0x9100_83ff, RET,
-            ]
-        };
-        let p = with_table(&code(0xf940_07fb), &[CODE, CODE + 44], &[0, 1]);
-        match p.resolved.get(&(CODE + 28)) {
-            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 32, CODE + 36]),
-            other => panic!("br x9 not resolved: {:?}", other.is_some()),
-        }
-        // loaded from where it was saved (ldr x27, [sp, #24]) and written after that: the caller does see it
-        assert_eq!(with_table(&code(0xf940_0ffb), &[CODE, CODE + 44], &[0, 1]).unresolved_tables(), vec![CODE + 28]);
-    }
-
-    #[test]
-    fn a_register_an_outlined_prologue_saved_is_still_saved() {
-        // OhMyShot (Swift, -Osize): as above, but a function of its own moves sp and saves the registers.
-        //   0..10: as above, 2: bl 11
-        //   11: mov x2, x30  12: bl 21  13: mov x30, x2  14: cbz x0, 16  15: ldr x27, [sp, #8]  16: mov x27, x0
-        //   17: ldp x28, x27, [sp, #16]  18: add sp, sp, #32  19: ret  20: ret
-        //   21: sub sp, sp, #32  22: stp x28, x27, [sp, #16]  23: ret
-        let code = |local: u32| {
-            [
-                0x9000_003b, 0x9104_037b, 0x9400_0009, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, b(-6), RET, RET, 0xaa1e_03e2, 0x9400_0009, 0xaa02_03fe,
-                cbz_x0(1), local, 0xaa00_03fb, 0xa941_6ffc, 0x9100_83ff, RET, RET, 0xd100_83ff, 0xa901_6ffc, RET,
-            ]
-        };
-        let p = with_table(&code(0xf940_07fb), &[CODE, CODE + 44, CODE + 84], &[0, 1]);
-        assert_eq!(cases(&p, 7), Some(vec![8, 9]));
-        assert_eq!(with_table(&code(0xf940_0ffb), &[CODE, CODE + 44, CODE + 84], &[0, 1]).unresolved_tables(), vec![CODE + 28]);
-    }
-
-    #[test]
-    fn a_base_only_one_path_has_still_gives_the_table() {
-        // a function of Electron's framework: one path has a flag in the base's register, and never gets to the dispatch.
-        //   0: adrp x27, table  1: add x27, x27, #0x100  2: cbz x0, 4  3: ldrb w27, [x1]  4: and x8, x8, #1  5: adr x9, 9
-        //   6: ldrb w10, [x27, x8]  7: add x9, x9, x10, lsl #2  8: br x9  9: ret  10: ret
-        let code = [0x9000_003b, 0x9104_037b, cbz_x0(2), 0x3940_003b, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, RET, RET];
-        assert_eq!(with_table(&code, &[CODE], &[0, 1]).unresolved_tables(), vec![CODE + 32]);
-        GUESS.set(true);
-        let p = with_table(&code, &[CODE], &[0, 1]);
-        GUESS.set(false);
-        assert_eq!(cases(&p, 8), Some(vec![9, 10]));
-        assert!(p.guessed.contains(&(CODE + 32)));
-        assert!(p.unresolved_tables().is_empty());
-    }
-
-    #[test]
-    fn a_table_has_as_many_entries_as_its_index_is_compared_with() {
-        // Electron's c-ares, in a program without LC_FUNCTION_STARTS: some code forms an address in the middle of the table.
-        //   0: cmp x1, #3  1: b.hi 10  2..7: dispatch  8: adrp x11  9: add x11, x11, #0x102  10..15: ret
-        let mut code = vec![0xf100_0c3f, 0x5400_0128];
-        code.extend(FAR);
-        code.extend([0x9000_002b, 0x9104_096b, RET, RET, RET, RET, RET, RET]);
-        let p = with_table(&code, &[], &[0, 1, 2, 3]);
-        assert_eq!(cases(&p, 7), Some(vec![12, 13, 14, 15]));
-        let tab = 0x1_0000_4100;
-        assert_eq!(p.table_stop(CODE + 28, tab, 0, &BTreeSet::new(), &[tab + 2].into()), tab + 4);
-    }
-
-    #[test]
-    fn a_target_kept_on_the_stack_is_followed() {
-        // Node's NewStringFromOneByte: the target is worked out before a loop and loaded from its slot at each turn.
-        //   0: adrp x9, table  1: add x9, x9, #0x100  2: adr x12, 9  3: ldrh w10, [x9, x8, lsl #1]  4: add x12, x12, x10, lsl #2
-        //   5: str x12, [sp, #0x18]  6: mov w12, #0  7: ldr x23, [sp, #0x18]  8: br x23  9: mov w0, #1  10: cbnz x0, 7  11: ret
-        let mut code = [0x9000_0029, 0x9104_0129, 0x1000_00ec, 0x7868_792a, 0x8b0a_098c, 0xf900_0fec, 0x5280_000c, 0xf940_0ff7, 0xd61f_02e0, 0x5280_0020, cbnz_x0(-3), RET];
-        let tab = [0, 0, 1, 0, 2, 0];
-        let p = with_table(&code, &[CODE], &tab);
-        assert_eq!(cases(&p, 8), Some(vec![9, 10, 11]));
-        assert!(p.unresolved_tables().is_empty());
-        // the same with a pair of registers stored at once
-        code[5] = 0xa901_33ff; // stp xzr, x12, [sp, #0x10]
-        assert_eq!(cases(&with_table(&code, &[CODE], &tab), 8), Some(vec![9, 10, 11]));
-        // another slot: no table's sum, a jump to who knows where
-        code[7] = 0xf940_13f7; // ldr x23, [sp, #0x20]
-        assert_eq!(cases(&with_table(&code, &[CODE], &tab), 8), None);
-        // a table whose address is not known: reported
-        code[7] = 0xf940_0ff7;
-        code[5] = 0xf900_0fec;
-        code[0] = 0xaa01_03e9; // mov x9, x1
-        assert_eq!(with_table(&code, &[CODE], &tab).unresolved_tables(), vec![CODE + 32]);
-    }
-
     #[test]
     fn a_table_that_is_not_followed_is_reported() {
         // As above, but the base comes back from memory: nobody knows the cases.   12: ldr x27, [sp]
@@ -3615,35 +2486,6 @@ pub(crate) mod tests {
             reserved3: 0,
         });
         assert_eq!(m.tlv_descriptors(), [0x4200, 0x4230]);
-    }
-
-    #[test]
-    fn v8_builtins_can_be_entered_at_return_sites_and_catch_blocks() {
-        // 0: bl 4  1: ret  2: mov x0, #1 (the catch block)  3: ret  4: ret
-        let code = [0x9400_0004, RET, 0xd280_0020, RET, RET];
-        let mut m = image(&code);
-        assert_eq!(Program::build(&m).resume, Vec::<Vec<u64>>::new());
-        m.syms.push(("_Builtins_Abort".into(), CODE, 1));
-        let p = Program::build(&m);
-        let u = p.unit_of[&CODE];
-        assert!(p.is_v8(u) && !p.go);
-        assert_eq!(p.resume[u], vec![CODE, CODE + 4, CODE + 8]);
-        // the function it calls is none of them
-        assert!(p.unit_of.get(&(CODE + 16)).is_none_or(|&f| f != u && !p.is_v8(f)));
-    }
-
-    #[test]
-    fn v8_builtins_are_units_of_their_own_and_centry_throws() {
-        // Abort: 0: br x17  4: padding; CEntry: 8: ldr x17, [x26, #0x80]  c: br x17  10: padding; WasmCEntry: 14: b CEntry + 4
-        let mut m = image(&[0xd61f_0220, 0xcccc_cccc, 0xf940_4351, 0xd61f_0220, 0xcccc_cccc, 0x17ff_fffe]);
-        m.func_starts = vec![CODE, CODE + 8, CODE + 20];
-        for (n, a) in [("_Builtins_Abort", 0), ("_Builtins_CEntry_Return1_ArgvOnStack_NoBuiltinExit", 8), ("_Builtins_WasmCEntry", 20)] {
-            m.syms.push((n.into(), CODE + a, 1));
-        }
-        let p = Program::build(&m);
-        assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 8)], "the padding runs on into the next builtin");
-        assert_eq!(p.unit_of[&(CODE + 20)], p.unit_of[&(CODE + 8)], "a branch into the middle");
-        assert_eq!(p.v8_throws, BTreeSet::from([CODE + 12]));
     }
 
     #[test]

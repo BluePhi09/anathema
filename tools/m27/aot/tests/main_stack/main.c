@@ -13,7 +13,7 @@ int sysctlbyname(const char *n, void *o, size_t *ol, void *nw, size_t nl) { retu
 char __aot_img[1];
 const char aot_name[] = "main_stack";
 const aot_fent aot_ftab[1];
-const u64 aot_nftab, aot_code_lo, aot_code_hi, aot_v8_lo, aot_v8_hi, aot_tlv_sect[2];
+const u64 aot_nftab, aot_code_lo, aot_code_hi, aot_tlv_sect[2];
 
 static int mapped(u64 a) {
     int p[2];

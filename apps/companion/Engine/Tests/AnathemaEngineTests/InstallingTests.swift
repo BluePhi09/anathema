@@ -37,10 +37,8 @@ final class InstallingTests: XCTestCase {
             }
             return HelperStatus(state: answer, action: action, message: message, at: at.addingTimeInterval(1))
         }
-        var installer = PCInstaller(updates: feed.updates, channel: channel, helper: root.appendingPathComponent("helper"),
-                                    cache: root.appendingPathComponent("cache"))
-        installer.olderDaemon = root.appendingPathComponent("older.plist")
-        return installer
+        return PCInstaller(updates: feed.updates, channel: channel, helper: root.appendingPathComponent("helper"),
+                           cache: root.appendingPathComponent("cache"))
     }
 
     func testAnAppUpdateIsStagedWithTheWithdrawnListAndHandedOver() async throws {
@@ -96,63 +94,6 @@ final class InstallingTests: XCTestCase {
         XCTAssertTrue(box.requests.isEmpty)
     }
 
-    func testTheHelpersJobIsFoundInEitherPlace() throws {
-        let installer = installer(Feed(), Box(), answer: .idle)
-        try FileManager.default.moveItem(at: paths.preinstalledDaemon, to: installer.olderDaemon)
-        XCTAssertTrue(installer.ready, "installed by 0.1.3 or before")
-        try FileManager.default.removeItem(at: installer.olderDaemon)
-        XCTAssertFalse(installer.ready)
-    }
-
-    func testSomeoneWhoIsNoAdministratorIsToldBefore() throws {
-        try XCTSkipIf(getuid() == 0, "root may write anywhere")
-        let installer = installer(Feed(), Box(), answer: .idle)
-        XCTAssertFalse(installer.needsAdministrator)
-        let fm = FileManager.default
-        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: paths.requests.path)
-        XCTAssertTrue(installer.needsAdministrator)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: paths.requests.path)
-        try fm.removeItem(at: paths.requests)
-        XCTAssertFalse(installer.needsAdministrator, "a missing folder is another problem")
-    }
-
-    func testAFullDriveIsNamedWithWhatItTakes() async throws {
-        let feed = Feed(), box = Box()
-        try feed.release("app-v0.3.0", version: "0.3.0", kind: "app")
-        var full = installer(feed, box, answer: .relaunch)
-        full.freeSpace = { _ in 1000 }
-        let end = await full.install(.app, installed: "0.2.0") { _ in }
-        guard case .failed(let why) = end else { return XCTFail("\(end)") }
-        XCTAssertTrue(why.message.hasPrefix("There isn't enough free space on this PC for the update, so nothing was installed. Free up at least 50"), why.message)
-        XCTAssertTrue(box.requests.isEmpty)
-        let helper = await installer(feed, box, answer: .failed, message: "No space left on device (os error 28)").install(.app, installed: "0.2.0") { _ in }
-        guard case .failed(let why) = helper else { return XCTFail("\(helper)") }
-        XCTAssertTrue(why.message.hasPrefix("There isn't enough free space"), why.message)
-    }
-
-    func testAStartThatWentBackByItselfIsExplained() throws {
-        let installer = installer(Feed(), Box(), answer: .idle)
-        let boot = Date(timeIntervalSince1970: 1_000_000), at = "2026-12-27T00:00:00Z"
-        func said(_ state: String, _ action: String, _ message: String) throws -> LastResult? {
-            try Data(#"{"state":"\#(state)","action":"\#(action)","version":"0.3.1","message":"\#(message)","at":"\#(at)"}"#.utf8).write(to: paths.status)
-            return installer.lastResult(since: boot)
-        }
-        let loader = "Update 0.3.1 did not start, so Anathema went back to 0.3.0."
-        XCTAssertEqual(try said("rolled-back", "rollback", loader), .note(loader, id: at), "not \"Restart to finish\"")
-        try Data(#"{"format":1,"system":"0.3.0","components":{}}"#.utf8).write(to: paths.installJSON)
-        XCTAssertEqual(try said("rolled-back", "rollback", loader),
-                       .note("The last update did not start, so Anathema went back to version 0.3.0. Your files were not touched.", id: at))
-        for text in ["Anathema started without the new drivers.", "Installing the update was interrupted, so nothing was changed. You can install it again."] {
-            XCTAssertEqual(try said("rolled-back", "rollback", text), .note(text, id: at))
-        }
-        let unfinished = "Your disk is almost full, so update 0.3.1 is not finished yet."
-        XCTAssertEqual(try said("failed", "apply", unfinished), .note(unfinished, id: at))
-        XCTAssertNil(try said("failed", "apply", "The files could not be copied."), "that was said when it was clicked")
-        XCTAssertEqual(try said("failed", "apply-app", ""), .note("The app was not updated.", id: at))
-        XCTAssertEqual(try said("rolled-back", "rollback", "Went back to version 0.3.0. Restart to use it."), .restartWaiting)
-        XCTAssertNil(try said("done", "prepare", ""))
-    }
-
     func testWhatHappenedWhileNobodyWasLooking() throws {
         let installer = installer(Feed(), Box(), answer: .idle)
         let boot = Date(timeIntervalSince1970: 1_000_000)
@@ -171,8 +112,5 @@ final class InstallingTests: XCTestCase {
         XCTAssertNil(installer.earlier)
         try Data(#"{"format":1,"system":"0.3.1","components":{},"previous":{"system":"0.3.0","components":{}}}"#.utf8).write(to: paths.installJSON)
         XCTAssertEqual(installer.earlier, "0.3.0")
-        XCTAssertFalse(installer.earlierHasOwnPasswords)
-        try Data(#"{"format":1,"system":"0.3.1","components":{},"previous":{"system":"0.3.0","components":{},"keychain":true}}"#.utf8).write(to: paths.installJSON)
-        XCTAssertTrue(installer.earlierHasOwnPasswords)
     }
 }

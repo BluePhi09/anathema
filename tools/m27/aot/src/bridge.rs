@@ -71,8 +71,6 @@ const SZ: &str = "{CGSize=dd}";
 /// carry no runtime type info, so their signatures are listed; from anxrun). R/P/S stand for
 /// CGRect/CGPoint/CGSize and K for audit_token_t.
 const CSIGS: &[(&str, &str)] = &[
-    // two 64-byte structs by value (Journal): addresses in x0 and x1 on arm64, 128 bytes of stack on x86_64
-    ("CACornerRadiiEqualToRadii", "B{?=SSSS}{?=SSSS}"),
     // float _Complex: two s registers on arm64, both halves in one xmm on x86_64
     ("cacosf", "{c=ff}{c=ff}"), ("cacoshf", "{c=ff}{c=ff}"), ("casinf", "{c=ff}{c=ff}"), ("casinhf", "{c=ff}{c=ff}"),
     ("catanf", "{c=ff}{c=ff}"), ("catanhf", "{c=ff}{c=ff}"), ("ccosf", "{c=ff}{c=ff}"), ("ccoshf", "{c=ff}{c=ff}"),
@@ -191,9 +189,6 @@ const CSIGS: &[(&str, &str)] = &[
     // the token comes first: on the x86_64 stack its place among the arguments can't be seen, but gamed has its address in
     // x0. Read from x2 (the team out-pointer, NULL) it crashed gamed at every new connection.
     ("CPCopyBundleIdentifierAndTeamFromAuditToken", "CK^v^v"), ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
-    // airportd asks this about every client. Untyped, the check read stack leftovers as the token and failed with 100003
-    // (ESRCH) for all of them, so airportd took Apple's own tools and System Settings for foreign programs.
-    ("CWFIsCodesignedByApple", "CK"),
     ("tcc_authorization_check_audit_token_with_indirect_object", "^v^vK^v^v"),
     ("sandbox_container_path_for_audit_token", "iK^v^v"),
     ("sandbox_query_user_intent_for_process_with_audit_token", "iK^vI^v^v"),
@@ -213,22 +208,6 @@ const CSIGS: &[(&str, &str)] = &[
     ("audit_write_failure", "is^ciIIIIIii^v"), ("audit_write_failure_ex", "is^ciIIIIIii^v"),
     // UIKit's (UIGeometry.h), for Catalyst apps (Freeform, Books' TemplateUI): the 48-byte transform by value
     ("NSStringFromCGAffineTransform", "@A"),
-    // AVFoundationCF (Music, TV): a CMTime (24 bytes) goes by address on arm64 and on the stack on x86_64. Prototypes as
-    // in WebKit's AVFoundationCF soft links and the AVFoundation methods they stand for; --dump-boundary-calls shows the
-    // copies in the same registers.
-    ("AVCFAssetImageGeneratorCopyCGImageAtTime", "^v^vX^v^v"),
-    ("AVCFAssetImageGeneratorSetRequestedTimeToleranceAfter", "^v^vX"),
-    ("AVCFAssetImageGeneratorSetRequestedTimeToleranceBefore", "^v^vX"),
-    ("AVCFAssetReaderSetTimeRange", "^v^vY"),
-    ("AVCFPlayerItemSeekToTime", "^v^vX"),
-    ("AVCFPlayerItemSeekToTimeWithCompletionCallback", "^v^vX^v^v"),
-    ("AVCFPlayerItemSeekToTimeWithTolerance", "^v^vXXX"),
-    ("AVCFPlayerItemSeekToTimeWithToleranceAndCompletionCallback", "^v^vXXX^v^v"),
-    ("AVCFPlayerItemSetAdvanceTimeForOverlappedPlayback", "^v^vX"),
-    ("AVCFPlayerItemSetForwardPlaybackEndTime", "^v^vX"),
-    // IOHIDFamily's IOHIDEvent.h: range is the eighth integer, touch and options share the first arm stack word
-    // (UniversalControl, SidecarDisplayAgent)
-    ("IOHIDEventCreateDigitizerEvent", "^v^vQIIIIIdddddCCI"),
     // no "audit" in the name: launchd calls it when a network interface appears, and died (pid 1, so a
     // kernel panic) with its flags word taken for the sockaddr; x86 reads the token at 0x10(%rbp)
     ("sandbox_check_network", "iK^v^vi^v"),
@@ -514,73 +493,9 @@ fn expand(s: &str) -> String {
 fn csig(name: &str) -> Option<String> {
     let Some(&(_, s)) = CSIGS.iter().chain(unproven()).find(|(n, _)| *n == name) else {
         let db = crate::csig_db::CSIG_DB;
-        return db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1.to_string()).or_else(|| iorpc_sig(name));
+        return db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1.to_string());
     };
     Some(expand(s))
-}
-
-/// DriverKit's functions that take an `IORPC` by value (IORPC.h, 24 bytes): `OSMetaClassBase::Dispatch` and `Invoke`, and
-/// what iig generates, `X::_Dispatch(X *, IORPC)` and `X::Method_Invoke(IORPC, OSMetaClassBase *, handler, ...)`, both
-/// static. The other parameters are pointers and integers, read from the mangled name; anything else gives None.
-pub(crate) fn iorpc_sig(name: &str) -> Option<String> {
-    let nested = name.strip_prefix("_ZN").or(name.strip_prefix("__ZN"))?;
-    // the E that ends the name comes after its parts, each with its length: a class may have one too (IOUserNetworkEthernet)
-    let mut at = 0;
-    while nested.as_bytes().get(at)?.is_ascii_digit() {
-        let d = nested[at..].bytes().take_while(u8::is_ascii_digit).count();
-        at += d + nested[at..at + d].parse::<usize>().ok().filter(|&n| n <= nested.len())?;
-    }
-    let (scope, params) = (nested.get(..at)?, nested.get(at..)?.strip_prefix('E')?);
-    let method = ["8Dispatch", "6Invoke"].iter().any(|m| scope.ends_with(m));
-    if !method && !["_Dispatch", "_Invoke"].iter().any(|m| scope.ends_with(m)) {
-        return None;
-    }
-    let mut out = String::from(if method { "i^v" } else { "i" });
-    let (p, mut i, mut structs) = (params.as_bytes(), 0, 0);
-    // the end of the type at i: qualifiers and pointers, then a function, a substitution, a name or a letter
-    fn end(p: &[u8], mut i: usize) -> Option<usize> {
-        while matches!(p.get(i)?, b'P' | b'K') {
-            i += 1;
-        }
-        match p[i] {
-            b'F' => {
-                i += 1;
-                while *p.get(i)? != b'E' {
-                    i = end(p, i)?;
-                }
-                Some(i + 1)
-            }
-            b'S' => Some(i + 1 + p[i + 1..].iter().position(|&c| c == b'_')? + 1),
-            b'0'..=b'9' => {
-                let d = p[i..].iter().take_while(|c| c.is_ascii_digit()).count();
-                Some(i + d + std::str::from_utf8(&p[i..i + d]).ok()?.parse::<usize>().ok()?).filter(|&e| e <= p.len())
-            }
-            c if c.is_ascii_lowercase() => Some(i + 1),
-            _ => None,
-        }
-    }
-    while i < p.len() {
-        let e = end(p, i)?;
-        match (p[i], &params[i..e]) {
-            (b'P', _) => out += "^v",
-            (_, "5IORPC") => {
-                out += "{IORPC=^v^vII}";
-                structs += 1;
-            }
-            (_, "b") => out += "B",
-            (_, "h") => out += "C",
-            (_, "a") => out += "c",
-            (_, "t") => out += "S",
-            (_, "s") => out += "s",
-            (_, "j") => out += "I",
-            (_, "i") => out += "i",
-            (_, "m" | "y") => out += "Q",
-            (_, "l" | "x") => out += "q",
-            _ => return None,
-        }
-        i = e;
-    }
-    (structs == 1).then_some(out)
 }
 
 fn base(name: &str) -> &str {
@@ -622,8 +537,6 @@ pub enum Kind {
     /// format for a %L (long double), whose size differs on x86_64
     VaFmtVia(usize, &'static str, u8),
     VaInt(usize),
-    /// VaInt with a narrow result: fixed argument count, the type's letter as in RetExt.
-    VaIntExt(usize, char),
     /// fixed count, format register, objc string format
     VaFmt(usize, usize, u8),
     /// fixed count, doubles: NULL-key-terminated key/value pairs, the values integers/pointers or doubles
@@ -644,8 +557,7 @@ pub enum Kind {
     /// pthread_get_stackaddr_np (0), pthread_get_stacksize_np (1): of its own thread, translated code is told the
     /// bounds of the arm stack it runs on (rt/aot_rt.c aot_pthread_stack)
     PthreadStack(u8),
-    /// gives the program a method's IMP or takes one of its own (see classify): the runtime remembers the method's types for
-    /// calls through the former, and makes an entry that fits them for native calls of the latter (rt/aot_addm.c)
+    /// gives the program a method's IMP (see classify): the runtime remembers the method's types for calls through it
     /// (rt/aot_abi.c aot_get_imp; the `how` there)
     GetImp(u8),
     /// a way to get executable memory (mmap, mprotect, vm_protect, mach_vm_protect, pthread_jit_write_protect_supported_np,
@@ -679,11 +591,6 @@ pub enum Kind {
     CxxStr(crate::itanium::StrSig, bool),
     /// A Swift call with packed arm64 stack arguments: (x86 slot, arm offset, size).
     SwiftPk(&'static [(u16, u16, u16)]),
-    /// A native Swift function with nested Optionals around a reference among its register arguments or results, whose
-    /// extra inhabitants are numbered differently (swiftxi.rs); the `how` of rt aot_call_swiftxi
-    SwiftXi(u32),
-    /// A native Swift function that returns the next element of a sequence (swiftxi::NEXT); the `how` of rt aot_call_next
-    SwiftNext(u32),
     /// ___chkstk_darwin: on arm64 the size is in x9 (bytes) and the probe is
     /// against the arm stack, so it is answered in the runtime, never by the x86 one
     Chkstk,
@@ -711,13 +618,6 @@ pub enum Kind {
 /// a window ID), b a Bool, an Optional Bool or the nil flag of an Optional, d a floating-point number on its own (CGFloat,
 /// Font.Weight). An Optional of a number goes as "wb".
 const SWIFT_ARGS: &[(&str, &str)] = &[
-    // GameServices.AchievementDescription.init (gamed): Ref, three strings in x0..x6, two more strings, Int?, two Bools,
-    // Double?, Ref?, String?, a dictionary and the release state. Its one call stores Int?'s nil byte and the first Bool
-    // together and a constant for the state, whose type is private.
-    (
-        "$s12GameServices22AchievementDescriptionV4game2id7groupId5title010unachievedD008achievedD013maximumPoints8isHidden0N10Replayable13rarityPercent5image18activityIdentifier0T10Properties12releaseStateAcA3RefVyAA0A0_pG_S2SSgS3SSiSgS2bSdSgASyAA11ImageEntity_pGSgAVSDyS2SGSgAA07ReleaseX0OSgtcfC",
-        "w ww ww ww ww ww wb b b wb w ww w w",
-    ),
     // SkyLight.SLSMenuBarAgentManager.MenuBars.MenuBar.init: frontmostAppConnectionID, spaceID, displayID, appearance,
     // fullScreenSpace, active, selectedTitleBounds in x0..x7, appleLogoWidth and revealDuration in d0/d1, then imageWindowID
     // (UInt32), revealed, hasHiddenUserMenuBar, the appearance Bool and rightToLeftLayout (Bool?) packed in one arm stack
@@ -725,14 +625,6 @@ const SWIFT_ARGS: &[(&str, &str)] = &[
     (
         "$s8SkyLight22SLSMenuBarAgentManagerC8MenuBarsV0gD0V24frontmostAppConnectionID05spaceL007displayL010appearance15fullScreenSpace6active19selectedTitleBounds14appleLogoWidth011imageWindowL08revealed14revealDuration013hasHiddenUserrD00pq16AppearanceOnUserR017rightToLeftLayoutAGs6UInt32V_s6UInt64VSSSo18SLSAppearanceThemeVS2bSaySo6CGRectVG12CoreGraphics7CGFloatVAWSbA5_S3bSgtcfC",
         "w w ww w b b w d i b d b b b",
-    ),
-    // AppSubscriptions.UserSubscriptionContextData.init: subscriptionStatus (by address, its library may still change it),
-    // subscriptionIAPId, isAutoRenewEnabled, isSubscriptionPurchaser and three ages in x0..x7, then four Int32 packed in two
-    // words and the address of an OfferType?. Freeform writes one into its usage data: the case number was junk and the
-    // library jumped through the end of its table while encoding it, some seconds after every start.
-    (
-        "$s16AppSubscriptions27UserSubscriptionContextDataV18subscriptionStatus0G5IAPId18isAutoRenewEnabled0jD9Purchaser0G6AgeMos07currentdoP005trialoP00R10StartMonth0rS4Year0gsT00gsU09offerTypeAcA0dH0O_SSSgSbSgSbs5Int32VA6uA05OfferW0OSgtcfC",
-        "w ww b b i i i i i i i w",
     ),
 ];
 
@@ -823,7 +715,6 @@ const RT_FN: &[(&str, &str)] = &[
     ("ffi_closure_alloc", "aot_ffi_closure_alloc"),
     ("ffi_prep_cif", "aot_ffi_prep_cif"),
     ("ffi_prep_cif_var", "aot_ffi_prep_cif_var"),
-    ("task_info", "aot_task_info"),
     ("thread_get_state", "aot_thread_get_state"),
 ];
 
@@ -1019,102 +910,45 @@ const SWIFT_BOOL: &[&str] = &[
 /// return path with nothing wider before it (`sete al`, `mov al, 1`, `and al, 1`, `mov al, byte ptr [..]`), and an arm64
 /// call site consumes w0 unextended (cbz/cbnz/cmp/tbz on a high bit, or moved into another register). Wrongly listing a
 /// function that returns int would truncate its result. The comments give the arm64 call sites in the 1,008
-/// aot_targets.txt binaries (m27 26C60 host) and the last x86 write. Entries that also say "measured" or "read only" come
-/// from one pass over every C function those programs import (26C62): measured = called in a 26C62 VM and the whole of rax
-/// looked at, clean = no junk in the cases tried (another path of the function still writes al alone), read only = from the
-/// two sides' code. `M27AOT_NARROW_LOG=1` makes a running program name its candidates (those listed here too).
+/// aot_targets.txt binaries (m27 26C60 host) and the last x86 write.
 const NARROW_RET: &[(&str, char)] = &[
-    ("AFSetGlobalState", 'B'), // 4 calls: 0 cbz, 2 cmp/tbz, 2 saved; x86 mov al, byte; read only
-    ("AKSIdentityGetSessionTimeWindows", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("AXAskShouldHideOptions", 'B'), // 6 calls: 2 cbz, 4 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("AnalyticsIsEventUsed", 'B'), // 26 calls: 23 cbz, 0 cmp/tbz, 3 saved; x86 mov al, 0x1; read only
-    ("AnalyticsRolloverEvents", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("AnalyticsSendEventLazy", 'B'), // 135 calls: 3 cbz, 2 cmp/tbz, 20 saved; x86 setcc or and 1 to al; read only
     ("BUIsRunningTests", 'B'), // 17 calls: 4 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("CACornerRadiiEqualToRadii", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
     ("CGColorSpaceEqualToColorSpace", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
-    ("CGColorTransformConvertRequired", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("CGContextGetAllowsAntialiasing", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("CGContextGetAllowsFontSmoothing", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("CGContextGetShouldSmoothFonts", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
-    ("CGDisplayUsesInvertedPolarity", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
     ("CGFloatIsValid", 'B'), // 5 calls: 4 cbz, 0 cmp/tbz, 1 saved; x86 setl al
     ("CGFloatNearlyEqualToFloatWithTolerance", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 1 saved; x86 and al, 0x1
-    ("CGSEventIsAppUnresponsive", 'B'), // 7 calls: 2 cbz, 3 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("CGSInputButtonState", 'B'), // 3 calls: 1 cbz, 1 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
     ("CGSInputModifierKeyState", 'B'), // 187 calls: 38 cbz, 71 cmp/tbz, 42 saved; x86 mov al, byte ptr [mem]
-    ("CGSIsHotKeyEnabled", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("CGSIsMenuBarVisibleOnSpace", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
     ("CGSIsScreenWatcherPresent", 'B'), // 12 calls: 4 cbz, 0 cmp/tbz, 3 saved; x86 mov al, byte ptr [mem]
     ("CGSIsSecureEventInputSet", 'B'), // 6 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte ptr [mem]
-    ("CGSIsSymbolicHotKeyEnabled", 'B'), // 12 calls: 10 cbz, 1 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
     ("CGSServerMightHaveAcceleration", 'B'), // 8 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
     ("CGSServerOperationState", 'B'), // 23 calls: 7 cbz, 3 cmp/tbz, 4 saved; x86 mov al, byte ptr [mem]
-    ("CGSSessionSetCurrentSessionWorkspaceNotificationConnectionID", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("CKConvertFileToChunked", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("CP_GetXPCSuccess", 'B'), // 15 calls: 1 cbz, 0 cmp/tbz, 13 saved; x86 setne al
     ("CP_RemoveSystemProfileWithIdentifier", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
-    ("CP_RemoveUserProfileWithIdentifier", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1; read only
-    ("CSArchitectureMatchesArchitecture", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("CSDBRecordSaveStore", 'B'), // 16 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
-    ("CSFDEGetPassphrase", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("CSIsNull", 'B'), // 19 calls: 3 cbz, 1 cmp/tbz, 1 saved; x86 sete al
-    ("CSUUIDStringToCFUUIDBytes", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("CTFontDescriptorIsVisible", 'B'), // 4 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("CTFontGetGlyphsForLongCharacters", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 sete al
-    ("CTFontHasExuberatedLineHeight", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("CTFontIsSystemUIFont", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("CTFontShouldAntiAlias", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
-    ("CTLineIsRightToLeft", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
     ("ColorSyncGetDisplayTransferFormulaFromVCGT", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
-    ("DFRPlacementIsVisible", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
     ("DFRPresentationModeIsConfigured", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
     ("DeviceOSVersionAtOrLaterEx", 'B'), // 15 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setae al
-    ("DisplayServicesCanChangeBrightness", 'B'), // 5 calls: 4 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("EAPOLPacketIsValid", 'B'), // 4 calls: 0 cbz, 1 cmp/tbz, 3 saved; x86 mov al, 0x1; read only
-    ("EAPOLPacketValid", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("FCAppIsSigned", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
-    ("FCAppIsSignedByApple", 'B'), // 4 calls: 3 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
-    ("FCHasAppLaunchRestrictions", 'B'), // 4 calls: 0 cbz, 3 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
-    ("FCIsAppAllowedToLaunchExt", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a yes
     ("FeatureStyleAttributesFind", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 setne al
-    ("GEOBZ2Compress", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("GEOBZ2Uncompress", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("GKAtomicCompareAndSwap32", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 sete al
     ("GKAtomicCompareAndSwap32Barrier", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 sete al
-    ("IOPMFeatureIsAvailable", 'B'), // 10 calls: 3 cbz, 1 cmp/tbz, 2 saved; x86 setcc or and 1 to al; read only
     ("IOPMGetCapabilitiesDescription", 'B'), // 9 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 setle al
-    ("IOPMGetUUID", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("IOPMIsADarkWake", 'B'), // 40 calls: 12 cbz, 11 cmp/tbz, 7 saved; x86 sete al
-    ("IOPMIsASilentWake", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; measured clean in the cases tried
     ("IOPMIsASleep", 'B'), // 19 calls: 9 cbz, 0 cmp/tbz, 3 saved; x86 sete al
     ("IOPMUserIsActive", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 mov al, byte ptr [mem]
     ("IOPSDrawingUnlimitedPower", 'B'), // 6 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 mov al, 0x1
-    ("IOParseBootArgNumber", 'B'), // 125 calls: 59 cbz, 5 cmp/tbz, 13 saved; x86 setcc or and 1 to al; read only
-    ("IOParseBootArgString", 'B'), // 10 calls: 10 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("IapAuthCertSerial", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("IsConfigurationAllowed", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("JSValueIsBoolean", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
     ("JSValueIsNumber", 'B'), // 10 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
     ("JSValueIsObject", 'B'), // 34 calls: 24 cbz, 0 cmp/tbz, 0 saved; x86 setae al
     ("JSValueIsString", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 sete al
-    // login.framework, only Control Center calls them (user menu in the menu bar). Evidence without reading the x86 code:
-    // login.framework logs each answer; for the same "= NO" genuine and the translated caller took opposite ways, ours as
-    // if YES had come back. So every account counted as disabled and the menu listed nobody.
-    ("LFUserAuthAuthorityContainsBasic", 'B'),
-    ("LFUserAuthAuthorityContainsDisabled", 'B'),
-    ("LFUserHasAuthAuthority", 'B'),
-    ("MGGetBoolAnswer", 'B'), // 100 calls: 10 cbz, 20 cmp/tbz, 29 saved; x86 setcc or and 1 to al; read only
-    ("MGIsDeviceOfType", 'B'), // 4 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 setcc or and 1 to al; read only
-    ("MGIsDeviceOneOfType", 'B'), // 13 calls: 0 cbz, 9 cmp/tbz, 4 saved; x86 setcc or and 1 to al; read only
-    ("MIDIConfigExists", 'B'), // 4 calls: 3 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("MISProfileSupportsAuxiliarySignature", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
-    ("MKBScreenLockEnabled", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a yes
-    ("MRAVOutputDeviceCanRelayCommunicationChannel", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
-    ("MRAVOutputDeviceIsGroupable", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
-    ("MRAVOutputDeviceIsProxyGroupPlayer", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("MRContentItemEqualToItem", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setne al
-    ("MRContentItemGetHasDuration", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("MRContentItemGetHasElapsedTime", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("MRDeviceSupportsExternalTouchBarUI", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("MRMediaRemoteAirPlayReceiverGetIsGroupLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("MRMediaRemoteApplicationIsAirPlayReceiver", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
@@ -1125,127 +959,50 @@ const NARROW_RET: &[(&str, char)] = &[
     ("MRMediaRemoteApplicationIsSystemPodcastApplication", 'B'), // 7 calls: 0 cbz, 0 cmp/tbz, 6 saved; x86 setne al
     ("MRMediaRemoteErrorCodeIsInformational", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setb al
     ("MRMediaRemoteGetLocalGroupContainsDiscoverableGroupLeader", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
-    ("MRMediaRemoteGetLocalIsProxyGroupPlayer", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1; measured: junk above a yes
     ("MRMediaRemoteGetParentGroupContainsDiscoverableGroupLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("MRMediaRemoteIsClusterLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("MRMediaRemoteParentGroupSupportsGroupCohesion", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("MRMediaRemotePlaybackStateIsAdvancing", 'B'), // 8 calls: 1 cbz, 2 cmp/tbz, 3 saved; x86 sete al
-    ("MRSystemAppPlaybackQueueIsRequestingImmediatePlayback", 'B'), // 15 calls: 0 cbz, 0 cmp/tbz, 10 saved; x86 setcc or and 1 to al; read only
-    ("MessagePathEndsWith", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("MobileGestalt_get_appleInternalInstallCapability", 'B'), // 7 calls: 4 cbz, 2 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_batteryIsCharging", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
-    ("MobileGestalt_get_cameraButtonCapability", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_containsCellularRadioCapability", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_deviceIsPortableMac", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_deviceSupportsActionAfterPowerConnect", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_deviceSupportsApplePencil", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_deviceSupportsClosedLoopHaptics", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_externalPowerSourceConnected", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a yes
-    ("MobileGestalt_get_internalBuild", 'B'), // 9 calls: 8 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_isSimulator", 'B'), // 4 calls: 0 cbz, 4 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_pearlIDCapability", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_researchFuse", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_signingFuse", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a yes
-    ("MobileGestalt_get_touchIDCapability", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured: junk above a no
-    ("MobileGestalt_get_wapiCapability", 'B'), // 24 calls: 13 cbz, 3 cmp/tbz, 8 saved; x86 setcc or and 1 to al; measured: junk above a no
     ("ODSessionNodeNameIsLocal", 'B'), // 8 calls: 3 cbz, 0 cmp/tbz, 4 saved; x86 mov al, 0x1
-    ("ODTrustInfoCopy", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("OctagonPlatformSupportsSOS", 'B'), // 11 calls: 9 cbz, 2 cmp/tbz, 0 saved; x86 mov al, byte; measured: junk above a yes
-    ("PCSIdentityHaveiCloudIdentityLocally", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("PCSServiceItemEscrowManateeIdentityByName", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("PCSServiceItemTypeIsManatee", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
     ("PCSServiceItemTypeIsShareableManatee", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
-    ("PKApplicationMessageSourceFromString", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("PKDeviceHasInternalBatteryAndIsUnplugged", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; measured clean in the cases tried
-    ("PKRestrictionsRecoveryOptionTypeFromString", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("SACScreenLockEnabled", 'B'), // 5 calls: 2 cbz, 3 cmp/tbz, 0 saved; x86 mov al, byte; measured: junk above a no
     ("SESInternalVariant", 'B'), // 10 calls: 8 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("SIGetInvalidTermUpdateSet", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setne al
-    ("SIIndexIsLowLatency", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
-    ("SIPersistentIDStoreIsLocal", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
     ("SIPersistentIDStoreSupportsDirMap", 'B'), // 4 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
-    ("SIQueryAddResultFilter", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("SIResultQueueSetWakeupTrigger", 'B'), // 6 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
     ("SISupportsFastScoping", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
-    ("SLSDisplayCalibrationToolboxCommand", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
-    ("SLSDisplayIsPerPresetUserAdjustmentSupported", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; read only
-    ("SLSDisplayIsPresentationDisplay", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; measured clean in the cases tried
-    ("SLSDisplayIsUserAdjustmentValid", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte; read only
-    ("SLSDisplayIsUserAdjustmentValidForAnyPreset", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
-    ("SLSDisplayIsUserAdjustmentValidForPreset", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
-    ("SLSGetAppearanceThemeSwitchesAutomatically", 'B'), // 6 calls: 3 cbz, 2 cmp/tbz, 1 saved; x86 mov al, byte; measured clean in the cases tried
     ("SLSGetSystemUIHasRTLDirectionLegacy", 'B'), // 10 calls: 0 cbz, 0 cmp/tbz, 6 saved; x86 mov al, byte ptr [mem]
     ("SLSIsDisplayModeProMotion", 'B'), // 4 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setne al
-    ("SLSSidecarGestureEventsSupported", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; measured clean in the cases tried
-    ("SLSWindowIteratorIsInSpace", 'B'), // 5 calls: 1 cbz, 1 cmp/tbz, 3 saved; x86 mov al, 0x1; read only
     ("SOSBSKBHasRecoveryKey", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 and al, cl
-    ("SOSCCIsSOSTrustAndSyncingEnabled", 'B'), // 14 calls: 13 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte; measured: junk above a no
-    ("SOSCCIsSOSTrustAndSyncingEnabledCachedValue", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; measured: junk above a no
-    ("SOSCCRemoveThisDeviceFromCircle", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
     ("SOSCompatibilityModeEnabled", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte ptr [mem]
     ("SecFrameworkIsDNSName", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
-    ("SecFrameworkIsIPAddress", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("SecItemBackupWithRegisteredBackups", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
     ("SecItemBackupWithRegisteredViewBackup", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
     ("SecureBackupIsDBREnabled", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
-    ("VerifyCertAuthority", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("VerifyCertSerialNumber", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("VerifyNonceSigned", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("WKBooleanGetValue", 'B'), // 32 calls: 4 cbz, 4 cmp/tbz, 16 saved; x86 mov al, byte ptr [mem]
-    ("WKBundleFrameIsMainFrame", 'B'), // 6 calls: 6 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("XTRemoveFonts", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("_CFPreferencesWriteDomainDictionaryToPath", 'B'), // 72 calls: 44 cbz, 8 cmp/tbz, 17 saved; x86 mov al, byte ptr [mem]
     ("_CPSEqualProcess", 'B'), // 17 calls: 10 cbz, 0 cmp/tbz, 4 saved; x86 sete al
-    ("_DFRControlStripPlacementIsVisible", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
-    ("_FTAreIDsEquivalent", 'B'), // 4 calls: 3 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("_IOHIDIsRestrictedRemappingProperty", 'B'), // 3 calls: 2 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("_ISProcessIsRoot", 'B'), // iconservicesagent `bl; cbz w0` in listener:shouldAcceptNewConnection:; x86 `or al, cl; and al, 1` over a dword load
-    ("_NETRBClientStartService", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
     ("_NSStringHasRightToLeftBaseWritingDirectionAtIndex", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
-    ("_NodeIconIsFetched", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 setcc or and 1 to al; read only
-    ("_PCSIdentityIsManatee", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("_PCSIdentityValidate", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("_ZN2PB6Reader9placeMarkERNS_10ReaderMarkE", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("_ZNK32pxrInternal__aapl__pxrReserved__8Sdf_PoolINS_15Sdf_PathPrimTagELj24ELj8ELj16384EE6HandlecvbEv", 'B'), // 6 calls: 6 cbz, 0 cmp/tbz, 0 saved; x86 setne al
     ("_ZNK32pxrInternal__aapl__pxrReserved__8Sdf_PoolINS_15Sdf_PathPropTagELj24ELj8ELj16384EE6HandlecvbEv", 'B'), // 174 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setne al
     ("_ZNSt3__115recursive_mutex8try_lockEv", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
     ("_ZNSt3__15mutex8try_lockEv", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
-    ("_availability_version_check", 'B'), // 72 calls: 0 cbz, 0 cmp/tbz, 72 saved; x86 setcc or and 1 to al; read only
-    ("_chunk_support_convert_tracepoint", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("_dispatch_is_multithreaded", 'B'), // 72 calls: 18 cbz, 0 cmp/tbz, 54 saved; x86 and al, 0x1
-    ("_mthid_anyAvailableDevice", 'B'), // 9 calls: 6 cbz, 3 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
     ("_mthid_isPathCollection", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 setne al
     ("_mthid_pathIsTouching", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
     ("_mthid_pathWasRejected", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("_os_feature_enabled_impl", 'B'), // airportd, log, identityservicesd and ~93 more (identityservicesd deadlocked on a stale-true feature: dispatch_sync on its own queue); x86 setle al, rax upper = a pointer from an earlier call
-    ("_os_trace_atm_diagnostic_config", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; measured clean in the cases tried
     ("_os_trace_basesystem_storage_available", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("_os_trace_kic_mode", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("_os_trace_personas_in_oslog_enabled", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
-    ("_set_user_dir_suffix", 'B'), // 51 calls: 38 cbz, 6 cmp/tbz, 3 saved; x86 mov al, 0x1; read only
     ("_xpc_runtime_is_app_sandboxed", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
-    ("addCollectionFile", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("addKernelFile", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("addKextDataFile", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("addPrelinkInfo", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("addSegmentData", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("am_CGFloatAlmostEqual", 'B'), // 6 calls: 1 cbz, 2 cmp/tbz, 2 saved; x86 and al, 0x1
-    ("analytics_is_event_used", 'B'), // 12 calls: 12 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("analytics_send_event_lazy", 'B'), // 11 calls: 0 cbz, 6 cmp/tbz, 5 saved; x86 setcc or and 1 to al; read only
     ("ardlog_should_oslog", 'B'), // 88 calls: 87 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("canLogAtLevel", 'B'), // 26 calls: 25 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
-    ("ccder_blob_decode_bitstring", 'B'), // 8 calls: 8 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("ccder_blob_decode_len", 'B'), // 11 calls: 5 cbz, 6 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("ccder_blob_decode_range", 'B'), // 62 calls: 10 cbz, 50 cmp/tbz, 2 saved; x86 mov al, 0x1; read only
-    ("ccder_blob_decode_sequence_tl", 'B'), // 14 calls: 10 cbz, 4 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("ccder_blob_decode_tag", 'B'), // 14 calls: 6 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
-    ("ccder_blob_decode_tl", 'B'), // 152 calls: 129 cbz, 18 cmp/tbz, 5 saved; x86 mov al, 0x1; read only
     ("ccder_blob_decode_uint64", 'B'), // 8 calls: 7 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
-    ("ccder_blob_encode_body", 'B'), // 11 calls: 5 cbz, 2 cmp/tbz, 4 saved; x86 setcc or and 1 to al; read only
-    ("ccder_blob_encode_body_tl", 'B'), // 11 calls: 6 cbz, 5 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("ccder_blob_encode_implicit_raw_octet_string", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("ccder_blob_encode_implicit_uint64", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("ccder_blob_encode_tl", 'B'), // 30 calls: 21 cbz, 5 cmp/tbz, 4 saved; x86 mov al, 0x1; read only
     ("ccder_blob_reserve_tl", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("cryptex_asset_is_open", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setns al
     ("cryptex_asset_type_is_cryptex1", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 or al, cl
@@ -1254,78 +1011,20 @@ const NARROW_RET: &[(&str, char)] = &[
     ("cryptex_core_is_sealed", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
     ("cryptex_session_core_get_admin_user", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
     ("cryptex_session_core_get_preset_user", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
-    ("dispatch_data_apply", 'B'), // 11 calls: 0 cbz, 0 cmp/tbz, 5 saved; x86 mov al, 0x1; read only
-    ("findBestKextArch", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("findNandExporter_tunnel", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("findNandExporter_userClient", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("isPad", 'B'), // 53 calls: 13 cbz, 38 cmp/tbz, 2 saved; x86 setcc or and 1 to al; read only
-    ("isPhone", 'B'), // 33 calls: 8 cbz, 12 cmp/tbz, 11 saved; x86 setcc or and 1 to al; read only
-    ("kdebug_is_enabled", 'B'), // 26 calls: 26 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; measured clean in the cases tried
-    ("ktrace_file_supports_continuous_time", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("managed_event_fetch", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
     ("mobileactivationErrorHasDomainAndErrorCode", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
-    ("ne_is_sockaddr_valid", 'B'), // 4 calls: 3 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
-    ("ne_session_fallback_advisory", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setcc or and 1 to al; read only
-    ("ne_session_get_boot_session_uuid", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("ne_tracker_validate_domain", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
-    ("nelog_is_debug_logging_enabled", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
-    ("nelog_is_extra_vpn_logging_enabled", 'B'), // 3 calls: 1 cbz, 2 cmp/tbz, 0 saved; x86 mov al, 0x1; measured clean in the cases tried
-    ("nw_activity_is_activated", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; read only
-    ("nw_content_context_get_is_wake_packet", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
-    ("nw_framer_parse_input", 'B'), // 7 calls: 1 cbz, 6 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("nw_nexus_bind_client_port", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 mov al, 0x1; read only
-    ("nw_parameters_get_advertise_wake_to_peer_to_peer_responder", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("nw_parameters_get_high_power_peer_to_peer_discovery", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("nw_parameters_get_include_ble", 'B'), // 2 calls: 0 cbz, 2 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("nw_parameters_get_include_screen_off_devices", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("nw_parameters_get_server_mode", 'B'), // 4 calls: 2 cbz, 2 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("nw_parameters_get_use_aop2_offload", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("nw_parameters_has_protocol_in_stack", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("os_boot_mode_query", 'B'), // 11 calls: 11 cbz, 0 cmp/tbz, 0 saved; x86 setb al
     ("os_lockdown_mode_enabled", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
-    ("os_log_is_debug_enabled", 'B'), // 4 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
     ("os_log_shim_legacy_logging_enabled", 'B'), // 3750 calls: 3744 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("os_log_type_enabled", 'B'), // 206549 calls: 198747 cbz, 557 cmp/tbz, 260 saved; x86 and al, 0x1
-    ("os_parse_boot_arg_from_buffer_int", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("os_parse_boot_arg_from_buffer_string", 'B'), // 2 calls: 0 cbz, 1 cmp/tbz, 1 saved; x86 mov al, byte; read only
-    ("os_parse_boot_arg_int", 'B'), // 18 calls: 3 cbz, 2 cmp/tbz, 2 saved; x86 mov al, 0x1; read only
-    ("os_parse_boot_arg_string", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte; read only
     ("os_signpost_enabled", 'B'), // 1205 calls: 1200 cbz, 1 cmp/tbz, 0 saved; x86 shr al, 0x2
     ("os_unfair_lock_trylock", 'B'), // 5 calls: 1 cbz, 0 cmp/tbz, 2 saved; x86 sete al
-    ("os_variant_allows_internal_security_policies", 'B'), // 74 calls: 58 cbz, 5 cmp/tbz, 4 saved; x86 mov al, 0x1; measured clean in the cases tried
     ("os_variant_has_factory_content", 'B'), // 6 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
-    ("os_variant_has_internal_content", 'B'), // 181 calls: 120 cbz, 25 cmp/tbz, 15 saved; x86 mov al, 0x1; measured clean in the cases tried
-    ("os_variant_has_internal_diagnostics", 'B'), // 108 calls: 72 cbz, 6 cmp/tbz, 8 saved; x86 mov al, 0x1; measured clean in the cases tried
-    ("os_variant_has_internal_ui", 'B'), // 63 calls: 38 cbz, 4 cmp/tbz, 11 saved; x86 mov al, 0x1; measured clean in the cases tried
-    ("os_variant_is_basesystem", 'B'), // 24 calls: 5 cbz, 8 cmp/tbz, 4 saved; x86 mov al, 0x1; measured clean in the cases tried
     ("os_variant_is_darwinos", 'B'), // 31 calls: 9 cbz, 3 cmp/tbz, 0 saved; x86 mov al, 0x1
-    ("os_variant_is_recovery", 'B'), // 7 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; measured clean in the cases tried
-    ("remote_control_connect_network_peer", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("remote_control_disable_network_peer", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("remote_control_enable_network_peer", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("remote_device_xpc_remote_connection_tls_enabled", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte; read only
-    ("remote_service_should_encrypt_socket_data", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setcc or and 1 to al; read only
-    ("simple_session_activate", 'B'), // 1 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("simple_session_add_session_environment", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("sp_key_index_map_contains_key_prefix", 'B'), // 2 calls: 0 cbz, 2 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
     ("xcselect_get_developer_dir_path", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
     ("xpc_array_apply", 'B'), // 67 calls: 4 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
-    ("xpc_connection_has_entitlement", 'B'), // 3 calls: 0 cbz, 1 cmp/tbz, 2 saved; x86 mov al, byte; measured clean in the cases tried
-    ("xpc_connection_is_extension", 'B'), // eax 0x4a726000 with al 0 for a client launchd started (26C62): nehelper took every client for an app extension without an app, no VPN app could add its configuration
-    ("xpc_dictionary_expects_reply", 'B'), // 74 calls: 62 cbz, 12 cmp/tbz, 0 saved; x86 setcc or and 1 to al; measured clean in the cases tried
-    ("xpc_get_service_identifier_for_token", 'B'), // 2 calls: 1 cbz, 1 cmp/tbz, 0 saved; x86 mov al, 0x1; read only
-    ("xpc_remote_connection_is_server", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte; read only
 ];
-
-/// The whole x0 an arm64 caller expects for a result of type `e` (RetExt's letters), in C.
-fn ext_c(e: char) -> &'static str {
-    match e {
-        'c' => "(u64)(u32)(i32)(i8)c->x[0]",
-        's' => "(u64)(u32)(i32)(i16)c->x[0]",
-        'S' => "(u64)(u16)c->x[0]",
-        _ => "(u64)(u8)c->x[0]",
-    }
-}
 
 fn ret_ext(name: &str) -> Option<char> {
     if SWIFT_BOOL.binary_search(&name).is_ok() {
@@ -1352,28 +1051,6 @@ static CLASSES: std::sync::RwLock<std::collections::BTreeSet<String>> = std::syn
 pub fn note_imports<'a>(names: impl IntoIterator<Item = &'a str>) {
     let found: Vec<String> = names.into_iter().filter_map(crate::itanium::class_of).collect();
     CLASSES.write().unwrap().extend(found);
-}
-
-static SWIFT_LAYOUTS: std::sync::RwLock<std::collections::BTreeMap<String, Option<&'static [(u16, u16, u16)]>>> =
-    std::sync::RwLock::new(std::collections::BTreeMap::new());
-
-/// The packed stack arguments of a Swift import, if its name says it all (swift_sig.rs) or note_swift told.
-fn swift_layout(name: &str) -> Option<&'static [(u16, u16, u16)]> {
-    if !name.starts_with("$s") {
-        return None;
-    }
-    if let Some(l) = SWIFT_LAYOUTS.read().unwrap().get(name) {
-        return *l;
-    }
-    note_swift(name, &crate::swift_sig::signature(name).map_or(crate::swift_sig::Answer::Plain, |s| crate::swift_sig::from_name(&s)))
-}
-
-/// Settle how Swift import `name` is called (before lifting: classify() depends on it).
-pub fn note_swift(name: &str, a: &crate::swift_sig::Answer) -> Option<&'static [(u16, u16, u16)]> {
-    // one entry per name and the process ends with the program: nothing piles up
-    let l = if let crate::swift_sig::Answer::Packed(l) = a { Some(&*Box::leak(l.clone().into_boxed_slice())) } else { None };
-    SWIFT_LAYOUTS.write().unwrap().insert(base(name).to_string(), l);
-    l
 }
 
 /// The string arguments and result of C++ import `name`, if it has any the bridge has to convert.
@@ -1467,9 +1144,6 @@ pub fn classify(name: &str) -> Kind {
         "method_getImplementation" => return Kind::GetImp(1),
         "method_setImplementation" => return Kind::GetImp(2),
         "class_replaceMethod" => return Kind::GetImp(3),
-        "class_addMethod" => return Kind::GetImp(4),
-        "class_addMethodsBulk" => return Kind::GetImp(5),
-        "class_replaceMethodsBulk" => return Kind::GetImp(6),
         _ => {}
     }
     match b {
@@ -1521,22 +1195,12 @@ pub fn classify(name: &str) -> Kind {
             _ => Kind::TakesVaList(k),
         };
     }
-    // before the tables: a callee that loads two Bools at once looks like one with a 2-byte argument to gen_swiftpk.py
-    if let Some(l) = swift_layout(b) {
-        return Kind::SwiftPk(l);
-    }
     if let Ok(i) = crate::swiftpk_db::SWIFT_PK.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::SwiftPk(crate::swiftpk_db::SWIFT_PK[i].1);
     }
     if let Some(&(_, p)) = SWIFT_ARGS.iter().find(|e| e.0 == b) {
         // one entry per name and the process ends with the program: nothing piles up
         return Kind::SwiftPk(Box::leak(swift_stack(p).into_boxed_slice()));
-    }
-    if let Some(x) = crate::swiftxi::xi_call(name).filter(|_| !crate::swiftxi::off()) {
-        return Kind::SwiftXi(x.how());
-    }
-    if let Some(how) = crate::swiftxi::next_call(name).filter(|_| !crate::swiftxi::off()) {
-        return Kind::SwiftNext(how);
     }
     if let Some(&(_, n, e)) = CSIG_VA.iter().find(|e| e.0 == b) {
         return Kind::CsigVa(expand(e), n);
@@ -1545,10 +1209,6 @@ pub fn classify(name: &str) -> Kind {
         return Kind::Csig(e);
     }
     if let Some(e) = ret_ext(b) {
-        // variadic too: a plain call would lose the arguments arm64 passes on the stack
-        if let Some(&(_, n)) = VA_INT.iter().find(|v| v.0 == b) {
-            return Kind::VaIntExt(n, e);
-        }
         return Kind::RetExt(e);
     }
     if SRET_CALLBACKS.contains(&b) {
@@ -1606,29 +1266,13 @@ pub fn may_sret(name: &str) -> bool {
 
 /// Stack argument words the generic bridge hands every callee (XSTACK_MIN in rt/aot_rt.c).
 pub const STACK_WORDS: u32 = 16;
-/// And the most it hands on where a call has more (XSTACK_MAX).
-pub const STACK_WORDS_MAX: u32 = 128;
-
-/// The stack argument words a call of `name` (None: not known, through a pointer) gets across, `wide` being what
-/// wide_calls found for it. None: a C function, typed or not (callsites::wide_calls says why those don't count).
-pub fn words_given(name: Option<&str>, wide: Option<u32>) -> Option<u32> {
-    let generic = wide.unwrap_or(0).clamp(STACK_WORDS, STACK_WORDS_MAX);
-    match name {
-        None => Some(generic),
-        Some(n) if !n.trim_start_matches('_').starts_with("$s") => None,
-        Some(n) => Some(match classify(n) {
-            Kind::SwiftPk(l) => l.iter().filter(|e| e.1 < crate::swift_sig::REG).map(|e| (e.1 + e.2).div_ceil(8)).max().unwrap_or(0) as u32,
-            _ => generic,
-        }),
-    }
-}
 
 /// Whether import `name` may take more than STACK_WORDS: a Swift function, where a String alone is two words. Not the
 /// metadata accessors (`Ma`), which take a few registers and are called everywhere, and not those with a layout of their
 /// own (swiftpk_db.rs).
 pub fn may_be_wide(name: &str) -> bool {
     let n = name.trim_start_matches('_');
-    (n.starts_with("$s") || n.starts_with("$S")) && !n.ends_with("Ma") && matches!(classify(name), Kind::Generic | Kind::SwiftXi(_) | Kind::SwiftNext(_))
+    (n.starts_with("$s") || n.starts_with("$S")) && !n.ends_with("Ma") && matches!(classify(name), Kind::Generic)
 }
 
 /// What a call site adds to the generic bridge (callsites.rs).
@@ -1755,7 +1399,6 @@ pub(crate) fn icsig_entries(m: &crate::macho::Macho) -> Vec<(String, String)> {
 fn pointer_enc(name: &str) -> Option<String> {
     Some(match classify(name) {
         Kind::VaInt(n) => format!("!i{n}"),
-        Kind::VaIntExt(n, e) => format!("!i{n},{}", e as u32),
         Kind::VaFmt(n, f, flavor) => format!("!f{n},{f},{flavor}"),
         Kind::VaPairs(n, dbl) => format!("!p{n},{}", dbl as u8),
         Kind::VaFmtVia(n, v, flavor) => format!("!v{n},{flavor}:{v}"),
@@ -1780,7 +1423,7 @@ fn pointer_enc(name: &str) -> Option<String> {
 pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     let mut s = String::from("\t.intel_syntax noprefix\n\t.text\n");
     let mut c = String::from(
-        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_swiftxi(cpu_t *c, u64 target, u32 how);\nvoid aot_call_next(cpu_t *c, u64 target, u32 how);\nvoid aot_call_valist(cpu_t *c, u64 target, u32 k, u32 flavor);\nvoid aot_call_vafmt(cpu_t *c, u64 fn, u32 n, u32 flavor);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_sret_callbacks(cpu_t *c);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));\nvoid aot_pthread_stack(cpu_t *c, u64 target, u32 how);\nvoid aot_get_imp(cpu_t *c, u64 target, u32 how);\nvoid aot_jit_call(cpu_t *c, u64 target, u32 how);\nvoid aot_midi(cpu_t *c, u64 target, u32 how);\nvoid aot_tlv(cpu_t *c);\nvoid aot_ssl_cipher(cpu_t *c, u64 target, u32 how);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
+        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_valist(cpu_t *c, u64 target, u32 k, u32 flavor);\nvoid aot_call_vafmt(cpu_t *c, u64 fn, u32 n, u32 flavor);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_sret_callbacks(cpu_t *c);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));\nvoid aot_pthread_stack(cpu_t *c, u64 target, u32 how);\nvoid aot_get_imp(cpu_t *c, u64 target, u32 how);\nvoid aot_jit_call(cpu_t *c, u64 target, u32 how);\nvoid aot_midi(cpu_t *c, u64 target, u32 how);\nvoid aot_tlv(cpu_t *c);\nvoid aot_ssl_cipher(cpu_t *c, u64 target, u32 how);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
     );
     for (i, name) in imports {
         let kind = classify(name);
@@ -1827,12 +1470,6 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             Kind::Fenv(k) => {
                 let _ = writeln!(c, "void aot_fenv(cpu_t *c, u32 which); void B_{i}(cpu_t *c) {{ aot_fenv(c, {k}); }}");
             }
-            Kind::SwiftXi(how) => {
-                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_swiftxi(c, (u64)t_{i}, {how}); }}", quote(name));
-            }
-            Kind::SwiftNext(how) => {
-                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_next(c, (u64)t_{i}, {how}); }}", quote(name));
-            }
             Kind::RegArg(r) => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ {} }}", regarg_call(&format!("f_{i}"), &r));
             }
@@ -1875,7 +1512,12 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_midi(c, (u64)t_{i}, {how}); }}", quote(name));
             }
             Kind::RetExt(e) => {
-                let ext = ext_c(e);
+                let ext = match e {
+                    'c' => "(u64)(u32)(i32)(i8)c->x[0]",
+                    's' => "(u64)(u32)(i32)(i16)c->x[0]",
+                    'S' => "(u64)(u16)c->x[0]",
+                    _ => "(u64)(u8)c->x[0]",
+                };
                 let _ = writeln!(
                     c,
                     "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_generic(c, (u64)t_{i}); c->x[0] = {ext}; }}",
@@ -1956,14 +1598,6 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                     quote(name)
                 );
             }
-            Kind::VaIntExt(n, e) => {
-                let ext = ext_c(e);
-                let _ = writeln!(
-                    c,
-                    "void B_{i}(cpu_t *c) {{ extern char tgt_{i}[] __asm__({}); aot_call_vaint(c, (u64)tgt_{i}, {n}); c->x[0] = {ext}; }}",
-                    quote(name)
-                );
-            }
             Kind::VaInt(n) => {
                 let _ = writeln!(
                     c,
@@ -2029,34 +1663,6 @@ mod csig_db_tests {
         // the bridge zero-extends the low byte into a clean 32-bit w0
         let c = super::emit(&[(0, "__ISProcessIsRoot".into())]).1;
         assert!(c.contains("aot_call_generic(c, (u64)t_0); c->x[0] = (u64)(u8)c->x[0];"), "{c}");
-        // Control Center's user menu: a NO read with the rest of eax was a YES, and no user was listed
-        for f in ["_LFUserHasAuthAuthority", "_LFUserAuthAuthorityContainsDisabled", "_LFUserAuthAuthorityContainsBasic"] {
-            assert!(matches!(super::classify(f), super::Kind::RetExt('B')), "{f}");
-        }
-        // and none takes a variadic function's arguments away: the bool tables are asked first, and a plain call leaves
-        // the variadic part on the arm64 stack (the Dock died in MGIsDeviceOneOfType at every start)
-        let bools = super::NARROW_RET.iter().map(|e| e.0).chain(db.iter().map(|e| e.0)).chain(super::SWIFT_BOOL.iter().copied());
-        for n in bools {
-            let variadic = super::VA_INT.iter().any(|e| e.0 == n)
-                || super::VA_LIST.iter().any(|e| e.0 == n)
-                || crate::variadic_db::C_VARIADIC.binary_search_by(|e| e.0.cmp(n)).is_ok();
-            assert!(!variadic || !matches!(super::classify(&format!("_{n}")), super::Kind::RetExt(_)), "{n}: variadic, called as if it were not");
-            // a typed signature widens the bool itself; a second entry here would only hide that the two disagree
-            assert!(super::csig(n).is_none() && !super::CSIG_VA.iter().any(|e| e.0 == n), "{n}: has a signature, a bool entry says nothing about its arguments");
-        }
-        // every entry takes effect: no other table answers for its name first
-        for e in super::NARROW_RET {
-            assert!(matches!(super::classify(&format!("_{}", e.0)), super::Kind::RetExt(c) | super::Kind::VaIntExt(_, c) if c == e.1), "{}", e.0);
-        }
-        // variadic and a bool: both at once, also through a pointer
-        assert!(matches!(super::classify("_MGIsDeviceOneOfType"), super::Kind::VaIntExt(1, 'B')));
-        assert_eq!(super::pointer_enc("_MGIsDeviceOneOfType").as_deref(), Some("!i1,66"));
-        let c = super::emit(&[(0, "_MGIsDeviceOneOfType".into())]).1;
-        assert!(c.contains("aot_call_vaint(c, (u64)tgt_0, 1); c->x[0] = (u64)(u8)c->x[0];"), "{c}");
-        // structs over 16 bytes by value and a bool: a plain call hands over their two addresses
-        let c = super::emit(&[(0, "_CACornerRadiiEqualToRadii".into())]).1;
-        let radii = "{?={CGSize=dd}{CGSize=dd}{CGSize=dd}{CGSize=dd}}";
-        assert!(matches!(super::classify("_CACornerRadiiEqualToRadii"), super::Kind::Csig(e) if e == format!("B{radii}{radii}")), "{c}");
         // an unlisted private function with a similar name stays a plain call
         assert!(matches!(super::classify("__ISProcessIsRootX"), super::Kind::Generic));
     }
@@ -2133,14 +1739,10 @@ mod csig_db_tests {
         let mb = "_$s8SkyLight22SLSMenuBarAgentManagerC8MenuBarsV0gD0V24frontmostAppConnectionID05spaceL007displayL010appearance15fullScreenSpace6active19selectedTitleBounds14appleLogoWidth011imageWindowL08revealed14revealDuration013hasHiddenUserrD00pq16AppearanceOnUserR017rightToLeftLayoutAGs6UInt32V_s6UInt64VSSSo18SLSAppearanceThemeVS2bSaySo6CGRectVG12CoreGraphics7CGFloatVAWSbA5_S3bSgtcfC";
         let super::Kind::SwiftPk(pk) = super::classify(mb) else { panic!("MenuBar.init copied word by word") };
         assert_eq!(pk, [(2, 0, 4), (3, 4, 1), (4, 5, 1), (5, 6, 1), (6, 7, 1)]);
-        // UserSubscriptionContextData.init: four Int32 in two arm words, then the address of an OfferType?
-        let usage = super::SWIFT_ARGS.iter().find(|e| e.0.contains("27UserSubscriptionContextDataV")).unwrap();
-        assert_eq!(super::swift_stack(usage.1), [(2, 0, 4), (3, 4, 4), (4, 8, 4), (5, 12, 4), (6, 16, 8)]);
         for (n, p) in super::SWIFT_ARGS {
             assert!(!crate::swiftpk_db::SWIFT_PK.iter().any(|e| e.0 == *n), "{n} is in both tables");
             let super::Kind::SwiftPk(pk) = super::classify(&format!("_{n}")) else { panic!("{n}") };
-            // the types' metadata may know it by now, with the words in registers and room for generic arguments
-            assert!(super::swift_stack(p).iter().all(|e| pk.contains(e)), "{n}: {pk:?}");
+            assert_eq!(pk, super::swift_stack(p));
             assert!(pk.last().unwrap().0 < 64, "more than the runtime copies");
         }
         // a String the callee loads in one 16-byte vector move fills two slots: with only the first listed, the second was
@@ -2332,7 +1934,7 @@ mod va_tests {
         // a thread's own stack bounds: the arm stack's
         assert!(matches!(classify("_pthread_get_stackaddr_np"), Kind::PthreadStack(0)));
         assert!(matches!(classify("_pthread_get_stacksize_np"), Kind::PthreadStack(1)));
-        for (i, n) in ["_class_getMethodImplementation", "_method_getImplementation", "_method_setImplementation", "_class_replaceMethod", "_class_addMethod", "_class_addMethodsBulk", "_class_replaceMethodsBulk"].iter().enumerate() {
+        for (i, n) in ["_class_getMethodImplementation", "_method_getImplementation", "_method_setImplementation", "_class_replaceMethod"].iter().enumerate() {
             assert!(matches!(classify(n), Kind::GetImp(k) if k as usize == i), "{n}");
         }
         // executable memory: refused to translated code
@@ -2434,39 +2036,12 @@ mod bundle_csig_tests {
         assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
         assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
         assert_eq!(csig("CPCopyBundleIdentifierAndTeamFromAuditToken").unwrap(), format!("C{k}^v^v"));
-        assert_eq!(csig("CWFIsCodesignedByApple").as_deref(), Some(format!("C{k}").as_str()));
         assert_eq!(csig("TCCCreateIndirectObjectIdentityFromAuditToken").unwrap(), format!("^v{k}"));
         // main's entries win where both branches had one: the token first for the sandbox checks
         assert!(csig("sandbox_check_network").unwrap().starts_with(&format!("i{k}")));
     }
 
     /// secinitd's two token calls and the other extension issuers: typed, the token behind the scalars
-    #[test]
-    fn name_before_the_callees_table() {
-        let n = crate::swiftpk_db::SWIFT_PK.iter().find(|e| e.0.starts_with("$s12FindMyLocate6DeviceV")).unwrap();
-        assert_eq!(n.1[..3], [(2, 0, 4), (3, 4, 4), (4, 8, 1)]);
-        assert!(matches!(classify(&format!("_{}", n.0)), Kind::SwiftPk(l) if l[2..5] == [(2, 0, 1), (3, 1, 1), (4, 2, 1)]));
-    }
-
-    #[test]
-    fn iorpc_and_cmtime_by_value() {
-        const RPC: &str = "{IORPC=^v^vII}";
-        for (n, e) in [
-            ("__ZN15OSMetaClassBase8DispatchE5IORPC", format!("i^v{RPC}")),
-            ("__ZN9IOService9_DispatchEPS_5IORPC", format!("i^v{RPC}")),
-            ("__ZN21IOUserNetworkEthernet9_DispatchEPS_5IORPC", format!("i^v{RPC}")),
-            ("__ZN21IOUserNetworkEthernet25SetInterfaceEnable_InvokeE5IORPCP15OSMetaClassBasePFiS2_bE", format!("i{RPC}^v^v")),
-            ("__ZN9IOService22ConfigureReport_InvokeE5IORPCP15OSMetaClassBasePFiS2_P6OSDatajPjE", format!("i{RPC}^v^v")),
-            ("__ZN21IOTimerDispatchSource20TimerOccurred_InvokeE5IORPCP15OSMetaClassBasePFvS2_P8OSActionyEPK11OSMetaClass", format!("i{RPC}^v^v^v")),
-            ("_AVCFPlayerItemSeekToTime", "^v^v{CMTime=qiIq}".into()),
-            ("_IOHIDEventCreateDigitizerEvent", "^v^vQIIIIIdddddCCI".into()),
-        ] {
-            assert!(matches!(classify(n), Kind::Csig(s) if s == e), "{n}");
-        }
-        // a pointer to a function that takes one
-        assert!(matches!(classify("__ZN12IOUserClient15AsyncCompletionEP8OSActioniPKyjPFiP15OSMetaClassBase5IORPCE"), Kind::Generic));
-    }
-
     #[test]
     fn sandbox_token_last() {
         let k = "{audit_token_t=[8I]}";
@@ -2573,7 +2148,7 @@ mod aggregate_tests {
             .arg(root.join("tests/linux_rt"))
             .arg("-I")
             .arg(root.join("rt"))
-            .args([root.join("tests/aggregates/main.c"), root.join("tests/aggregates/zone.c"), root.join("rt/aot_x86.s")])
+            .args([root.join("tests/aggregates/main.c"), root.join("rt/aot_x86.s")])
             .args(["-lm", "-o"])
             .arg(&bin)
             .output()

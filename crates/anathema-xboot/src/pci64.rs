@@ -270,18 +270,11 @@ pub fn with_places_above_4g(args: &str, s: &Survey, ram_end: u64, reserved: &[Ra
     let all: Vec<Range> = fixed.iter().chain(&s.taken).copied().collect();
     // IOPCIFamily first leaves everything where it is; if a device has no room then, it places all of them anew
     let homeless = s.homeless.iter().map(|&size| Need { card: (0, 0, 0), size, align: size });
-    // macOS never finds a place for a card's BAR over 1 GiB. A second card without one (a laptop's processor graphics
-    // beside a chip with a fixed 8 GiB BAR) still has to be reachable: it usually has the picture
-    let stuck = |n: &Need| s.needs.iter().any(|m| m.card == n.card && m.align > rebar::MACOS_MAX);
-    let needs: Vec<Need> = s.needs.iter().filter(|n| !stuck(n)).copied().collect();
-    let small = s.needs.iter().filter(|n| stuck(n) && n.align <= rebar::MACOS_MAX).copied();
-    let others: Vec<Need> = s.taken.iter().map(movable).chain(homeless).chain(small).collect();
-    // a BAR without a place makes macOS place everything anew
-    let stays = s.homeless.is_empty() && s.too_large.is_empty();
-    let why = match needs.iter().max_by_key(|n| n.size) {
+    let others: Vec<Need> = s.taken.iter().map(movable).chain(homeless).collect();
+    let why = match s.needs.iter().max_by_key(|n| n.size) {
         _ if choice == Some("1") => String::from("anxpci64=1"),
         // places above 4 GiB do not help there: IOPCIFamily refuses the size itself
-        None if !s.too_large.is_empty() => {
+        _ if !s.too_large.is_empty() => {
             return (args.into(), String::from("pci64: a graphics card's BAR stays over 1 GiB, boot line left alone"));
         }
         None => return (args.into(), String::from("pci64: no graphics card above 4 GiB, boot line left alone")),
@@ -292,7 +285,7 @@ pub fn with_places_above_4g(args: &str, s: &Survey, ram_end: u64, reserved: &[Ra
                 "graphics card {:02x}:{:02x}.{} is above 4 GiB and needs {} MiB in one piece, largest free piece below {:#x}-{:#x}",
                 b, d, f, n.size >> 20, hole.0, hole.1
             );
-            if stays && fits(&needs, ram_end, &all) || fits_anew(&needs, &others, ram_end, &fixed) {
+            if s.homeless.is_empty() && fits(&s.needs, ram_end, &all) || fits_anew(&s.needs, &others, ram_end, &fixed) {
                 return (args.into(), format!("pci64: {}: fits, boot line left alone", text));
             }
             text

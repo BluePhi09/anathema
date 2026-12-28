@@ -28,13 +28,13 @@ pub struct Ctx {
     /// `--test-vm` (test machines only): the headless kexts, the boot marker and nocry-adbd, an unauthenticated
     /// root shell (assets/nocry-adbd)
     pub test_vm: bool,
-    /// A bundle that lost its program stops the build (ours, and test installations: `--need-every-program`). Not on a
-    /// user's own PC: one odd service must not make macOS impossible to install there
-    pub every_program: bool,
-    /// `--installed`, so this PC is the one macOS will run on: its PCI functions. None: another PC, or not known
-    pub pci: Option<Vec<(u16, u16)>>,
-    /// the classes of the same cards
-    pub classes: Vec<u32>,
+    /// `--gpu` (opt-in, QEMU's virtio-gpu 3D only): WindowServer composites with Metal through the display pipes.
+    /// IOPresentment stays on (no fix39, no fix40) and the CoreDisplay vendor byte patch goes in; the Metal layer itself
+    /// is in every build whose assets have it. The patch changes Apple's signed shared cache (signed again ad hoc, as the
+    /// other cache patches are).
+    pub gpu: bool,
+    /// AnxWiFi80211 goes into the kernel collection if the assets have it (firmware::wifi_driver)
+    pub wifi: bool,
 }
 
 /// Every build records this instead of the clock (a file that still has Apple's own mtime keeps it).
@@ -130,12 +130,9 @@ fn system_language(region: &str) -> String {
 }
 
 /// What the kernel step is made from.
-fn kernel_params(assets: &Path, test_vm: bool, pci: Option<&[(u16, u16)]>, classes: &[u32]) -> String {
-    format!("{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")) + " " + &fingerprint(&assets.join("AnathemaSandbox.kext")))
-        + &crate::kexts::linkable().map(|k| fingerprint(&assets.join(k.folder()))).collect::<String>()
-        // a PC with the card of a new driver gets a second collection, and the parts know it
-        + &format!(" {:?} ", crate::kexts::untried(assets, pci, classes))
-        + if crate::firmware::wifi_driver(pci).0 { "" } else { "no-wifi " }
+fn kernel_params(assets: &Path, test_vm: bool, wifi: bool) -> String {
+    format!("{}{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, if wifi { "" } else { " no-wifi" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")) + " " + &fingerprint(&assets.join("AnathemaSandbox.kext")))
+        + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&assets.join(k))).collect::<String>()
 }
 
 /// What the boot partition is made from. It holds a copy of the kernel collection, and the kernel step has its own
@@ -226,9 +223,8 @@ pub fn run(a: &Args) -> Result<()> {
         aot_backend: a.opt("aot-backend").unwrap_or(root::BACKENDS[0]).to_string(),
         aot_glue: String::new(),
         test_vm: a.flag("test-vm"),
-        every_program: !a.flag("installed") || a.flag("need-every-program"),
-        pci: if a.flag("installed") { crate::check::pci() } else { None },
-        classes: if a.flag("installed") { crate::check::pci_classes() } else { Vec::new() },
+        gpu: a.flag("gpu"),
+        wifi: true,
     };
     let mut ctx = ctx;
     ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
@@ -304,7 +300,6 @@ pub fn run(a: &Args) -> Result<()> {
     };
     let keyboard_stamp = payload::keyboard(&account, a.opt("keyboard"))?;
     let region_stamp = payload::region(&account, a.opt("timezone"), a.opt("region"), a.opt("language"))?;
-    let grow_stamp = payload::grow(&account, a.opt("grow-to"))?;
     let source = match a.opt("source") {
         Some(s) => s.to_string(),
         // a whole package when there is one (fetch --full, or an older fetch), else the block store
@@ -346,8 +341,8 @@ pub fn run(a: &Args) -> Result<()> {
     }
     if aot_mode != "none" {
         need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
-        need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects (tools/m27/rt-manifest.sh)")?;
-        crate::rt::verify(&ctx.assets.join("rt"), &ctx.assets.join(executable("m27aot")), a.flag("allow-dev-rt"))?;
+        need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects, built on macOS (tools/m27/rt-manifest.sh)")?;
+        crate::rt::verify(&ctx.assets.join("rt"), a.flag("allow-dev-rt"))?;
         root::check_backend(&ctx.assets.join(executable("m27aot")), &ctx.aot_backend)?;
         // front ends show this and tests check it: a build must never fall back to the slow backend unnoticed
         ev::emit(json!({"event": "translator", "backend": ctx.aot_backend, "glue": if ctx.aot_backend == "cranelift" { ctx.aot_glue.as_str() } else { "clang" }, "clang": ctx.clang.as_ref().map(|c| c.display().to_string()).unwrap_or_default()}));
@@ -435,7 +430,8 @@ pub fn run(a: &Args) -> Result<()> {
         for part in ["system", "cryptex-os", "cryptex-app", "cryptex-rosetta"] {
             let _ = std::fs::remove_dir_all(inputs.join(part));
         }
-        // of cryptex-os (the arm64 system cryptex) only the few programs that are nowhere else are taken
+        // cryptex-os is never read (the root is the system volume plus the App and Rosetta cryptexes): skipping it saves its
+        // decrypted image, its tree and the time to write them
         let opts = m27::ExtractOpts {
             parts: root::INPUT_PARTS.map(str::to_string).to_vec(),
             part_as: None,
@@ -446,7 +442,6 @@ pub fn run(a: &Args) -> Result<()> {
             plan: false,
             filter: Vec::new(),
             skip: root::ROSETTA_UNUSED.iter().map(|p| ("cryptex-rosetta".to_string(), p.to_string())).collect(),
-            only: root::CRYPTEX_OS_PROGRAMS.iter().map(|p| ("cryptex-os".to_string(), p.to_string())).collect(),
             store: ctx.store,
             full_images: false,
             cryptexes_first: early_ok,
@@ -486,10 +481,8 @@ pub fn run(a: &Args) -> Result<()> {
 
     let aot_from = a.opt("aot-from").map(PathBuf::from);
     // AOT_REV: bumped when importcheck's output changes for the same inputs (2: re-signing keeps the identifier and
-    // the entitlements; before, every weakened build lost them) or the programs it takes change for the same lists
-    // (3: every program inside an app; 4: that and 0.1.3's final state in one; 5: a name the named library lacks is
-    // bound to the one other linked library that has it; 6: every program of an app, extension or XPC service)
-    const AOT_REV: u32 = 6;
+    // the entitlements; before, every weakened build lost them)
+    const AOT_REV: u32 = 2;
     let aot_params = format!("r{AOT_REV} {aot_mode} {} {} {} {} {} {:?}", ctx.aot_backend, ctx.aot_glue, fingerprint(&ctx.assets.join(executable("m27aot"))), fingerprint(&ctx.assets.join("rt")), fingerprint(&companion), aot_from);
     let fma = if root::x86_fma() { " x86-fma" } else { "" };
     let aot_params = format!("{aot_params}{fma}");
@@ -513,18 +506,8 @@ pub fn run(a: &Args) -> Result<()> {
     }
     // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values; 4: the disk installer; 5: the companion app; 6: the Bluetooth stub; 7 and
     // 8: app extensions, a light screen saver, the still picture for every account (numbered apart on two branches); 9: both
-    // branches in one, with the keyboard layout; 10: WindowServer draws with the graphics card wherever a driver of ours offers it;
-    // 11: that and 0.1.3 (the driver manager and the parts of the collection) in one; 12: that and aot/left.tsv, which names what is left out;
-    // 13: that and 0.1.3's final state (the icon service draws with our library, the installer draws the apps' icons);
-    // 14: DriverKit's half of the shared cache calls dyld one slot further; 15: the silent output, the first account's Public Folder share;
-    // 16: anathema-bootfix turns FileVault's switch off, the root programs lie in /Library/Anathema; 17: the empty
-    // battery's shutdown job; 18: our background jobs in System/Library/LaunchDaemons, which Login Items does not list;
-    // 19: the default wallpaper's name and preview; 20: AirPlay's two helpers are on; 21: the login window's picture is
-    // the JPEG; 22: airportd starts anew when a Wi-Fi card comes back, Installer Progress stays as a service and the start script ends a transfer;
-    // 23: Sleep greyed out where the display cannot come back from it, audiomxd held back at an empty login window;
-    // 24: without Metal, windows are minimised with the Scale effect into the application's icon;
-    // 25: WebKit draws into bitmaps also where only the processor's Metal layer for programs is there
-    const ROOT_REV: u32 = 25;
+    // branches in one, with the keyboard layout
+    const ROOT_REV: u32 = 9;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {
@@ -533,26 +516,30 @@ pub fn run(a: &Args) -> Result<()> {
     let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
     let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
     let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries dcache" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
-    // a volume that a lenient run finished is none for a strict one
-    let root_params = root_params + if ctx.every_program { " every-program" } else { "" };
-    let root_params = with_choices(&root_params, &keyboard_stamp, &region_stamp) + &grow_stamp;
+    let root_params = with_choices(&root_params, &keyboard_stamp, &region_stamp);
     // the Metal layer goes into every system whose assets have it (the installers' do); without it apps get no Metal
     let metal = payload::has_metal_layer(&ctx.assets);
     if !metal {
         ev::log(&format!("no Metal layer in the assets (assets/{} and assets/{}): the system gets no Metal", payload::GPU_VULKAN, payload::GPU_METAL));
     }
     let root_params = if metal { format!("{root_params} metal {} {}", fingerprint(&ctx.assets.join(payload::GPU_VULKAN)), fingerprint(&ctx.assets.join(payload::GPU_METAL))) } else { root_params };
+    let root_params = if ctx.gpu { format!("{root_params} gpu") } else { root_params };
+    // only the installer runs on the PC it installs (--installed): a stick may be for another one
+    if ctx.assets.join("AnxWiFi80211.kext/Contents/Info.plist").is_file() {
+        let (wifi, line) = crate::firmware::wifi_driver(crate::check::pci().filter(|_| installed).as_deref());
+        ctx.wifi = wifi;
+        ev::log(line);
+    }
     // the volume takes the parts of the kernel collection along, so they are made before it. The Debug Kit is long here
-    let parts_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.pci.as_deref(), &ctx.classes);
+    let parts_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.wifi);
     let root_params = format!("{root_params} {parts_params}");
-    if metal {
-        if let Err(e) = crate::metal::fits(&ctx.assets) {
-            return fail("assets", format!("the Metal layer in the assets: {e:#}"), "the installer is damaged or put together from two builds; without the layer's two files the system is built without Metal");
+    if ctx.gpu {
+        for a in [payload::GPU_VULKAN, payload::GPU_METAL, "AnathemaFB.kext"] {
+            if !ctx.assets.join(a).exists() {
+                return fail("assets", format!("--gpu needs assets/{a}"), "tools/m27/metal/assets.sh puts the Metal layer in an assets folder");
+            }
         }
     }
-    let root_params = if metal && payload::has_nvk(&ctx.assets) { format!("{root_params} nvk {}", fingerprint(&ctx.assets.join(payload::GPU_NVK))) } else { root_params };
-    let root_params = if metal && payload::has_hasvk(&ctx.assets) { format!("{root_params} hasvk {}", fingerprint(&ctx.assets.join(payload::GPU_HASVK))) } else { root_params };
-    let root_params = if metal && payload::has_radv(&ctx.assets) { format!("{root_params} radv {}", fingerprint(&ctx.assets.join(payload::GPU_RADV))) } else { root_params };
     let root_params = format!("{root_params}{}", crate::firmware::stamp(&ctx.cache));
     if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
         return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
@@ -565,7 +552,7 @@ pub fn run(a: &Args) -> Result<()> {
         let _ = std::fs::remove_file(&manifest);
         if from_entries {
             // the root is put together in memory when the volume is written; only the payload goes to disk
-            payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, true)?;
+            payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, true, ctx.gpu)?;
             payload::collection_parts(&pay, &parts)?;
             if ctx.test_vm {
                 payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
@@ -574,11 +561,14 @@ pub fn run(a: &Args) -> Result<()> {
                 payload::metal_layer(&pay, &ctx.assets)?;
             }
             crate::firmware::payload(&pay, &ctx.cache)?;
+            if ctx.gpu {
+                payload::gpu(&pay)?;
+            }
             return Ok(());
         }
         let base = ctx.out.join("base.jsonl");
-        root::assemble(&inputs, &aot_dir, &tree, &base, ctx.every_program)?;
-        payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, false)?;
+        root::assemble(&inputs, &aot_dir, &tree, &base)?;
+        payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, false, ctx.gpu)?;
         payload::collection_parts(&pay, &parts)?;
         if ctx.test_vm {
             payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
@@ -587,6 +577,9 @@ pub fn run(a: &Args) -> Result<()> {
             payload::metal_layer(&pay, &ctx.assets)?;
         }
         crate::firmware::payload(&pay, &ctx.cache)?;
+        if ctx.gpu {
+            payload::gpu(&pay)?;
+        }
         let applied = ctx.out.join("apply.jsonl");
         let mut t = anathema_rootapply::Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base)?);
         t.open_up()?;
@@ -609,7 +602,7 @@ pub fn run(a: &Args) -> Result<()> {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
         let mut t = if from_entries {
-            let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, BUILD_TIME_NS, carry, ctx.every_program)?;
+            let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, BUILD_TIME_NS, carry)?;
             ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
             t
         } else {
@@ -772,7 +765,7 @@ fn placed_room(target: u64, scratch: Option<u64>) -> Option<String> {
 /// The kernel step: the kernel and the kernel collection, which carries the volume's trust list. Without a usable list
 /// it fails, and so does the build. Returns the step's parameters (the boot partition's step builds on them).
 fn kernel_step(ctx: &Ctx, steps: &mut Steps, parts: &Path, kernel: &Path) -> Result<String> {
-    let kc_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.pci.as_deref(), &ctx.classes) + &fingerprint(&ctx.out.join(TRUST_CACHE));
+    let kc_params = kernel_params(&ctx.assets, ctx.test_vm, ctx.wifi) + &fingerprint(&ctx.out.join(TRUST_CACHE));
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(ctx, parts, kernel))?;
     Ok(kc_params)
 }
@@ -890,9 +883,8 @@ mod tests {
             aot_backend: String::new(),
             aot_glue: String::new(),
             test_vm: false,
-            every_program: true,
-            pci: None,
-            classes: Vec::new(),
+            gpu: false,
+            wifi: true,
         };
         let entry = |flags| tc::Entry { cdhash: [1; 20], hash_type: tc::HASH_SHA256, flags };
         let mut damaged = tc::encode(&[7; 16], &[entry(tc::FLAG_M27AOT)]).unwrap();
@@ -968,12 +960,24 @@ mod tests {
 
     /// An installation carried on after a Wi-Fi card was added or removed links the collection again.
     #[test]
-    fn a_wifi_card_added_changes_the_kernel_step() {
-        let d = std::env::temp_dir();
-        let (without, with) = ([(0x8086, 0x15bc)], [(0x8086, 0x15bc), (0x8086, 0x2723)]);
-        let of = |pci: &[(u16, u16)]| kernel_params(&d, false, Some(pci), &[]);
-        assert_ne!(of(&without), of(&with));
-        assert_eq!(of(&with), kernel_params(&d, false, None, &[]), "a PC nobody could ask keeps the driver");
+    fn a_wifi_card_added_reruns_the_kernel_steps() {
+        let d = std::env::temp_dir().join(format!("anathema-wifi-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("done")).unwrap();
+        for step in ["kernel-parts", "kernel"] {
+            let runs = |wifi| {
+                let mut ran = false;
+                Steps { done: d.join("done"), key: "k".into() }.run(step, step, &kernel_params(&d, false, wifi), || {
+                    ran = true;
+                    Ok(())
+                }).unwrap();
+                ran
+            };
+            assert!(runs(false) && !runs(false), "{step}: once without a card");
+            assert!(runs(true) && !runs(true), "{step}: again with one");
+            assert!(runs(false), "{step}: again without");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// The kernel collection is copied onto the boot partition: a changed kext has to lay that out again.
@@ -986,7 +990,7 @@ mod tests {
         let kext = d.join("assets/AnathemaAccel.kext/binary");
         let esp_runs = || {
             let assets = d.join("assets");
-            let params = esp_params(&assets, &kernel_params(&assets, false, None, &[]), "uuid");
+            let params = esp_params(&assets, &kernel_params(&assets, false, true), "uuid");
             let mut ran = false;
             Steps { done: d.join("done"), key: "k".into() }.run("esp", "esp", &params, || {
                 ran = true;

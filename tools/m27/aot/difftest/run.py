@@ -7,10 +7,7 @@ A case is a line of cases.txt or a file in cases/ with a line "difftest: ..." ne
   flags=...       added to the compile and link of the program (default -O1; swift: -O)
   lib=SRC:NAME    a dylib the program links, built for both architectures: the translated program gets the x86_64 one
   xlib=SRC:NAME   the same, but the translated program gets the arm64 one translated too
-                  (a Swift one may have a line "// libflags: ...")
   obj=SRC         one more object file
-  hide=PREFIX     the x86_64 libraries' symbol tables lose the names starting with it (hide=_$s: no Swift names, as in Apple's
-                  libraries: dladdr doesn't know them, linking and dlsym do, by the export list)
   expected=FILE   what to print, for a program that means nothing natively
   sdkmin=N        the deployment target (default 14)
   backends=...    only these
@@ -19,7 +16,7 @@ Compared: stdout, the exit code or signal. guard.c, linked into every program, t
 On a mismatch the case is also built for x86_64 and run, which tells whether the difference is the translator's: "plain
 x86_64 = native" (m27aot is wrong), "= translated" (Rosetta, the x86_64 libraries or the platform differ), "neither".
 Needs the Command Line Tools only (python 3.9)."""
-import argparse, concurrent.futures as cf, difflib, fnmatch, glob, os, re, shlex, shutil, signal, struct, subprocess, sys, tempfile
+import argparse, concurrent.futures as cf, difflib, fnmatch, glob, os, shlex, shutil, signal, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGAIN = 1
@@ -31,7 +28,7 @@ class Case:
         self.src = src
         self.name = os.path.splitext(os.path.basename(src))[0]
         self.flags, self.libs, self.objs, self.min, self.backends, self.known = None, [], [], '14', None, None
-        self.expected, self.hide = None, None
+        self.expected = None
         for w in shlex.split(spec):
             k, _, v = w.partition('=')
             if k == 'flags': self.flags = shlex.split(v)
@@ -39,7 +36,6 @@ class Case:
                 s, n = v.split(':')
                 self.libs.append((os.path.join(os.path.dirname(src), s), n, k == 'xlib'))
             elif k == 'obj': self.objs.append(os.path.join(os.path.dirname(src), v))
-            elif k == 'hide': self.hide = v
             elif k == 'sdkmin': self.min = v
             elif k == 'backends': self.backends = v.split(',')
             elif k == 'known': self.known = v
@@ -81,24 +77,6 @@ def guard(arch, d):
     return o
 
 
-def hide_names(path, prefix):
-    """Every defined symbol of a thin 64-bit Mach-O file that starts with prefix becomes a debugging entry (N_OPT), which
-    dladdr passes over. (strip -T refuses or leaves them.) An x86_64 library has no signature that this would break."""
-    d = bytearray(open(path, 'rb').read())
-    p, n = 32, 0
-    for _ in range(struct.unpack_from('<I', d, 16)[0]):
-        cmd, size = struct.unpack_from('<II', d, p)
-        if cmd == 0x1d: raise SystemExit('%s is signed: hide= would break it' % path)
-        if cmd == 2: symoff, nsyms, stroff = struct.unpack_from('<III', d, p + 8)
-        p += size
-    for a in range(symoff, symoff + 16 * nsyms, 16):
-        strx, t = struct.unpack_from('<IB', d, a)
-        if t & 0xe0 == 0 and t & 0xe == 0xe and d.startswith(prefix, stroff + strx):
-            d[a + 4], n = 0x3c, n + 1
-    if not n: raise SystemExit('%s: hide= found no symbol' % path)
-    open(path, 'wb').write(d)
-
-
 def build(c, arch, d, libs_only=False):
     """The program for one architecture in d, its libraries beside it."""
     os.makedirs(d, exist_ok=True)
@@ -109,8 +87,7 @@ def build(c, arch, d, libs_only=False):
         o = os.path.join(d, n)
         stem = n[3:].split('.')[0]
         if s.endswith('.swift'):
-            own = re.search(r'^// libflags: (.*)$', open(s).read(), re.M) # in the library's source
-            sh(['swiftc', '-O'] + (shlex.split(own.group(1)) if own else []) + tgt + ['-emit-library', '-module-name', stem, '-emit-module', '-emit-module-path',
+            sh(['swiftc', '-O'] + tgt + ['-emit-library', '-module-name', stem, '-emit-module', '-emit-module-path',
                 os.path.join(d, stem + '.swiftmodule'), s, '-o', o, '-Xlinker', '-install_name', '-Xlinker', '@rpath/' + n])
             link += ['-I', d]
         else:
@@ -118,7 +95,6 @@ def build(c, arch, d, libs_only=False):
             keep = [f for i, f in enumerate(lang) if f.startswith(('-std', '-fno-', '-fobjc', '-framework'))
                     or (i and lang[i - 1] == '-framework')]
             sh([EXT[os.path.splitext(s)[1]]] + tgt + ['-w', '-O1', '-dynamiclib', s, '-install_name', '@rpath/' + n, '-o', o] + keep)
-        if c.hide and arch == 'x86_64': hide_names(o, c.hide.encode())
         link += ['-L', d, '-l' + stem]
     if libs_only: return None
     objs = [guard(arch, d)]

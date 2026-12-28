@@ -13,13 +13,10 @@ public struct Newer: Sendable, Equatable {
     public var drivers = false
     /// The macOS version it brings, when it brings one.
     public var macOS: String?
-    /// Set for an update of the whole system: this PC makes the new files first, and that takes this much.
-    public var whole: WholeNeeds?
 
-    public init(version: String, page: URL, notes: [String], bytes: Int64, loader: Bool = false, drivers: Bool = false, macOS: String? = nil,
-                whole: WholeNeeds? = nil) {
+    public init(version: String, page: URL, notes: [String], bytes: Int64, loader: Bool = false, drivers: Bool = false, macOS: String? = nil) {
         self.version = version; self.page = page; self.notes = notes; self.bytes = bytes
-        self.loader = loader; self.drivers = drivers; self.macOS = macOS; self.whole = whole
+        self.loader = loader; self.drivers = drivers; self.macOS = macOS
     }
 }
 
@@ -60,9 +57,6 @@ public struct PCUpdates: Sendable {
 
     /// `app` is this app's version, `system` the installed system's as install.json has it, nil without Anathema.
     /// The app is asked about first: a new app may be what knows how to install the rest.
-    /// The version of the system on this PC, without reading anything else about it.
-    public static var installedSystem: String? { InstallInfo.load(from: HelperPaths.system.installJSON).map { InstallInfo.shown($0.system) } }
-
     public func check(app: String, system: String?) async -> UpdateAnswer {
         var answer = UpdateAnswer()
         let mine = Self.three(app)
@@ -82,13 +76,10 @@ public struct PCUpdates: Sendable {
         return (parts + Array(repeating: "0", count: max(0, 3 - parts.count))).joined(separator: ".")
     }
 
-    func checker(_ flavor: UpdateFlavor, installed: String) -> UpdateChecker {
-        UpdateChecker(appVersion: installed, bundle: BundleInfo(installer: installed), transport: transport, cacheFile: nil,
-                      flavor: flavor, feedURL: feed, key: key, serials: serials)
-    }
-
     private func newer(_ flavor: UpdateFlavor, than installed: String, kind: String?) async -> (Newer?, failed: Bool) {
-        switch await checker(flavor, installed: installed).outcome(useCache: false) {
+        let checker = UpdateChecker(appVersion: installed, bundle: BundleInfo(installer: installed), transport: transport, cacheFile: nil,
+                                    flavor: flavor, feedURL: feed, key: key, serials: serials)
+        switch await checker.outcome(useCache: false) {
         case .upToDate: return (nil, false)
         case .failed: return (nil, true)
         case .available(let found):
@@ -101,10 +92,6 @@ public struct PCUpdates: Sendable {
             newer.loader = manifest.files.contains { $0.component == "loader" }
             newer.drivers = manifest.files.contains { $0.component == "kexts" }
             newer.macOS = manifest.macos?.version
-            if manifest.whole {
-                let needs = manifest.prepare
-                newer.whole = WholeNeeds(minutes: needs?.minutes, room: Int64(needs?.room ?? 0), fromApple: Int64(needs?.download ?? 0))
-            }
             return (newer, false)
         }
     }

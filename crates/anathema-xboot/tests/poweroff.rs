@@ -3,7 +3,6 @@
 //! With `ANATHEMA_KERNEL` set (see patches_vs_kernel.rs) the last test also checks that the kernel's `halt_all_cpus`
 //! still takes its reboot flag in edi, which is what the flag code tests.
 
-mod common;
 use anathema_xboot::consume_once;
 use anathema_xboot::macho::{find_symbols, parse_kernel, KBASE};
 use anathema_xboot::report::{halt_flag, reset_tramp, HDR_HALT, HDR_SEQ};
@@ -82,7 +81,10 @@ fn halt_flag_is_set_only_for_a_halt() {
 
 #[test]
 fn halt_all_cpus_takes_its_reboot_flag_in_edi() {
-    let Some(path) = common::needs("ANATHEMA_KERNEL", "the 26C60 kernel") else { return };
+    let Ok(path) = std::env::var("ANATHEMA_KERNEL") else {
+        eprintln!("ANATHEMA_KERNEL not set, skipping");
+        return;
+    };
     let k = fs::read(&path).unwrap();
     let info = parse_kernel(&k).expect("kernel parses");
     let va = find_symbols(&k, &["_halt_all_cpus"])[0].expect("_halt_all_cpus");

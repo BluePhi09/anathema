@@ -163,18 +163,9 @@ fn add_image_lists_every_file_of_the_release() {
     std::fs::write(release.join("SHA256SUMS.sig"), b"stale").unwrap();
 
     let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap());
-    // what e2e.py leaves of an installation whose desktop a graphics card drew; the image here is the empty one
-    let card = root.join("e2e");
-    let tested = |image: &str, drawn: &str| {
-        std::fs::create_dir_all(&card).unwrap();
-        std::fs::write(card.join("install.json"), format!("{{\"image_sha256\": \"{image}\"}}")).unwrap();
-        std::fs::write(card.join("boot-card.json"), format!("{{\"drawn\": {{\"card\": {drawn}}}}}")).unwrap();
-    };
-    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     let run = |tag: &str, names: &[&str]| {
         Command::new("bash")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/add-image.sh"))
-            .env("CARD_TEST", &card)
             .arg(tag)
             .args(names.iter().map(|n| files.join(n)))
             .env("PATH", &path)
@@ -185,16 +176,6 @@ fn add_image_lists_every_file_of_the_release() {
             .output()
             .unwrap()
     };
-
-    // an image nobody installed, one whose desktop the processor drew, and the results of another image
-    for (image, drawn, why) in [("", "", "no finished run"), (EMPTY, "false", "the processor drew"), (&"c".repeat(64)[..], "true", "another image")] {
-        if !image.is_empty() {
-            tested(image, drawn);
-        }
-        let out = run("installer-v1.0.0", &[&gui]);
-        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(why), "{why}: {}", String::from_utf8_lossy(&out.stderr));
-    }
-    tested(EMPTY, "true");
 
     // one wrong name or version, or a broken file, and the release stays as it was
     assert!(!run("installer-v1.0.0", &[&gui, "other.img.zst"]).status.success());

@@ -7,7 +7,6 @@ macOS's xHCI driver (AppleUSBXHCI) creates at most 15 root ports per controller 
 | --- | --- | --- | --- |
 | 8 and 9 series (Lynx Point-H, Wildcat Point-H, `8086:8c31`, `8086:8cb1`) | 21 | 1-15 | 16-21 |
 | 100 to 400 series (Sunrise Point-H and later, e.g. `8086:a12f`) | 26 | 1-16 | 17-26 |
-| H110 (read on one OptiPlex, also `8086:a12f`) | 14, numbered up to 20 | 1-10 | 17-20 |
 
 The USB 3 ports come after the USB 2 ones, so with nothing done macOS keeps only USB 2 ports. A USB 3 device in a
 blue port still trains its SuperSpeed link on the USB 3 port macOS never created, so it does not fall back to USB 2
@@ -33,9 +32,7 @@ at its node before Apple's driver starts. No Apple binary is patched.
 
 ## How the loader picks the ports
 
-On a controller whose ports are all numbered 15 or below nothing changes. With 15 ports or fewer but some numbered
-above 15 (H110) every port is kept, and the ones above 15 get a free `usb-port-location`; without it macOS never
-creates the USB 3 ports. With more than 15 ports the loader reads the controller's supported-protocol
+On a controller with 15 ports or fewer nothing changes. Above 15 the loader reads the controller's supported-protocol
 capabilities (which ports are USB 2 and which are USB 3) and the ACPI port objects under the controller (`_ADR`,
 `_UPC`, `_PLD`, in the DSDT and the SSDTs). Then it:
 

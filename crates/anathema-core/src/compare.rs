@@ -84,12 +84,12 @@ pub fn run(a: &Args) -> Result<()> {
     let pay = out.join("payload-direct");
     let assets = crate::build::assets_dir(a)?;
     let (installer, companion) = (assets.join(crate::build::INSTALLER_APP), assets.join(crate::build::COMPANION_APP));
-    payload::make(&inputs, &aot, &pay, &out.join("creds"), Some(&installer), &companion, &crate::rt::commit(&assets.join("rt")), false)?;
+    payload::make(&inputs, &aot, &pay, &out.join("creds"), Some(&installer), &companion, &crate::rt::commit(&assets.join("rt")), false, false)?;
     // the account's generated uid and creation time as the host tree has them (fixed with --deterministic, drawn
     // otherwise): the direct tree gets the same, so a build made without --deterministic compares too
     let fixed = account_of(&tree_dir, &out.join("creds"))?;
     let t0 = std::time::Instant::now();
-    let (new, new_bytes) = direct::build(&inputs, &aot, &pay, &fixed, crate::build::BUILD_TIME_NS, false, true)?;
+    let (new, new_bytes) = direct::build(&inputs, &aot, &pay, &fixed, crate::build::BUILD_TIME_NS, false)?;
     ev::log(format!("direct tree in {:.0}s: {} inodes, {} names", t0.elapsed().as_secs_f64(), new.inodes.len(), new.ents.len()));
 
     let mut r = Report { problems: Vec::new(), counts: HashMap::new() };
@@ -250,8 +250,8 @@ fn importcheck_parity(inputs: &Path, aot: &Path, r: &mut Report) -> Result<()> {
     asked.sort();
     asked.dedup();
     let aot_paths = std::collections::HashSet::new();
-    let host = shipped_answers(&Inputs { caches: ch, layers: lh, aot_paths: aot_paths.clone(), absent: Default::default(), m27aot: PathBuf::new() }, &asked)?;
-    let list = shipped_answers(&Inputs { caches: cp, layers: lp, aot_paths, absent: Default::default(), m27aot: PathBuf::new() }, &asked)?;
+    let host = shipped_answers(&Inputs { caches: ch, layers: lh, aot_paths: aot_paths.clone(), m27aot: PathBuf::new() }, &asked)?;
+    let list = shipped_answers(&Inputs { caches: cp, layers: lp, aot_paths, m27aot: PathBuf::new() }, &asked)?;
     let mut differ = 0;
     for ((n, a), b) in asked.iter().zip(&host).zip(&list) {
         if a != b {

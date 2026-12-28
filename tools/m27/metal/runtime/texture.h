@@ -23,24 +23,21 @@ struct AnaImage {
 	IOSurfaceRef surface = nullptr;
 	uint32_t plane = 0, lastSeed = 0;
 	AnaAlloc readback;
+	// the surface's own pages as a buffer (AnaVk::importHost), the plane at pagesOff: contents go up and back on the GPU
+	AnaAlloc pages;
+	uint64_t pagesOff = 0;
+	bool pagesTried = false;
+	uint64_t lastUse = 0; // keepSurfaceImage
 	std::mutex surfaceLock;
-	// write-backs into the surface's pages: recorded so far; the last one whose command buffer the display waits for (it
-	// has marked the surface busy); how many are at it now
-	std::atomic<uint64_t> wbSeq{0}, wbHeld{0};
-	std::atomic<uint32_t> writingBack{0};
 	// the picture's linear copy in video memory, which the display shows instead of the surface's pages (twin.h). While
 	// twinSet the pages are stale. noTwin: somebody else reads the pages
 	AnaAlloc twin;
 	// twinLost: the driver gave the twin up and shows nothing of this surface until it hears that the pages are right again
 	bool twinSet = false, noTwin = false, twinLost = false;
-	// the surface's own pages as a buffer (AnaVk::importHost, processor devices only), the plane at pagesOff: its contents go
-	// up and back in the command buffer itself, without a copy between
-	AnaAlloc pages;
-	uint64_t pagesOff = 0;
-	bool pagesTried = false;
 	// a linear texture's image (gRecycle): goes back to texture.mm's pool instead of being destroyed
 	bool recycle = false;
 	uint32_t createFlags = 0;
+	uint64_t clearedBy = 0; // the submission that clears it (AnaVk::later): the image outlives it
 	~AnaImage();
 };
 
@@ -51,9 +48,9 @@ struct AnaImage {
 - (const AnaFormat *)format;
 - (uint32_t)baseLevel;
 - (uint32_t)baseLayer;
-- (VkImageView)attachmentView:(uint32_t)level layer:(uint32_t)layer count:(uint32_t)count;
+- (VkImageView)attachmentView:(uint32_t)level layer:(uint32_t)layer;
 - (uint32_t)sampledSlot; // bindless indices (0: none, the null descriptor)
-- (uint32_t)storageSlot; // the storage word of abi.h: index, levels, how to write
+- (uint32_t)storageSlot;
 - (uint32_t)loopSlot; // sampledSlot's view for a pass that also renders to the image (feedback loop layout)
 - (BOOL)hasSurface;
 - (void)setAnaFramebufferOnly:(BOOL)f;
@@ -63,9 +60,6 @@ struct AnaImage {
 // from the buffer before each command buffer that uses it and copied back after one that writes it (hasSurface)
 - (void)setLinearBuffer:(AnaBuffer *)b offset:(NSUInteger)off bytesPerRow:(NSUInteger)bpr;
 - (dispatch_block_t)readbackSurfaceIn:(VkCommandBuffer)cb;
-- (void)surfaceReplaced;                   // a pass clears it: what the surface's pages hold is not wanted any more
-- (uint64_t)lastWriteBack;                 // the number of the last one recorded
-- (void)displayWaitsFor:(uint64_t)writeBack; // its command buffer is submitted and has marked the surface busy
 @end
 
 // a texture buffer (MTLTextureTypeTextureBuffer): a VkBufferView over an MTLBuffer's memory, read through binding 3
@@ -81,13 +75,6 @@ struct AnaImage {
 - (uint32_t)slotWithLodMin:(float)lo max:(float)hi; // per-binding LOD clamps (setSamplerState:lodMinClamp:lodMaxClamp:)
 @end
 
-// the part of a copy inside the level and the slices, in texels (depth: slices, unless 3D); false: nothing of it is.
-// Whole blocks of a compressed level may reach past the edge in Metal, not in Vulkan; the rest is the program's mistake, and Vulkan stops nothing
-bool anaClampCopy(AnaTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o, MTLSize *s);
-bool anaWholeBlocks(AnaTexture *t, NSUInteger level, MTLOrigin o, MTLSize s); // nothing but whole blocks, or up to where the level ends
-// w * h texels of ASTC blocks into tight RGBA8 rows, on several threads when that pays
-void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t w, size_t h, uint8_t *dst);
-
 NSArray *anaConstSamplers(AnaDevice *d, const air2spv::KernelInfo &info, std::vector<uint32_t> &slots); // render.mm
 
 @interface AnaDepthStencilState : AnaObject <MTLDepthStencilState>
@@ -95,7 +82,6 @@ NSArray *anaConstSamplers(AnaDevice *d, const air2spv::KernelInfo &info, std::ve
 @property(nonatomic, readonly) BOOL depthWrite;
 @property(nonatomic, readonly) MTLCompareFunction depthCompare;
 @property(nonatomic, readonly) MTLStencilDescriptor *front, *back; // nil: stencil off on that side
-- (const struct AnaStencilFace &)face:(int)back; // the same as Vulkan wants it
 @end
 
 struct AnaRenderVariantKey {
@@ -117,19 +103,14 @@ struct AnaRenderVariantKey {
 - (instancetype)initWithDevice:(AnaDevice *)d descriptor:(MTLRenderPipelineDescriptor *)desc error:(NSError **)error;
 - (VkPipeline)variant:(const AnaRenderVariantKey &)key;
 @property(nonatomic, readonly) air2spv::KernelInfo vsInfo, fsInfo;
-- (uint64_t)constAddr:(int)stage; // of the function's constant data; 0: none
-- (uint32_t)argLines:(int)stage; // the 64-byte lines (bit n) of its argument block the vertex (0) / fragment (1) function reads
-- (uint32_t)usedBuffers:(int)stage; // its [[buffer(n)]] (bit n)
-@property(nonatomic, readonly) VkPipelineLayout layout;
-- (AnaVk::StageBindings)stageBindings:(int)stage args:(const ana_args *)a; // fixed bindings (vk.h)
+@property(nonatomic, readonly) AnaMemRef vsConst, fsConst;
 - (const std::vector<uint32_t> &)sampledIndices:(int)stage; // the texture indices the vertex (0) / fragment (1) function has
-- (bool)stencilByBits; // the fragment function writes stencil values on a device that can't (render.mm, stencilBits)
-- (const std::vector<uint32_t> &)writtenIndices:(int)stage;
 - (uint32_t)fetchedTargets; // [[color(n)]] the fragment function reads (bit n)
 - (BOOL)dynamicStrides;      // vertex layouts with MTLBufferLayoutStrideDynamic: strides bound per draw
 - (uint32_t)staticStrideOf:(uint32_t)binding; // UINT32_MAX for a dynamic one
 // the Metal buffer indices the pipeline's vertex input reads (Vulkan binding = Metal index)
-- (const std::vector<uint32_t> &)vertexBindings;
+@property(nonatomic, readonly) std::vector<uint32_t> vertexBindings;
 @property(nonatomic, readonly) MTLPixelFormat depthFormat, stencilFormat;
 @property(nonatomic, readonly) BOOL rasterizes;
 @end
+bool anaClampCopy(AnaTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o, MTLSize *s); // false: nothing of it is inside

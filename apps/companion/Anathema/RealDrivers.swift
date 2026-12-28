@@ -53,7 +53,6 @@ extension RealSource {
             case "trial-over": .trialOver
             case "trial-failed": .trialFailed
             case "off-after-update": .offAfterUpdate
-            case "set-aside": .setAside
             default: .off
             }
             var file = DriverFile(name: driver.name, identifier: driver.id, version: driver.version, fileName: driver.file,
@@ -71,8 +70,7 @@ extension RealSource {
         facts.driverNotice = state.notice.flatMap { notice in
             guard notice.n > defaults.integer(forKey: "driverNoticeRead") else { return nil }
             let said = DriverNotice(n: notice.n, code: notice.code, name: notice.name ?? "a driver",
-                                    reason: state.drivers.first { $0.id == notice.id }?.reason,
-                                    more: notice.more ?? [])
+                                    reason: state.drivers.first { $0.id == notice.id }?.reason)
             return said.sentence == nil ? nil : said
         }
     }

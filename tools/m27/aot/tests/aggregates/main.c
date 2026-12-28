@@ -46,19 +46,7 @@ void m_typed(eframe *f) __asm__("_aot_enter_typed_c"); void m_typed(eframe *f) {
 void m_xcall(xframe *f) __asm__("_aot_xcall"); void aot_xcall(xframe *f) { m_xcall(f); }
 void aot_call_generic(cpu_t *c, u64 target) { abort(); }
 
-/* what calloc does as lifted code (zone.c): it runs on the same cpu_t and leaves the argument registers as it likes, x0
- * with the new memory */
-extern void (*own_zone)(void *);
-static int zone_calls;
-static void zone(void *p) {
-    cpu_t *c = aot_cpu();
-    zone_calls++, c->x[0] = (u64)p;
-    for (int i = 1; i <= 8; i++) c->x[i] = 0xdead0000 + i;
-    memset(c->v, 0xee, 8 * sizeof c->v[0]);
-}
-
 /* ---- native callees */
-static double mixed(long a, long b, double d, long e) { return a * 1000 + b * 100 + d * 10 + e; }
 static R add(R i, R j, u64 e) { for (int k = 0; k < 4; k++) i.v[k] += e >> k & 1 ? j.v[k] : 0; return i; }
 static long str(R i) { return i.v[0] * 1000 + i.v[1] * 100 + i.v[2] * 10 + i.v[3]; }
 static R map(R a, R b, R c) { for (int k = 0; k < 4; k++) a.v[k] += c.v[k] - b.v[k]; return a; }
@@ -150,13 +138,6 @@ int main(int argc, char **argv) {
     c->x[0] = 6, c->x[8] = (u64)&g;
     call(c, big, "{?=ffff\"u\"b3}S");
     check("20 bytes with a bitfield come back through x8", g.a == 6 && g.d == 4 && g.u == 5);
-    c = arm();
-    c->x[0] = 1, c->x[1] = 2, c->x[2] = 4;
-    setd(c, 0, 3);
-    own_zone = zone;
-    call(c, mixed, "dqqdq");
-    check("a call whose signature is allocated by lifted code keeps its arguments", zone_calls && getd(c, 0) == 1234);
-    own_zone = NULL;
     M4 m;
     for (int i = 0; i < 16; i++) ((float *)&m)[i] = i + 1;
     arm();

@@ -74,7 +74,7 @@ const RT: &[(&str, &[Type], Option<Type>)] = &[
 ];
 
 /// runtime functions only Go programs' units call (declared only for them, so other objects stay as they were)
-const GO_RT: &[(&str, &[Type], Option<Type>)] = &[("aot_go_after", &[I64, I64, I64], Some(I32)), ("aot_bad_resume", &[I64], None), ("aot_v8_after", &[I64, I64, I64, I64], Some(I32)), ("aot_v8_throw", &[I64, I64], None)];
+const GO_RT: &[(&str, &[Type], Option<Type>)] = &[("aot_go_after", &[I64, I64, I64], Some(I32)), ("aot_bad_resume", &[I64], None)];
 
 fn rt_index(name: &str) -> usize {
     RT.iter().position(|r| r.0 == name).unwrap_or_else(|| RT.len() + GO_RT.iter().position(|r| r.0 == name).unwrap())
@@ -171,7 +171,7 @@ pub(crate) fn build_for(target: &str, m: &Macho, p: &Program, jobs: usize, proto
         .map_err(|e| e.to_string())?;
     let rt: Vec<FuncId> = RT
         .iter()
-        .chain(GO_RT.iter().filter(|_| p.go || p.v8.is_some()))
+        .chain(GO_RT.iter().filter(|_| p.go))
         .map(|(n, ps, r)| module.declare_function(n, Linkage::Import, &sysv_sig(ps, *r)))
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
@@ -303,10 +303,6 @@ struct Fx<'a, 'b, 'c> {
     unwind_blocks: HashMap<u64, Block>,
     /// the unit's one unwind exit (key as parameter) and its one return: each exit repeats the epilogue
     unwind_exit: Option<Block>,
-    /// where the unit's AOT_RESUME entry goes on (Program::resume)
-    resume: Option<Block>,
-    /// x29 before the call being lifted (`note_fp`)
-    call_fp: Option<Value>,
     ret_block: Option<Block>,
     /// the flag values the last FLOAD produced: c->nzcv still holds them while they are current
     fclean: Option<[Value; 4]>,
@@ -335,19 +331,13 @@ enum Lazy {
     Logic(Value),
 }
 
-/// cpu_t accesses: their own alias region (created first in every function, so index 0). Cranelift 0.138 forgets what it knows of every region at a
-/// guest access all the same (a store without a region, a volatile load). Giving those a region of their own changed neither speed nor size (12-25).
+/// cpu_t accesses: their own alias region (created first in every function, so index 0), which lets Cranelift
+/// forward a stored register to a later load across guest memory stores
 fn trusted() -> MemFlagsData {
     MemFlagsData::trusted().with_alias_region(Some(ir::AliasRegion::from_u32(0)))
 }
 fn guest() -> MemFlagsData {
     MemFlagsData::new()
-}
-/// A plain guest load. Volatile, since another thread may change the memory between two reads of one address: Cranelift would make one load of them,
-/// and a loop that waits for a flag would never end. Stores don't need it: Cranelift takes
-/// none out of a loop, and drops one only if the same address is written again with nothing in between.
-fn guest_load() -> MemFlagsData {
-    guest().with_volatile(true)
 }
 
 type R<T> = Result<T, String>;
@@ -440,8 +430,6 @@ fn lift_once(
         labels: HashMap::new(),
         unwind_blocks: HashMap::new(),
         unwind_exit: None,
-        resume: None,
-        call_fp: None,
         ret_block: None,
         fclean: None,
         fdirty: true,
@@ -904,16 +892,9 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         self.terminated = false;
         self.lazy = None;
     }
-    /// Before a call in one of V8's builtins: which frame it is made from (`v8_check`).
-    fn note_fp(&mut self) {
-        self.call_fp = if self.lf.p.is_v8(self.u.id) { Some(self.x(29)) } else { None };
-    }
     fn eh_check(&mut self, pc: u64) {
         if self.lf.p.go {
             return self.go_check(pc);
-        }
-        if let Some(fp) = self.call_fp.take() {
-            return self.v8_check(pc, fp);
         }
         let s = self.lf.p.eh.site(pc);
         let key = s.key.wrapping_sub(self.lf.m.base);
@@ -968,42 +949,6 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 }
             }
         }
-        self.b.switch_to_block(next);
-        (self.cache, self.vcache, self.fdirty) = keep;
-        self.terminated = false;
-        self.lazy = None;
-    }
-    /// V8's builtins (Program::v8), after every call: where the runtime sends the program after a pending jump or a return to
-    /// another place. 0 returns, 2 goes on here, 3 goes on at another place of this unit (CJMP).
-    fn v8_check(&mut self, pc: u64, fp: Value) {
-        let exc = self.cld(I64, -8);
-        let lr = self.b.ins().load(I64, trusted(), self.c, 30 * 8);
-        let ret = self.img(pc + 4);
-        let off = self.b.ins().bxor(lr, ret);
-        let any = self.b.ins().bor(off, exc);
-        let next = self.b.create_block();
-        let keep = (self.cache, self.vcache, self.fdirty);
-        let cold = self.b.create_block();
-        self.b.ins().brif(any, cold, &[], next, &[]);
-        self.b.set_cold_block(cold);
-        self.b.switch_to_block(cold);
-        let key = self.iconst(I64, (pc.wrapping_sub(self.lf.m.base) | 1) as i64);
-        let c = self.c;
-        let r = self.rt("aot_v8_after", &[c, key, ret, fp]).unwrap();
-        let (back, stay, here, there) = (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
-        self.b.ins().brif(r, stay, &[], back, &[]);
-        self.b.switch_to_block(back);
-        self.ret();
-        self.b.switch_to_block(stay);
-        self.reload();
-        self.fload();
-        let two = self.b.ins().icmp_imm(IntCC::Equal, r, 2);
-        self.b.ins().brif(two, here, &[], there, &[]);
-        self.b.switch_to_block(there);
-        let resume = self.resume.expect("a unit with calls has return sites");
-        self.b.ins().jump(resume, &[]);
-        self.b.switch_to_block(here);
-        self.b.ins().jump(next, &[]);
         self.b.switch_to_block(next);
         (self.cache, self.vcache, self.fdirty) = keep;
         self.terminated = false;
@@ -1326,7 +1271,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         }
     }
     fn gload(&mut self, size: u8, sext: u8, a: Value) -> Value {
-        let f = guest_load();
+        let f = guest();
         match (size, sext) {
             (3, _) => self.b.ins().load(I64, f, a, 0),
             (0, 0) => self.b.ins().uload8(I64, f, a, 0),
@@ -2273,7 +2218,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                                 let v = self.lane(reg as u8, size, e);
                                 self.b.ins().store(guest(), v, a, off);
                             } else {
-                                vals.push(self.b.ins().load(t, guest_load(), a, off));
+                                vals.push(self.b.ins().load(t, guest(), a, off));
                             }
                         }
                         if !store {
@@ -2293,7 +2238,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 let t = lt(size);
                 let mut vals = vec![];
                 for s in 0..selem as u32 {
-                    vals.push(self.b.ins().load(t, guest_load(), a, (s * eb) as i32));
+                    vals.push(self.b.ins().load(t, guest(), a, (s * eb) as i32));
                 }
                 for s in 0..selem as u32 {
                     let l = vec![vals[s as usize]; ne as usize];
@@ -2492,7 +2437,6 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         // Go: entry AOT_RESUME continues at the return site in CJMP(c) (the runtime's dispatch of a branch to it)
         if let Some(rs) = self.lf.p.resume.get(u.id).filter(|r| !r.is_empty()).cloned() {
             let resume = self.b.create_block();
-            self.resume = Some(resume);
             let normal = self.b.create_block();
             let is = self.b.ins().icmp_imm(IntCC::Equal, e, 0xffff_ffffu32 as i64);
             self.b.ins().brif(is, resume, &[], normal, &[]);
@@ -3041,7 +2985,6 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
             }
             Bl { off } => {
                 let t = (pc as i64 + off) as u64;
-                self.note_fp();
                 let lr = self.img(pc + 4);
                 self.setx(30, lr);
                 let uid = self.u.id;
@@ -3073,14 +3016,6 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 let s = self.b.ins().band_imm(v, (1u64 << bit) as i64);
                 let c = if nz { self.b.ins().icmp_imm(IntCC::NotEqual, s, 0) } else { self.b.ins().icmp_imm(IntCC::Equal, s, 0) };
                 self.branch_if(c, (pc as i64 + off) as u64, pc);
-            }
-            // V8: to the handler of an exception, once the native frames of the JS frames it ends are gone
-            Br { rn } if self.lf.p.v8_throws.contains(&pc) => {
-                let x = self.x(rn);
-                self.sync();
-                self.fsave();
-                self.tail_rt("aot_v8_throw", &[self.c, x]);
-                self.dead();
             }
             Br { rn } => {
                 match self.lf.p.resolved.get(&pc).cloned() {
@@ -3120,7 +3055,6 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 self.dead();
             }
             Blr { rn } => {
-                self.note_fp();
                 let t = self.x(rn);
                 let lr = self.img(pc + 4);
                 self.setx(30, lr);
@@ -3230,7 +3164,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
             VLd { size, rt, rn, addr } => {
                 let (a, wb) = self.mem_addr(rn, addr, pc);
                 let t = [I8, I16, I32, I64, I128][size as usize];
-                let v = self.b.ins().load(t, guest_load(), a, 0);
+                let v = self.b.ins().load(t, guest(), a, 0);
                 self.wb(wb);
                 self.vset(rt, v)
             }
@@ -3244,8 +3178,8 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
             VLdp { sz, rt, rt2, rn, off, mode } => {
                 let (a, wb) = self.mem_addr(rn, Addr::Imm { off, mode }, pc);
                 let t = [I8, I16, I32, I64, I128][sz as usize];
-                let v1 = self.b.ins().load(t, guest_load(), a, 0);
-                let v2 = self.b.ins().load(t, guest_load(), a, 1 << sz);
+                let v1 = self.b.ins().load(t, guest(), a, 0);
+                let v2 = self.b.ins().load(t, guest(), a, 1 << sz);
                 self.wb(wb);
                 self.vset(rt, v1);
                 self.vset(rt2, v2)
@@ -3626,7 +3560,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                         let e = self.cld(t, o);
                         self.b.ins().store(guest(), e, a, ga);
                     } else {
-                        let e = self.b.ins().load(t, guest_load(), a, ga);
+                        let e = self.b.ins().load(t, guest(), a, ga);
                         self.cst(e, o);
                     }
                 }
@@ -3836,19 +3770,6 @@ impl Br<'_> {
     fn generic(&mut self, t: Value) {
         self.call("aot_call_generic", &[I64, I64], None, &[self.c, t]);
     }
-    /// x0 as an arm64 caller expects a result of type `e` (RetExt's letters): extended to 32 bits
-    fn ret_ext(&mut self, e: char) {
-        let x0 = self.x(0);
-        let t = if matches!(e, 's' | 'S') { I16 } else { I8 };
-        let n = self.b.ins().ireduce(t, x0);
-        let v = if matches!(e, 'c' | 's') {
-            let w = self.b.ins().sextend(I32, n);
-            self.b.ins().uextend(I64, w)
-        } else {
-            self.b.ins().uextend(I64, n)
-        };
-        self.setx(0, v);
-    }
     /// x86's va_list {gp_offset = 48, fp_offset = 304 (both exhausted), overflow area, reg save area = 0} on this frame
     fn va(&mut self, overflow: Value) -> Value {
         let ss = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3));
@@ -3982,10 +3903,7 @@ pub fn bridges(
         let x = crate::x86names::x86_name(name);
         let bname = format!("B_{i}");
         let ts = gl::target_slot(i);
-        let kind = match name.as_str() {
-            "_pthread_attr_setstacksize" if g.v8.1 != 0 => Kind::Rt("aot_v8_stacksize"),
-            _ => classify(name),
-        };
+        let kind = classify(name);
         if std::env::var_os("M27AOT_CL_BRIDGE_LOG").is_some() {
             eprintln!("m27aot-bridge: B_{i} {name} {}", format!("{kind:?}").split(['(', ' ', '{']).next().unwrap_or(""));
         }
@@ -4049,16 +3967,6 @@ pub fn bridges(
                 let w = b.k32(k as i64);
                 b.call("aot_fenv", &[I64, I32], None, &[b.c, w]);
             }),
-            Kind::SwiftXi(how) => Box::new(move |b, _| {
-                let t = b.slot(&ts);
-                let a = b.k32(how as i64);
-                b.call("aot_call_swiftxi", &[I64, I64, I32], None, &[b.c, t, a]);
-            }),
-            Kind::SwiftNext(how) => Box::new(move |b, _| {
-                let t = b.slot(&ts);
-                let a = b.k32(how as i64);
-                b.call("aot_call_next", &[I64, I64, I32], None, &[b.c, t, a]);
-            }),
             Kind::RegArg(r) => {
                 g.valist.push((i, format!("_{}", r.func)));
                 let f = gl::valist_fn(i);
@@ -4120,7 +4028,23 @@ pub fn bridges(
             Kind::RetExt(e) => Box::new(move |b, _| {
                 let t = b.slot(&ts);
                 b.generic(t);
-                b.ret_ext(e);
+                let x0 = b.x(0);
+                let v = match e {
+                    'c' | 's' => {
+                        let n = b.b.ins().ireduce(if e == 'c' { I8 } else { I16 }, x0);
+                        let w = b.b.ins().sextend(I32, n);
+                        b.b.ins().uextend(I64, w)
+                    }
+                    'S' => {
+                        let n = b.b.ins().ireduce(I16, x0);
+                        b.b.ins().uextend(I64, n)
+                    }
+                    _ => {
+                        let n = b.b.ins().ireduce(I8, x0);
+                        b.b.ins().uextend(I64, n)
+                    }
+                };
+                b.setx(0, v);
             }),
             Kind::SwiftPk(pk) => {
                 g.swiftpk.push((i, pk));
@@ -4219,12 +4143,6 @@ pub fn bridges(
                 let k = b.k32(n as i64);
                 b.call("aot_call_vaint", &[I64, I64, I32], None, &[b.c, t, k]);
             }),
-            Kind::VaIntExt(n, e) => Box::new(move |b, _| {
-                let t = b.slot(&ts);
-                let k = b.k32(n as i64);
-                b.call("aot_call_vaint", &[I64, I64, I32], None, &[b.c, t, k]);
-                b.ret_ext(e);
-            }),
         };
         define_fn(&mut module, &mut ctx, &mut fbc, &isa, &bname, &c1, None, &mut *body)?;
     }
@@ -4308,11 +4226,9 @@ mod string_bridge_tests {
             noroom: vec![],
             code_lo: 0,
             code_hi: 0,
-            v8: (0, 0),
             name: "t",
             eh_sect: [0; 4],
             tlv_sect: [0; 2],
-            swdoors: vec![],
             variadic_sel: vec![],
             targets: vec![],
             generic: vec![],

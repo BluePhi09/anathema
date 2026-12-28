@@ -25,8 +25,6 @@ const LOADER: &str = "\\EFI\\Anathema\\BOOTX64.EFI";
 /// the newest one, and its own rollback puts the menu back if it does not start.
 const FALLBACK: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 const SETTINGS: &str = "\\anathema\\start.cfg";
-/// The screen size for macOS, WIDTHxHEIGHT; no file: the loader chooses.
-const XGOP: &str = "\\anathema\\xgop";
 /// OpenCore's own variables.
 const OPENCORE: VariableVendor = VariableVendor(guid!("4d1fda02-38c7-4a6a-9cc6-4bcca8b30102"));
 const OURS: VariableVendor = VariableVendor(guid!("a9a7be3a-6a2c-4f6e-9a5a-3c1d0b7e2f11"));
@@ -60,43 +58,25 @@ fn volume(partition: [u8; 16], path: &str) -> Option<Handle> {
     all.iter().copied().find(|h| boot::open_protocol_exclusive::<DevicePath>(*h).ok().and_then(|p| partition_signature(&p)) == Some(partition) && file_exists(*h, path))
 }
 
-/// The size in bytes and the first block of a partition, or of a whole drive; the block is None when it can't be read.
-/// None: `h` is the other kind, or has nothing in it (a card reader). Read once: the firmware has its own retries.
-fn first_block(h: Handle, partition: bool) -> Option<(u64, Option<Vec<u8>>)> {
-    let params = OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
-    // not exclusively: that would take the drive away from the file system on it. Only read
-    let mut b = unsafe { boot::open_protocol::<BlockIO>(params, OpenProtocolAttributes::GetProtocol) }.ok()?;
-    let m = b.media();
-    let (id, size, blocks) = (m.media_id(), m.block_size() as usize, m.last_block().checked_add(1)?);
-    if m.is_logical_partition() != partition || !m.is_media_present() || !(512..=4096).contains(&size) {
-        return None;
-    }
-    // some firmware wants the buffer aligned
-    let mut buf = vec![0u8; size + 4096];
-    let skip = buf.as_ptr().align_offset(4096);
-    let sector = &mut buf[skip..skip + size];
-    let read = b.read_blocks(id, 0, sector).is_ok();
-    Some((blocks.checked_mul(size as u64)?, read.then(|| sector.to_vec())))
-}
-
-/// Every drive but the one the menu is on: its size, and whether it can be read.
-fn other_drives(own: Option<Handle>) -> Vec<(u64, bool)> {
-    let nodes = |h: Handle| -> Option<Vec<Vec<u8>>> {
-        let params = OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
-        let path = unsafe { boot::open_protocol::<DevicePath>(params, OpenProtocolAttributes::GetProtocol) }.ok()?;
-        Some(path.node_iter().map(|n| [&[n.device_type().0, n.sub_type().0], n.data()].concat()).collect())
-    };
-    let ours = own.and_then(nodes).unwrap_or_default();
-    let Ok(all) = boot::locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else { return vec![] };
-    // a partition's path is its drive's and one more step
-    all.iter().filter(|h| !nodes(**h).is_some_and(|n| ours.starts_with(&n))).filter_map(|h| first_block(*h, false).map(|(size, block)| (size, block.is_some()))).collect()
-}
-
 /// Whether a partition in this PC is encrypted by BitLocker. Any of them: Windows can be on another drive than its boot
 /// partition, and a question too many costs less than a recovery key nobody has.
 fn bitlocker_here() -> bool {
     let Ok(all) = boot::locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else { return false };
-    all.iter().any(|h| first_block(*h, true).is_some_and(|(_, block)| block.is_some_and(|b| is_bitlocker(&b))))
+    all.iter().any(|h| {
+        let params = OpenProtocolParams { handle: *h, agent: boot::image_handle(), controller: None };
+        // not exclusively: that would take the drive away from the file system on it. Only read
+        let Ok(mut b) = (unsafe { boot::open_protocol::<BlockIO>(params, OpenProtocolAttributes::GetProtocol) }) else { return false };
+        let m = b.media();
+        let (id, size) = (m.media_id(), m.block_size() as usize);
+        if !m.is_logical_partition() || !m.is_media_present() || !(512..=4096).contains(&size) {
+            return false;
+        }
+        // some firmware wants the buffer aligned
+        let mut buf = vec![0u8; size + 4096];
+        let skip = buf.as_ptr().align_offset(4096);
+        let sector = &mut buf[skip..skip + size];
+        b.read_blocks(id, 0, sector).is_ok() && is_bitlocker(sector)
+    })
 }
 
 /// Asked before an encrypted Windows is started without a restart. True only for the second line, chosen by hand.
@@ -142,22 +122,11 @@ fn connect_all() {
     }
 }
 
-/// Whether a partition with this id is in the PC, whatever is on it and whether it can be read.
-fn partition_here(partition: [u8; 16]) -> bool {
-    let Ok(all) = boot::locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else { return true };
-    all.iter().any(|h| {
-        // only looking. An exclusive open takes a whole drive away from the firmware's partition driver, and its
-        // partitions (ours too) are gone with it
-        let params = OpenProtocolParams { handle: *h, agent: boot::image_handle(), controller: None };
-        unsafe { boot::open_protocol::<DevicePath>(params, OpenProtocolAttributes::GetProtocol) }.ok().and_then(|p| partition_signature(&p)) == Some(partition)
-    })
-}
-
-/// What `look` finds. A drive that has just been switched on may need a moment.
-fn wait_for<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
+/// The other system's boot partition with its loader on it. A drive that has just been switched on may need a moment.
+fn find_other(s: &Settings) -> Option<Handle> {
     for wait in 0..12 {
-        if let Some(found) = look() {
-            return Some(found);
+        if let Some(v) = volume(s.partition, &s.path) {
+            return Some(v);
         }
         if wait % 4 == 0 {
             connect_all();
@@ -224,39 +193,6 @@ fn make_entry(s: &Settings, device: Handle) -> Option<u16> {
     // an entry outside the order still works for BootNext on most PCs
     let _ = runtime::set_variable(cstr16!("BootOrder"), global, KEPT, &bytes);
     Some(n)
-}
-
-/// Writes a file on a volume, or with None removes it. False when that did not happen.
-fn put(device: Handle, path: &str, data: Option<&[u8]>) -> bool {
-    let work = || {
-        let mut fs = boot::open_protocol_exclusive::<SimpleFileSystem>(device).ok()?;
-        let mut root = fs.open_volume().ok()?;
-        let name = CString16::try_from(path).ok()?;
-        // a file written over keeps its old length, so it goes first
-        match root.open(&name, FileMode::ReadWrite, FileAttribute::empty()) {
-            Ok(old) => old.delete().ok()?,
-            Err(e) if e.status() == Status::NOT_FOUND => {}
-            Err(_) => return None,
-        }
-        if let Some(data) = data {
-            let mut file = root.open(&name, FileMode::CreateReadWrite, FileAttribute::empty()).ok()?.into_regular_file()?;
-            file.write(data).ok()?;
-            file.flush().ok()?;
-        }
-        Some(())
-    };
-    work().is_some()
-}
-
-fn size_trial() -> Option<Trial> {
-    Trial::read(&variable(cstr16!("AnathemaSize"), &OURS)?)
-}
-
-fn set_size_trial(t: Option<&Trial>) {
-    let _ = match t {
-        Some(t) => runtime::set_variable(cstr16!("AnathemaSize"), &OURS, KEPT, &t.bytes()),
-        None => runtime::delete_variable(cstr16!("AnathemaSize"), &OURS),
-    };
 }
 
 /// Loads a program from a volume by its full device path, so that it knows which volume it is on, and starts it.
@@ -348,21 +284,6 @@ impl Screen {
         Screen { gop }
     }
 
-    /// The sizes the firmware can draw in the pixel format it uses now, and the current one.
-    fn modes(&self) -> (Vec<(usize, usize)>, (usize, usize)) {
-        let Some(gop) = self.gop.as_ref() else { return (Vec::new(), (0, 0)) };
-        let cur = gop.current_mode_info();
-        let all = gop.modes().filter(|m| m.info().pixel_format() == cur.pixel_format()).map(|m| m.info().resolution()).collect();
-        (all, cur.resolution())
-    }
-
-    fn set_size(&mut self, size: (usize, usize)) -> bool {
-        let Some(gop) = self.gop.as_mut() else { return false };
-        let format = gop.current_mode_info().pixel_format();
-        let mode = gop.modes().find(|m| m.info().resolution() == size && m.info().pixel_format() == format);
-        mode.is_some_and(|m| gop.set_mode(&m).is_ok())
-    }
-
     /// Lines of text in the middle of the screen; the chosen one is shown dark on light.
     fn show(&mut self, lines: &[(String, bool)]) {
         let Some(gop) = self.gop.as_mut() else {
@@ -426,114 +347,11 @@ fn key() -> Option<Pressed> {
         Key::Special(ScanCode::DOWN) => Pressed::Down,
         Key::Printable(c) => match char::from(c) {
             '\r' => Pressed::Enter,
-            d @ '1'..='9' => Pressed::Number(d as usize - '1' as usize),
+            d @ ('1' | '2' | '3') => Pressed::Number(d as usize - '1' as usize),
             _ => Pressed::Other,
         },
         _ => Pressed::Other,
     })
-}
-
-/// Keys pressed before a question are no answer to it.
-fn forget_keys() {
-    for _ in 0..32 {
-        if key().is_none() {
-            break;
-        }
-    }
-}
-
-/// Shows the size and asks whether it can be read. No answer is "no": the screen may be showing nothing.
-fn can_be_read(screen: &mut Screen, size: (usize, usize)) -> bool {
-    let (_, was) = screen.modes();
-    if !screen.set_size(size) {
-        screen.set_size(was);
-        return false;
-    }
-    boot::stall(Duration::from_secs(1));
-    forget_keys();
-    let mut answer = false;
-    'wait: for left in (1..=15).rev() {
-        screen.show(&[
-            ("Can you read this?".into(), false),
-            (String::new(), false),
-            (format!("Press Enter to keep {} x {}.", size.0, size.1), false),
-            (format!("It goes back in {left} seconds."), false),
-        ]);
-        for _ in 0..10 {
-            match key() {
-                Some(Pressed::Enter) => {
-                    answer = true;
-                    break 'wait;
-                }
-                Some(_) => break 'wait,
-                None => boot::stall(Duration::from_millis(100)),
-            }
-        }
-    }
-    screen.set_size(was);
-    answer
-}
-
-/// The list of sizes. What it chooses is kept in `xgop` on our partition, which the loader follows.
-fn choose_size(screen: &mut Screen, own: Handle) {
-    let offered = sizes(&screen.modes().0);
-    let mut note = "";
-    let mut at = None;
-    loop {
-        let before = read(own, XGOP, 64).unwrap_or_default();
-        let kept = core::str::from_utf8(&before).ok().and_then(parse_size);
-        let chosen_now = |i: usize| if i == 0 { before.is_empty() } else { kept == Some(offered[i - 1]) };
-        let count = offered.len() + 2;
-        let mut here = at.unwrap_or_else(|| (0..count - 1).find(|i| chosen_now(*i)).unwrap_or(0));
-        let mut lines: Vec<(String, bool)> = vec![("Screen size for macOS".into(), false), (note.into(), false)];
-        for i in 0..count {
-            let text = match i {
-                0 => "Automatic".into(),
-                _ if i <= offered.len() => format!("{} x {}", offered[i - 1].0, offered[i - 1].1),
-                _ => "Go back".into(),
-            };
-            let now = if i < count - 1 && chosen_now(i) { "  (now)" } else { "" };
-            lines.push((format!("{}  {}{}", i + 1, text, now), i == here));
-        }
-        screen.show(&lines);
-        let pressed = loop {
-            match key() {
-                Some(p) => break p,
-                None => boot::stall(Duration::from_millis(100)),
-            }
-        };
-        match pressed {
-            Pressed::Up => here = here.saturating_sub(1),
-            Pressed::Down => here = (here + 1).min(count - 1),
-            Pressed::Number(n) if n < count => here = n,
-            _ => {}
-        }
-        at = Some(here);
-        if !matches!(pressed, Pressed::Enter | Pressed::Number(_)) {
-            continue;
-        }
-        if here == count - 1 {
-            return;
-        }
-        if here == 0 {
-            if put(own, XGOP, None) {
-                set_size_trial(None);
-                return;
-            }
-            note = "That could not be saved.";
-        } else if can_be_read(screen, offered[here - 1]) {
-            let (w, h) = offered[here - 1];
-            // a choice that was never proven is not what to go back to
-            let before = size_trial().map_or(before.clone(), |t| t.before);
-            set_size_trial(Some(&Trial { started: 0, before }));
-            if put(own, XGOP, Some(format!("{w}x{h}\n").as_bytes())) {
-                return;
-            }
-            note = "That could not be saved.";
-        } else {
-            note = "The screen size was not changed.";
-        }
-    }
 }
 
 /// Whether OpenCore is running and started us: the program that loaded us is OpenCore's, or OpenCore has left its
@@ -590,40 +408,11 @@ pub fn run() -> Status {
     connect_all();
     let mut screen = Screen::open();
     // the other system, if its file is where the settings say
-    let other_volume = settings.as_ref().and_then(|s| wait_for(|| volume(s.partition, &s.path)));
+    let other_volume = settings.as_ref().and_then(find_other);
     let other = settings.as_ref().filter(|_| other_volume.is_some());
-    // is the other drive in this PC at all (a stick that was taken out is not), and can it be read? One that is there
-    // without the file is Here
-    let drive = match (&settings, &unread) {
-        (Some(s), _) if other.is_none() => {
-            let part = partition_here(s.partition);
-            meant(true, &[], false, part, &if part { vec![] } else { other_drives(own) })
-        }
-        (None, Some(u)) => {
-            let look = || {
-                let part = u.seen.iter().any(|p| partition_here(*p));
-                meant(!u.seen.is_empty(), &u.sizes, u.old, part, &if part { vec![] } else { other_drives(own) })
-            };
-            // a drive that fails now failed before connect_all() and after it: it is not read again and again
-            let mut now = Meant::Gone;
-            let _ = wait_for(|| {
-                let before = core::mem::replace(&mut now, look());
-                (now == Meant::Here || now == Meant::Unreadable && before == now).then_some(())
-            });
-            now
-        }
-        _ => Meant::Here,
-    };
-    let alone = only_macos(drive, settings.is_some());
     let mut note = String::new();
-    let missing = match (&settings, &unread) {
-        (Some(s), _) if other.is_none() => Some(&s.name),
-        (None, Some(u)) if drive == Meant::Gone => Some(&u.on),
-        _ => None,
-    };
-    if let Some(name) = missing {
-        let next = if drive == Meant::Unreadable { "A drive in this PC could not be read." } else { "Check that its drive is plugged in." };
-        note = format!("{name} was not found.\n{next}");
+    if let (None, Some(s)) = (other, settings.as_ref()) {
+        note = format!("{} was not found.\nCheck that its drive is plugged in.", s.name);
     } else if settings.is_none() && unread.is_none() {
         // the installer puts this menu only where another system is, and always with settings: none, or an empty file,
         // is damage. Starting macOS would be a choice nobody made
@@ -637,9 +426,6 @@ pub fn run() -> Status {
         items.push(Item::Other);
     }
     items.push(Item::MacOs);
-    if own.is_some() && sizes(&screen.modes().0).len() > 1 {
-        items.push(Item::Size);
-    }
     let macos_first = macos_once() | settings.as_ref().is_some_and(|s| s.macos_first) | unread.as_ref().is_some_and(|u| u.macos);
     let place = |items: &[Item], i: Item| items.iter().position(|x| *x == i);
     // did we come straight back from asking for the other system?
@@ -680,22 +466,9 @@ pub fn run() -> Status {
         let next = if direct_ok { "It can still be started without restarting." } else { "Choose it in the PC's boot menu." };
         note = format!("This PC can't restart into {}.\n{next}", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
     }
-    // a size somebody chose, after which macOS did not get far, goes
-    if let (Some(d), Some(t)) = (own, size_trial()) {
-        match t.judge(now()) {
-            Verdict::Failed => {
-                if put(d, XGOP, (!t.before.is_empty()).then_some(&t.before[..])) {
-                    set_size_trial(None);
-                    note = "macOS did not get far last time.\nThe screen size is as it was before.".into();
-                }
-            }
-            Verdict::Good => set_size_trial(None),
-            Verdict::NotStartedYet => {}
-        }
-    }
     // a countdown only to what was chosen
     let other_ready = note.is_empty() && items[at] == Item::Other;
-    let mut left = counts_down(settings.is_some() || unread.is_some(), macos_first, other_ready, alone, stop).then_some(SECONDS * 10);
+    let mut left = counts_down(settings.is_some() || unread.is_some(), macos_first, other_ready, stop).then_some(SECONDS * 10);
     // where it asks and macOS is the only thing to start, restarting is the way to the PC's boot menu
     if !note.is_empty() || unread.as_ref().is_some_and(|u| !u.macos) {
         items.push(Item::Restart);
@@ -710,11 +483,10 @@ pub fn run() -> Status {
         for l in note.lines() {
             lines.push((l.into(), false));
         }
-        if let Some(u) = unread.as_ref().filter(|_| drive != Meant::Gone) {
+        if let Some(u) = &unread {
             // two short lines: they must fit a small screen
-            let bad = drive == Meant::Unreadable;
-            lines.push((format!("{}: {}", u.on, if u.old && !bad { "an older system." } else { "could not be read." }), false));
-            lines.push((if bad { "macOS starts without it." } else { "Its system is in the PC's boot menu." }.into(), false));
+            lines.push((format!("{}: {}", u.on, if u.old { "an older system." } else { "could not be read." }), false));
+            lines.push(("Its system is in the PC's boot menu.".into(), false));
         }
         lines.push((String::new(), false));
         for (i, item) in items.iter().enumerate() {
@@ -763,16 +535,8 @@ pub fn run() -> Status {
         left = None;
         match choice {
             Item::Restart => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
-            Item::Size => {
-                if let Some(d) = own {
-                    choose_size(&mut screen, d);
-                }
-            }
             Item::MacOs => {
                 remember(None);
-                if let (Some(t), Some(at)) = (size_trial(), now()) {
-                    set_size_trial(Some(&Trial { started: at, ..t }));
-                }
                 if let Some(status) = macos(&mut screen) {
                     note = not_started("macOS", true, refused(status));
                     if !items.contains(&Item::Restart) {

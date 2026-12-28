@@ -5,7 +5,6 @@
 //!
 //! `parts.tgz` is a tar of `kernel`, `link.json`, `ext<N>/...` and `ov/...`; `parts.json` beside it says what it belongs to.
 
-use crate::bundles::find_bundles;
 use crate::link::{link, Config, Output};
 use crate::macho::x86_64_slice;
 use anathema_media::{hash, trustcache};
@@ -33,46 +32,18 @@ pub struct Record {
     pub collection: String,
     pub kernel: String,
     pub kexts: u64,
-    /// the second collection of an installation whose PC has a card of a driver no real PC has run yet
-    pub without_new: Option<WithoutNew>,
-}
-
-/// The collection that takes over when the new drivers stop the start: which one it is and the ids it does without.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WithoutNew {
-    pub collection: String,
-    pub drivers: Vec<String>,
 }
 
 impl Record {
-    /// Whether the parts belong to the collection `xkc`: the drivers of the parts that it does without, None when it is
-    /// another collection.
-    pub fn made(&self, xkc: &[u8]) -> Option<&[String]> {
-        let bare = bare(xkc).ok()?;
-        if bare == self.collection {
-            return Some(&[]);
-        }
-        self.without_new.as_ref().filter(|w| w.collection == bare).map(|w| &w.drivers[..])
-    }
     pub fn to_json(&self) -> String {
-        let mut j = json!({"v": FORMAT, "sha256": self.sha256, "collection": self.collection, "kernel": self.kernel, "kexts": self.kexts});
-        if let Some(w) = &self.without_new {
-            j["without_new"] = json!({"collection": w.collection, "drivers": w.drivers});
-        }
+        let j = json!({"v": FORMAT, "sha256": self.sha256, "collection": self.collection, "kernel": self.kernel, "kexts": self.kexts});
         serde_json::to_string_pretty(&j).expect("plain values") + "\n"
     }
     pub fn from_json(text: &str) -> Result<Record> {
         let j: J = serde_json::from_str(text).context("the record of the parts")?;
         ensure!(j["v"] == FORMAT, "the parts have a format this program doesn't know");
         let s = |k: &str| j[k].as_str().map(str::to_string).with_context(|| format!("the record of the parts has no {k}"));
-        let without_new = match &j["without_new"] {
-            J::Null => None,
-            w => Some(WithoutNew {
-                collection: w["collection"].as_str().context("the record of the parts is damaged")?.to_string(),
-                drivers: w["drivers"].as_array().into_iter().flatten().filter_map(J::as_str).map(str::to_string).collect(),
-            }),
-        };
-        Ok(Record { sha256: s("sha256")?, collection: s("collection")?, kernel: s("kernel")?, kexts: j["kexts"].as_u64().unwrap_or(0), without_new })
+        Ok(Record { sha256: s("sha256")?, collection: s("collection")?, kernel: s("kernel")?, kexts: j["kexts"].as_u64().unwrap_or(0) })
     }
 }
 
@@ -158,17 +129,9 @@ fn gather(cfg: &Config, linked: &Output) -> Result<BTreeMap<String, Vec<u8>>> {
 
 /// Packs what `cfg` links into `dir` as [`ARCHIVE`] and [`RECORD`]. The kexts must not hold a list of system programs yet.
 pub fn pack(cfg: &Config, dir: &Path) -> Result<(Record, Output)> {
-    pack_with_new(cfg, &[], dir)
-}
-
-/// The same for a collection in which the drivers `new` may stop the start: the record knows the one without them too.
-pub fn pack_with_new(cfg: &Config, new: &[String], dir: &Path) -> Result<(Record, Output)> {
     let linked = link(cfg)?;
     ensure!(matches!(trustcache::embedded(&linked.xkc), Ok(None) | Err(_)), "the parts would carry an installation's own list of system programs");
-    // what the link left out on purpose (rebind) isn't in the parts, so it's no root of theirs: their link would call it unknown
-    let mut packed = cfg.clone();
-    packed.roots.retain(|r| linked.chosen.iter().any(|c| c.id == *r));
-    let files = gather(&packed, &linked)?;
+    let files = gather(cfg, &linked)?;
     fs::create_dir_all(dir)?;
     let path = dir.join(ARCHIVE);
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(fs::File::create(&path)?, flate2::Compression::new(6)));
@@ -180,26 +143,12 @@ pub fn pack_with_new(cfg: &Config, new: &[String], dir: &Path) -> Result<(Record
         tar.append_data(&mut h, name, &data[..])?;
     }
     tar.into_inner()?.finish()?.flush()?;
-    let mut record = Record {
+    let record = Record {
         sha256: hash::sha256(&fs::read(&path)?),
         collection: bare(&finish(linked.xkc.clone())?)?,
         kernel: hash::sha256(&files[KERNEL]),
         kexts: linked.chosen.len() as u64,
-        without_new: None,
     };
-    fs::write(dir.join(RECORD), record.to_json())?;
-    if new.is_empty() {
-        return Ok((record, linked));
-    }
-    // Made the way everybody makes it later: from the parts, with the drivers' folders gone. Without its root alone a driver
-    // came back when an Apple kext is bound to it (rebind), and the installation stopped at a collection the record didn't know.
-    let less = dir.join("without-new");
-    let _ = fs::remove_dir_all(&less);
-    unpack(dir, &less)?;
-    leave_out(&less, new)?;
-    let xkc = link(&config(&less)?).context("linking the kexts without the new drivers")?.xkc;
-    fs::remove_dir_all(&less)?;
-    record.without_new = Some(WithoutNew { collection: bare(&finish(xkc)?)?, drivers: new.to_vec() });
     fs::write(dir.join(RECORD), record.to_json())?;
     Ok((record, linked))
 }
@@ -233,26 +182,6 @@ pub fn unpack(dir: &Path, to: &Path) -> Result<Record> {
         f.write_all(&data)?;
     }
     Ok(record)
-}
-
-/// Takes the drivers `gone` out of the parts unpacked in `dir`. Their folders go too: whoever adds a driver keeps
-/// everything that is there (`add::check`).
-pub fn leave_out(dir: &Path, gone: &[String]) -> Result<()> {
-    if gone.is_empty() {
-        return Ok(());
-    }
-    for (id, b) in find_bundles(&config(dir)?.ext) {
-        if gone.contains(&id) && b.path.exists() {
-            fs::remove_dir_all(&b.path).with_context(|| b.path.display().to_string())?;
-        }
-    }
-    let at = dir.join(OPTIONS);
-    let mut j: J = serde_json::from_slice(&fs::read(&at)?)?;
-    if let Some(r) = j["roots"].as_array_mut() {
-        r.retain(|r| !gone.iter().any(|g| r == g.as_str()));
-    }
-    fs::write(&at, serde_json::to_vec_pretty(&j)?)?;
-    Ok(())
 }
 
 /// IONDRV waits on a timestamp that never comes, in two places.

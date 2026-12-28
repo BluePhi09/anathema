@@ -59,16 +59,16 @@ Notation: **KEEP** = needed for the current desktop; **REMOVE** = diagnostic/pro
 | # | What | Source | Status |
 |---|---|---|---|
 | 1.1 | Strip `_PanicOnCrash` from all `/System/Library/LaunchDaemons/*.plist` | fix2 | KEEP (bring-up; daemon crashes become logs, not panics) |
-| 1.2 | `.plist.off` (rename) for LaunchDaemons: ReportCrash.Root, analyticsd, audioanalyticsd, ecosystemanalyticsd, icloud.searchpartyd, osanalytics.osanalyticshelper, security.cryptexd, watchdogd, wifianalyticsd; LaunchAgents `com.apple.ReportCrash*.plist` | fix5, fix68 | KEEP |
+| 1.2 | `.plist.off` (rename) for LaunchDaemons: AirPlayXPCHelper, ReportCrash.Root, analyticsd, audioanalyticsd, ecosystemanalyticsd, icloud.searchpartyd, osanalytics.osanalyticshelper, security.cryptexd, watchdogd, wifianalyticsd; LaunchAgents `com.apple.ReportCrash*.plist` | fix5, fix68 | KEEP |
 | 1.2b | `.plist.off` for LaunchDaemon PerfPowerServices: with no SMC it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop | apply.sh, m27-apply | KEEP (loses the power and energy history in Settings) |
-| 1.3 | mediaremoted and mediaremoteagent were switched off (`.plist.off`) | fix7 | GONE: the exception path no longer crashes (libdispatch personality, cache273.md), and Podcasts needs both to play |
+| 1.3 | `.plist.off` for mediaremoted and mediaremoteagent (daemons + agents) | fix7 | KEEP (exception path crashes the kernel) |
 | 1.4 | WindowServer launcher (Tahoe stand-in): `BKTouchStream/BKTouchEvents/BKTouchDeliveryObservation` added to its embedded `__info_plist` BSServiceDomains; `.tahoe-orig` kept | fix21 | superseded by 1.9 binary |
 | 1.5 | `/Library/Preferences/com.apple.CoreDisplay` `useIOP=NO`, `useIOP_onIG=NO` | fix39 | KEEP |
 | 1.6 | `/var/db/.AppleSetupDone` moved to `.AppleSetupDone.anathema-off`; `/System/Installation` rmdir'd (so WindowServer lets windows order in pre-login) | fix56 | KEEP (note: contradicts inst.sh `touch`; fix56 wins) |
 | 1.7 | WindowServer launcher re-signed with 27's ~50 entitlements (taken from the host's arm64e WindowServer); `.noent` kept | fix61 (binary `fix273/pay/f61/WindowServer`) | KEEP |
 | 1.8 | `com.apple.WindowServer.plist`: StandardOut/ErrorPath -> `/var/log/ws.err` | fix62 | REMOVE (diag) |
 | 1.9 | `com.apple.WindowServer.plist` EnvironmentVariables: `CA_DISABLE_OCCLUSION_CULLING` = 1 (bisected in #314: needed, the four others only forced full redraws) | fix65 | KEEP |
-| 1.10 | `com.apple.InstallerProgress.plist`: `RunAtLoad` removed, the service stays (Migration Assistant needs it) | fix67 | KEEP |
+| 1.10 | `com.apple.InstallerProgress.plist` -> `.off` | fix67 | KEEP |
 | 1.11 | logind (Tahoe stand-in) replaced by same binary re-signed with 27's logind entitlements (`com.apple.private.sessionowner.spi`, `sessionagent.spi`); `logind.tahoe-sig` kept | fix74 (`fixes/fix74-logind.ent`) | KEEP |
 | 1.12 | diskarbitrationd (Tahoe) binary-patched: 22-entry 27-ordered MIG routine table built by an injected `dispatch_mach_mig_demux` redirect, re-signed; `.tahoe` kept | fix88 (`fixes/fix88-patch-da.py`, `fix88-demux27.S`; binary `f88/diskarbitrationd.fix88`) | KEEP (the .fix88 binary derives from the Tahoe binary; must be regenerated from user input) |
 | 1.13 | `/Library/Preferences/com.apple.loginwindow` `autoLoginUser=anathema`, `/etc/kcpassword` | fix89 | TEST BUILDS ONLY (`M27_AUTOLOGIN=1`, `m27-apply --autologin`); shipped builds stop at the login window |
@@ -83,7 +83,7 @@ Notation: **KEEP** = needed for the current desktop; **REMOVE** = diagnostic/pro
 | # | What | Source | Status |
 |---|---|---|---|
 | 2.1 | dslocal: copy every user/group/record the recovery environment has and the root lacks into the root's `nodes/Default`, chown root:wheel, chmod go-rwx, redo fix37. Needed because the template dslocal is unreadable on the host (opendirectoryd panics with no system users/groups) | fix273b | KEEP; on a real installer the data comes from the installer's own template, so this may vanish |
-| 2.2 | `usr/libexec/init_featureflags` -> `.tahoe` and a shell wrapper that runs it, logs, `exit 0` (Tahoe stand-in aborts, launchd panics). Before that it puts in place what Migration Assistant staged (`anathema-driver migrate`, crates/anathema-migrate; here because macOS empties the staging folder a little later) and keeps the 16 MB reserve for a full disk | fix273c | KEEP |
+| 2.2 | `usr/libexec/init_featureflags` -> `.tahoe` and a shell wrapper that runs it, logs, `exit 0` (Tahoe stand-in aborts, launchd panics) | fix273c | KEEP |
 | 2.3 | UAU plugins: all moved to `UAUPlugins.off` then (fix273f) all back except `CalendarMigrationUserAccountUpdaterPlugin.bundle` (sync NSXPC to remindd never replies) and `ScreenTimeUAU.bundle`; fix273g also moves `MiniLauncherPlugin.bundle` aside (sets MiniBuddyLaunch) and rewrites MiniBuddyLaunch=false. **Net: 3 plugins off (CalendarMigration, MiniLauncherPlugin, ScreenTimeUAU), 34 of 37 run. fix273e (all off) is superseded.** | fix273e, f, g | KEEP |
 | 2.4 | aot swap #1: Dock, Finder, SystemUIServer, WallpaperAgent, WallpaperControlsExtension, WallpaperIntents (stand-ins kept as `X.tahoe-standin`, mkdir `/usr/local/aot`, `/usr/local/aot/list.*`) | fix273h | KEEP as a mechanism; binaries superseded (2.14-2.19) |
 | 2.5 | WallpaperAgent builds re-signed without `com.apple.security.app-sandbox` (3 builds) | fix273k (+ `strip_sandbox.sh`) | superseded by 2.14 (the fresh builds keep app-sandbox and rely on 3.2-3.4) |

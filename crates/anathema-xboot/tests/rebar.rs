@@ -1,4 +1,4 @@
-use anathema_xboot::rebar::{bar_base, describe, entries, find_ext_cap, hold_picture, shrink, Config, Entry, Outcome, TARGET};
+use anathema_xboot::rebar::{describe, entries, find_ext_cap, shrink, Config, Entry, Outcome, TARGET};
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -150,7 +150,6 @@ const FB: u64 = 1920 * 1080 * 4;
 #[test]
 fn shrinks_an_nvidia_bar1_in_place() {
     let mut c = Card::gb206(0x8_0000_0000, 16 * GIB);
-    assert_eq!(bar_base(&mut c, 1), 0x8_0000_0000);
     let o = c.run(Some((0x8_0000_0000, FB)));
     assert_eq!(
         o,
@@ -351,36 +350,4 @@ fn extended_capability_walk_stops_on_loops_and_ends() {
     c.cfg[0x3fc] = 0x0001_0015;
     c.cfg[0x3fe] = 6 << 5;
     assert_eq!(entries(&mut c), Some(vec![Entry { bar: 0, ctl_at: 0xff8 }]));
-}
-
-#[test]
-fn nvidia_cards_get_larger_kernel_stacks_by_themselves() {
-    use anathema_xboot::rebar::with_card_stacks as with;
-    assert_eq!(with("-v anfb=5", true), "-v anfb=5 kernel_stack_pages=8");
-    assert_eq!(with("", true), "kernel_stack_pages=8");
-    assert_eq!(with("-v anfb=5", false), "-v anfb=5", "no NVIDIA display card");
-    // what the user set stays, whatever it says, and a driver that is turned off needs none
-    for args in ["kernel_stack_pages=4 -v", "-v kernel_stack_pages=8", "-v nvc=0"] {
-        assert_eq!(with(args, true), args);
-    }
-    assert_eq!(with("nvc=01", true), "nvc=01 kernel_stack_pages=8");
-    // nvc_accel=0 draws the desktop without the card, which is started all the same
-    assert_eq!(with("nvc_accel=0", true), "nvc_accel=0 kernel_stack_pages=8");
-    // the kernel's command line ends at 1023 bytes: a longer one would lose its end
-    let long = "x".repeat(1003);
-    assert!(with(&long[..1002], true).ends_with(" kernel_stack_pages=8") && with(&long[..1002], true).len() == 1023);
-    assert_eq!(with(&long, true), long);
-}
-
-#[test]
-fn only_the_pictures_own_bar_stops_the_user() {
-    let gib = 1u64 << 30;
-    let (second, picture) = ((0xa_0000_0000, 8 * gib), (0x40_0000_0000, 8 * gib));
-    let fb = Some((0x40_0100_0000, 0x7e_9000));
-    assert!(!hold_picture(&[], None));
-    assert!(!hold_picture(&[second], fb));
-    assert!(hold_picture(&[second, picture], fb));
-    assert!(hold_picture(&[second], None));
-    // the address behind the BAR is no longer in it
-    assert!(!hold_picture(&[second], Some((0xa_0000_0000 + 8 * gib, 1))));
 }

@@ -43,8 +43,7 @@ fn build<T: Tree>(tag: &str, blocks: u64, tree: &mut T) -> anyhow::Result<(PathB
 }
 
 fn apfsck(img: &Path) -> Result<(), String> {
-    // only against a checker that hangs: 100,000 files take it 23 s on a full machine even at normal priority
-    apfsck_t(img, 300)
+    apfsck_t(img, 30)
 }
 
 fn apfsck_t(img: &Path, secs: u32) -> Result<(), String> {

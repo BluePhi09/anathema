@@ -43,7 +43,6 @@ void *realloc(void *, size_t);
 void *bsearch(const void *, const void *, size_t, size_t, int (*)(const void *, const void *));
 void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
 int rand(void);
-unsigned arc4random(void);
 void srand(unsigned);
 int system(const char *);
 int mblen(const char *, size_t);

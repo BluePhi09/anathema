@@ -9,7 +9,6 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Operator.h>
-#include <llvm/IR/PassManager.h>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -32,8 +31,6 @@ struct Unsupported : std::runtime_error {
 
 struct ArgRole;
 std::string mdString(const llvm::Metadata *m);
-void lowerFunctionTables(llvm::LLVMContext &ctx, llvm::Module &m, const std::vector<Options::Linked> &linked); // fntables.cpp
-void structFields(const llvm::MDNode *n, std::vector<StructField> &out, unsigned depth); // reflection
 ArgRole parseArgNode(const llvm::MDNode *n, unsigned first);
 std::string typeName(llvm::Type *t);
 std::unique_ptr<llvm::Module> loadModule(llvm::LLVMContext &ctx, const void *data, size_t size);
@@ -44,14 +41,6 @@ struct ArgRole {
 	bool has(const std::string &k) const { return keys.count(k); }
 };
 
-// shrink.cpp: several calls of one large function share a copy; returns how many copies that saved
-unsigned mergeCalls(llvm::Module &M, llvm::Function &F, const std::vector<ArgRole> &roles, llvm::ModuleAnalysisManager &MAM);
-// what StructurizeCFG split into two ifs in a row becomes if/else again; returns how many
-unsigned unflow(llvm::Function &F);
-
-// picks.cpp: operations on textures and samplers chosen at run time become one copy per choice; returns how many did
-unsigned lowerPicks(llvm::Module &M, llvm::Function &F, const std::vector<ArgRole> &roles, bool fragment);
-
 class Translator {
 public:
 	Translator(llvm::Module &m, llvm::Function &f, const Options &o, KernelInfo &ki);
@@ -60,9 +49,6 @@ public:
 	// translate.cpp
 	Id mapType(llvm::Type *t);
 	static bool wide(unsigned addressSpace); // 64-bit pointer representation
-	static bool narrowPointer(llvm::Type *t);
-	unsigned pieceOf(unsigned scalarBits, uint64_t align);
-	Id keepsAlign(llvm::Type *t, unsigned as, Id addr, uint64_t align, unsigned &unit);
 	Id constant(llvm::Constant *c);
 	Id value(llvm::Value *v);
 	void setupModule();
@@ -91,7 +77,6 @@ public:
 	std::vector<Output> outputs;
 	void parseOutputs(const llvm::MDNode *list);
 	void emitStageInputs();
-	Id stageInArg(const ArgRole &r, llvm::Type *t, Id gpos); // kernels
 	void emitReturn(llvm::Value *v);
 	void stageModes();
 	Id ifaceType(llvm::Type *t, IfaceVar &iv);       // 32-bit-component type for an interface value
@@ -108,20 +93,8 @@ public:
 	std::map<const llvm::GlobalVariable *, uint32_t> constSamplerIdx;
 	std::map<std::string, Id> imageVars; // bindless array variables by image type
 	Id samplerVar = 0;
-	// fixed bindings: the argument the current operation's texture and sampler come from (set by textureCall)
-	struct Source {
-		int slot = -1;      // [[texture(n)]] or [[sampler(n)]]
-		int constant = -1;  // position in KernelInfo::constSamplers
-		bool null = false;  // no texture; the default sampler
-	};
-	Source texSrc, smpSrc;
-	uint32_t texLevel = 0; // the constant level of a write
-	Source sourceOf(const llvm::Value *v, const char *role);
-	Id fixedDescriptor(Binding want, Id type);
-	std::map<std::pair<uint32_t, Id>, Id> fixedVars; // (binding, type) -> variable
-	bool textureFences = false; // the function orders its texture accesses (fence(), a barrier with mem_texture)
 	Id imageArray(Id imageType, unsigned binding, const std::string &key);
-	Id loadImage(Id handle, bool storage, Id imageType, const std::string &key, bool nonUniform, bool texelBuffer = false, Id level = 0);
+	Id loadImage(Id handle, bool storage, Id imageType, const std::string &key, bool nonUniform, bool texelBuffer = false);
 	Id loadSampler(Id handle, uint32_t variant, bool nonUniform);
 
 	// cfg.cpp
@@ -131,20 +104,12 @@ public:
 	Id instruction(llvm::Instruction *in); // translates one instruction (0 if no result)
 	Id load(llvm::Type *t, unsigned as, Id addr, uint64_t align);
 	void store(llvm::Type *t, unsigned as, Id addr, Id val, uint64_t align);
+	llvm::Type *halves(llvm::Type *t, uint64_t align); // the pieces an access below its type's alignment is made of, or null
 	Id loadWords(llvm::Type *t, unsigned as, Id byteOff);
 	void storeWords(llvm::Type *t, unsigned as, Id byteOff, Id val);
 	Id wordPtr(unsigned as, Id wordIndex);
 	Id gep(llvm::GEPOperator *g);
 	Id castInst(llvm::CastInst *c, Id src);
-	Id instructionRaw(llvm::Instruction *in);
-	// a device without shaderFloat16: half values are 32-bit floats holding 16-bit values, rounded after each operation
-	// (SpvBuilder::op turns the conversions into OpQuantizeToF16); their 16 bits are made only where they are seen
-	// 16-bit floats kept as 32-bit ones, rounded after each operation: half without shaderFloat16, bfloat always
-	static bool brain(llvm::Type *t) { return t->getScalarType()->isBFloatTy(); }
-	bool softHalf(llvm::Type *t) const { return brain(t) || (!opt.float16 && t->getScalarType()->isHalfTy()); }
-	Id roundBrain(llvm::Type *t, Id v); // to the nearest bfloat, ties to even
-	Id bitcast(Id v, llvm::Type *from, llvm::Type *to);
-	Id floatConst(llvm::Type *scalar, llvm::APFloat v); // the scalar constant, rounded to its type
 	Id convertInt(Id v, llvm::Type *from, llvm::Type *to, bool sign);
 	Id boolToInt(Id v, llvm::Type *t);
 	Id binaryInt(unsigned opcode, llvm::Type *t, Id x, Id y);
@@ -156,12 +121,10 @@ public:
 	// intrinsics.cpp, air_intrinsics.cpp, simd.cpp
 	Id call(llvm::CallInst *ci);
 	Id airCall(llvm::CallInst *ci, const std::string &name);
-	Id floatMath(const std::string &op, llvm::Type *t, const std::vector<Id> &a, llvm::Type *expType, const std::string &full);
 	Id simdCall(llvm::CallInst *ci, const std::string &name, const std::string &op, const std::string &rest);
 	Id simdEmulated(llvm::CallInst *ci, const std::string &name, const std::string &op, const std::string &rest);
 	Id laneId();
 	Id bitCount(Id x, llvm::Type *t);
-	Id quadLane(const std::string &op, Id lane, Id delta, Id *inside);
 	Id laneCache = 0; // thread_index_in_simdgroup, computed in the entry block
 	Id tgThreadsThis = 0; // threads in this (possibly partial) threadgroup
 
@@ -169,7 +132,6 @@ public:
 	llvm::Function &F;
 	const llvm::DataLayout &DL;
 	const Options &opt;
-	uint32_t baryVaryings = 0; // barycentric coordinates that came as varyings (Options::barycentricVarying)
 	KernelInfo &info;
 	SpvBuilder b;
 	std::vector<ArgRole> roles;
@@ -189,7 +151,7 @@ public:
 	Id tU32 = 0, tU64 = 0, tBool = 0, tV3 = 0;
 	Id flatSpec = 0, tgShape = 0; // see ANA_SPEC_REQ_X in abi.h
 	Id fnId = 0, pushVar = 0, wgSize = 0, inLocalId = 0, inGroupId = 0, inLocalIndex = 0;
-	Id argsAddr = 0, constAddr = 0, inactive = 0, stencilBit = 0;
+	Id argsAddr = 0, constAddr = 0, inactive = 0;
 	Id curLabel = 0; // the SPIR-V block being written (an LLVM block may become several)
 	bool predicate = false;
 	bool usesHalf = false;
@@ -215,22 +177,11 @@ public:
 	std::map<const llvm::Argument *, uint32_t> byvalOff; // byval texture arrays: their copy in thread memory
 	// bounds checks (03 §3.8): accesses whose pointer provably derives from buffer argument `slot` are checked
 	// against [base, base + len) and redirected to the argument block's zeros/sink when outside
-	struct BaseLen {
-		Id base, len, len32; // u64 address, the length as u64 and as u32
-	};
-	// beyond the buffer arguments: the program's own constant data, and null pointers
-	static constexpr uint32_t kConstSlot = 1000, kNullSlot = 1001;
-	std::map<uint32_t, BaseLen> slotBaseLen;
-	BaseLen baseLen(Id base, uint32_t slot);
-	std::map<Id, uint64_t> knownOff; // addresses at a fixed offset from the start of their own buffer argument
-	Id addOff(Id addr, uint64_t off);
-	Id zerosAddr = 0; // the argument block's zeros
+	std::map<uint32_t, std::pair<Id, Id>> slotBaseLen; // slot -> (u64 base, u64 length)
 	std::map<const llvm::Value *, int> slotCache;
 	int slotOf(const llvm::Value *ptr);
-	void constData(); // constAddr and its slot
 	int curSlot = -1; // provenance of the access being emitted (-1: unchecked)
-	Id checked(Id addr, uint64_t size, bool isStore, Id *inside = nullptr); // *inside: the check itself, 0 if there is none
-	Id guarded(Id addr, uint64_t size, bool isStore);
+	Id checked(Id addr, uint64_t size, bool isStore);
 	Id inRange(Id addr, uint64_t size);
 };
 

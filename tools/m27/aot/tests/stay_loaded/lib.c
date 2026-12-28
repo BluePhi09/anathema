@@ -7,7 +7,7 @@ int sysctlbyname(const char *n, void *o, size_t *ol, void *nw, size_t nl) { retu
 char __aot_img[32] = "\xcf\xfa\xed\xfe\x07\0\0\x01\x03\0\0\0\x08"; /* mach_header_64, MH_BUNDLE */
 const char aot_name[] = "stay_loaded";
 const aot_fent aot_ftab[1];
-const u64 aot_nftab, aot_code_lo, aot_code_hi, aot_v8_lo, aot_v8_hi, aot_tlv_sect[2];
+const u64 aot_nftab, aot_code_lo, aot_code_hi, aot_tlv_sect[2];
 const u8 aot_stubs_lo[1], aot_stubs_hi[1];
 const aot_noroom_ent aot_noroom[1];
 const u32 aot_nnoroom;

@@ -298,50 +298,24 @@ class Checker:
             if ordinal in gone:
                 if cmd not in (machox.LC_REEXPORT_DYLIB, machox.LC_LOAD_UPWARD_DYLIB):
                     syms.append((name, lib))
-            elif self.cache.exports(lib, name) is False and not self.elsewhere(thin, deps, ordinal, name):
+            elif self.cache.exports(lib, name) is False:
                 syms.append((name, lib))
         return libs, syms, stuck
-
-    def elsewhere(self, thin, deps, ordinal, name):
-        """The ordinal of the one other library the binary links that has `name`, else 0. Some umbrella frameworks pass
-        a library's names on for arm64 only (Quartz and SceneKit's _kC3DGeometryKey); weak, such an import would be NULL."""
-        if not any(c[0] == machox.LC_DYLD_CHAINED_FIXUPS for c in machox._load_commands(thin)):
-            return 0
-        have = [i + 1 for i, (cmd, lib) in enumerate(deps[:0xEF])
-                if i + 1 != ordinal and cmd == machox.LC_LOAD_DYLIB and self.cache.exports(lib, name)]
-        return have[0] if len(have) == 1 else 0
-
-    def rebinds(self, thin):
-        """{(symbol, ordinal it names): ordinal of the library that has it}"""
-        if machox.filetype(thin) not in CHECKED_TYPES:
-            return {}
-        deps, out = machox.dylibs(thin), {}
-        for name, o, weak in machox.bind_imports(thin):
-            if not weak and 0 < o <= len(deps) and self.shipped.present(deps[o - 1][1]) is not False \
-                    and self.cache.exports(deps[o - 1][1], name) is False:
-                to = self.elsewhere(thin, deps, o, name)
-                if to:
-                    out[name, o] = to
-        return out
 
     def fix(self, rel, thin):
         """(bytes, notes): `thin` with the dylibs and imports the cache lacks made weak and re-signed, plus one line per
         change for the build log. `thin` itself (the same object) when nothing needed changing."""
         try:
             libs, syms, stuck = self.plan(thin)
-            moved = self.rebinds(thin)
         except (KeyError, IndexError, ValueError, struct.error) as e:
             return thin, [f'checkfailed {rel} {e!r}']
         notes = [f'unfixable {rel} {n}' for n in stuck]
-        deps = machox.dylibs(thin) if moved else []
-        if not libs and not syms and not moved:
+        if not libs and not syms:
             return thin, notes
         out, _ = machox.weaken_dylibs(thin, set(libs))
         out, _ = machox.weaken(out, {s for s, _l in syms})
-        out = machox.rebind(out, moved)
         out = self.signer(thin, out, os.path.basename(rel))
-        return out, notes + [f'weakdylib {rel} {n}' for n in libs] + [f'weakimport {rel} {l} {s}' for s, l in sorted(set(syms))] + [
-            f'rebind {rel} {deps[o - 1][1]} {s} -> {deps[to - 1][1]}' for (s, o), to in moved.items()]
+        return out, notes + [f'weakdylib {rel} {n}' for n in libs] + [f'weakimport {rel} {l} {s}' for s, l in sorted(set(syms))]
 
 
 def cache_dir():

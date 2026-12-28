@@ -114,28 +114,6 @@ fn bus_of(name: &str) -> Bus {
     }
 }
 
-/// Whether the drive the installer came from (`name` under `block`) is still in the PC. What it looks like is kept in
-/// `seen` the first time, because a drive that is pulled out and put back gets another name. Only a drive that can be
-/// pulled out is followed: a virtual machine's disk cannot, and the page must not ask for it.
-pub(super) fn start_drive(block: &Path, name: &str, seen: &std::sync::OnceLock<Option<(String, String)>>) -> StartDrive {
-    let look = |base: &Path| {
-        let size = rd(base.join("size").display().to_string());
-        // a card reader stays when its card is taken out, with a size of 0
-        (size != "0" && !size.is_empty()).then(|| (rd(base.join("device/model").display().to_string()), size))
-    };
-    let seen = seen.get_or_init(|| {
-        let base = block.join(name);
-        let pluggable = !name.is_empty()
-            && (rd(base.join("removable").display().to_string()) == "1"
-                || comes_out(&base)
-                || fs::canonicalize(&base).is_ok_and(|p| p.components().any(|c| c.as_os_str().to_string_lossy().starts_with("usb"))));
-        if pluggable { look(&base) } else { None }
-    });
-    let Some(seen) = seen else { return StartDrive::Unknown };
-    let there = fs::read_dir(block).into_iter().flatten().flatten().any(|e| look(&e.path()).as_ref() == Some(seen));
-    if there { StartDrive::In } else { StartDrive::Out }
-}
-
 /// Can be taken out although the kernel's own `removable` flag says 0: that flag is never set for a card in the PC's own
 /// reader (mmcblk), nor for a drive in a Thunderbolt or USB4 box, which is an NVMe drive like the ones inside.
 fn comes_out(base: &Path) -> bool {
@@ -269,113 +247,27 @@ fn loader_waits(names: &[String]) -> bool {
     has("ANATHEMA") && (folder_waits || has("EFI/BOOT/BOOTX64.LDR")) && !has("EFI/BOOT/BOOTX64.EFI") && !has("EFI/ANATHEMA/BOOTX64.EFI") && !has(UNREADABLE)
 }
 
-/// A boot partition with a finished Anathema on it and no other system's folder. macOS's own EFI/APPLE may be there.
-fn holds_only_ours(names: &[String]) -> bool {
-    let has = |n: &str| names.iter().any(|x| x == n);
-    let others = names.iter().filter_map(|n| n.strip_prefix("EFI/")).any(|n| !n.contains('/') && !["BOOT", "ANATHEMA", "APPLE"].contains(&n));
-    has("ANATHEMA/XKERNEL") && (has("EFI/BOOT/BOOTX64.EFI") || has("EFI/ANATHEMA/BOOTX64.EFI")) && !others && !has(UNREADABLE)
-}
-
-/// Where a FAT volume keeps what a reader of names needs, in bytes from the start of the drive.
-struct FatPlaces {
-    bits: u64,
-    /// size of a cluster
-    cluster: u64,
-    table: u64,
-    /// cluster 2
-    data: u64,
-    /// cluster numbers below this are in the table and on the volume
-    end: u64,
-    /// FAT32: the root folder's first cluster. FAT12 and FAT16: unused, the root has a place of its own.
-    root: u64,
-    /// FAT12 and FAT16: place and length of the root folder
-    fixed_root: Option<(u64, u64)>,
-}
-
-/// None: no FAT here. Err: a FAT whose boot sector cannot be right. Nothing it says is trusted.
-fn fat_places(f: &File, off: u64) -> Option<Result<FatPlaces, ()>> {
+/// The names in the root of a FAT32 volume and in its EFI folder, upper case: enough to tell whose boot files
+/// are on an EFI system partition, without mounting it.
+fn fat32_boot_names(f: &File, off: u64) -> Vec<String> {
     let mut bs = [0u8; 512];
-    if f.read_at(&mut bs, off).unwrap_or(0) != 512 {
-        return None;
+    if f.read_at(&mut bs, off).unwrap_or(0) != 512 || &bs[82..87] != b"FAT32" {
+        return vec![];
     }
-    let n16 = |i: usize| u64::from(u16::from_le_bytes([bs[i], bs[i + 1]]));
-    let n32 = |i: usize| u64::from(u32::from_le_bytes([bs[i], bs[i + 1], bs[i + 2], bs[i + 3]]));
-    let fat32 = &bs[82..87] == b"FAT32";
-    if !fat32 && (bs[510..] != [0x55, 0xAA] || &bs[54..57] != b"FAT") {
-        return None;
+    let bps = u16::from_le_bytes([bs[11], bs[12]]) as u64;
+    let spc = bs[13] as u64;
+    let reserved = u16::from_le_bytes([bs[14], bs[15]]) as u64;
+    let fats = bs[16] as u64;
+    let fat_size = u32::from_le_bytes([bs[36], bs[37], bs[38], bs[39]]) as u64;
+    let root = u32::from_le_bytes([bs[44], bs[45], bs[46], bs[47]]) as u64;
+    if !matches!(bps, 512 | 1024 | 2048 | 4096) || !spc.is_power_of_two() || fat_size == 0 {
+        return vec![UNREADABLE.to_string()];
     }
-    let (bps, spc, reserved, fats) = (n16(11), u64::from(bs[13]), n16(14), u64::from(bs[16]));
-    // FAT32 has no 16-bit size of its table (Linux tells it by that too: some are made with fewer clusters than the
-    // specification asks); of FAT12 and FAT16 the number of clusters alone says which it is, never the label.
-    let wide = n16(22) == 0;
-    let fat_size = if wide { n32(36) } else { n16(22) };
-    if !matches!(bps, 512 | 1024 | 2048 | 4096) || !spc.is_power_of_two() || fat_size == 0 || (wide && !fat32) {
-        return Some(Err(()));
-    }
-    let table = off + reserved * bps;
-    if wide {
-        let data = table + fats * fat_size * bps;
-        return Some(Ok(FatPlaces { bits: 32, cluster: spc * bps, table, data, end: (fat_size * bps / 4).min(0x0FFF_FFF7), root: n32(44), fixed_root: None }));
-    }
-    let roots = n16(17);
-    let root_at = reserved + fats * fat_size;
-    let first_data = root_at + (roots * 32).div_ceil(bps);
-    let all = if n16(19) != 0 { n16(19) } else { n32(32) };
-    let clusters = all.saturating_sub(first_data) / spc;
-    if reserved == 0 || fats == 0 || roots == 0 || clusters == 0 || clusters >= 65525 {
-        return Some(Err(()));
-    }
-    let bits = if clusters < 4085 { 12 } else { 16 };
-    let end = (clusters + 2).min(fat_size * bps * 8 / bits);
-    Some(Ok(FatPlaces { bits, cluster: spc * bps, table, data: off + first_data * bps, end, root: 0, fixed_root: Some((off + root_at * bps, roots * 32)) }))
-}
-
-/// The long names of the folders in a folder's bytes, upper case. A name counts only if all its parts stand in order
-/// before the entry it belongs to and carry that entry's checksum: what an older system leaves of a long name does not.
-fn long_folder_names(b: &[u8]) -> Vec<String> {
-    let mut found = vec![];
-    let mut name: Vec<u16> = vec![];
-    // the number of the part that has to come next (0: the name is whole) and the checksum every part carries
-    let mut open: Option<(u8, u8)> = None;
-    for e in b.chunks_exact(32).take_while(|e| e[0] != 0) {
-        if e[0] != 0xE5 && e[11] & 0x3F == 0x0F {
-            // the last part comes first, marked with 0x40; 20 parts are the 255 characters a name may have
-            if e[0] & 0xC0 == 0x40 && (1..=20).contains(&(e[0] & 0x3F)) {
-                name.clear();
-                open = Some((e[0] & 0x3F, e[13]));
-            }
-            open = match open {
-                Some((n, sum)) if n > 0 && e[0] & 0x3F == n && e[13] == sum => {
-                    let part = [&e[1..11], &e[14..26], &e[28..32]].concat();
-                    name.splice(0..0, part.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
-                    Some((n - 1, sum))
-                }
-                _ => None,
-            };
-            continue;
-        }
-        let sum = e[..11].iter().fold(0u8, |s, c| s.rotate_right(1).wrapping_add(*c));
-        if e[0] != 0xE5 && e[11] & 0x18 == 0x10 && open == Some((0, sum)) {
-            let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-            found.push(String::from_utf16_lossy(&name[..end]).to_uppercase());
-        }
-        open = None;
-    }
-    found
-}
-
-/// The names in the root of a FAT volume (12, 16 or 32) and in its EFI folder, upper case: enough to tell whose boot
-/// files are on an EFI system partition, without mounting it.
-fn fat_boot_names(f: &File, off: u64) -> Vec<String> {
-    let v = match fat_places(f, off) {
-        None => return vec![],
-        Some(Err(())) => return vec![UNREADABLE.to_string()],
-        Some(Ok(v)) => v,
-    };
+    let data = off + (reserved + fats * fat_size) * bps;
     let failed = std::cell::Cell::new(false);
     let cluster = |c: u64| -> Vec<u8> {
-        let mut b = vec![0u8; v.cluster as usize];
-        if !f.read_at(&mut b, v.data + (c.saturating_sub(2)) * v.cluster).is_ok_and(|n| n == b.len()) {
+        let mut b = vec![0u8; (spc * bps) as usize];
+        if !f.read_at(&mut b, data + (c.saturating_sub(2)) * spc * bps).is_ok_and(|n| n == b.len()) {
             failed.set(true);
         }
         b
@@ -383,27 +275,10 @@ fn fat_boot_names(f: &File, off: u64) -> Vec<String> {
     // the cluster after `c` in the first allocation table, None at the end of the chain
     let next = |c: u64| -> Option<u64> {
         let mut b = [0u8; 4];
-        // a FAT12 entry is a byte and a half: two of them share three bytes
-        let (at, len) = match v.bits {
-            12 => (c + c / 2, 2),
-            16 => (c * 2, 2),
-            _ => (c * 4, 4),
-        };
-        let read = f.read_exact_at(&mut b[..len], v.table + at);
-        let n = u32::from_le_bytes(b);
-        let n = u64::from(match v.bits {
-            12 if c % 2 == 1 => n >> 4,
-            12 => n & 0xFFF,
-            _ => n & 0x0FFF_FFFF,
-        });
-        let last = match v.bits {
-            12 => 0xFF8,
-            16 => 0xFFF8,
-            _ => 0x0FFF_FFF8,
-        };
-        match n {
-            n if read.is_ok() && n >= last => None,
-            n if read.is_ok() && (2..v.end).contains(&n) => Some(n),
+        let read = f.read_exact_at(&mut b, off + reserved * bps + c * 4);
+        match u32::from_le_bytes(b) & 0x0FFF_FFFF {
+            n if read.is_ok() && n >= 0x0FFF_FFF8 => None,
+            n if read.is_ok() && (2..0x0FFF_FFF7).contains(&n) && u64::from(n) < fat_size * bps / 4 => Some(n.into()),
             _ => {
                 failed.set(true);
                 None
@@ -426,40 +301,24 @@ fn fat_boot_names(f: &File, off: u64) -> Vec<String> {
         }
         all
     };
-    let parse = |b: &[u8]| -> Vec<(String, u64, bool)> {
-        b.chunks_exact(32).take_while(|e| e[0] != 0).filter(|e| e[0] != 0xE5 && e[11] & 0x0F != 0x0F && e[11] & 0x08 == 0).map(|e| {
+    let entries = |c: u64| -> Vec<(String, u64, bool)> {
+        folder(c).chunks_exact(32).take_while(|e| e[0] != 0).filter(|e| e[0] != 0xE5 && e[11] & 0x0F != 0x0F && e[11] & 0x08 == 0).map(|e| {
             let name = text(&e[0..8]);
             let ext = text(&e[8..11]);
             let first = (u16::from_le_bytes([e[20], e[21]]) as u64) << 16 | u16::from_le_bytes([e[26], e[27]]) as u64;
             (if ext.is_empty() { name } else { format!("{name}.{ext}") }, first, e[11] & 0x10 != 0)
         }).collect()
     };
-    let entries = |c: u64| parse(&folder(c));
-    let root = match v.fixed_root {
-        None => entries(v.root),
-        // at most 65535 entries: the boot sector's number has 16 bits
-        Some((at, len)) => {
-            let mut b = vec![0u8; len as usize];
-            if f.read_exact_at(&mut b, at).is_err() {
-                failed.set(true);
-                b.fill(0);
-            }
-            parse(&b)
-        }
-    };
     let mut names = vec![];
-    for (name, first, dir) in root {
+    for (name, first, dir) in entries(root) {
         names.push(name.clone());
         if name == "ANATHEMA" && dir {
             // the loader's folder waits here (as LOADER~1) until the very last step of an installation
             names.extend(entries(first).iter().filter(|(n, ..)| !n.starts_with('.')).map(|(n, ..)| format!("ANATHEMA/{n}")));
         }
         if name == "EFI" && dir {
-            let bytes = folder(first);
-            let efi = parse(&bytes);
+            let efi = entries(first);
             names.extend(efi.iter().filter(|(n, ..)| !n.starts_with('.')).map(|(n, ..)| format!("EFI/{n}")));
-            // beside the short names, never instead: LINUXM~1 alone says nothing about whose folder it is
-            names.extend(long_folder_names(&bytes).iter().map(|n| format!("EFI/{n}")));
             // the loader is a file in EFI/BOOT: whether it is there says whether an installation was finished
             for folder in ["BOOT", "ANATHEMA", "MICROSOFT"] {
                 if let Some((_, at, true)) = efi.iter().find(|(n, _, d)| n == folder && *d) {
@@ -557,19 +416,16 @@ fn partitions(name: &str, size: u64) -> (String, Vec<Part>, Vec<String>) {
             let raw_kind = guid(&e[..16]);
             let kind = gpt_kind(&raw_kind).to_string();
             let mut pending = false;
-            let mut our_boot = false;
-            if fs == "FAT32" || fs == "FAT" {
-                let names = fat_boot_names(&f, first * 512);
-                // our own boot partition is always FAT32: only there can an installation of ours be waiting
-                pending = fs == "FAT32" && loader_waits(&names);
-                our_boot = fs == "FAT32" && holds_only_ours(&names);
+            if fs == "FAT32" {
+                let names = fat32_boot_names(&f, first * 512);
+                pending = loader_waits(&names);
                 boot_names.extend(names);
             }
             let reserved = crate::gpt::KEEP_TYPES.contains(&raw_kind.as_str());
             let size = (last - first + 1) * 512;
             // only worth reading for a partition big enough to hold an installation, and never a reserved one
             let blank = !reserved && size >= REGION_MIN && fs.is_empty() && zero_ends(&f, first * 512, size) && zeros_at(&f, &places_between(size).iter().map(|at| first * 512 + at).collect::<Vec<_>>());
-            parts.push(Part { number: i as u32 + 1, start: first * 512, size, kind, name: pname, fs, label, reserved, blank, pending, unique: e[16..32].try_into().unwrap(), our_boot });
+            parts.push(Part { number: i as u32 + 1, start: first * 512, size, kind, name: pname, fs, label, reserved, blank, pending });
         }
     } else if head[510] == 0x55 && head[511] == 0xAA && head[446..510].chunks_exact(16).any(|e| e[4] != 0) && probe(&f, 0).0.is_empty() {
         table = "MBR".to_string();
@@ -581,10 +437,10 @@ fn partitions(name: &str, size: u64) -> (String, Vec<Part>, Vec<String>) {
                 continue;
             }
             let (fs, label) = probe(&f, first * 512);
-            if fs == "FAT32" || fs == "FAT" {
-                boot_names.extend(fat_boot_names(&f, first * 512));
+            if fs == "FAT32" {
+                boot_names.extend(fat32_boot_names(&f, first * 512));
             }
-            parts.push(Part { number: i as u32 + 1, start: first * 512, size: count * 512, kind: mbr_kind(t).to_string(), name: String::new(), fs, label, reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false });
+            parts.push(Part { number: i as u32 + 1, start: first * 512, size: count * 512, kind: mbr_kind(t).to_string(), name: String::new(), fs, label, reserved: false, blank: false, pending: false });
         }
     } else {
         // no table: perhaps one file system on the whole drive
@@ -593,7 +449,7 @@ fn partitions(name: &str, size: u64) -> (String, Vec<Part>, Vec<String>) {
             return (String::new(), vec![], vec![]);
         }
         table = "none".to_string();
-        parts.push(Part { number: 0, start: 0, size, kind: String::new(), name: String::new(), fs, label, reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false });
+        parts.push(Part { number: 0, start: 0, size, kind: String::new(), name: String::new(), fs, label, reserved: false, blank: false, pending: false });
     }
     (table, parts, boot_names)
 }
@@ -770,32 +626,6 @@ mod tests {
     }
 
     #[test]
-    fn the_installers_drive_is_followed_out_and_back_in() {
-        let dir = std::env::temp_dir().join(format!("anx-startdrive-{}", std::process::id()));
-        let put = |name: &str, removable: &str, size: &str| {
-            let d = dir.join(name);
-            fs::create_dir_all(d.join("device")).unwrap();
-            fs::write(d.join("removable"), removable).unwrap();
-            fs::write(d.join("size"), size).unwrap();
-            fs::write(d.join("device/model"), "Stick").unwrap();
-        };
-        let _ = fs::remove_dir_all(&dir);
-        put("sda", "0", "1000000");
-        put("sdb", "1", "4000");
-        let seen = Default::default();
-        assert_eq!(start_drive(&dir, "sdb", &seen), StartDrive::In);
-        fs::remove_dir_all(dir.join("sdb")).unwrap();
-        assert_eq!(start_drive(&dir, "sdb", &seen), StartDrive::Out);
-        // put back, under another name
-        put("sdc", "1", "4000");
-        assert_eq!(start_drive(&dir, "sdb", &seen), StartDrive::In);
-        // a disk that cannot be pulled out (a virtual machine's) and a start whose drive was not found are not followed
-        assert_eq!(start_drive(&dir, "sda", &Default::default()), StartDrive::Unknown);
-        assert_eq!(start_drive(&dir, "", &Default::default()), StartDrive::Unknown);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn a_usb_stick_has_the_number_of_its_own_usb_device() {
         let root = sysfs("own", &[("usb2", Some("0000:00:14.0")), ("usb2/2-1", Some("HUB12345")), ("usb2/2-1/2-1.1", Some("0019E06B4A2C")), ("usb2/2-1/2-1.2", None)], &[("sda", "usb2/2-1/2-1.1/2-1.1:1.0/host6/target6:0:0/6:0:0:0"), ("sdb", "usb2/2-1/2-1.2/2-1.2:1.0/host7/target7:0:0/7:0:0:0")]);
         let blocks = root.join("block");
@@ -895,7 +725,7 @@ mod tests {
 
     #[test]
     fn systems_are_named_the_way_people_name_them() {
-        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
+        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending: false };
         assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("Microsoft reserved", "", 1), p("Microsoft basic data", "NTFS", 400)], &["EFI".into(), "EFI/MICROSOFT".into(), "EFI/BOOT".into()]), vec!["Windows"]);
         assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("Linux filesystem", "ext4", 200)], &["EFI".into(), "EFI/UBUNTU".into()]), vec!["Ubuntu"]);
         assert_eq!(systems(&[p("Linux filesystem", "Btrfs", 200)], &[]), vec!["Linux"]);
@@ -964,7 +794,7 @@ mod tests {
     /// "No loader" only means "unfinished" when our two partitions are all the drive holds (destinal's test from #370).
     #[test]
     fn no_loader_is_unfinished_only_on_a_drive_that_is_all_ours() {
-        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
+        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending: false };
         let named = |kind: &str, fs: &str, gib: u64, name: &str| {
             let mut x = p(kind, fs, gib);
             x.name = name.into();
@@ -1042,7 +872,7 @@ mod tests {
         f.write_all_at(&[0x5A; 4096], 50 * MIB).unwrap();
         assert!(unrecognised(open(), size, "", &[]) && unrecognised(open(), size, "GPT", &[]));
         // with partitions the drive is described by them
-        let linux = Part { number: 1, start: MIB, size: 100 * MIB, kind: "Linux filesystem".into(), name: String::new(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
+        let linux = Part { number: 1, start: MIB, size: 100 * MIB, kind: "Linux filesystem".into(), name: String::new(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false };
         assert!(!unrecognised(open(), size, "GPT", &[linux]));
         std::fs::remove_file(&path).unwrap();
         assert!(unrecognised(open(), size, "", &[]), "cannot be read");
@@ -1080,35 +910,6 @@ mod tests {
             e.put("::EFI/BOOT/BOOTX64.EFI");
             Some(e)
         }
-        /// A boot partition as another system leaves it, made as FAT12 or FAT16: a distribution's loader in EFI/debian,
-        /// after `others` files, so that the folder has more than one cluster.
-        fn foreign(name: &str, bits: &str, kib: &str, others: usize) -> Option<Esp> {
-            let e = Esp(format!("{}/anathema-esp-{name}-{}", std::env::temp_dir().display(), std::process::id()));
-            let _ = std::fs::remove_file(&e.0);
-            if !std::process::Command::new("mkfs.fat").args(["-C", "-F", bits, "-s", "1", &e.0, kib]).output().is_ok_and(|o| o.status.success()) {
-                eprintln!("skipped: mkfs.fat and mtools are needed");
-                return None;
-            }
-            e.mtools("mmd", &["::EFI", "::EFI/BOOT"]);
-            for n in 0..others {
-                e.put(&format!("::EFI/F{n}.BIN"));
-            }
-            e.mtools("mmd", &["::EFI/debian"]);
-            e.put("::EFI/debian/grubx64.efi");
-            e.put("::EFI/BOOT/BOOTX64.EFI");
-            Some(e)
-        }
-        fn names(&self) -> Vec<String> {
-            fat_boot_names(&File::open(&self.0).unwrap(), 0)
-        }
-        fn poke(&self, at: u64, bytes: &[u8]) {
-            std::fs::OpenOptions::new().write(true).open(&self.0).unwrap().write_all_at(bytes, at).unwrap();
-        }
-        fn sector(&self) -> [u8; 512] {
-            let mut b = [0u8; 512];
-            File::open(&self.0).unwrap().read_exact_at(&mut b, 0).unwrap();
-            b
-        }
         fn mtools(&self, tool: &str, args: &[&str]) {
             assert!(std::process::Command::new(tool).args(["-i", &self.0]).args(args).status().unwrap().success(), "{tool} {args:?}");
         }
@@ -1131,8 +932,8 @@ mod tests {
         /// The drive with this boot partition, our macOS partition and nothing else.
         fn drive(&self) -> Disk {
             let f = File::open(&self.0).unwrap();
-            let (names, (fs, _)) = (fat_boot_names(&f, 0), probe(&f, 0));
-            let part = |number: u32, name: &str, kind: &str, fs: &str, pending: bool| Part { number, start: 0, size: GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending, unique: [0; 16], our_boot: false };
+            let (names, (fs, _)) = (fat32_boot_names(&f, 0), probe(&f, 0));
+            let part = |number: u32, name: &str, kind: &str, fs: &str, pending: bool| Part { number, start: 0, size: GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending };
             let parts = vec![part(1, crate::gpt::NAME_ESP, "EFI system", &fs, loader_waits(&names)), part(2, crate::gpt::NAME_MACOS, "APFS", "APFS", false)];
             let loader = names.iter().any(|n| n == "EFI/BOOT/BOOTX64.EFI");
             Disk { id: "x".into(), model: "T".into(), serial: "S".into(), size: 200 * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), systems: systems(&parts, &names), parts, refusal: None, generation: "1".into(), loader, unrecognised: false, guid: String::new() }
@@ -1141,29 +942,6 @@ mod tests {
             let d = self.drive();
             assert!(!d.is_unfinished() && d.unfinished_parts().is_none() && !d.systems.contains(&crate::model::UNFINISHED.to_string()), "offered for Start over: {:?}", d.systems);
             assert_eq!(d.looks_damaged(), damaged);
-        }
-    }
-
-    #[test]
-    fn a_distribution_whose_folder_has_a_long_name_is_named() {
-        for (bits, kib) in [("12", "1024"), ("16", "16384"), ("32", "65536")] {
-            for (folder, called) in [("linuxmint", "Linux Mint"), ("endeavouros", "EndeavourOS")] {
-                let e = Esp(format!("{}/anathema-esp-long{bits}-{folder}-{}", std::env::temp_dir().display(), std::process::id()));
-                let _ = std::fs::remove_file(&e.0);
-                if !std::process::Command::new("mkfs.fat").args(["-C", "-F", bits, "-s", "1", &e.0, kib]).output().is_ok_and(|o| o.status.success()) {
-                    eprintln!("skipped: mkfs.fat and mtools are needed");
-                    return;
-                }
-                e.mtools("mmd", &["::EFI", &format!("::EFI/{folder}")]);
-                assert_eq!(e.drive().systems, vec!["macOS", called], "FAT{bits} {:?}", e.names());
-                // a long name whose checksum is not that of the entry after it is a leftover, and names nothing
-                let mut image = std::fs::read(&e.0).unwrap();
-                let first: Vec<u8> = folder.encode_utf16().take(5).flat_map(u16::to_le_bytes).collect();
-                let at = (0..image.len()).step_by(32).find(|&i| image[i + 11] == 0x0F && image[i + 1..i + 11] == first[..]).unwrap();
-                image[at + 13] ^= 1;
-                e.poke(at as u64 + 13, &image[at + 13..at + 14]);
-                assert_eq!(e.drive().systems, vec!["macOS"], "FAT{bits} {:?}", e.names());
-            }
         }
     }
 
@@ -1204,77 +982,8 @@ mod tests {
         e.assert_kept(false);
         // the allocation table is gone: where the folder goes on is not known, so neither is whether the loader is there
         e.zero(e.places().0);
-        assert!(fat_boot_names(&File::open(&e.0).unwrap(), 0).contains(&UNREADABLE.to_string()));
+        assert!(fat32_boot_names(&File::open(&e.0).unwrap(), 0).contains(&UNREADABLE.to_string()));
         e.assert_kept(true);
-    }
-
-    #[test]
-    fn a_fat12_or_fat16_boot_partition_names_its_system() {
-        for (bits, kib) in [("12", "2048"), ("16", "16384")] {
-            // 20 files: EFI/debian stands in the second cluster of EFI, found by following the table
-            let Some(e) = Esp::foreign(&format!("fat{bits}"), bits, kib, 20) else { return };
-            let f = File::open(&e.0).unwrap();
-            assert_eq!(probe(&f, 0).0, "FAT");
-            let v = fat_places(&f, 0).unwrap().ok().unwrap();
-            assert_eq!(v.bits.to_string(), bits);
-            let names = e.names();
-            for n in ["EFI/DEBIAN", "EFI/BOOT/BOOTX64.EFI"] {
-                assert!(names.iter().any(|x| x == n), "FAT{bits}: {n} not in {names:?}");
-            }
-            assert!(!names.contains(&UNREADABLE.to_string()), "{names:?}");
-            let esp = Part { number: 1, start: 0, size: GIB, kind: "EFI system".into(), name: String::new(), fs: "FAT".into(), label: String::new(), reserved: false, blank: false, pending: false, unique: [0; 16], our_boot: false };
-            let root = Part { kind: "Linux filesystem".into(), fs: "ext4".into(), size: 100 * GIB, ..esp.clone() };
-            assert_eq!(systems(&[esp, root], &names), vec!["Debian"]);
-        }
-    }
-
-    #[test]
-    fn the_number_of_clusters_says_which_fat_it_is_not_the_label() {
-        let Some(e) = Esp::foreign("mislabelled", "16", "16384", 20) else { return };
-        e.poke(54, b"FAT12   ");
-        assert_eq!(fat_places(&File::open(&e.0).unwrap(), 0).unwrap().ok().unwrap().bits, 16);
-        assert!(e.names().contains(&"EFI/DEBIAN".to_string()));
-    }
-
-    #[test]
-    fn a_fat16_that_lies_or_is_cut_off_is_unreadable() {
-        let Some(e) = Esp::foreign("lying", "16", "16384", 20) else { return };
-        let good = e.sector();
-        let n16 = |i: usize| u64::from(u16::from_le_bytes([good[i], good[i + 1]]));
-        let bad: [(&str, usize, &[u8]); 8] = [
-            ("sector size", 11, &[0, 3]),
-            ("cluster size", 13, &[3]),
-            ("no reserved sector", 14, &[0, 0]),
-            ("no table", 16, &[0]),
-            ("no root folder", 17, &[0, 0]),
-            ("smaller than its tables", 19, &[4, 0]),
-            ("no size of a table", 22, &[0, 0]),
-            ("table far too long", 22, &[0xff, 0xff]),
-        ];
-        for (what, at, bytes) in bad {
-            e.poke(0, &good);
-            e.poke(at as u64, bytes);
-            assert_eq!(e.names(), vec![UNREADABLE], "{what}");
-        }
-        // too many clusters for a FAT16
-        e.poke(0, &good);
-        e.poke(19, &[0, 0]);
-        e.poke(32, &u32::MAX.to_le_bytes());
-        assert_eq!(e.names(), vec![UNREADABLE]);
-        // every cluster is followed by itself: the folder ends instead of running for ever
-        e.poke(0, &good);
-        let table: Vec<u8> = (0..4096u16).flat_map(u16::to_le_bytes).collect();
-        e.poke(n16(14) * 512, &table);
-        assert!(e.names().contains(&UNREADABLE.to_string()));
-        // cut off in the root folder, and after it
-        let root = (n16(14) + u64::from(good[16]) * n16(22)) * 512;
-        for len in [root + 100, root + n16(17) * 32 + 100] {
-            std::fs::OpenOptions::new().write(true).open(&e.0).unwrap().set_len(len).unwrap();
-            assert!(e.names().contains(&UNREADABLE.to_string()), "cut at {len}");
-        }
-        // and nothing of a boot sector at all
-        std::fs::OpenOptions::new().write(true).open(&e.0).unwrap().set_len(100).unwrap();
-        assert!(e.names().is_empty());
     }
 
     #[test]
@@ -1284,19 +993,7 @@ mod tests {
         // every cluster is followed by itself
         let table: Vec<u8> = (0..128u32).flat_map(|n| n.to_le_bytes()).collect();
         f.write_all_at(&table, e.places().0).unwrap();
-        assert!(fat_boot_names(&f, 0).contains(&UNREADABLE.to_string()));
+        assert!(fat32_boot_names(&f, 0).contains(&UNREADABLE.to_string()));
         e.assert_kept(true);
-    }
-
-    #[test]
-    fn only_a_boot_partition_that_is_ours_alone_counts_as_ours() {
-        let v = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let ours = ["ANATHEMA", "ANATHEMA/XKERNEL", "EFI", "EFI/BOOT", "EFI/ANATHEMA", "EFI/APPLE", "EFI/BOOT/BOOTX64.EFI", "EFI/ANATHEMA/BOOTX64.EFI"];
-        assert!(super::holds_only_ours(&v(&ours)));
-        for other in ["EFI/MICROSOFT", "EFI/UBUNTU", "EFI/OC", super::UNREADABLE] {
-            assert!(!super::holds_only_ours(&v(&[&ours[..], &[other]].concat())), "{other}");
-        }
-        assert!(!super::holds_only_ours(&v(&ours[2..])), "no kernel of ours");
-        assert!(!super::holds_only_ours(&v(&ours[..5])), "no loader");
     }
 }

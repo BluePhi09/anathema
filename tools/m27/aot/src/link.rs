@@ -27,7 +27,6 @@ struct OSect {
 struct OSym {
     name: String,
     ty: u8,
-    desc: u16,
     /// 1-based section ordinal (a merged object can hold more than the 255 a symbol table can)
     sect: usize,
     value: u64,
@@ -80,7 +79,6 @@ impl Obj {
                     syms.push(OSym {
                         name: macho::cstr(&data, stro + rd32(&data, e) as usize),
                         ty: data[e + 4],
-                        desc: u16::from_le_bytes([data[e + 6], data[e + 7]]),
                         sect: data[e + 5] as usize,
                         value: rd64(&data, e + 8),
                     });
@@ -90,27 +88,7 @@ impl Obj {
         }
         Ok(Obj { data, sects, syms })
     }
-    /// Its external symbols with nm's letter: U wanted (w: may be missing), T defined, W defined weakly
-    pub fn externals(&self) -> impl Iterator<Item = (char, &str)> {
-        self.syms.iter().filter(|s| s.ty & 0xe1 == 0x01).map(|s| match (s.ty & 0x0e, s.desc) {
-            (0, d) => (if d & 0x40 != 0 { 'w' } else { 'U' }, s.name.as_str()),
-            (_, d) => (if d & 0x80 != 0 { 'W' } else { 'T' }, s.name.as_str()),
-        })
-    }
-    /// The bytes of its sections that hold instructions
-    pub fn code(&self) -> impl Iterator<Item = &[u8]> {
-        self.sects.iter().filter(|s| s.flags & 0x8000_0400 != 0).map(|s| &self.data[s.offset as usize..][..s.size as usize])
-    }
-    /// The named functions of section `name`, each up to the next one's start
-    pub fn functions(&self, name: &str) -> Vec<(&str, &[u8])> {
-        let Some(k) = self.sects.iter().position(|s| s.name == name) else { return vec![] };
-        let t = &self.sects[k];
-        let mut f: Vec<_> = self.syms.iter().filter(|s| s.ty & 0xe0 == 0 && s.ty & 0x0e == 0x0e && s.sect == k + 1).map(|s| (s.value - t.addr, s.name.as_str())).collect();
-        f.sort();
-        let ends: Vec<u64> = f.iter().skip(1).map(|x| x.0).chain([t.size]).collect();
-        f.iter().zip(ends).map(|(&(a, n), e)| (n, &self.data[t.offset as usize..][a as usize..e as usize])).collect()
-    }
-    /// The external symbols it defines
+    /// the external symbols it defines
     pub fn defined(&self) -> impl Iterator<Item = &str> {
         self.syms.iter().filter(|s| s.ty & 0xe0 == 0 && s.ty & 0x01 != 0 && s.ty & 0x0e == 0x0e).map(|s| s.name.as_str())
     }
@@ -182,7 +160,7 @@ impl Obj {
             let mut map = vec![];
             for s in &o.syms {
                 let sect = if s.ty & 0xe0 == 0 && s.ty & 0x0e == 0x0e { sidx[k][s.sect as usize - 1] + 1 } else { s.sect as usize };
-                let mut ns = OSym { name: s.name.clone(), ty: s.ty, desc: s.desc, sect, value: s.value };
+                let mut ns = OSym { name: s.name.clone(), ty: s.ty, sect, value: s.value };
                 let idx = syms.len();
                 let stab = s.ty & 0xe0 != 0;
                 let ext = s.ty & 0x01 != 0;
@@ -264,12 +242,8 @@ pub struct LinkInput<'a> {
     pub plan: crate::entries::Plan,
     /// addresses of entries without room that lifted code computes (for the report)
     pub nsites: usize,
-    /// pointers for the second entry of a function (swiftdoors.rs): where, to which function, relative or not
-    pub redirect: Vec<(u64, u64, bool)>,
     /// `--stamp`: the contents of a `__ANATHEMA,__xlate` section in a segment of its own after __XDATA
     pub stamp: Option<Vec<u8>>,
-    /// the main thread's stack has at least this many bytes (0: as the program says)
-    pub main_stack: u64,
 }
 
 /// One LC_LAZY_LOAD_DYLIB_INFO blob: u32 offset of the dylib path (the header size), image offset of the word
@@ -308,10 +282,6 @@ fn lazy_load_for_x86(m: &Macho, blob: &mut [u8], out: &mut [u8]) -> Result<(), S
     }
     Err(format!("lazy load dylib info: chain at {got:#x} is longer than its {count} symbols"))
 }
-
-/// Value-witness tables whose extra inhabitants follow the x86 rule in libswiftCore, and their arm-rule copies in
-/// rt/aot_abi.c (see swiftxi.rs for the rule).
-pub const ARM_RULE_VWT: [(&str, &str); 3] = [("_$sBoWV", "_aot_xi_Bo"), ("_$sBOWV", "_aot_xi_BO"), ("_$sBbWV", "_aot_xi_Bb")];
 
 pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     let m = li.m;
@@ -633,17 +603,6 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
                     fixups.insert(a, OutFix::Rebase((t as i64 + addend) as u64, 0));
                     continue;
                 }
-                // libswiftCore's builtin value witnesses of a single reference, which the image's own metadata uses:
-                // arm-rule copies (rt/aot_abi.c), so a generic path agrees with the image's inlined Optionals
-                if let Some(&t) = ARM_RULE_VWT.iter().find(|e| e.0 == name && !crate::swiftxi::off()).and_then(|e| obj_defs.get(e.1)) {
-                    fixups.insert(a, OutFix::Rebase((t as i64 + addend) as u64, 0));
-                    continue;
-                }
-                // the runtime's compact value witnesses in the image's value witness tables (rt/aot_swhook.c, when linked in)
-                if let Some(&t) = crate::swiftdoors::native_witness(&name).and_then(|n| obj_defs.get(n.as_str())) {
-                    fixups.insert(a, OutFix::Rebase((t as i64 + addend) as u64, 0));
-                    continue;
-                }
                 fixups.insert(a, OutFix::Bind(ImpKey { name, ord: imp.lib_ordinal, weak: imp.weak, addend: *addend }));
             }
         }
@@ -749,16 +708,6 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
         li.nsites
     );
     eprintln!("m27aot: patched {patched} arm entries");
-    for &(at, f, relative) in &li.redirect {
-        let to = *sym_addr.get(&format!("_D_{f:x}")).ok_or_else(|| format!("no second entry for {f:#x}"))?;
-        if relative {
-            let v = i32::try_from(to as i64 - at as i64).map_err(|_| format!("relative pointer at {at:#x} cannot reach {to:#x}"))?;
-            let fo = m.off_of(at).ok_or("relative pointer outside file")?;
-            out[fo..fo + 4].copy_from_slice(&v.to_le_bytes());
-        } else if let Some(OutFix::Rebase(t, _)) = fixups.get_mut(&at) {
-            *t = to;
-        }
-    }
 
     // Segment table for the new image.
     struct NSeg {
@@ -1147,8 +1096,6 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
                 if let Some(&e) = from_base.get(&rd64(&r, 8)) {
                     r[8..16].copy_from_slice(&e.to_le_bytes());
                 }
-                let size = rd64(&r, 16).max(li.main_stack);
-                r[16..24].copy_from_slice(&size.to_le_bytes());
                 cmds.push(r);
             }
             _ => cmds.push(lc.raw.clone()),

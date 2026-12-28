@@ -597,14 +597,8 @@ static void close_rec(eh_buf *e, int at) {
 }
 /* CIE (with a personality if pers) whose initial instructions are prog, then one FDE for [lo, hi). */
 static void eh_register(const u8 *prog, int nprog, void *pers, char *lo, char *hi) {
-    /* Registered for the life of the process: aot_eh_init's three and aot_cxx.cpp's two. Not from calloc: the runtime comes
-     * here under aot_cpu's pthread_once, and a program can have a calloc of its own (Firefox's libmozglue). That is lifted
-     * code, asks for the cpu_t and waited for that same once. */
-    static eh_buf recs[5];
-    static u32 nrecs;
-    u32 at = __atomic_fetch_add(&nrecs, 1, __ATOMIC_RELAXED);
-    if (at >= sizeof recs / sizeof *recs) abort();
-    eh_buf *e = &recs[at];
+    eh_buf *e = calloc(1, sizeof *e); /* stays registered for the life of the process */
+    if (!e) abort();
     put32(e, 0);
     put32(e, 0); /* CIE */
     put8(e, 1);
