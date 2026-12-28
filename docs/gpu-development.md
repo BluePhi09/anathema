@@ -96,14 +96,17 @@ Or one part at a time:
 
 ## Test without macOS
 
-Start here: these take minutes and find most mistakes.
+Start here: this finds most mistakes. The kernel drivers' logic runs against simulated cards, with sanitizers. While you work, run the
+tests of the driver you change, for example:
 
 ```sh
-tools/ci/kext-host-tests.sh          # the kernel drivers' logic against simulated cards, with sanitizers
+tools/m27/kext/AnathemaDriveGuard/tests/run.sh
 bash tools/m27/metal/tests/mark.sh
 ```
 
-The shader translator, on your PC's own Vulkan. This makes 260 small Metal functions, translates them, runs them on lavapipe
+`tools/ci/kext-host-tests.sh` runs the tests of all drivers. That takes more than an hour, most of it for the Wi-Fi drivers.
+
+The shader translator, on your PC's own Vulkan. It needs the Vulkan loader with its headers, and lavapipe, Mesa's driver for the processor. This makes 260 small Metal functions, translates them, runs them on lavapipe
 and compares with what a real Mac computed:
 
 ```sh
