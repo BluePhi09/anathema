@@ -258,8 +258,10 @@ From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file 
 
 - `tools/m27/kext/AnathemaWiFi/src/crypto/`: `sys/crypto` `sha1.c`/`sha1.h` (public domain, Steve Reid),
   `hmac.c`/`hmac.h` and `key_wrap.c`/`key_wrap.h` (ISC, Damien Bergamini), `aes.c`/`aes.h` (MIT-style, Thomas
-  Pornin; ISC, Mike Belopuhov), and `lib/libutil/pkcs5_pbkdf2.c` (ISC, Damien Bergamini). Symbols are renamed
-  with an `anx_` prefix (`obsd_compat.h`); otherwise unchanged.
+  Pornin; ISC, Mike Belopuhov), `cmac.c`/`cmac.h` (ISC, Damien Bergamini), `ec_p256_m31.c`/`ec_p256_m31.h` and `i31.h`
+  (MIT, Thomas Pornin), `sha2.c`/`sha2.h` (BSD-3-Clause, Copyright (c) 2000-2001 Aaron D. Gifford; notice below) and
+  `lib/libutil/pkcs5_pbkdf2.c` (ISC, Damien Bergamini). The revision is in each file's `$OpenBSD$` line. Symbols are renamed
+  with an `anx_` prefix (`obsd_compat.h`); `sha2.c` is cut down to SHA-256; other changes are marked in the files.
 - `tools/m27/kext/AnathemaWiFi/src/wpa/wpa.c`: the PRF, PTK derivation, EAPOL-Key MIC, key data decryption and the
   4-way and group key handshakes, ported from `sys/net80211` `ieee80211_crypto.c`, `ieee80211_pae_input.c` and
   `ieee80211_pae_output.c` (ISC, Damien Bergamini).
@@ -267,6 +269,35 @@ From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file 
 ISC: Permission to use, copy, modify, and distribute this software for any purpose with or without fee is hereby
 granted, provided that the above copyright notice and this permission notice appear in all copies. (The full text,
 with its disclaimer, is in each file.)
+
+The notice of `sha2.c` and `sha2.h`:
+
+> Copyright (c) 2000-2001, Aaron D. Gifford
+> All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions
+> are met:
+> 1. Redistributions of source code must retain the above copyright
+>    notice, this list of conditions and the following disclaimer.
+> 2. Redistributions in binary form must reproduce the above copyright
+>    notice, this list of conditions and the following disclaimer in the
+>    documentation and/or other materials provided with the distribution.
+> 3. Neither the name of the copyright holder nor the names of contributors
+>    may be used to endorse or promote products derived from this software
+>    without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTOR(S) ``AS IS'' AND
+> ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+> ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTOR(S) BE LIABLE
+> FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+> OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+> HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+> LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+> OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+> SUCH DAMAGE.
 
 ## Linux i915, as OpenBSD carries it (AnathemaFB, Intel display)
 
@@ -303,6 +334,66 @@ The code is Anathema's own. The MIT notice of both:
 The message channel to the host in `vmrpc_core.h` follows OpenBSD `sys/dev/pv/vmt.c` revision 1.34 (ISC, Copyright (c)
 2007 David Crawshaw, Copyright (c) 2008 David Gwynne), whose notice is kept at the top of the file. Nothing was taken
 from open-vm-tools.
+
+## FreeBSD pvscsi(4) (AnathemaPVSCSI, VMware's paravirtual disk controller)
+
+`tools/m27/kext/AnathemaPVSCSI/src/pvscsireg.h` is FreeBSD's `sys/dev/vmware/pvscsi/pvscsi.h` (changed: the include, and the
+sizes are checked); `src/pvscsi.cpp` and `src/pvscsi.h` follow `sys/dev/vmware/pvscsi/pvscsi.c`. FreeBSD offers both as
+`BSD-2-Clause OR GPL-2.0`; they are used here under **BSD-2-Clause**. The IOKit side is Anathema's own. The notice, also at the
+top of the three files:
+
+> Copyright (c) 2018 VMware, Inc.
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions
+> are met:
+>
+>   * Redistributions of source code must retain the above copyright
+>     notice, this list of conditions and the following disclaimer.
+>
+>   * Redistributions in binary form must reproduce the above copyright
+>     notice, this list of conditions and the following disclaimer in
+>     the documentation and/or other materials provided with the
+>     distribution.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+> "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+> LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+> A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+> OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+> SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+> LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+> DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+> THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+> (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## FreeBSD vmx(4) (AnathemaVMX, VMware's vmxnet3 Ethernet)
+
+`tools/m27/kext/AnathemaVMX/if_vmxreg.h` is FreeBSD's `sys/dev/vmware/vmxnet3/if_vmxreg.h`, unchanged; `AnathemaVMX.cpp` follows
+its `if_vmx.c` (tree be7ed462ef97, 2026-12-23). Both came to FreeBSD from OpenBSD. ISC; `if_vmxreg.h` names only the first owner:
+
+> Copyright (c) 2013 Tsubai Masanari
+> Copyright (c) 2013 Bryan Venteicher
+> Copyright (c) 2018 Patrick Kelsey
+>
+> Permission to use, copy, modify, and distribute this software for any
+> purpose with or without fee is hereby granted, provided that the above
+> copyright notice and this permission notice appear in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+> WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+> MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+> ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+> WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+> ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+> OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+## Monitor timings from Linux's drm_edid.c (shared/edid_timings.h)
+
+The numbers in `tools/m27/kext/shared/edid_timings.h` (VESA DMT, CTA-861) are from the tables of Linux's `drm_edid.c`, in
+OpenBSD's copy. MIT, Copyright (c) 2006 Luc Verhaegen, (c) 2007-2008 Intel Corporation (Jesse Barnes), 2010 Red Hat, Inc.; the
+notice is at the top of the file. `shared/edid_modes.h` uses them and is Anathema's own.
 
 ## OpenBSD axen(4) (AnathemaAXEN)
 
