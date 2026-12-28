@@ -211,6 +211,8 @@ pub struct Sim {
     pub chosen: Mutex<crate::model::Start>,
     picked: Mutex<Option<usize>>,
     pub saved_logs: Mutex<Vec<(String, String)>>,
+    /// every hardware report written to the stick
+    pub saved_reports: Mutex<Vec<String>>,
     /// every copy the running installation wrote over the one before
     pub running_logs: Mutex<Vec<String>>,
     /// the share of its speed the processor was last allowed (percent)
@@ -273,7 +275,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { keep_trying: AtomicBool::new(false), wifi_released: AtomicBool::new(false), drive_out: AtomicBool::new(false), unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::default(), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100), identity_files: Mutex::default() }
+        Sim { keep_trying: AtomicBool::new(false), wifi_released: AtomicBool::new(false), drive_out: AtomicBool::new(false), unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::default(), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), saved_reports: Mutex::default(), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100), identity_files: Mutex::default() }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -487,8 +489,8 @@ impl Platform for Sim {
     }
     fn wifi_gaps(&self) -> Vec<WifiGap> {
         match self.sc.net {
-            SimNet::B43 if !self.b43_fetched.load(Ordering::SeqCst) => vec![WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4322".into(), legacy: false }],
-            SimNet::Wl => vec![WifiGap::NoDriver { chip: "Broadcom BCM4360".into() }],
+            SimNet::B43 if !self.b43_fetched.load(Ordering::SeqCst) => vec![WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4322 [14e4:432b]".into(), legacy: false }],
+            SimNet::Wl => vec![WifiGap::NoDriver { chip: "Broadcom BCM4360 [14e4:43a0]".into() }],
             _ => vec![],
         }
     }
@@ -841,6 +843,23 @@ impl Platform for Sim {
         }
         self.running_logs.lock().unwrap().push(text.to_string());
         Ok(())
+    }
+    fn save_report(&self, text: &str) -> Result<String, String> {
+        if self.sc.no_stick {
+            return Err("this PC was not started from the installer's USB drive".into());
+        }
+        self.saved_reports.lock().unwrap().push(text.to_string());
+        Ok(crate::model::report_file_name(1_797_000_000))
+    }
+    fn inventory(&self) -> crate::report::Inventory {
+        use crate::report::{Inventory, Pci, Usb};
+        let pci = |vendor, device, class, net| Pci { vendor, device, class, net, sub_vendor: 0x1028, sub_device: 0x087c, rev: 4, ..Default::default() };
+        let mut inv = Inventory { pci: vec![pci(0x8086, 0x153a, 0x020000, self.sc.net != SimNet::Nothing), pci(0x8086, 0x2723, 0x028000, true)], ..Default::default() };
+        if self.sc.net == SimNet::Nothing {
+            inv.pci = vec![pci(0x10ec, 0x8125, 0x020000, false), pci(0x14c3, 0x7922, 0x028000, false)];
+            inv.usb = vec![Usb { vendor: 0x0bda, device: 0x8812, interfaces: vec![0xff], ..Default::default() }];
+        }
+        inv
     }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         if self.sc.no_stick {

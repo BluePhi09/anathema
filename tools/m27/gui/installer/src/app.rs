@@ -99,6 +99,9 @@ pub enum Act {
     NetJoin,
     Rescan,
     Keyboard,
+    /// "Check this PC" from the network page without a connection: looking only
+    LookAtPc,
+    SaveReport,
     ChooseAgain,
     Size,
     About,
@@ -149,6 +152,8 @@ pub enum NetView {
 pub struct Snap {
     pub net: NetState,
     pub hw: HwCheck,
+    pub inventory: std::sync::Arc<crate::report::Inventory>,
+    pub report: ReportSave,
     pub licence: Licence,
     pub firmware: Vec<FirmwareTerms>,
     pub disks: Vec<Disk>,
@@ -186,6 +191,8 @@ pub struct App {
     pub power_button: bool,
     /// the network screen was reached while the silent attempt was still running
     net_waiting: bool,
+    /// "Check this PC" was opened to look, with no way to install yet
+    pub(crate) looking_only: bool,
     pub(crate) focus_request: Option<&'static str>,
     prev_focus_kind: Option<&'static str>,
     /// when a key was last pressed or a button clicked, and whether that happened in this frame
@@ -294,6 +301,7 @@ impl App {
             layout_dirty: false,
             power_button: false,
             net_waiting: false,
+            looking_only: false,
             focus_request: None,
             prev_focus_kind: None,
             last_input: -100.0,
@@ -402,7 +410,10 @@ impl App {
                     self.go(Screen::Network)
                 }
             }
-            Screen::Network => self.go(self.after_network(Screen::ThisPc)),
+            Screen::Network => {
+                self.looking_only = false;
+                self.go(self.after_network(Screen::ThisPc))
+            }
             Screen::ThisPc => {
                 self.terms_page = 0;
                 self.go(Screen::Licence)
@@ -441,6 +452,12 @@ impl App {
     pub fn act(&mut self, a: Act, now: f64) {
         match a {
             Act::Back => self.back(),
+            Act::LookAtPc => {
+                self.looking_only = true;
+                self.net_waiting = false;
+                self.go(Screen::ThisPc)
+            }
+            Act::SaveReport => self.backend.send(Cmd::SaveReport),
             Act::Next => self.next(),
             Act::Agree => {
                 if let Licence::Ready { sha256, .. } = &self.snap.licence {
@@ -1696,7 +1713,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), clock: s.clock, clock_synced: s.clock_synced, vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone(), start_drive: s.start_drive, firmware: s.firmware.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), inventory: s.inventory.clone(), report: s.report.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), clock: s.clock, clock_synced: s.clock_synced, vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone(), start_drive: s.start_drive, firmware: s.firmware.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.

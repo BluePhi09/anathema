@@ -1,6 +1,7 @@
 //! The real PC: the boot image this installer is the only program of.
 
 pub mod disks;
+mod hda;
 mod sensors;
 pub mod net;
 pub mod target;
@@ -289,6 +290,21 @@ impl Platform for Linux {
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         target::save_log(reason, text)
     }
+    fn save_report(&self, text: &str) -> Result<String, String> {
+        target::save_report(text)
+    }
+    fn inventory(&self) -> crate::report::Inventory {
+        let mut inv = crate::report::collect(std::path::Path::new("/"), &kernel_log());
+        // no sound driver in this image: the codecs are asked directly, once, and the answer kept
+        if inv.codecs.is_empty() {
+            static CODECS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            inv.codecs = CODECS.get_or_init(|| hda::codecs(&inv.pci)).clone();
+        }
+        for &(vendor, device) in &self.fake_pci {
+            inv.pci.push(crate::report::Pci { slot: "pretended".into(), vendor, device, class: 0x028000, ..Default::default() });
+        }
+        inv
+    }
     fn scratch_used(&self, _target: &Target) -> u64 {
         target::scratch_used()
     }
@@ -408,4 +424,12 @@ impl Platform for Linux {
             "thermal_zones": sensors::zones(),
         })
     }
+}
+
+/// The kernel's message buffer, all of it that is still there.
+fn kernel_log() -> String {
+    let mut buf = vec![0u8; 1 << 19];
+    // SYSLOG_ACTION_READ_ALL
+    let n = unsafe { libc::klogctl(3, buf.as_mut_ptr().cast(), buf.len() as libc::c_int) };
+    String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned()
 }

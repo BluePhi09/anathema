@@ -25,6 +25,8 @@ pub enum Cmd {
     FetchB43(bool),
     CheckApple,
     HwCheck,
+    /// write the hardware report to the installer's USB drive
+    SaveReport,
     LicenceFetch,
     Disks,
     /// The user confirmed erasing this disk, having agreed to the licence with this digest.
@@ -263,11 +265,19 @@ impl Backend {
 
 fn run(sh: &Arc<Shared>, cmd: Cmd) {
     match cmd {
-        Cmd::NetAuto => net_command(sh, NetWork::Auto),
+        Cmd::NetAuto => {
+            look_at_chips(sh);
+            net_command(sh, NetWork::Auto);
+            // drivers may have come up meanwhile
+            look_at_chips(sh);
+        }
         Cmd::NetDhcp(iface) => net_command(sh, NetWork::Dhcp(iface)),
         Cmd::NetStatic(iface, ip) => net_command(sh, NetWork::Static(iface, ip)),
         // also looks again for adapters that cannot work as they are (a cable having worked, nobody looked yet)
-        Cmd::WifiScan => wifi_prepare(sh),
+        Cmd::WifiScan => {
+            wifi_prepare(sh);
+            look_at_chips(sh);
+        }
         Cmd::WifiSignIn(net, login) => {
             sh.secret(&login.password);
             net_command(sh, NetWork::Join(net, WifiKey::Login(login)))
@@ -288,6 +298,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         Cmd::FetchB43(legacy) => fetch_b43(sh, legacy),
         Cmd::CheckApple => check_apple(sh),
         Cmd::HwCheck => guarded(&sh.busy_hw, || hw_check(sh)),
+        Cmd::SaveReport => save_report(sh),
         Cmd::LicenceFetch => guarded(&sh.busy_licence, || licence_fetch(sh)),
         Cmd::Disks => {
             let d = sh.platform.disks();
@@ -412,6 +423,8 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
             if off {
                 // like menu 0 of the text installer: whatever was logged goes onto the stick before the power goes
                 save_log(sh, "poweroff");
+            } else {
+                save_log(sh, "restart");
             }
             sh.platform.power(off);
         }
@@ -964,6 +977,7 @@ fn hw_check(sh: &Arc<Shared>) {
         Err(e) => Some(e),
     };
     sh.log("info", format!("hardware check: {} items", items.len()));
+    look_at_chips(sh);
     sh.set(|s| {
         s.hw.running = false;
         s.hw.resize_bar = sh.platform.resize_bar_on();
@@ -1615,9 +1629,62 @@ fn save_log(sh: &Arc<Shared>, reason: &str) {
         Ok(name) => sh.log("info", format!("a copy of this log was saved to the installer's USB drive as logs/{name}")),
         Err(e) => sh.log("warn", format!("the log could not be copied to the installer's USB drive: {e}")),
     }
-    if reason != "poweroff" {
+    if reason != "poweroff" && reason != "restart" {
         sh.set(|s| s.install.log_copy = Some(r));
     }
+    // the chips go along with every log that is kept
+    look_at_chips(sh);
+    if let Err(e) = sh.platform.save_report(&report_text(sh)) {
+        sh.log("warn", format!("the hardware report could not be saved: {e}"));
+    }
+}
+
+fn look_at_chips(sh: &Arc<Shared>) {
+    let inv = Arc::new(sh.platform.inventory());
+    sh.set(|s| s.inventory = inv);
+}
+
+fn report_text(sh: &Arc<Shared>) -> String {
+    let (mut inv, items, versions) = {
+        let s = sh.state.lock().unwrap();
+        ((*s.inventory).clone(), s.hw.items.clone(), s.versions.clone())
+    };
+    // the kernel's lines go through the same cleaning as the log
+    inv.kernel = inv.kernel.into_iter().map(|l| sh.clean(l)).collect();
+    crate::report::text(&inv, &items, &versions)
+}
+
+fn save_report(sh: &Arc<Shared>) {
+    let busy = sh.state.lock().unwrap().report == ReportSave::Saving;
+    if busy {
+        return;
+    }
+    sh.set(|s| s.report = ReportSave::Saving);
+    // from the network page nobody may have checked the PC yet: the report wants the verdicts
+    let (done, running) = {
+        let s = sh.state.lock().unwrap();
+        (s.hw.done, s.hw.running)
+    };
+    if !done && !running {
+        guarded(&sh.busy_hw, || hw_check(sh));
+    }
+    let t = Instant::now();
+    while sh.state.lock().unwrap().hw.running && t.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    look_at_chips(sh);
+    let result = sh.platform.save_report(&report_text(sh));
+    let result = match result {
+        Ok(name) => {
+            sh.log("info", format!("the hardware report was saved to the installer's USB drive as logs/{name}"));
+            ReportSave::Saved(name)
+        }
+        Err(e) => {
+            sh.log("warn", format!("the hardware report could not be saved: {e}"));
+            ReportSave::Failed(if e.contains("not started from") { "There is no installer USB drive to write to." } else { "The installer’s USB drive can’t be written to. It may be full, write-protected or pulled out." }.into())
+        }
+    };
+    sh.set(|s| s.report = result);
 }
 
 /// Menu 9 of the text installer, as a command: erase a drive that holds only an unfinished installation of ours.

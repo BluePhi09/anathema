@@ -279,6 +279,30 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.go(Screen::Network);
         Ok(())
     })?;
+    shot("13d-network-report-saved", "net=none", &|st| {
+        offline(st)?;
+        st.app.go(Screen::Network);
+        st.app.backend.send(Cmd::SaveReport);
+        st.wait("the report", |s| matches!(s.report, ReportSave::Saved(_)))?;
+        Ok(())
+    })?;
+    shot("13e-network-report-failed", "net=none,nostick", &|st| {
+        offline(st)?;
+        st.app.go(Screen::Network);
+        st.app.backend.send(Cmd::SaveReport);
+        st.wait("the report", |s| matches!(s.report, ReportSave::Failed(_)))?;
+        Ok(())
+    })?;
+    shot("14c-this-pc-offline", "net=none,weak", &|st| {
+        offline(st)?;
+        st.app.go(Screen::Network);
+        st.step(vec![]);
+        if !st.click("Check this PC") {
+            return Err("no way to the check without a connection".into());
+        }
+        st.wait("the hardware check", |s| s.hw.done)?;
+        Ok(())
+    })?;
     shot("14-this-pc", "", &|st| {
         online(st)?;
         st.wait("the hardware check", |s| s.hw.done)?;

@@ -223,6 +223,14 @@ pub trait Platform: Send + Sync {
         Ok(())
     }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String>;
+    /// The chips in this PC, for the hardware report and the ids on the pages.
+    fn inventory(&self) -> crate::report::Inventory {
+        Default::default()
+    }
+    /// Writes the hardware report beside the logs. The name of the file, or why not.
+    fn save_report(&self, _text: &str) -> Result<String, String> {
+        Err("this PC was not started from the installer's USB drive".into())
+    }
     /// Bytes of the build area in use.
     fn scratch_used(&self, target: &Target) -> u64;
     /// Puts the finished volume and boot files (the core's `out` folder) onto the disk.
