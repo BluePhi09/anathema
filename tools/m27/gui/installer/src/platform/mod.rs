@@ -144,6 +144,10 @@ pub trait Platform: Send + Sync {
     fn wifi_gaps(&self) -> Vec<WifiGap>;
     /// Whether the Wi-Fi firmware pack was found.
     fn wifi_pack(&self) -> WifiPack;
+    /// The folder on the installer's USB drive with the Wi-Fi firmware for the installed macOS (`firmware --from`).
+    fn firmware_dir(&self) -> Option<PathBuf> {
+        None
+    }
     fn wifi_scan(&self, iface: &str) -> Result<Vec<WifiNet>, String>;
     fn wifi_join(&self, iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError>;
     /// Downloads Broadcom's driver archive and cuts the b43 firmware out of it, on this PC.

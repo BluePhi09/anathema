@@ -36,37 +36,67 @@ fn to_disk_screen(st: &mut Stage) {
     st.wait("the disks", |s| s.disks_loaded).unwrap();
 }
 
-/// A PC with two Wi-Fi cards that need firmware: one page for each maker, no is an answer, back works, and the
-/// core gets the accepted licence only.
+/// The Wi-Fi firmware asks nothing: Apple's licence is the only one. A network boot has no folder with it, so the
+/// core downloads it under the pinned licences.
 #[test]
-fn firmware_licences_are_asked_one_by_one_and_may_be_declined() {
-    let mut st = stage("speed=900,firmware");
-    st.wait("the network", |s| s.net.ready()).unwrap();
+fn firmware_is_downloaded_without_a_question() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
+    let log = log_text(&st);
+    assert!(log.contains("fake core: firmware 4 licences accepted by sha256") && log.contains("firmware: ready"), "{log}");
+}
+
+/// The USB drive has the files: a PC with no network takes them from there.
+#[test]
+fn firmware_comes_from_the_usb_drive_without_a_network() {
+    let mut st = stage("net=none,media,macfw,speed=900");
+    offline_to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
+    let log = log_text(&st);
+    assert!(log.contains("macfw with --accept-shipped, 4 licences") && log.contains("firmware: ready"), "{log}");
+}
+
+/// No folder and no network: nothing is tried, and the log says what it means for the card.
+#[test]
+fn without_a_folder_or_a_network_the_card_stays_without_firmware() {
+    let mut st = stage("net=none,media,speed=900");
+    offline_to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
+    let log = log_text(&st);
+    assert!(log.contains("a Wi-Fi card that needs it stays without it") && !log.contains("fake core: firmware"), "{log}");
+}
+
+/// A server that doesn't answer holds the installation up for 20 seconds at most, and doesn't fail it.
+#[test]
+fn a_firmware_download_that_hangs_is_given_up() {
+    let mut st = stage("stuckfw,speed=900");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    let t = std::time::Instant::now();
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
+    assert!(t.elapsed().as_secs() < 45, "{:?}", t.elapsed());
+    let log = log_text(&st);
+    assert!(log.contains("firmware: not waited for any longer") && log.contains("stays without it"), "{log}");
+}
+
+/// From the first screen to the disk screen on a PC with no network, with a copy of macOS on the USB drive.
+fn offline_to_disk_screen(st: &mut Stage) {
+    st.wait("the network attempt", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.scanning).unwrap();
     assert!(st.click("Begin"));
+    assert!(st.click("Next"));
     st.wait("the hardware check", |s| s.hw.done).unwrap();
     assert!(st.click("Next"));
     st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. })).unwrap();
-    st.settle();
-    assert_eq!(st.app.snap.firmware.iter().map(|t| t.maker).collect::<Vec<_>>(), ["Intel", "Realtek"]);
     assert!(st.click("Agree"));
-    assert_eq!((st.app.screen, st.app.terms_page), (Screen::Licence, 1));
-    assert!(st.app.agreed_firmware.is_empty(), "Apple's Agree is not Intel's");
-    assert!(st.click("Agree"));
-    assert_eq!((st.app.screen, st.app.terms_page), (Screen::Licence, 2));
-    assert!(st.click("Agree"));
-    assert_eq!(st.app.agreed_firmware.len(), 2);
-    assert_eq!(st.app.screen, Screen::Disk);
-    // back to Realtek's page, and this time no
-    assert!(st.click("Back"));
-    assert_eq!((st.app.screen, st.app.terms_page), (Screen::Licence, 2));
-    assert!(st.click("Go on without"));
-    let intel = st.app.snap.firmware[0].sha256.clone();
-    assert_eq!((st.app.screen, st.app.agreed_firmware.clone()), (Screen::Disk, vec![intel]));
     st.wait("the disks", |s| s.disks_loaded).unwrap();
-    confirm_and_fill_account(&mut st);
-    st.wait("the end", |s| s.install.phase == Phase::Done).unwrap();
-    let log = log_text(&st);
-    assert!(log.contains("firmware: 1 accepted") && log.contains("firmware: downloaded"), "{log}");
 }
 
 /// "Install…" on the drive screen. Choosing a drive starts a look for other systems on it, and until that ends the
@@ -451,7 +481,7 @@ fn names_networks_and_serial_numbers_are_in_no_log() {
         to_disk_screen_from_welcome(&mut st);
         let disk = st.app.backend.state(|s| s.disks.iter().find(|d| d.serial == "S4EVNX0M512345").cloned()).unwrap();
         let licence_sha256 = st.app.backend.state(|s| match &s.licence { Licence::Ready { sha256, .. } => sha256.clone(), _ => panic!("no licence") });
-        st.app.backend.send(Cmd::InstallStart { disk, licence_sha256, firmware: Vec::new(), macos: None, place: Place::Whole });
+        st.app.backend.send(Cmd::InstallStart { disk, licence_sha256, macos: None, place: Place::Whole });
         st.app.backend.send(Cmd::InstallAccount(Account { user: user.into(), full_name: full.into(), password: PASSWORD.into(), ..Default::default() }));
         st.wait("the end", |s| s.install.log_copy.is_some()).unwrap();
         assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);

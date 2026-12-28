@@ -11,7 +11,6 @@
 //!   FAKE_CORE_PC=newcpu  the sample PC with an Intel processor the macOS kernel does not know
 //!   FAKE_CORE_LEAK=1     print the account password and the names in the log, as a misbehaving core might
 
-use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
@@ -211,19 +210,14 @@ fn main() {
             }
             replay(FETCH, speed, fail_at);
         }
-        // as the real core: each licence with its text, exit 3 while one of them isn't accepted
+        // says in the log what it was asked for
         Some("firmware") => {
-            let cards = if std::env::var_os("FAKE_CORE_FIRMWARE").is_some() { &[("8086:2723", 1_368_100u64), ("10ec:c852", 2_719_574)][..] } else { &[] };
-            let accepted: Vec<&str> = opt(&args, "--accept-licence").map(|v| v.split(',').collect()).unwrap_or_default();
-            let mut left = 0;
-            for (card, bytes) in cards {
-                let text = format!("The made-up firmware licence for {card}.\nIt has a second line.");
-                let sha: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-                left += !accepted.contains(&sha.as_str()) as u32;
-                emit(&serde_json::json!({"event": "firmware-licence", "name": card, "sha256": sha, "text": text, "files": [], "bytes": bytes, "cards": [card]}).to_string());
+            if std::env::var("FAKE_CORE_FIRMWARE").as_deref() == Ok("stuck") {
+                std::thread::sleep(Duration::from_secs(600));
             }
-            emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("firmware: {} accepted", accepted.len())}).to_string());
-            std::process::exit(if left > 0 { 3 } else { 0 });
+            let from = opt(&args, "--from").map(|d| format!("from {d}{}, ", if args.iter().any(|a| a == "--accept-shipped") { " with --accept-shipped" } else { "" })).unwrap_or_default();
+            let licences = opt(&args, "--accept-licence").map_or(0, |v| v.split(',').count());
+            emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("fake core: firmware {from}{licences} licences accepted by sha256")}).to_string());
         }
         Some("build") => {
             let mut password = String::new();
