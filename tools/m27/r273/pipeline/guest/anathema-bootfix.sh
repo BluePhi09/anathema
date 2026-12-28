@@ -12,21 +12,48 @@ defaults read $P autoLoginUser >/dev/null 2>&1 &&
 [ "$(defaults read $P autoLoginUserScreenLocked 2>/dev/null)" = 1 ] && {
 	defaults write $P autoLoginUserScreenLocked -bool false; say "cleared autoLoginUserScreenLocked"; }
 
-# 2. Without Metal QuartzCore's software renderer draws the web pages of Safari, Mail, Tips and others, and it loses
-#    groups: text with CSS opacity, images with a blend mode, some filters are missing. Apple's own fault, 27.3 on a Mac
-#    has it too when Metal is refused. WebKit's own switch makes it draw into bitmaps instead: right, and no slower.
-#    Whether there is Metal is the kernel's word at this moment: another card, a driver that gives up or a plain start
-#    after a GPU fault all take MetalPluginName away. It is final only once WindowServer has looked at the card, so
-#    nothing is done before that. (anametal=1 gives Metal to listed programs only, WebKit isn't one.) $M says that the
-#    value is ours: one that somebody else set is neither changed nor removed.
-G=/Library/Preferences/.GlobalPreferences; K=WebKitDebugAcceleratedDrawingEnabled; M=/var/db/anathema-webkit-bitmaps
-if pgrep -x WindowServer >/dev/null; then
-	v=$(defaults read $G $K 2>/dev/null)
-	if ioreg -rd1 -k MetalPluginName | grep -q '"MetalPluginName"' && ! sysctl -n kern.bootargs | grep -Eq '(^| )anametal=1( |$)'; then
-		[ -e $M ] && { [ "$v" != 0 ] || defaults delete $G $K; rm -f $M; say "Metal: WebKit draws as Apple has it"; }
+# 2. What depends on whether a card draws with Metal. That is the kernel's word at this moment: another card, a driver that gives
+#    up or a plain start after a GPU fault all take MetalPluginName away. It is final only once WindowServer has looked
+#    at the card, so nothing is done before that. (anametal=1 gives Metal to listed programs only, WindowServer, the
+#    Dock and WebKit aren't among them.)
+#    - Without Metal QuartzCore's software renderer draws the web pages of Safari, Mail, Tips and others, and it loses
+#      groups: text with CSS opacity, images with a blend mode, some filters are missing. Apple's own fault, 27.3 on a
+#      Mac has it too when Metal is refused. WebKit's own switch makes it draw into bitmaps instead: right, no slower.
+#    - Without Metal the Genie effect stops the desktop for minutes at each large window that is minimised. Only the
+#      Scale effect together with "Minimize windows into application icon" is quick. Both are set for the computer, in
+#      /Library/Preferences: what a person chooses in System Settings lies in their own folder and wins.
+#    A file in /var/db says that a value is ours: one that somebody else set is neither changed nor removed.
+G=/Library/Preferences/.GlobalPreferences; D=/Library/Preferences/com.apple.dock
+# file, key, type, value, the value as `defaults read` prints it, marker
+follow() {
+	v=$(defaults read $1 $2 2>/dev/null)
+	if [ $metal = yes ]; then
+		[ -e $6 ] || return 0
+		[ "$v" != "$5" ] || defaults delete $1 $2
+		rm -f $6
+		say "Metal: $2 as Apple has it"
 	elif [ -z "$v" ]; then
-		: > $M && defaults write $G $K -bool false && chmod 644 $G.plist && say "no Metal: WebKit draws into bitmaps"
+		: > $6 && defaults write $1 $2 $3 $4 && chmod 644 $1.plist && say "no Metal: $2 is $4"
 	fi
+}
+look() {
+	metal=no
+	r=$(ioreg -rd1 -k MetalPluginName)
+	printf '%s\n' "$r" | grep -q '"MetalPluginName"' && ! sysctl -n kern.bootargs | grep -Eq '(^| )anametal=1( |$)' && metal=yes
+	# The question is who draws the desktop: where no card has Metal, AnathemaGA and AnathemaAccel still name a layer that
+	# the processor draws, for programs only (AnathemaMetalApps). WebKit's pages lose their groups there all the same.
+	printf '%s\n' "$r" | grep -q '"AnathemaMetalApps" = Yes' && metal=no
+	follow $G WebKitDebugAcceleratedDrawingEnabled -bool false 0 /var/db/anathema-webkit-bitmaps
+	follow $D mineffect -string scale scale /var/db/anathema-dock-effect
+	follow $D minimize-to-application -bool true 1 /var/db/anathema-dock-icon
+}
+if pgrep -x WindowServer >/dev/null; then look
+elif [ ! -e /var/run/anathema-bootfix.done ]; then
+	# At the start of macOS: the Dock reads its settings at the first login, so they are set as soon as WindowServer
+	# is there, not at the next run of this job. Aside, so that nothing below waits; a machine without a screen never
+	# has one, hence the end after two minutes. launchd would end this with the job, hence the wait at the exit.
+	(n=0; until pgrep -x WindowServer >/dev/null; do [ $n -lt 120 ] || exit 0; n=$((n+1)); sleep 1; done; sleep 3; look) &
+	trap wait EXIT
 fi
 
 # the rest once per boot
