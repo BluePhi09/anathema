@@ -72,7 +72,7 @@ python3 tools/m27/kext/fetch_kernel_headers.py --license-only
 python3 tools/m27/kext/fetch_kernel_headers.py --full --accept-license
 ```
 
-All parts at once, into an empty folder (hours on a small PC, the next run is short; the checkout must have no uncommitted changes):
+All parts at once, into an empty folder (73 minutes with 6 jobs on a PC with 20 threads, longer on a small one, the next run is short; the checkout must have no uncommitted changes):
 
 ```sh
 cargo build --locked --release -p anathema-kc --bin anathema-kextld
@@ -139,7 +139,10 @@ mkdir -p "$WORK/image"
 tools/m27/gui/image/build.sh "$WORK/image" --bundle "$WORK/bundle.tar.gz" --parts "$PWD/../parts" --dev-rt
 ```
 
-Then let the test install macOS in QEMU and start it. It needs KVM, OVMF, mtools and about 50 GB. The installer shows Apple's
+The first build of an image takes about 80 minutes and 12 GB, later ones a few minutes.
+
+Then let the test install macOS in QEMU and start it. It needs KVM, OVMF, mtools, about 50 GB and 8 GB of memory for the guest; macOS is
+a download of 10 GB, and the installation and its two starts took 35 minutes on a PC with 20 threads, not counting the download. The installer shows Apple's
 licence; `--license-sha256` is the checksum of the text you have read and accepted.
 
 ```sh
