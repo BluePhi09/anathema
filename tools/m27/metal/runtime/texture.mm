@@ -290,6 +290,12 @@ bool anaClampCopy(AnaTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o
 	return true;
 }
 
+bool anaWholeBlocks(AnaTexture *t, NSUInteger level, MTLOrigin o, MTLSize s)
+{
+	const NSUInteger w = MAX(1, t.width >> level), h = MAX(1, t.height >> level);
+	return (s.width % t.format->blockW == 0 || o.x + s.width == w) && (s.height % t.format->blockH == 0 || o.y + s.height == h);
+}
+
 void anaAstcDecode(const AnaFormat *f, const uint8_t *src, size_t srcRow, size_t w, size_t h, uint8_t *dst)
 {
 	const int bw = f->blockW, bh = f->blockH;
