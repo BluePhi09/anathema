@@ -62,14 +62,23 @@ impl App {
                     let ok = !self.hidden_ssid.trim().is_empty() && (self.wifi_password.is_empty() || self.wifi_password.chars().count() >= 8);
                     Foot::default().back(true).button(Btn::Primary, "Join", ok && s.net.wifi.joining.is_none(), Act::NetJoin)
                 }
-                NetView::Main => Foot::default().back(true).button(Btn::Primary, "Next", s.net.ready() || s.media.is_some(), Act::Next),
+                NetView::Main => {
+                    let can = s.net.ready() || s.media.is_some();
+                    let f = Foot::default().link("Save a hardware report", Act::SaveReport);
+                    // without a way to install, "Next" is off: this is how the chips can still be seen
+                    let f = if can { f } else { f.link("Check this PC", Act::LookAtPc) };
+                    f.back(true).button(Btn::Primary, "Next", can, Act::Next)
+                }
             },
             // a PC macOS probably won't start on: the safe choice is the main button, going on is the deliberate one
             Screen::ThisPc if s.hw.done && !self.tried_anyway && self.wont_start().is_some() => {
-                Foot::default().back(true).button(Btn::Plain, "Try anyway", true, Act::TryAnyway).button(Btn::Primary, "Shut down", true, Act::PowerOff)
+                Foot::default().link("Save a hardware report", Act::SaveReport).back(true).button(Btn::Plain, "Try anyway", !self.looking_only || s.net.ready() || s.media.is_some(), Act::TryAnyway).button(Btn::Primary, "Shut down", true, Act::PowerOff)
             }
             // a check that could not be made is no reason to stop either: the screen says "you can still go on"
-            Screen::ThisPc => Foot::default().back(true).button(Btn::Primary, "Next", s.hw.done || s.hw.error.is_some(), Act::Next),
+            Screen::ThisPc => {
+                let can = !self.looking_only || s.net.ready() || s.media.is_some();
+                Foot::default().link("Save a hardware report", Act::SaveReport).back(true).button(Btn::Primary, "Next", can && (s.hw.done || s.hw.error.is_some()), Act::Next)
+            }
             Screen::Licence if self.firmware_page().is_some() => Foot::default().back(true).button(Btn::Plain, "Go on without", true, Act::Firmware(false)).button(Btn::Plain, "Agree", true, Act::Firmware(true)),
             // Agree has no ring and is not the default: Return never accepts (6.3)
             Screen::Licence => {
@@ -225,6 +234,7 @@ impl App {
         }
         let n = self.snap.net.clone();
         let media = self.snap.media.is_some();
+        self.report_saved(ui);
         if media && !n.ready() {
             let said = w::para(ui, Type::Title, INK, OFFLINE_OK);
             w::status(ui, OFFLINE_OK, said.rect);
@@ -292,7 +302,11 @@ impl App {
         w::text_nowrap(ui, Type::SysHeading, INK, "Ethernet");
         let wired: Vec<&Iface> = n.ifaces.iter().filter(|i| i.kind != IfKind::Wifi).collect();
         let linked = wired.iter().any(|i| i.carrier);
-        let line = if wired.is_empty() {
+        // an adapter that is there but can't be used is named below: not also "none was found"
+        let unused = wired.is_empty() && crate::report::unused_network(&self.snap.inventory).iter().any(|u| !u.wifi);
+        let line = if unused {
+            "A USB network adapter works, and so does a phone with USB tethering switched on."
+        } else if wired.is_empty() {
             "No wired network adapter was found. A USB network adapter works, and so does a phone with USB tethering switched on."
         } else if linked {
             "A cable is plugged in. If your network hands out addresses it is used by itself. Otherwise enter the settings by hand."
@@ -300,6 +314,7 @@ impl App {
             "No cable is plugged in. Plug one in and it is used at once. A phone with USB tethering switched on counts as a cable."
         };
         w::para(ui, Type::Body, INK2, line);
+        self.unused_adapters(ui, &n, false);
         // an iPhone on the USB cable that is not sharing yet: it waits for an answer on its own screen
         if n.phase != NetPhase::Offline && wired.iter().any(|i| i.driver == "ipheth" && !i.carrier) {
             w::notice(ui, Tone::Note, "An iPhone is connected by USB.", "Unlock it and tap Trust on its screen, then switch on Personal Hotspot in its Settings. Its connection is used as soon as it shares it.", |_| {});
@@ -324,6 +339,7 @@ impl App {
         if let Some(e) = &n.wifi.error {
             w::notice(ui, Tone::Warn, "", e, |_| {});
         }
+        let unused = self.unused_adapters(ui, &n, true);
         if n.wifi.iface.is_none() {
             // why there is no Wi-Fi, when the reason is the installer's own and not the PC's
             match n.wifi.pack {
@@ -331,7 +347,7 @@ impl App {
                 WifiPack::NotCarried => {
                     w::para(ui, Type::Body, INK2, "Wi-Fi isn’t available when the installer is started over the network. It is on the USB version.");
                 }
-                WifiPack::Present if n.wifi.gaps.is_empty() => {
+                WifiPack::Present if n.wifi.gaps.is_empty() && !unused => {
                     w::para(ui, Type::Body, INK2, "No Wi-Fi adapter was found in this PC.");
                 }
                 WifiPack::Present => {}
@@ -433,6 +449,35 @@ impl App {
             }
             WifiGap::MissingFirmware { chip } => {
                 w::notice(ui, Tone::Note, "This Wi-Fi chip can’t be used here.", &format!("The firmware for the Wi-Fi chip in this PC ({chip}) is not on this installer. Connect an Ethernet cable, or tether a phone by USB."), |_| {});
+            }
+        }
+    }
+
+    /// Names the adapters that are in the PC and can't be used here, so their ids can be read off a photo.
+    fn unused_adapters(&mut self, ui: &mut Ui, n: &NetState, wifi: bool) -> bool {
+        let mut any = false;
+        for u in crate::report::unused_network(&self.snap.inventory) {
+            // one that already has its own words above is not said twice
+            let id = u.words.split(['[', ']']).nth(1).unwrap_or_default();
+            if u.wifi != wifi || n.wifi.gaps.iter().any(|g| g.chip().contains(id)) {
+                continue;
+            }
+            any = true;
+            let kind = if wifi { "Wi-Fi adapter" } else { "network adapter" };
+            told(ui, Tone::Note, "", &format!("This PC has a {kind} the installer can’t use: {}.", u.words));
+        }
+        any
+    }
+
+    fn report_saved(&mut self, ui: &mut Ui) {
+        match &self.snap.report {
+            ReportSave::Idle => {}
+            ReportSave::Saving => w::waiting(ui, "Saving the hardware report…", "This takes a few seconds."),
+            ReportSave::Saved(name) => {
+                told(ui, Tone::Note, "Hardware report saved.", &format!("It is on the installer’s USB drive: the folder logs, file {name}. To read it, plug the drive into any computer. It has no serial numbers, names or addresses in it."));
+            }
+            ReportSave::Failed(why) => {
+                told(ui, Tone::Warn, "The hardware report couldn’t be saved.", &format!("{why} You can take a photo of “Check this PC” instead."));
             }
         }
     }
@@ -710,6 +755,10 @@ impl App {
     }
 
     fn this_pc(&mut self, ui: &mut Ui) {
+        self.report_saved(ui);
+        if self.looking_only && !self.snap.net.ready() && self.snap.media.is_none() {
+            told(ui, Tone::Note, "", "You are only looking: nothing can be installed without a connection. To install, go back and connect this PC.");
+        }
         let hw = self.snap.hw.clone();
         if hw.running || (!hw.done && hw.error.is_none()) {
             return w::waiting(ui, "Looking at this PC’s parts…", "This takes a few seconds.");
@@ -730,6 +779,8 @@ impl App {
             return;
         }
         let rows: Vec<Row> = hw.items.iter().map(describe).collect();
+        // the chips without full support show their ids on the page, for a photo
+        let ids: Vec<Option<String>> = hw.items.iter().map(|i| (i.status != Support::Supported && !matches!(i.item.as_str(), "cpu" | "ram" | "firmware" | "secure-boot")).then(|| crate::report::id_line(&self.snap.inventory, &i.name)).flatten()).collect();
         let bad = missing(&rows);
         if let Some(warn) = self.wont_start() {
             w::notice(ui, Tone::Warn, "macOS probably won’t start on this PC.", &format!("{} Nothing has been changed so far. If you go on, the drive you choose later is erased.", warn.why), |_| {});
@@ -770,6 +821,9 @@ impl App {
                         w::text(ui, Type::Title, INK, &r.name);
                         if !r.detail.is_empty() {
                             w::text(ui, Type::Small, INK2, &r.detail);
+                        }
+                        if let Some(id) = &ids[k] {
+                            w::text(ui, Type::Small, INK, id);
                         }
                         if !r.technical.is_empty() {
                             let key = format!("part-{k}");

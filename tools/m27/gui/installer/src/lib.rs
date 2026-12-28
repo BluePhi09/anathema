@@ -20,6 +20,7 @@ pub mod model;
 pub mod platform;
 pub mod private;
 pub mod region;
+pub mod report;
 pub mod render;
 pub mod runner;
 pub mod screens;

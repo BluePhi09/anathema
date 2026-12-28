@@ -764,6 +764,13 @@ pub fn save_log(reason: &str, text: &str) -> Result<String, String> {
     Ok(name)
 }
 
+pub fn save_report(text: &str) -> Result<String, String> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let name = crate::model::report_file_name(secs);
+    write_on_stick(&name, text)?;
+    Ok(name)
+}
+
 /// The one file the running installation keeps writing over.
 pub fn save_running_log(text: &str) -> Result<(), String> {
     write_on_stick("install-running.log", text)
@@ -785,6 +792,10 @@ fn write_on_stick(name: &str, text: &str) -> Result<(), String> {
         file.sync_all().map_err(err("the log file"))?;
         fs::rename(&beside, dir.join(name)).map_err(err("the log file"))
     })();
+    // a full drive must not keep a half-written file
+    if result.is_err() {
+        let _ = fs::remove_file(Path::new(STICK_MNT).join("logs/writing.new"));
+    }
     unsafe { libc::sync() };
     let _ = run("umount", &[STICK_MNT]);
     result

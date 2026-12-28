@@ -489,7 +489,9 @@ fn names_networks_and_serial_numbers_are_in_no_log() {
         let copy = st.sim.saved_logs.lock().unwrap().last().unwrap().1.clone();
         // "test" is also a word of our own, in lines from before anybody typed it
         let since = |t: &str| t[t.find("--user [account name]").unwrap()..].to_string();
-        for (what, text) in [("drive", &since(&own)), ("kernel", &kernel), ("copy", &copy), ("screen", &since(&log_text(&st)))] {
+        // the hardware report is written with the saved log and may be posted anywhere
+        let report = st.sim.saved_reports.lock().unwrap().last().unwrap().clone();
+        for (what, text) in [("drive", &since(&own)), ("kernel", &kernel), ("copy", &copy), ("screen", &since(&log_text(&st))), ("hardware report", &report)] {
             for name in [user, full, "Müller", "Lüdenscheidt", "Lovelace", &net.ssid, "S4EVNX0M512345", "4C530001230512117483", PASSWORD] {
                 let found = text.split(|c: char| !c.is_alphanumeric()).any(|w| w == name) || (name.len() > 5 && text.contains(name));
                 assert!(!found, "{name:?} in the log ({what}):\n{}", text.lines().filter(|l| l.contains(name)).collect::<Vec<_>>().join("\n"));
@@ -2508,4 +2510,37 @@ fn after_an_unfinished_installation_start_over_is_what_is_chosen() {
         assert!(matches!(st.app.dialog, Dialog::StartOver(_)), "{:?}", st.app.dialog);
         assert_eq!(st.sim.unfinished_erased.load(Ordering::SeqCst), 0);
     }
+}
+
+/// No network card: the PC can still be checked and its chips read, shown and saved; nothing can be installed from there.
+#[test]
+fn without_a_network_the_chips_are_shown_and_a_report_is_saved() {
+    let mut st = stage("net=none,weak,speed=900");
+    assert!(st.click("Begin"));
+    assert_eq!(st.app.screen, Screen::Network);
+    st.wait("the chips", |s| s.net.phase == NetPhase::Offline && !s.inventory.pci.is_empty()).unwrap();
+    assert!(!says(&st, "No wired network adapter was found"), "one is there");
+    assert!(says(&st, "[10ec:8125]") && says(&st, "[0bda:8812]"), "the adapters are named on the page itself");
+    assert!(st.click("Save a hardware report"));
+    st.wait("the report", |s| matches!(s.report, ReportSave::Saved(_))).unwrap();
+    assert!(says(&st, "Hardware report saved."));
+    let report = st.sim.saved_reports.lock().unwrap().last().unwrap().clone();
+    assert!(report.contains("10ec:8125") && report.contains("14c3:7922") && report.contains("0bda:8812"), "{report}");
+    assert!(st.click("Check this PC"));
+    assert_eq!(st.app.screen, Screen::ThisPc);
+    st.wait("the hardware check", |s| s.hw.done).unwrap();
+    assert!(says(&st, "You are only looking"));
+    st.click("Next");
+    st.settle();
+    assert_eq!(st.app.screen, Screen::ThisPc, "nothing to install with");
+}
+
+#[test]
+fn a_report_that_cannot_be_written_is_said_plainly() {
+    let mut st = stage("net=none,nostick,speed=900");
+    assert!(st.click("Begin"));
+    assert!(st.click("Save a hardware report"));
+    st.wait("the answer", |s| matches!(s.report, ReportSave::Failed(_))).unwrap();
+    assert!(says(&st, "The hardware report couldn’t be saved."));
+    assert!(st.sim.saved_reports.lock().unwrap().is_empty());
 }

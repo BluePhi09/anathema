@@ -619,10 +619,10 @@ pub fn wifi_gaps(fake: &[(u16, u16)]) -> Vec<WifiGap> {
     found.into_iter().filter(|(_, _, _, has_iface)| !has_iface).filter_map(|(v, d, driver, _)| {
         if v != 0x14e4 {
             // any other adapter with a driver but no interface: its firmware did not load
-            return (!driver.is_empty()).then(|| WifiGap::MissingFirmware { chip: format!("{v:04x}:{d:04x}") });
+            return (!driver.is_empty()).then(|| WifiGap::MissingFirmware { chip: format!("[{v:04x}:{d:04x}]") });
         }
         let (name, class) = broadcom(d);
-        let chip = format!("Broadcom {name}");
+        let chip = format!("Broadcom {name} [{v:04x}:{d:04x}]");
         match class {
             Bcm::WlOnly => Some(WifiGap::NoDriver { chip }),
             Bcm::B43 | Bcm::B43Legacy if !b43_fw => Some(WifiGap::NeedsB43Firmware { chip, legacy: class == Bcm::B43Legacy }),
@@ -778,8 +778,8 @@ mod tests {
         // a simulated chip with no driver and no firmware: the two messages the wizard has
         let gaps = wifi_gaps(&[(0x14e4, 0x4315), (0x14e4, 0x43a0)]);
         if !Path::new("/lib/firmware/b43").exists() {
-            assert!(gaps.contains(&WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4312".into(), legacy: false }));
+            assert!(gaps.contains(&WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4312 [14e4:4315]".into(), legacy: false }));
         }
-        assert!(gaps.contains(&WifiGap::NoDriver { chip: "Broadcom BCM4360".into() }));
+        assert!(gaps.contains(&WifiGap::NoDriver { chip: "Broadcom BCM4360 [14e4:43a0]".into() }));
     }
 }

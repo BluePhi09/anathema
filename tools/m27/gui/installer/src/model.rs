@@ -191,6 +191,14 @@ pub enum WifiGap {
     MissingFirmware { chip: String },
 }
 
+impl WifiGap {
+    pub fn chip(&self) -> &str {
+        match self {
+            WifiGap::NeedsB43Firmware { chip, .. } | WifiGap::NoDriver { chip } | WifiGap::MissingFirmware { chip } => chip,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct WifiState {
     pub iface: Option<String>,
@@ -341,6 +349,16 @@ pub enum Support {
     Partial,
     Unsupported,
     Unknown,
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize)]
+pub enum ReportSave {
+    #[default]
+    Idle,
+    Saving,
+    /// the file's name in logs/ on the installer's USB drive
+    Saved(String),
+    Failed(String),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1339,6 +1357,10 @@ pub struct State {
     pub boot_changed: Option<bool>,
     pub net: NetState,
     pub hw: HwCheck,
+    /// the chips in this PC, as last looked at
+    pub inventory: std::sync::Arc<crate::report::Inventory>,
+    /// "Save a hardware report"
+    pub report: ReportSave,
     pub licence: Licence,
     /// there before `licence` is ready, so no page appears after somebody has gone past it
     pub firmware: Vec<FirmwareTerms>,
@@ -1364,7 +1386,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, clock: None, clock_synced: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, start_drive: StartDrive::Unknown, log: Log::default(), events: VecDeque::new(), next_event: 0, firmware: vec![] }
+        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), inventory: Default::default(), report: ReportSave::Idle, licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, clock: None, clock_synced: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, start_drive: StartDrive::Unknown, log: Log::default(), events: VecDeque::new(), next_event: 0, firmware: vec![] }
     }
 }
 
@@ -1441,6 +1463,10 @@ mod size_tests {
 
 /// The file a copy of the log gets on the installer's USB drive: `anathema-20261219-141530-done.log`, in UTC, with why
 /// it was saved (`done`, `stopped`, `poweroff`).
+pub fn report_file_name(unix_secs: u64) -> String {
+    log_file_name(unix_secs, "x").replacen("anathema-", "hardware-", 1).replace("-x.log", ".txt")
+}
+
 pub fn log_file_name(unix_secs: u64, reason: &str) -> String {
     let (days, rest) = ((unix_secs / 86_400) as i64, unix_secs % 86_400);
     // civil date from days since 1970-01-01 (Howard Hinnant's algorithm)

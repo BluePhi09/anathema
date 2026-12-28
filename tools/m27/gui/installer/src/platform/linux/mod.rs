@@ -289,6 +289,16 @@ impl Platform for Linux {
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         target::save_log(reason, text)
     }
+    fn save_report(&self, text: &str) -> Result<String, String> {
+        target::save_report(text)
+    }
+    fn inventory(&self) -> crate::report::Inventory {
+        let mut inv = crate::report::collect(std::path::Path::new("/"), &kernel_log());
+        for &(vendor, device) in &self.fake_pci {
+            inv.pci.push(crate::report::Pci { slot: "pretended".into(), vendor, device, class: 0x028000, ..Default::default() });
+        }
+        inv
+    }
     fn scratch_used(&self, _target: &Target) -> u64 {
         target::scratch_used()
     }
@@ -408,4 +418,12 @@ impl Platform for Linux {
             "thermal_zones": sensors::zones(),
         })
     }
+}
+
+/// The kernel's message buffer, all of it that is still there.
+fn kernel_log() -> String {
+    let mut buf = vec![0u8; 1 << 19];
+    // SYSLOG_ACTION_READ_ALL
+    let n = unsafe { libc::klogctl(3, buf.as_mut_ptr().cast(), buf.len() as libc::c_int) };
+    String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned()
 }
