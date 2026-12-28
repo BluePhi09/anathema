@@ -11,6 +11,7 @@
 #                                                          (crates/anathema-flash, download.rs `image_name`)
 #   ...-x86_64.img.zip                                     the same image for other USB writers
 #   ...-licenses.tar[.zst]                                 licences and sources, published next to the image
+#   AnxWiFi80211-X.Y.Z.zip                                 the Wi-Fi driver alone, for `anathema-driver try` on older installs
 set -euo pipefail
 
 die() { echo "add-image: $*" >&2; exit 1; }
@@ -20,12 +21,13 @@ tag=$1; shift
 repo=${ANATHEMA_REPO:-summythq/anathema}
 [[ $tag =~ ^installer-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "$tag is not an installer-vX.Y.Z tag"
 stem=anathema-online-installer-${BASH_REMATCH[1]}
+wifi=AnxWiFi80211-${BASH_REMATCH[1]}.zip
 crates=$(cd -- "$(dirname -- "$0")/../.." && pwd)/THIRD_PARTY_CRATES.txt
 # everything is checked before the release is touched
 for file in "$@"; do
     name=$(basename "$file")
     case $name in
-        "$stem-x86_64.img.zst" | "$stem-x86_64.img.zip" | "$stem-licenses.tar" | "$stem-licenses.tar.zst") ;;
+        "$stem-x86_64.img.zst" | "$stem-x86_64.img.zip" | "$stem-licenses.tar" | "$stem-licenses.tar.zst" | "$wifi") ;;
         *) die "$name is not a file of $tag (the names are at the top of this script)" ;;
     esac
     [ -f "$file" ] || die "no file $file"
