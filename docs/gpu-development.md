@@ -44,8 +44,9 @@ make in a running guest with `tools/m27/metal/fixtures/regen.sh`.
 ## Build
 
 You need a Linux PC with about 100 GB free, git, curl, rustup, clang, lld and LLVM (23.1 for the Metal layer), ninja, cmake,
-pkg-config, glslc, glslangValidator, the SPIR-V tools, bubblewrap, and Python 3.12 or newer. `WORK` is where downloads and
-builds go. Don't put it in `/tmp`.
+pkg-config, glslc, glslangValidator, the SPIR-V tools, bubblewrap, and Python 3.12 or newer. The installer image also needs gcc,
+make, patch, perl, bc, cpio, rsync, unzip, zstd, mtools and squashfs-tools. The scripts look for their programs first and name
+those that are missing. `WORK` is where downloads and builds go. Don't put it in `/tmp`.
 
 ```sh
 git clone --recurse-submodules https://github.com/summythq/anathema
@@ -75,12 +76,12 @@ All parts at once, into an empty folder (hours on a small PC, the next run is sh
 
 ```sh
 cargo build --locked --release -p anathema-kc --bin anathema-kextld
-tools/release/parts.sh "$PWD/../parts"
+NVC_SPEED=warn tools/release/parts.sh "$PWD/../parts"
 ```
 
-NVClean's build also runs `clientcheck`, which measures times. On a very busy PC it can fail although nothing is wrong: start the build
-again when the PC has less to do. After a build that stopped, delete the `parts` folder first; downloads and finished drivers in `WORK`
-are used again.
+NVClean's build also runs `clientcheck`, which measures times. `NVC_SPEED=warn` makes a time that is too long a warning, because a busy
+PC is slow without anything being wrong. For parts you give to others use `NVC_SPEED=strict`, on a PC with little else to do. After a
+build that stopped, delete the `parts` folder first; downloads and finished drivers in `WORK` are used again.
 
 Or one part at a time:
 
@@ -122,9 +123,13 @@ The last line should say `FAIL 0`. The name of lavapipe's file differs between d
 ## Test in QEMU, without a card of its own
 
 Make an installer image with your parts. `Anathema.app` comes from the newest image on the
-[releases page](https://github.com/summythq/anathema/releases):
+[releases page](https://github.com/summythq/anathema/releases). Download the `.img.zst` file and `SHA256SUMS`, then check and unpack it
+(`VERSION` stands for the number in its name). `sha256sum` should say `OK`; its warning about one line is only the version number in that file.
 
 ```sh
+rustup target add x86_64-unknown-linux-musl x86_64-unknown-uefi
+sha256sum --ignore-missing -c SHA256SUMS
+zstd -d anathema-online-installer-VERSION-x86_64.img.zst
 tools/release/bundle-from-image.py anathema-online-installer-VERSION-x86_64.img "$WORK/bundle.tar.gz"
 mkdir -p "$WORK/image"
 tools/m27/gui/image/build.sh "$WORK/image" --bundle "$WORK/bundle.tar.gz" --parts "$PWD/../parts" --dev-rt
