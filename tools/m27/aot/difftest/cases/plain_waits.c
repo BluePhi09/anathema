@@ -1,6 +1,6 @@
 // difftest: flags=-O1
 // Memory another thread changes, read with plain loads: two reads of one address are two loads, and a loop that waits
-// for a flag ends (hub 2647; Cranelift made one load of them, and the loop waited for ever). LIMIT ends a loop that hangs.
+// for a flag ends (Cranelift made one load of them, and the loop waited for ever). LIMIT ends a loop that hangs.
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>

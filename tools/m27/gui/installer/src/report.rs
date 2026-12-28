@@ -289,7 +289,7 @@ pub fn unused_network(inv: &Inventory) -> Vec<Unused> {
 mod tests {
     use super::*;
 
-    const SECRETS: [&str; 9] = ["PF2XSERIAL", "4c4c4544-0042-3510-8058-b4c04f4a5a32", "a4:bb:6d:12:34:56", "HomeNet-of-Jane", "192.168.7.23", "fe80::a6bb:6dff:fe12:3456", "S4EWNX0M123456", "janedoe", "Janes Backup"];
+    const SECRETS: [&str; 9] = ["PF2XSERIAL", "01234567-89ab-cdef-0123-456789abcdef", "a4:bb:6d:12:34:56", "HomeNet-of-Jane", "192.168.7.23", "fe80::a6bb:6dff:fe12:3456", "S4EWNX0M123456", "janedoe", "Janes Backup"];
 
     fn put(root: &Path, file: &str, text: &str) {
         let p = root.join(file);
