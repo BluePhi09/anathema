@@ -13,7 +13,8 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 W=${WORK:-$HOME/m27}
 [ -z "$(ls -A "$out")" ] || { echo "parts.sh: $out is not empty" >&2; exit 1; }
 [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] || { echo "parts.sh: the checkout has changes" >&2; exit 1; }
-bash "$repo/tools/m27/kext/build-all.sh" "$out/assets"
+# NVC_SPEED=strict: in a newcomer's build the speed limits of NVClean's test only warn; what we hand on has to keep them (needs a computer without much other work)
+NVC_SPEED=${NVC_SPEED:-strict} bash "$repo/tools/m27/kext/build-all.sh" "$out/assets"
 mkdir -p "$out/logs" && mv "$out/assets"/*.log "$out/logs/"
 bash "$repo/tools/m27/metal/assets.sh" "$out/assets"
 bash "$repo/tools/m27/kext/NVClean/tools/nvk/build.sh" "$W/nvk"
