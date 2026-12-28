@@ -2,7 +2,7 @@
 # Builds the installer's boot image: one EFI program for PXE and USB, the firmware pack, and a USB stick image.
 #
 #   build.sh WORK --bundle anathema-beta1-linux-x86_64.tar.gz [--libcxx DIR] [--cmdline "..."] [--dev-rt]
-#            [--metal DIR | --no-metal]
+#            [--metal DIR | --no-metal] [--parts DIR]
 #
 # WORK is a scratch folder (about 15 GB; not /tmp). Everything fetched is pinned by hash: Buildroot by this
 # script, every package by Buildroot. The bundle is the Linux core bundle of a release: the loader, the kexts and
@@ -13,12 +13,15 @@
 # The Metal layer (AnathemaMetal.bundle and anathema-vulkan-macos-x86_64.tar.gz, about 35 MB) comes from the
 # bundle's assets, or from --metal DIR (tools/m27/metal/assets.sh DIR builds both on Linux); the core puts it into
 # every system it installs. --no-metal makes an image whose systems get no Metal.
+# --parts DIR is the folder tools/release/parts.sh made: the kexts, the Metal layer and the graphics drivers come from there
+# and the loader from this checkout, so that only Anathema.app is still the bundle's. Without a bundle of your own, take one
+# out of a published image: tools/release/bundle-from-image.py.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)
 work=$(realpath "${1:?usage: build.sh WORK --bundle BUNDLE.tar.gz}")
 shift
-bundle= libcxx= cmdline= devrt= metal= nometal=
+bundle= libcxx= cmdline= devrt= metal= nometal= parts=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--bundle) bundle=$(realpath "$2"); shift 2 ;;
@@ -27,10 +30,13 @@ while [ $# -gt 0 ]; do
 	--dev-rt) devrt=1; shift ;;
 	--metal) metal=$(realpath "$2"); shift 2 ;;
 	--no-metal) nometal=1; shift ;;
+	--parts) parts=$(realpath "$2"); shift 2 ;;
 	*) echo "build.sh: unknown option $1" >&2; exit 2 ;;
 	esac
 done
 [ -f "$bundle" ] || { echo "build.sh: --bundle names the Linux core bundle of a release" >&2; exit 2; }
+[ -z "$parts" ] || [ -f "$parts/commit" ] || { echo "build.sh: --parts names a folder made by tools/release/parts.sh" >&2; exit 2; }
+[ -z "$parts" ] || [ -n "$metal" ] || metal=$parts/assets
 jobs=${JOBS:-8}
 BR_VERSION=2026.11
 BR_SHA256=55ca95e9c864403ebd87e346110a68d8c079644e9922cd886872674e4797d616
@@ -83,7 +89,13 @@ tar -xzf "$bundle" -C "$stage/bundle" --strip-components=1
 assets=$stage/ours/opt/anathema/assets
 mkdir -p "$assets"
 for f in BOOTX64.EFI Anathema.app; do cp -a "$stage/bundle/assets/$f" "$assets/"; done
-cp -a "$stage/bundle"/assets/*.kext "$assets/"
+if [ -n "$parts" ]; then
+	CARGO_TARGET_DIR=$work/target-loader "$repo/tools/build-loader.sh" -j"$jobs" --locked
+	cp "$work/target-loader/x86_64-unknown-uefi/release/anathema-xboot.efi" "$assets/BOOTX64.EFI"
+	cp -a "$parts"/assets/*.kext "$assets/"
+else
+	cp -a "$stage/bundle"/assets/*.kext "$assets/"
+fi
 # the Vulkan drivers of NVClean, AnathemaHSW and AnathemaRadeon (payload.rs GPU_NVK, GPU_HASVK, GPU_RADV), checked with the kexts below
 for f in anathema-nvk-macos-x86_64.tar.gz anathema-hasvk-macos-x86_64.tar.gz anathema-radv-macos-x86_64.tar.gz; do
 	for d in "$metal" "$stage/bundle/assets"; do
