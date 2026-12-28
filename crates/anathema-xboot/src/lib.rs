@@ -6,6 +6,7 @@ pub mod acpi;
 pub mod added;
 pub mod boot_data;
 pub mod builtin;
+pub mod clock;
 #[cfg(target_arch = "x86_64")]
 pub mod commpage;
 pub mod dt;

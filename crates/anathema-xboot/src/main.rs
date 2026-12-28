@@ -29,11 +29,12 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
-        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, cr4_without_cet, x2apic_msr, write_amfi_standin, tsc_hz_by_hypervisor,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, cr4_without_cet, x2apic_msr, write_amfi_standin, tsc_hz_by_hypervisor,
         amfi_pairing, sandbox_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_serial_log, with_vm_lock_timeout, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
     };
+    use anathema_xboot::clock;
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_identity, usb_map_node};
     use anathema_xboot::fwcfg;
     use anathema_xboot::fwvars;
@@ -251,13 +252,25 @@ mod uefi_app {
         }
     }
 
-    /// The ACPI power management timer (3.579545 MHz on every PC), None without one.
-    fn acpi_pm_timer() -> Option<u32> {
-        let port = u32::from_le_bytes(acpi_find(b"FACP")?.get(76..80)?.try_into().ok()?);
-        let port = u16::try_from(port).ok().filter(|&p| p != 0)?;
-        let v: u32;
-        unsafe { core::arch::asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack)) };
-        Some(v)
+    /// What the clock is measured with here: the counter, the port of the ACPI PM timer, the firmware's wait.
+    struct PcTimers(Option<u16>);
+
+    impl clock::Timers for PcTimers {
+        fn tsc(&mut self) -> u64 {
+            // the fence: not before the timer's port has answered
+            unsafe {
+                core::arch::x86_64::_mm_lfence();
+                core::arch::x86_64::_rdtsc()
+            }
+        }
+        fn pm(&mut self) -> Option<u32> {
+            let v: u32;
+            unsafe { core::arch::asm!("in eax, dx", out("eax") v, in("dx") self.0?, options(nomem, nostack)) };
+            Some(v)
+        }
+        fn stall(&mut self, us: u64) {
+            boot::stall(core::time::Duration::from_micros(us));
+        }
     }
 
     // every table the XSDT lists
@@ -555,17 +568,21 @@ mod uefi_app {
             (read(lvt) & !(1 << 12), read(dcr), read(icr), read(ccr)); // bit 12: delivery status, read only
         write(lvt, (old_lvt | 1 << 16) & !(3 << 17));
         write(dcr, 0xb);
-        write(icr, u32::MAX);
-        let t0 = core::arch::x86_64::_rdtsc();
-        while core::arch::x86_64::_rdtsc() - t0 < tsc_hz / 100 {}
-        let left = read(ccr);
-        let t1 = core::arch::x86_64::_rdtsc();
+        // a pause between reading the one counter and the other makes a look wrong: two have to agree
+        let mut looks: Vec<u64> = Vec::new();
+        while looks.len() < 9 && clock::largest_group(&looks).is_none_or(|g| g.1 < 2) {
+            write(icr, u32::MAX);
+            let t0 = core::arch::x86_64::_rdtsc();
+            while core::arch::x86_64::_rdtsc() - t0 < tsc_hz / 100 {}
+            let left = read(ccr);
+            let t1 = core::arch::x86_64::_rdtsc();
+            looks.push((u32::MAX - left) as u64 * tsc_hz / (t1 - t0));
+        }
         write(dcr, old_dcr);
         write(lvt, old_lvt);
         // periodic mode reloads from the initial count, one-shot goes on with what was left
         write(icr, if old_lvt >> 17 & 3 == 1 { old_icr } else { old_ccr });
-        let counted = (u32::MAX - left) as u64;
-        (counted > 0).then(|| counted * tsc_hz / (t1 - t0))
+        clock::largest_group(&looks).map(|g| g.0).filter(|&hz| hz > 0)
     }
 
     struct EspDir<'a> {
@@ -2536,12 +2553,29 @@ mod uefi_app {
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
-        let (pm0, t_tsc0) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
-        boot::stall(core::time::Duration::from_micros(100_000));
-        let (pm1, t_tsc1) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
-        // some firmware stalls for too long (0.2 % on a Lenovo 83JN), and macOS's clock would be slow by as much
-        let tsc_100ms = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1).unwrap_or(t_tsc1 - t_tsc0);
-        println!("tsc: {} ticks in 100 ms, {} in the firmware's", tsc_100ms, t_tsc1 - t_tsc0);
+        let cpuid = |leaf| {
+            let there = leaf <= core::arch::x86_64::__cpuid(0).eax;
+            there.then(|| core::arch::x86_64::__cpuid_count(leaf, 0)).map_or((0, 0, 0), |l| (l.eax, l.ebx, l.ecx))
+        };
+        let hypervisor = core::arch::x86_64::__cpuid(1).ecx >> 31 == 1;
+        let speed = clock::measure(
+            &mut PcTimers(acpi_find(b"FACP").and_then(clock::pm_timer_port)),
+            clock::stated(hypervisor, cpuid(0x15), cpuid(0x16).0),
+        );
+        // COM1 as well: the only line that shows a wrong measurement after the fact
+        let line = alloc::format!(
+            "tsc: {} kHz by {}, {} of {} looks agree, {} kHz by the firmware's wait",
+            speed.ticks / 100,
+            match speed.by {
+                clock::By::PmTimer => "the pm timer",
+                clock::By::Cpuid => "cpuid",
+                clock::By::Stall => "the firmware's wait alone",
+            },
+            speed.agreed, speed.windows, speed.stall / 100
+        );
+        println!("{}", line);
+        com1(&alloc::format!("anathema-xboot: {}\n", line));
+        let tsc_100ms = speed.ticks;
         let hv_leaf = |leaf| core::arch::x86_64::__cpuid(leaf).eax;
         let tsc_100ms = match tsc_hz_by_hypervisor(core::arch::x86_64::__cpuid(1).ecx, hv_leaf(0x4000_0000), hv_leaf(0x4000_0010)) {
             Some(hz) => {
@@ -2887,7 +2921,7 @@ mod uefi_app {
                 .collect();
             let boot_apic = core::arch::x86_64::__cpuid(1).ebx >> 24;
             let made = match at[..] {
-                [Some(a), Some(b)] => tsc::build(pa, [a, b], (t_tsc1 - t_tsc0) * 20, boot_apic, KBASE + LOG_AREA_PA + HDR_TSC),
+                [Some(a), Some(b)] => tsc::build(pa, [a, b], tsc_100ms * 20, boot_apic, KBASE + LOG_AREA_PA + HDR_TSC),
                 _ => None,
             };
             match made {
@@ -3521,7 +3555,7 @@ mod uefi_app {
                 xhcis = xhci::Xhcis::default();
             }
             let t1 = unsafe { core::arch::x86_64::_rdtsc() };
-            let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
+            let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_100ms / 100));
             note(&line);
         } else {
             println!("usb handoff: no MCFG, skipped");
@@ -3673,7 +3707,8 @@ mod uefi_app {
         probe(1);
         // before the kernel gets the memory the firmware's usb drivers used (xhci.rs, stop_and_reset)
         for &base in xhcis.bases() {
-            let ticks_per_us = tsc_ratio.max(1) as u64 * 100;
+            // not from tsc_ratio: that counts in steps of the apic timer's speed, 1 GHz in QEMU
+            let ticks_per_us = tsc_100ms / 100_000;
             let state = unsafe {
                 xhci::stop_and_reset_at(base, &|us| {
                     let t0 = core::arch::x86_64::_rdtsc();
