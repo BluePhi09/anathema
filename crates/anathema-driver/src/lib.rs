@@ -11,6 +11,7 @@ pub mod boot;
 pub mod cli;
 pub mod engine;
 pub mod files;
+pub mod login;
 #[cfg(target_os = "macos")]
 pub mod mac;
 #[cfg(unix)]

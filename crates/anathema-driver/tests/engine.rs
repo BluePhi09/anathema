@@ -750,6 +750,116 @@ fn archives() {
     assert!(f.write(&temp_dir("twice").join("x")).is_err());
 }
 
+const RE: &str = "net.summyt.anathema.re";
+
+/// A system whose own driver is 1.0, on which somebody added and kept a kit's 1.1 of it, and `both`: one of somebody else's.
+fn with_kit(tag: &str, both: bool) -> Sys {
+    let s = system(tag);
+    put_file(s.img(), USUAL, &make_parts(&s.d, "1.0"));
+    s.restart(false);
+    let kit = kext(&s.d.join("kit"), "AnathemaRE", RE, "1.1", "__ZN4Ours10gMetaClassE", vec![1; 0x200], "_kernel_fn");
+    let mut add = vec![(kit, RE)];
+    if both {
+        add.push((s.mine("1.0"), "org.example.mine"));
+    }
+    for (k, id) in add {
+        assert_eq!(s.try_it(&k)["ok"], true);
+        s.restart(false);
+        assert!(s.e.keep(&ADMIN, id, &pw(), &mut |_| {}).is_ok());
+    }
+    assert_eq!(s.restart(false), Some(added::Kind::Kept));
+    s
+}
+
+fn update_to(s: &Sys, builtin: &str) {
+    put_file(s.img(), USUAL, &make_parts(&s.d, builtin));
+}
+
+fn on_drive(s: &Sys) -> Value {
+    serde_json::from_slice(&fs::read(s.d.join("Drivers/store.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn an_update_with_the_same_or_a_newer_driver_sets_the_kept_one_aside() {
+    for builtin in ["1.1", "1.2"] {
+        let s = with_kit(&format!("aside-{builtin}"), true);
+        update_to(&s, builtin);
+        assert_eq!(s.restart(false), None);
+        let st = s.state();
+        assert_eq!((s.states(), st["notice"]["code"].clone()), (vec!["1.1 set-aside false".to_string(), "1.0 kept false".to_string()], json!("set-aside")), "{builtin}");
+        // the one of somebody else's is joined again, without ours
+        assert_eq!(s.restart(false), Some(added::Kind::Kept));
+        assert_eq!(s.states(), ["1.1 set-aside false", "1.0 kept true"]);
+        // a driver manager that somebody rolls back to reads a kept driver
+        let d = &on_drive(&s)["drivers"][0];
+        assert_eq!((d["state"].clone(), d["aside"].clone()), (json!("kept"), json!(true)));
+        assert_eq!(fs::read_dir(s.d.join("Drivers/added")).unwrap().count(), 2);
+        // and it can be brought back, until removed
+        let r = line(s.e.keep(&ADMIN, "AnathemaRE", &pw(), &mut |_| {}));
+        assert!(r["ok"] == true && r["state"]["restart_needed"] == true, "{r}");
+        assert_eq!(s.restart(false), Some(added::Kind::Kept));
+        assert_eq!(s.states(), ["1.1 kept true", "1.0 kept true"]);
+        assert!(on_drive(&s)["drivers"][0].get("aside").is_none());
+    }
+}
+
+#[test]
+fn a_kept_driver_newer_than_the_systems_stays() {
+    let s = with_kit("newer", true);
+    update_to(&s, "1.0.5");
+    assert_eq!(s.restart(false), None);
+    assert_eq!(s.state()["notice"]["code"], "rejoined");
+    assert_eq!(s.restart(false), Some(added::Kind::Kept));
+    assert_eq!(s.states(), ["1.1 kept true", "1.0 kept true"]);
+}
+
+/// Interrupted anywhere in the first start after the update, the next start ends at the same place.
+#[test]
+fn setting_aside_cut_short_is_done_again() {
+    let s = with_kit("aside-cut", false);
+    update_to(&s, "1.2");
+    let store = s.d.join("Drivers/store.json");
+    let (before, esp, session) = (fs::read(&store).unwrap(), fs::read(s.img()).unwrap(), s.e.world.session.load(SeqCst));
+    let args = s.e.world.args.lock().unwrap().clone();
+    let back = || {
+        fs::write(&store, &before).unwrap();
+        fs::write(s.img(), &esp).unwrap();
+        s.e.world.session.store(session, SeqCst);
+        *s.e.world.args.lock().unwrap() = args.clone();
+    };
+    s.restart(false);
+    let all = i64::MAX - s.power.load(SeqCst);
+    for n in 0..=all.min(40) {
+        back();
+        s.fall(true);
+        s.power.store(n, SeqCst);
+        let _ = s.e.new_start();
+        s.fall(false);
+        assert_eq!(s.states(), ["1.1 set-aside false"], "cut after {n} of {all} writes");
+    }
+    // the boot partition was written, the memory not yet
+    back();
+    s.restart(false);
+    fs::write(&store, &before).unwrap();
+    s.restart(false);
+    assert_eq!(s.states(), ["1.1 set-aside false"]);
+}
+
+/// Back on the older system, its driver manager doesn't know "aside": it sees a kept driver without a record.
+#[test]
+fn after_a_rollback_the_set_aside_driver_is_kept_again() {
+    let s = with_kit("aside-back", true);
+    update_to(&s, "1.2");
+    s.restart(false);
+    let mut old = on_drive(&s);
+    old["drivers"][0].as_object_mut().unwrap().remove("aside");
+    fs::write(s.d.join("Drivers/store.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+    update_to(&s, "1.0");
+    assert_eq!(s.restart(false), None);
+    assert_eq!(s.restart(false), Some(added::Kind::Kept));
+    assert_eq!(s.states(), ["1.1 kept true", "1.0 kept true"]);
+}
+
 /// launchd gives 5 s: a shutdown doesn't wait for the look at this start, which reads for up to a minute.
 #[test]
 fn a_shutdown_during_the_look_at_a_start() {
@@ -824,4 +934,49 @@ fn short_starts_are_no_sudden_ends() {
         s.e.good_start().unwrap();
         assert_eq!(s.states(), ["1.0 kept true"]);
     }
+}
+
+/// Of two kept drivers one is removed: it is gone with the next start, and doesn't come back into the list.
+#[test]
+fn removing_one_of_two_kept_drivers() {
+    let s = with_kit("one-of-two", true);
+    let store = s.d.join("Drivers/store.json");
+    let (before, esp) = (fs::read(&store).unwrap(), fs::read(s.img()).unwrap());
+    let r = line(s.e.remove(&ADMIN, "AnathemaRE", &pw(), &mut |_| {}));
+    assert!(r["ok"] == true && r["state"]["restart_needed"] == true, "{r}");
+    assert_eq!(s.states(), ["1.1 removing true", "1.0 kept true"]);
+    for _ in 0..2 {
+        assert_eq!(s.restart(false), Some(added::Kind::Kept));
+        assert_eq!(s.states(), ["1.0 kept true"]);
+    }
+    // cut short before the boot partition was written: the driver still runs, and the list says so
+    let mut cut: Value = serde_json::from_slice(&before).unwrap();
+    let kept = cut["kept"].clone();
+    cut["drivers"][0]["state"] = json!("removing");
+    cut["drivers"][0]["removed_from"] = kept;
+    fs::write(&store, serde_json::to_vec(&cut).unwrap()).unwrap();
+    fs::write(s.img(), &esp).unwrap();
+    assert_eq!(s.restart(false), Some(added::Kind::Kept));
+    assert_eq!(s.states(), ["1.1 kept true", "1.0 kept true"]);
+    // and it can be removed after all
+    assert_eq!(line(s.e.remove(&ADMIN, "AnathemaRE", &pw(), &mut |_| {}))["ok"], true);
+    s.restart(false);
+    assert_eq!(s.states(), ["1.0 kept true"]);
+}
+
+/// Two kits are set aside by one update: the notice names both.
+#[test]
+fn a_notice_names_every_driver_set_aside() {
+    let s = with_kit("aside-two", false);
+    let kit = kext(&s.d.join("kit2"), "AnathemaNew", NEW, "1.0", "__ZN3New10gMetaClassE", vec![4; 0x200], "_kernel_fn");
+    assert_eq!(s.try_it(&kit)["ok"], true);
+    s.restart(false);
+    assert!(s.e.keep(&ADMIN, NEW, &pw(), &mut |_| {}).is_ok());
+    s.restart(false);
+    put_file(s.img(), USUAL, &collections(&s.d, "1.2", &[NEW.into()]).0);
+    s.restart(false);
+    let st = s.state();
+    assert_eq!(s.states(), ["1.1 set-aside false", "1.0 set-aside false"]);
+    assert_eq!((st["notice"]["name"].clone(), st["notice"]["more"].clone()), (json!("AnathemaRE"), json!(["AnathemaNew"])));
+    assert_eq!(anathema_driver::words::window(&st).unwrap().0, "Drivers AnathemaRE and AnathemaNew");
 }

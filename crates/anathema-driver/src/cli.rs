@@ -282,10 +282,12 @@ pub fn run(args: Vec<String>) -> i32 {
                 let head = json!({"v": 1, "do": what, "id": d.as_ref().map(|d| d["id"].clone()).unwrap_or((*n).into())});
                 let state = d.as_ref().and_then(|d| d["state"].as_str()).unwrap_or("");
                 // nothing to ask a password for: the service refuses it, or it only clears a line of the list
-                let free = if *what == "keep" { state != "on-trial" } else { !["on-trial", "kept"].contains(&state) };
+                let free = if *what == "keep" { !["on-trial", "set-aside"].contains(&state) } else { !["on-trial", "kept"].contains(&state) };
                 let v = if free { end(talk(socket, &head, None, !as_json))? } else { locked(head)? };
                 if as_json {
                     println!("{v}");
+                } else if *what == "keep" && state == "set-aside" {
+                    println!("Kept. This driver is used after the next restart, instead of the one that comes with Anathema.");
                 } else if *what == "keep" {
                     println!("Kept. This driver is now used at every start. To take it out again: anathema-driver remove {}", words::quoted(n));
                 } else if v["state"]["restart_needed"] == true || state == "on-trial" {

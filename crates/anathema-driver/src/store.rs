@@ -8,6 +8,8 @@ pub const ON_TRIAL: &str = "on-trial";
 pub const TRIAL_OVER: &str = "trial-over";
 pub const TRIAL_FAILED: &str = "trial-failed";
 pub const KEPT: &str = "kept";
+/// Was kept, but this Anathema brings the same driver as new or newer. Its files stay, "keep" brings it back.
+pub const SET_ASIDE: &str = "set-aside";
 pub const OFF_UPDATE: &str = "off-after-update";
 pub const OFF_BAD: &str = "off-bad-starts";
 pub const REMOVING: &str = "removing";
@@ -27,12 +29,19 @@ pub struct Driver {
     pub copyright: Option<String>,
     /// ids of the drivers of the system it takes the place of
     pub replaces: Vec<String>,
+    /// Only on the drive: a set aside driver is written as kept with this, so the driver manager of an Anathema that
+    /// somebody rolls back to, which doesn't know it, takes the driver into its collection again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
     /// ids of the drivers for the same device, ours and those kept already: they stay, and get the device if this one doesn't take it
     pub instead_of: Vec<String>,
     pub state: String,
     pub reason: Option<String>,
     pub since: String,
     pub running: bool,
+    /// sha256 of the collection that still had it when "remove" began. Is it the one of the boot partition, "remove" got no further.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -43,6 +52,9 @@ pub struct Notice {
     pub code: String,
     pub id: String,
     pub name: String,
+    /// names of the others the same happened to at this start
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
     pub since: String,
 }
 
@@ -93,9 +105,12 @@ pub struct Todo {
 }
 
 impl Store {
-    pub fn say(&mut self, code: &str, d: &Driver, now: &str) {
+    /// One notice about all of `about`: only the newest one is shown.
+    pub fn say(&mut self, code: &str, about: &[Driver], now: &str) {
+        let Some((d, more)) = about.split_first() else { return };
         self.notices += 1;
-        self.notice = Some(Notice { n: self.notices, code: code.into(), id: d.id.clone(), name: d.name.clone(), since: now.into() });
+        let more = more.iter().map(|d| d.name.clone()).collect();
+        self.notice = Some(Notice { n: self.notices, code: code.into(), id: d.id.clone(), name: d.name.clone(), more, since: now.into() });
         self.notice_session = self.session.clone();
     }
 
@@ -137,10 +152,11 @@ impl Store {
             kept_runs = with(Kind::Kept, &self.kept);
         }
         // the same for "remove": the record still names the collection with it
-        let undone = self.kept.is_some() && s.kept.as_ref().map(|r| &r.sha256) == self.kept.as_ref();
+        let now_has = s.kept.as_ref().map(|r| &r.sha256);
         self.drivers.retain_mut(|d| {
             d.running = false;
-            if d.state == REMOVING && undone && kept_runs {
+            let from = d.removed_from.take();
+            if d.state == REMOVING && kept_runs && from.is_some() && from.as_ref() == now_has {
                 d.state = KEPT.into();
             }
             d.state != REMOVING
@@ -207,10 +223,30 @@ impl Store {
         if todo.kept_off {
             self.kept = None;
         }
-        for (code, d) in news {
-            self.say(code, &d, s.now);
+        for same in news.chunk_by(|a, b| a.0 == b.0) {
+            let about: Vec<Driver> = same.iter().map(|(_, d)| d.clone()).collect();
+            self.say(same[0].0, &about, s.now);
         }
         todo
+    }
+
+    pub fn from_disk(bytes: &[u8]) -> Option<Store> {
+        let mut s: Store = serde_json::from_slice(bytes).ok()?;
+        for d in s.drivers.iter_mut() {
+            if std::mem::take(&mut d.aside) && d.state == KEPT {
+                d.state = SET_ASIDE.into();
+            }
+        }
+        Some(s)
+    }
+
+    pub fn to_disk(&self) -> serde_json::Result<Vec<u8>> {
+        let mut s = self.clone();
+        for d in s.drivers.iter_mut().filter(|d| d.state == SET_ASIDE) {
+            d.state = KEPT.into();
+            d.aside = true;
+        }
+        serde_json::to_vec_pretty(&s)
     }
 
     /// All kept drivers are out.
