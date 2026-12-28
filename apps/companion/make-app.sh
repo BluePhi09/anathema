@@ -67,11 +67,9 @@ printf '{"installer":"%s","core":"%s","assets":"%s","loader":"%s"}\n' \
   "$VERSION" "$(read_version core.version)" "$(read_version assets.version)" "$(read_version loader.version)" \
   > "$APP/Contents/Resources/bundle.json"
 
-# The icon: the mark from the shared art, drawn by the installer app's script, so there is one source.
-ICONSET="$SCRATCH/AppIcon.iconset"
-rm -rf "$ICONSET"
-python3 ../../installers/macos/make-icon.py "$ICONSET"
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+# The licences: ours, and those of what is built into the helper and the driver manager.
+cp ../../LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp ../../THIRD_PARTY_CRATES.txt "$APP/Contents/Resources/THIRD_PARTY.txt"
 
 # Ad hoc signature: enough to run locally. Release signing comes later.
 if [ "$WITH_HELPER" = 1 ]; then codesign --force --sign - "$APP/Contents/MacOS/anathema-update-helper" "$APP/Contents/MacOS/anathema-driver"; fi

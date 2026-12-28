@@ -1,0 +1,57 @@
+import AnathemaEngine
+import Foundation
+import Testing
+
+/// What the Drivers page says on a PC that can't add drivers.
+@Suite struct DriverPageTests {
+    private func source(_ service: DriverService) -> RealSource {
+        let real = RealSource(defaults: UserDefaults(suiteName: "page-\(UUID().uuidString)")!, drivers: service) { _, _ in UpdateAnswer() }
+        real.driversOffered = true      // the page is switched off until it is offered
+        return real
+    }
+
+    /// Installing over an installation erases it, so nothing may say that files stay, and no number may go out of date.
+    @Test func noSentenceSendsAnybodyIntoLosingTheirFiles() {
+        for code in ["no-parts", "parts-other", "no-boot-partition", "anything-else"] {
+            let said = DriverTrouble.sentence(code)
+            #expect(!said.contains("files stay") && !said.contains("0.1") && !said.contains("system update"), "\(said)")
+        }
+        #expect(DriverTrouble.sentence("no-parts").contains("erases"))
+    }
+
+    @Test func aPCWithoutTheServiceIsToldSo() {
+        let model = PCModel(source: source(DriverService(socketPath: "/nowhere", stateFile: URL(filePath: "/nowhere/state.json"))))
+        (model.source as! RealSource).readDrivers(model)
+        #expect(model.facts.noDriverService && !model.can(.addDrivers))
+        model.look(at: URL(filePath: "/tmp/Something.kext"))
+        #expect(model.notAdded?.why == "This PC can't add drivers.")
+    }
+
+    /// A state file that isn't there yet says nothing about the installation. The service is asked instead.
+    @Test func withoutAStateFileNothingIsGuessed() async throws {
+        let path = "/tmp/anathema-page-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd); unlink(path) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+        _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        listen(fd, 1)
+        let answer = Data(#"{"v":1,"ok":true,"state":{"v":1,"ready":false,"why_not":"no-boot-partition","restart_needed":false,"drivers":[],"notice":null}}"#.utf8) + Data([0x0A])
+        Thread.detachNewThread {
+            let client = accept(fd, nil, nil)
+            guard client >= 0 else { return }
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            _ = recv(client, &chunk, chunk.count, 0)
+            _ = answer.withUnsafeBytes { send(client, $0.baseAddress, $0.count, 0) }
+            close(client)
+        }
+        let real = source(DriverService(socketPath: path, stateFile: URL(filePath: "/nowhere/state.json")))
+        real.getList = { throw URLError(.notConnectedToInternet) }
+        let model = PCModel(source: real)
+        real.readDrivers(model)
+        #expect(model.facts.driversNotReady == nil, "not known yet")
+        await real.openDrivers(model, again: false)
+        #expect(model.facts.driversNotReady == DriverTrouble.sentence("no-boot-partition"))
+    }
+}

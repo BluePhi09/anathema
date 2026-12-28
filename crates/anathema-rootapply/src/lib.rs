@@ -82,7 +82,7 @@ const UPDATER_PLIST: &str = include_str!("../data/net.summyt.anathema.updater.pl
 /// start to see what became of a driver on trial. Everybody may connect; it asks for an administrator itself.
 const DRIVER_PLIST: &str = include_str!("../data/net.summyt.anathema.driver.plist");
 /// The version of the whole system, written into every new installation. This is its only place: the pipeline
-/// (45-companion.sh), the companion app (generate-xcodeproj.py) and the release scripts read it here. A release is an
+/// (45-companion.sh), the companion app (make-app.sh) and the release scripts read it here. A release is an
 /// installer with this very version (installer-release.yml, pack-from-bundle.sh). An older number would offer a fresh
 /// installation an older update; a newer one, and it would never be offered the next.
 pub const SYSTEM_VERSION: &str = "0.2.0";

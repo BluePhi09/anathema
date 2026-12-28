@@ -424,7 +424,7 @@ mod tests {
             ("the floor of system updates", include_str!("../../../tools/release/system-update.sh"), "\nBOOT_FROM=$(sed -n 's/^pub const FIRST_WITH_LIST: &str = ".into()),
             ("the image from a bundle", include_str!("../../../tools/m27/gui/image/pack-from-bundle.sh"), "[ \"${release%%-*}\" = \"$want\" ] || ".into()),
             ("the release workflow", include_str!("../../../.github/workflows/installer-release.yml"), "== \"$system\" || -n ${BASH_REMATCH[2]} ]] || ".into()),
-            // written by apps/companion/generate-xcodeproj.py, which reads SYSTEM_VERSION
+            // the Xcode project has the number written in: change it together with SYSTEM_VERSION
             ("the companion app", include_str!("../../../apps/companion/Anathema.xcodeproj/project.pbxproj"), format!("MARKETING_VERSION = {system};")),
             ("image", include_str!("../../../tools/m27/gui/installer/Cargo.toml"), format!("version = \"{v}\"")),
             ("image loader", include_str!("../../../tools/m27/gui/stub/Cargo.toml"), format!("version = \"{v}\"")),

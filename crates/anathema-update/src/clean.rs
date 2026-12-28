@@ -1,5 +1,5 @@
 //! What the helper takes out of a log before anyone but root can read it: the rules of the app's
-//! `apps/companion/Sources/AnathemaCompanion/Scrubber.swift`, which cleans once more. Change both together. Their tests
+//! `apps/companion/Engine/Sources/AnathemaEngine/Companion/Scrubber.swift`, which cleans once more. Change both together. Their tests
 //! read the same made-up lines (`tests/fixtures/private.json`).
 
 use fancy_regex::{Captures, Regex};

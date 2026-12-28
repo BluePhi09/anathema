@@ -106,7 +106,7 @@ jobs:
           [ "$(shasum -a 256 "$RUNNER_TEMP/drive.img" | cut -d' ' -f1)" = "$want" ]
       - name: Anathema.app
         if: ${{ !cancelled() && env.SWIFT == 'true' }}
-        working-directory: apps/companion
+        working-directory: apps/companion/Engine
         run: swift test
 
       # ---- the cargo tests on macOS
