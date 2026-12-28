@@ -15,6 +15,8 @@
 #           notices) to put on the stick under LICENSES beside the firmware licences. The initramfs, and with it
 #           the image id, is the same with or without them.
 # ANATHEMA_FWEXTRA  a folder that already has the files of board/firmware-extra.txt, instead of downloading them
+# ANATHEMA_MACFW    a folder that already has the Wi-Fi firmware of macOS and its licences (board/macfw.py), instead
+#                   of downloading them
 #
 # The release files and the licence archive of the finished image are made by licence-archive.py, beside this script.
 #
@@ -40,6 +42,8 @@
 #     board/firmware.py chose them, and the script fails if one is anywhere in the image, the firmware pack or
 #     on the stick. Without them two old wired adapters have no firmware: Adaptec Starfire (starfire) and
 #     Chelsio T3 (cxgb3).
+#   - the firmware pack has the Wi-Fi firmware of the installed macOS with its licences and notices, every file the
+#     pinned one (board/macfw.py --check)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=${1:?usage: pack-from-bundle.sh WORK --bundle BUNDLE.tar.gz --br-out DIR [--src REPO] [--stick-licenses DIR] [--jobs N]}
@@ -160,6 +164,9 @@ for f in $NO_SOURCE; do
 done
 echo "firmware left out (GPL, no source published): $(wc -l < "$dist/firmware-left-out.txt") files (dist/firmware-left-out.txt)"
 
+say "the Wi-Fi firmware of the installed macOS (board/macfw.py), with its licences"
+python3 "$img/board/macfw.py" "$stage/pack/anathema-macos-firmware" --licenses "$stage/pack/lib/firmware/LICENSES"
+
 say "the firmware pack"
 SOURCE_DATE_EPOCH=0 nice -n 15 mksquashfs "$stage/pack" "$dist/wifi.sqfs" -noappend -no-progress -all-root -comp xz -b 1M -processors "$jobs" > /dev/null
 # the start-up reads it off the stick and checks it (board/overlay/etc/anathema/rc)
@@ -245,6 +252,8 @@ active=$(grep -v '^#' "$dist/stick-cmdline.txt" | grep '[^[:space:]]' || true) #
 [ -z "$active" ] || { echo "pack-from-bundle.sh: the stick's cmdline.txt has an active line" >&2; exit 1; }
 ! grep -qi "token" "$dist/stick-files.txt" || { echo "pack-from-bundle.sh: the stick carries a token file" >&2; exit 1; }
 unsquashfs -l "$dist/wifi.sqfs" > "$dist/wifi-pack-files.txt"
+unsquashfs -no-progress -d "$work/verify-pack" "$dist/wifi.sqfs" anathema-macos-firmware > /dev/null
+python3 "$img/board/macfw.py" "$work/verify-pack/anathema-macos-firmware" --check
 (cd "$work/verify" && find . -type f) > "$work/image-files.txt"
 for f in $NO_SOURCE; do
 	b=$(basename "$f")

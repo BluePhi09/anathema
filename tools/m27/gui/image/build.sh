@@ -137,6 +137,9 @@ python3 "$here/board/firmware.py" --modules "$out/target/lib/modules" --kernel-b
 	--ubuntu-list "$here/board/ubuntu/firmware-files.txt" --target "$out/target" \
 	--base "$stage/ours" --wifi "$stage/pack" --extra "$work/dl/fwextra" --report "$dist/firmware-report.json" --check
 
+say "the Wi-Fi firmware of the installed macOS (board/macfw.py), with its licences"
+python3 "$here/board/macfw.py" "$stage/pack/anathema-macos-firmware" --licenses "$stage/pack/lib/firmware/LICENSES"
+
 say "the firmware pack"
 rm -f "$dist/wifi.sqfs"
 SOURCE_DATE_EPOCH=0 nice -n 15 mksquashfs "$stage/pack" "$dist/wifi.sqfs" -noappend -no-progress -all-root -comp xz -b 1M -processors "$jobs" > /dev/null
@@ -171,6 +174,11 @@ python3 "$here/mkefi.py" --in "$dist/anathema-installer.efi" --out "$dist/anathe
 	--add-cmdline "i8042.nopnp i8042.reset pcie_aspm=off nvme_core.default_ps_max_latency_us=0 anathema.safe"
 python3 "$here/mkimage.py" --efi "$dist/anathema-installer.efi" --pack "$dist/wifi.sqfs" --id "$id" \
 	--licenses "$stage/pack/lib/firmware/LICENSES" --out "$dist/anathema-installer.img"
+
+say "the Wi-Fi firmware in the finished pack"
+rm -rf "$work/verify-pack"
+unsquashfs -no-progress -d "$work/verify-pack" "$dist/wifi.sqfs" anathema-macos-firmware > /dev/null
+python3 "$here/board/macfw.py" "$work/verify-pack/anathema-macos-firmware" --check
 
 say "sizes"
 (cd "$dist" && ls -l vmlinuz initramfs.img wifi.sqfs anathema-installer.efi anathema-installer.img | awk '{printf "%10.1f MiB  %s\n", $5 / 1048576, $9}')
