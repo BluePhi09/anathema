@@ -363,8 +363,8 @@ bool AnaVk::init(std::string &why)
 		e.shaderStorageImageWriteWithoutFormat = h.shaderStorageImageWriteWithoutFormat;
 		e.shaderStorageImageReadWithoutFormat = h.shaderStorageImageReadWithoutFormat;
 		e.shaderImageGatherExtended = h.shaderImageGatherExtended;
-		// not on a CPU device: lavapipe crashed in its own shader code reading them (guest and Rosetta, mtlref fmt.BC*)
-		e.textureCompressionBC = h.textureCompressionBC && props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+		// the processor too: the lavapipe we ship (mesa 26.3.1 with our patches) reads all of them (mtlref fmt.BC*); an older one crashed there
+		e.textureCompressionBC = h.textureCompressionBC;
 		e.occlusionQueryPrecise = h.occlusionQueryPrecise;
 		e.alphaToOne = h.alphaToOne;
 		e.shaderResourceMinLod = h.shaderResourceMinLod;

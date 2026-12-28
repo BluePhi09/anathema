@@ -1455,9 +1455,7 @@ static void compressedCases(void)
 		const int W = 45, H = 34, levels = 4; // edges inside a block at every level
 		id<MTLTexture> t = tex2d(k[i].f, W, H, YES, MTLTextureUsageShaderRead);
 		if (!t) {
-			// refused on purpose for BC on the processor (runtime/vk.mm); a graphics card that hasn't it is a fault, so is one that says it has
-			BOOL refused = !dev.supportsBCTextureCompression && [dev.name hasPrefix:@"Processor"];
-			result(k[i].name, k[i].name[0] == 'A' || refused, @"the device has none of it%s", refused ? ", refused on the processor" : "");
+			result(k[i].name, k[i].name[0] == 'A', @"the device has none of it");
 			continue;
 		}
 		int bad = 0, off = 0;
