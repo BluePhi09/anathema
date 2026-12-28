@@ -545,7 +545,8 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 	}
 
 	// ---- two results, the second through a pointer: sincos (cos), modf (the whole part), frexp (the exponent) ----
-	if ((op == "sincos" || op == "modf" || op == "frexp") && ci->arg_size() == 2 && t->getScalarType()->isFloatingPointTy()) {
+	if ((op == "sincos" || op == "modf" || op == "frexp") && ci->arg_size() == 2 && t->getScalarType()->isFloatingPointTy() &&
+	    ci->getArgOperand(1)->getType()->isPointerTy()) {
 		Value *p = ci->getArgOperand(1);
 		unsigned as = p->getType()->getPointerAddressSpace();
 		if (op == "sincos") {
