@@ -22,6 +22,7 @@ NOT_ADVICE = [
     ("tools/m27/gui/installer/src/bin/anathema-fake-core.rs", '"Secure Boot off", "supported"'),
     ("installers/macos/Sources/AnathemaKit/CompanionSupport.swift", 'name: "Secure Boot off", status: .supported'),
     ("tools/m27/gui/installer/src/screens.rs", '"secure-boot" => ("Secure Boot", "Secure Boot"'),
+    ("tools/m27/gui/installer/src/report.rs", 'pc.push(format!("Secure Boot: {}"'),
 ]
 NEAR, BEFORE = 100, 400
 
