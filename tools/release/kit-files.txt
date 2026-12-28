@@ -100,6 +100,9 @@ assets/AnathemaSD.kext/Contents/MacOS/AnathemaSD	built tools/m27/kext/AnathemaSD
 assets/AnathemaPlatform.kext/Contents/Info.plist	built tools/m27/kext/AnathemaPlatform
 assets/AnathemaPlatform.kext/Contents/MacOS/AnathemaPlatform	built tools/m27/kext/AnathemaPlatform
 assets/AnathemaRGE.kext/Contents/Resources/rge-license	built tools/m27/kext/AnathemaRGE
+assets/AnathemaRadeon.kext/Contents/Info.plist	built tools/m27/kext/AnathemaRadeon
+assets/AnathemaRadeon.kext/Contents/MacOS/AnathemaRadeon	built tools/m27/kext/AnathemaRadeon
+assets/AnathemaRadeon.kext/Contents/Resources/LICENSE.amdgpu	built tools/m27/kext/AnathemaRadeon
 assets/AnathemaSandbox.kext/Contents/Info.plist	built tools/m27/kext/AnathemaSandbox
 assets/AnathemaSandbox.kext/Contents/MacOS/AnathemaSandbox	built tools/m27/kext/AnathemaSandbox
 assets/NVClean.kext/Contents/Info.plist	built tools/m27/kext/NVClean
@@ -110,6 +113,7 @@ layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/V
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/lib/libvulkan_lvp.dylib	built tools/m27/virtio3d
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/lib/libvulkan_nouveau.dylib	built tools/m27/virtio3d
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/lib/libvulkan_intel_hasvk.dylib	built tools/m27/hasvk
+layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/lib/libvulkan_radeon.dylib	built tools/m27/kext/AnathemaRadeon/user
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/icd.d/anathema_venus_icd.x86_64.json	built tools/m27/virtio3d
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/icd.d/anathema_lvp_icd.x86_64.json	built tools/m27/virtio3d
 layer/System/Library/Extensions/AnathemaMetal-{MARK}.bundle/Contents/Resources/Vulkan/LICENSES/	built tools/m27/virtio3d

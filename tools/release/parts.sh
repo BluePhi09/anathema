@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Everything of a release that runs in macOS' kernel or belongs to the Metal layer, built from this checkout into one
 # folder for engine-bundle.sh --parts: every kext an installation gets, the Metal layer with its drivers for virtual machines
-# (Venus) and for the processor (lavapipe), NVIDIA's (NVK) and the HD 4600's (hasvk, when its kext is shipped).
+# (Venus) and for the processor (lavapipe), NVIDIA's (NVK), the HD 4600's (hasvk) and the Radeon's (RADV), the last two when their kext is shipped.
 #
 #   tools/release/parts.sh OUT_DIR        an empty folder, not in /tmp (the drivers' build is about 15 GB, in WORK)
 #
 # Needs what tools/m27/kext/portable/build.sh, tools/m27/metal/assets.sh, NVClean/tools/nvk/build.sh and tools/m27/hasvk/build.sh need (SDK, KEXTLD, WORK,
-# JOBS). Hours on a small machine; what the four scripts keep in WORK makes the next run short.
+# JOBS), and AnathemaRadeon/build.sh and user/build-radv.sh. Hours on a small machine; what the four scripts keep in WORK makes the next run short.
 set -euo pipefail
 out=$(mkdir -p "${1:?usage: parts.sh OUT_DIR}" && realpath "$1")
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -26,6 +26,11 @@ if grep -q '"kext": "AnathemaHSW".*"ship": "always"' "$repo/crates/anathema-core
 	hasvk=$W/hasvk/out/anathema-hasvk-macos-x86_64.tar.gz
 	(cd "$W/hasvk/out" && grep "$(basename "$hasvk")" SHA256SUMS | sha256sum -c -)
 	cp "$hasvk" "$out/assets/"
+fi
+if grep -q '"kext": "AnathemaRadeon".*"ship": "always"' "$repo/crates/anathema-core/data/kexts.json"; then
+	SDK=${SDK:-$W/sdk/MacOSX.sdk} OUT=$W/radv bash "$repo/tools/m27/kext/AnathemaRadeon/user/build-radv.sh"
+	(cd "$W/radv" && grep " anathema-radv-macos-x86_64.tar.gz" SHA256SUMS | sha256sum -c -)
+	cp "$W/radv/anathema-radv-macos-x86_64.tar.gz" "$out/assets/"
 fi
 cargo run --manifest-path "$repo/Cargo.toml" -q --release -p anathema-core -- assets --assets "$out/assets"
 git -C "$repo" rev-parse HEAD >"$out/commit"

@@ -3,7 +3,7 @@
 //! it, six finished network drivers and the laptop input drivers were in the repository and in no installer, and only
 //! users noticed.
 
-use crate::payload::{GPU_HASVK, GPU_NVK};
+use crate::payload::{GPU_HASVK, GPU_NVK, GPU_RADV};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -170,7 +170,7 @@ fn check_against(list: &[Kext], assets: &Path) -> Result<()> {
         .collect();
     bad.extend(left_out(list, assets)?);
     // a graphics driver without its Vulkan half: a card that is driven and draws nothing, and only its owner would notice
-    for (kext, half, script) in [("NVClean", GPU_NVK, "tools/m27/kext/NVClean/tools/nvk/build.sh"), ("AnathemaHSW", GPU_HASVK, "tools/m27/hasvk/build.sh")] {
+    for (kext, half, script) in [("NVClean", GPU_NVK, "tools/m27/kext/NVClean/tools/nvk/build.sh"), ("AnathemaHSW", GPU_HASVK, "tools/m27/hasvk/build.sh"), ("AnathemaRadeon", GPU_RADV, "tools/m27/kext/AnathemaRadeon/user/build-radv.sh")] {
         if list.iter().any(|k| k.name == kext && k.ship == Ship::No) && assets.join(half).is_file() {
             bad.push(format!("{half} is there, but {kext} is not linked"));
         }
@@ -329,7 +329,7 @@ mod tests {
         for k in all().iter().filter(|k| matches!(k.ship, Ship::Required | Ship::Always)) {
             put(&k.folder());
         }
-        for (kext, half) in [("NVClean", GPU_NVK), ("AnathemaHSW", GPU_HASVK)] {
+        for (kext, half) in [("NVClean", GPU_NVK), ("AnathemaHSW", GPU_HASVK), ("AnathemaRadeon", GPU_RADV)] {
             if linkable().any(|k| k.name == kext) {
                 fs::write(d.join(half), "").unwrap();
             } else {
@@ -418,8 +418,26 @@ mod tests {
     fn what_this_version_ships() {
         let of = |s: Ship| all().iter().filter(|k| k.ship == s).map(|k| k.name.trim_start_matches("Anathema")).collect::<Vec<_>>();
         assert_eq!(of(Ship::Required), ["AMFI", "Sandbox", "ACPIPlatform", "Accel"]);
-        assert_eq!(of(Ship::Always), ["DriveGuard", "VMD", "RAID", "USB1", "USB2", "USBMap", "EM", "IGC", "RE", "RGE", "ALC", "BGE", "AQ", "IX", "MSK", "VMX", "HDA", "SD", "FB", "PS2", "I2CHID", "AMDGPIO", "AnxWiFi80211", "NVClean", "Platform"]);
+        assert_eq!(of(Ship::Always), ["DriveGuard", "VMD", "RAID", "USB1", "USB2", "USBMap", "EM", "IGC", "RE", "RGE", "ALC", "BGE", "AQ", "IX", "MSK", "VMX", "HDA", "SD", "FB", "PS2", "I2CHID", "AMDGPIO", "AnxWiFi80211", "NVClean", "Radeon", "Platform"]);
         assert_eq!(of(Ship::Carried), ["GbE", "WiFi", "BTFirmware"]);
+    }
+
+    /// The Radeon driver takes the screen by itself, so it is offered to the one chip it has been seen to work on and to no other card of AMD's:
+    /// macOS asks a driver only about the ids in its Info.plist.
+    #[test]
+    fn the_radeon_driver_is_only_for_the_chip_it_ran_on() {
+        assert_eq!(pci_ids("AnathemaRadeon").into_iter().collect::<Vec<_>>(), [(0x1002, 0x1638)]);
+        let desk = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/m27/kext/shared/radeon_desk.h")).unwrap();
+        assert!(desk.contains("return vendor == 0x1002 && device == 0x1638;"), "the driver itself takes the screen of other chips too");
+        let p = plist_of("AnathemaRadeon");
+        for q in p.as_dictionary().unwrap()["IOKitPersonalities"].as_dictionary().unwrap().values().map(|q| q.as_dictionary().unwrap()) {
+            assert!(q.contains_key("IOPCIMatch") && !q.contains_key("IOPCIClassMatch") && !q.contains_key("IONameMatch"), "{q:?}");
+        }
+        assert!(linkable().any(|k| k.name == "AnathemaRadeon"), "not in the collection");
+        assert!(crate::check::gpu(0x1002, 0x1638).1.contains("AnathemaRadeon"));
+        for other in [0x1636, 0x164c, 0x1681, 0x150e, 0x73bf] {
+            assert!(!crate::check::gpu(0x1002, other).1.contains("AnathemaRadeon"), "{other:04x}");
+        }
     }
 
     /// The hardware check doesn't promise a driver that isn't there, and nobody is asked for its firmware.
@@ -442,6 +460,7 @@ mod tests {
     fn a_graphics_driver_needs_its_vulkan_half() {
         vulkan_half("NVClean", GPU_NVK, crate::payload::has_nvk);
         vulkan_half("AnathemaHSW", GPU_HASVK, crate::payload::has_hasvk);
+        vulkan_half("AnathemaRadeon", GPU_RADV, crate::payload::has_radv);
     }
 
     fn vulkan_half(kext: &str, half: &str, goes_in: fn(&Path) -> bool) {

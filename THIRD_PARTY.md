@@ -685,6 +685,82 @@ result as `anathema-hasvk-macos-x86_64.tar.gz`. What it was compiled from (the s
 The licence texts are in the tarball and are installed to `/Library/Anathema/Vulkan/LICENSES/hasvk`; a copy of the library must
 keep them.
 
+## amdgpu, FreeBSD's drm-kmod and LinuxKPI, and AMD's firmware (AnathemaRadeon)
+
+`tools/m27/kext/AnathemaRadeon/build.sh` builds amdgpu from https://github.com/freebsd/drm-kmod at commit a6dd136bda18 on files of
+https://github.com/freebsd/freebsd-src at commit be7ed462ef97 and on our own layer (MIT). Neither is in this repository. amdgpu is
+Copyright Advanced Micro Devices, Inc. and others, MIT; FreeBSD's files are BSD-2-Clause and BSD-3-Clause, some of drm-kmod's
+"GPL-2.0 OR MIT", used under MIT. The build reads the licence of every file the compiler opened and stops at one that is GPL only.
+
+The kext carries AMD's firmware for the Ryzen 5000 processors' graphics (`amdgpu/green_sardine_*.bin` of linux-firmware 20261019),
+unchanged; it is not in this repository. AMD's notice, which is in the kext too (`Contents/Resources/LICENSE.amdgpu`):
+
+```
+Copyright (C) 2024  Advanced Micro Devices, Inc. All rights reserved.
+
+REDISTRIBUTION: Permission is hereby granted, free of any license fees,
+to any person obtaining a copy of this microcode (the "Software"), to
+install, reproduce, copy and distribute copies, in binary form only, of
+the Software and to permit persons to whom the Software is provided to
+do the same, provided that the following conditions are met:
+
+No reverse engineering, decompilation, or disassembly of this Software
+is permitted.
+
+Redistributions must reproduce the above copyright notice, this
+permission notice, and the following disclaimers and notices in the
+Software documentation and/or other materials provided with the
+Software.
+
+DISCLAIMER: THE USE OF THE SOFTWARE IS AT YOUR SOLE RISK.  THE SOFTWARE
+IS PROVIDED "AS IS" AND WITHOUT WARRANTY OF ANY KIND AND COPYRIGHT
+HOLDER AND ITS LICENSORS EXPRESSLY DISCLAIM ALL WARRANTIES, EXPRESS AND
+IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+COPYRIGHT HOLDER AND ITS LICENSORS DO NOT WARRANT THAT THE SOFTWARE WILL
+MEET YOUR REQUIREMENTS, OR THAT THE OPERATION OF THE SOFTWARE WILL BE
+UNINTERRUPTED OR ERROR-FREE.  THE ENTIRE RISK ASSOCIATED WITH THE USE OF
+THE SOFTWARE IS ASSUMED BY YOU.  FURTHERMORE, COPYRIGHT HOLDER AND ITS
+LICENSORS DO NOT WARRANT OR MAKE ANY REPRESENTATIONS REGARDING THE USE
+OR THE RESULTS OF THE USE OF THE SOFTWARE IN TERMS OF ITS CORRECTNESS,
+ACCURACY, RELIABILITY, CURRENTNESS, OR OTHERWISE.
+
+DISCLAIMER: UNDER NO CIRCUMSTANCES INCLUDING NEGLIGENCE, SHALL COPYRIGHT
+HOLDER AND ITS LICENSORS OR ITS DIRECTORS, OFFICERS, EMPLOYEES OR AGENTS
+("AUTHORIZED REPRESENTATIVES") BE LIABLE FOR ANY INCIDENTAL, INDIRECT,
+SPECIAL OR CONSEQUENTIAL DAMAGES (INCLUDING DAMAGES FOR LOSS OF BUSINESS
+PROFITS, BUSINESS INTERRUPTION, LOSS OF BUSINESS INFORMATION, AND THE
+LIKE) ARISING OUT OF THE USE, MISUSE OR INABILITY TO USE THE SOFTWARE,
+BREACH OR DEFAULT, INCLUDING THOSE ARISING FROM INFRINGEMENT OR ALLEGED
+INFRINGEMENT OF ANY PATENT, TRADEMARK, COPYRIGHT OR OTHER INTELLECTUAL
+PROPERTY RIGHT EVEN IF COPYRIGHT HOLDER AND ITS AUTHORIZED
+REPRESENTATIVES HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.  IN
+NO EVENT SHALL COPYRIGHT HOLDER OR ITS AUTHORIZED REPRESENTATIVES TOTAL
+LIABILITY FOR ALL DAMAGES, LOSSES, AND CAUSES OF ACTION (WHETHER IN
+CONTRACT, TORT (INCLUDING NEGLIGENCE) OR OTHERWISE) EXCEED THE AMOUNT OF
+US$10.
+
+Notice:  The Software is subject to United States export laws and
+regulations.  You agree to comply with all domestic and international
+export laws and regulations that apply to the Software, including but
+not limited to the Export Administration Regulations administered by the
+U.S. Department of Commerce and International Traffic in Arm Regulations
+administered by the U.S. Department of State.  These laws include
+restrictions on destinations, end users and end use.
+```
+
+## RADV, Mesa's Vulkan driver for AMD's graphics chips (tools/m27/kext/AnathemaRadeon/user)
+
+`build-radv.sh` there fetches Mesa 26.3.1 (https://mesa3d.org) and libdrm 2.4.134 (https://dri.freedesktop.org/libdrm) and builds
+`libvulkan_radeon.dylib`, with libdrm inside, with our two patches (`patches/`, MIT, to MIT files) and patch 0004 of NVK's. An
+installer's bundle that ships AnathemaRadeon carries the result as `anathema-radv-macos-x86_64.tar.gz`. What it was compiled from
+(the same check as NVK's): Mesa's files: MIT, nearly all; the others are under Apache-2.0, BSL-1.0, BSD-2-Clause, BSD-3-Clause,
+CC0-1.0 OR Apache-2.0 and SGI-B-2.0; `include/drm-uapi/dma-buf.h` GPL-2.0 WITH Linux-syscall-note, an interface header; 31 files have no
+licence line (lists of registers, mostly); Mesa's `docs/license.rst` puts them under MIT. libdrm's: MIT.
+
+The licence texts are in the tarball and are installed to `/Library/Anathema/Vulkan/LICENSES/radv`; a copy of the library must
+keep them.
+
 ## NVIDIA open GPU kernel modules and GSP firmware (NVClean)
 
 `tools/m27/kext/NVClean` builds NVIDIA's open GPU kernel modules (https://github.com/NVIDIA/open-gpu-kernel-modules,
