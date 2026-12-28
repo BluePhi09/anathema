@@ -19,10 +19,14 @@ defaults read $P autoLoginUser >/dev/null 2>&1 &&
 #    after a GPU fault all take MetalPluginName away. It is final only once WindowServer has looked at the card, so
 #    nothing is done before that. (anametal=1 gives Metal to listed programs only, WebKit isn't one.) $M says that the
 #    value is ours: one that somebody else set is neither changed nor removed.
+#    An accelerator that also says "AnathemaMetalApps" names Metal only for the programs on the layer's list, drawn by the
+#    processor (AnathemaAccel/MetalApps.cpp): WebKit isn't one of them, so that is no Metal here.
+metal() { ioreg -rd1 -k MetalPluginName | awk '/\+-o /{ if (m && !a) f = 1; m = a = 0 } /"MetalPluginName" = /{ m = 1 }
+	/"AnathemaMetalApps" = Yes/{ a = 1 } END { exit !(f || (m && !a)) }'; }
 G=/Library/Preferences/.GlobalPreferences; K=WebKitDebugAcceleratedDrawingEnabled; M=/var/db/anathema-webkit-bitmaps
 if pgrep -x WindowServer >/dev/null; then
 	v=$(defaults read $G $K 2>/dev/null)
-	if ioreg -rd1 -k MetalPluginName | grep -q '"MetalPluginName"' && ! sysctl -n kern.bootargs | grep -Eq '(^| )anametal=1( |$)'; then
+	if metal && ! sysctl -n kern.bootargs | grep -Eq '(^| )anametal=1( |$)'; then
 		[ -e $M ] && { [ "$v" != 0 ] || defaults delete $G $K; rm -f $M; say "Metal: WebKit draws as Apple has it"; }
 	elif [ -z "$v" ]; then
 		: > $M && defaults write $G $K -bool false && chmod 644 $G.plist && say "no Metal: WebKit draws into bitmaps"
