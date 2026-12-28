@@ -49,6 +49,9 @@ unsigned mergeCalls(llvm::Module &M, llvm::Function &F, const std::vector<ArgRol
 // what StructurizeCFG split into two ifs in a row becomes if/else again; returns how many
 unsigned unflow(llvm::Function &F);
 
+// picks.cpp: operations on textures and samplers chosen at run time become one copy per choice; returns how many did
+unsigned lowerPicks(llvm::Module &M, llvm::Function &F, const std::vector<ArgRole> &roles, bool fragment);
+
 class Translator {
 public:
 	Translator(llvm::Module &m, llvm::Function &f, const Options &o, KernelInfo &ki);

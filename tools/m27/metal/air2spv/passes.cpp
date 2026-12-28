@@ -115,6 +115,12 @@ void Translator::prepare()
 	{
 		FunctionPassManager FPM;
 		FPM.addPass(SROAPass(SROAOptions::ModifyCFG));
+		FPM.run(F, FAM);
+	}
+	if (opt.fixedBindings && lowerPicks(M, F, roles, stage == Stage::Fragment))
+		FAM.invalidate(F, PreservedAnalyses::none());
+	{
+		FunctionPassManager FPM;
 		FPM.addPass(LowerSwitchPass());
 		FPM.run(F, FAM);
 	}

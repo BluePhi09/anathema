@@ -559,6 +559,23 @@ destinationBytesPerImage:(NSUInteger)bpi
 	c.srcOffset = {(int32_t)so.x, (int32_t)so.y, (int32_t)(s3 ? so.z : 0)};
 	c.dstOffset = {(int32_t)dorg.x, (int32_t)dorg.y, (int32_t)(t3 ? dorg.z : 0)};
 	c.extent = {(uint32_t)sz.width, (uint32_t)sz.height, (uint32_t)(s3 || t3 ? sz.depth : 1)};
+	// Vulkan takes a part of a block only where the level ends, on both sides. A block between a level that is no multiple of it and
+	// one that goes on has no such size (hasvk ends the program there), so it goes through a buffer, with the texels that exist on each side
+	if (sameBlocks && !(anaWholeBlocks(s, sl, so, sz) && anaWholeBlocks(t, dl, dorg, sz))) {
+		const MTLSize all = MTLSizeMake((sz.width + sf->blockW - 1) / sf->blockW * sf->blockW, (sz.height + sf->blockH - 1) / sf->blockH * sf->blockH, sz.depth);
+		MTLSize from = all, to = all;
+		VkBuffer vb;
+		uint64_t at;
+		if (!anaClampCopy(s, ss, sl, so, &from) || !anaClampCopy(t, ds, dl, dorg, &to)) return;
+		if (![_cb upload:nullptr length:all.width / sf->blockW * (all.height / sf->blockH) * all.depth * sf->bytes buffer:&vb offset:&at]) return;
+		const VkBufferImageCopy out{at, (uint32_t)all.width, (uint32_t)all.height, c.srcSubresource, c.srcOffset, {(uint32_t)from.width, (uint32_t)from.height, c.extent.depth}};
+		const VkBufferImageCopy in{at, (uint32_t)all.width, (uint32_t)all.height, c.dstSubresource, c.dstOffset, {(uint32_t)to.width, (uint32_t)to.height, c.extent.depth}};
+		_vk->vkCmdCopyImageToBuffer([_cb vkcb], s.img->image, VK_IMAGE_LAYOUT_GENERAL, vb, 1, &out);
+		fullBarrier(_vk, [_cb vkcb]);
+		_vk->vkCmdCopyBufferToImage([_cb vkcb], vb, t.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &in);
+		fullBarrier(_vk, [_cb vkcb]);
+		return;
+	}
 	_vk->vkCmdCopyImage([_cb vkcb], s.img->image, VK_IMAGE_LAYOUT_GENERAL, t.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
 	fullBarrier(_vk, [_cb vkcb]);
 }
