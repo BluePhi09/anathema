@@ -3,7 +3,7 @@
 use crate::cli::SOCKET;
 use crate::engine::{private, Device, Engine, Peer, Proof, World};
 use crate::files::{Files, No};
-use crate::{serve, words};
+use crate::{login, serve, words};
 use anathema_kc::drvcov::{catalog::Personality, inventory::{PciDev, UsbDev}, matching};
 use anathema_update::esp::{Discovering, EspOpener};
 use anathema_update::mac::{chosen_boot_uuid, MacDisks};
@@ -424,6 +424,9 @@ pub fn service() -> i32 {
                     Ok(true) => {
                         e.end(false);
                         let since = Instant::now();
+                        if Path::new(AGENT).exists() && !login::tell_who_is_here(AGENT, person_here, |a| quiet("/bin/launchctl", a), || std::thread::sleep(Duration::from_secs(1))) {
+                            eprintln!("the window about the added drivers could not be opened");
+                        }
                         wait_until_up();
                         if let Err(b) = e.good_start() {
                             eprintln!("this start was not noted as a good one: {b:?}");
@@ -545,6 +548,17 @@ pub fn migrated() -> i32 {
     alert(&head, &text, wrong);
     let _ = seen.parent().map(std::fs::create_dir_all);
     i32::from(std::fs::write(&seen, id).is_err())
+}
+
+/// Who is logged in at the screen. 0 at the login window.
+fn person_here() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/dev/console").map_or(0, |m| m.uid())
+}
+
+fn quiet(program: &str, args: &[&str]) -> bool {
+    use std::process::Stdio;
+    Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// Runs as the person who logs in. The app shows it if its page can (docs/driver-manager.md).
