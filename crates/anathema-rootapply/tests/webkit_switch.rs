@@ -1,5 +1,5 @@
 //! anathema-bootfix sets WebKit's switch for drawing into bitmaps where there is no Metal, takes it away again where
-//! there is, and leaves a value alone that isn't its own. Runs the script against stand-ins for the macOS tools.
+//! there is, does the same with the Dock's minimise settings, and leaves a value alone that isn't its own. Runs the script against stand-ins for the macOS tools.
 #![cfg(unix)]
 
 use std::fs;
@@ -21,12 +21,13 @@ impl Mac {
             ("ioreg", format!("cat {d}/ioreg 2>/dev/null")),
             ("sysctl", format!("cat {d}/bootargs 2>/dev/null")),
             ("pgrep", format!("[ -e {d}/windowserver ]")),
-            // only our key; what loginwindow's preferences hold is asked first and isn't there
+            // only our keys; what loginwindow's preferences hold is asked first and isn't there
             (
                 "defaults",
                 format!(
-                    "[ \"$3\" = WebKitDebugAcceleratedDrawingEnabled ] || exit 1\ncase $1 in read) cat {d}/key 2>/dev/null ;; \
-                     write) [ \"$4 $5\" = '-bool false' ] && echo 0 > {d}/key ;; delete) rm {d}/key ;; esac"
+                    "case $3 in WebKitDebugAcceleratedDrawingEnabled) f={d}/key ;; mineffect|minimize-to-application) f={d}/$3 ;; \
+                     *) exit 1 ;; esac\ncase $1 in read) cat $f 2>/dev/null ;; write) case \"$4 $5\" in '-bool false') echo 0 > $f ;; \
+                     '-bool true') echo 1 > $f ;; *) echo $5 > $f ;; esac ;; delete) rm $f ;; esac"
                 ),
             ),
             ("chmod", "exit 0".into()),
@@ -59,10 +60,19 @@ impl Mac {
         self.set("ioreg", Some(if on { "      \"MetalPluginName\" = \"AnathemaMetal\"\n" } else { "" }));
     }
 
-    /// one run of the job; the key's value after it
+    fn get(&self, file: &str) -> Option<String> {
+        fs::read_to_string(self.0.join(file)).ok().map(|s| s.trim().to_string())
+    }
+
+    /// the Dock's two keys
+    fn dock(&self) -> (Option<String>, Option<String>) {
+        (self.get("mineffect"), self.get("minimize-to-application"))
+    }
+
+    /// one run of the job; WebKit's key after it
     fn run(&self) -> Option<String> {
         assert!(Command::new("/bin/sh").arg(self.0.join("bootfix")).status().unwrap().success());
-        fs::read_to_string(self.0.join("key")).ok().map(|s| s.trim().to_string())
+        self.get("key")
     }
 }
 
@@ -126,4 +136,59 @@ fn leaves_somebody_elses_value_alone() {
         m.metal(metal);
         assert_eq!(m.run().as_deref(), Some("1"), "Metal {metal}");
     }
+}
+
+fn ours() -> (Option<String>, Option<String>) {
+    (Some("scale".into()), Some("1".into()))
+}
+
+#[test]
+fn the_dock_follows_the_card() {
+    let m = Mac::new("dock");
+    for _ in 0..2 {
+        m.metal(false);
+        m.run();
+        assert_eq!(m.dock(), ours());
+        m.metal(true);
+        m.run();
+        assert_eq!(m.dock(), (None, None));
+    }
+}
+
+#[test]
+fn the_dock_keeps_somebody_elses_values() {
+    let m = Mac::new("dockown");
+    m.set("mineffect", Some("genie"));
+    for metal in [false, true, false] {
+        m.metal(metal);
+        m.run();
+        assert_eq!(m.get("mineffect").as_deref(), Some("genie"), "Metal {metal}");
+    }
+    assert_eq!(m.get("minimize-to-application").as_deref(), Some("1"));
+    // ours, then changed by somebody: theirs from then on
+    m.set("minimize-to-application", Some("0"));
+    for metal in [true, false] {
+        m.metal(metal);
+        m.run();
+        assert_eq!(m.get("minimize-to-application").as_deref(), Some("0"), "Metal {metal}");
+    }
+}
+
+#[test]
+fn at_the_start_it_waits_for_windowserver() {
+    let m = Mac::new("boot");
+    m.metal(false);
+    m.set("windowserver", None);
+    fs::remove_file(m.0.join("anathema-bootfix.done")).unwrap();
+    // only up to the end of the part under test: what follows touches the machine
+    let sh = fs::read_to_string(m.0.join("bootfix")).unwrap();
+    let cut = sh.find("# the rest once per boot").unwrap();
+    // part 1 asks the real loginwindow preferences through our stub, which knows none
+    fs::write(m.0.join("bootfix"), &sh[..cut]).unwrap();
+    let mut job = Command::new("/bin/sh").arg(m.0.join("bootfix")).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(m.dock(), (None, None));
+    m.set("windowserver", Some(""));
+    assert!(job.wait().unwrap().success());
+    assert_eq!(m.dock(), ours());
 }
