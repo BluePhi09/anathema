@@ -482,7 +482,7 @@ impl<W: World> Engine<W> {
         let info = kexts[0].1.info.get("NSHumanReadableCopyright").and_then(Plist::as_str).map(short);
         s.drivers.push(Driver {
             id: main.id, name: main.name, version: main.version, file: fs::read_to_string(to.join("file")).unwrap_or_default(), sha256: sha.into(), anathema: false,
-            signer: signer_of(&files), copyright: info, replaces, instead_of, state: store::WAITING.into(), reason: None, since: now_rfc3339(), running: false, aside: false,
+            signer: signer_of(&files), copyright: info, replaces, instead_of, state: store::WAITING.into(), reason: None, since: now_rfc3339(), running: false, aside: false, removed_from: None,
         });
         s.trial = Some(sha256(&xkc));
         // first the memory, then the record: with the record alone a start would have a driver nobody can name
@@ -607,6 +607,7 @@ impl<W: World> Engine<W> {
         let _held = self.quiet()?;
         let runs = s.drivers[i].running;
         s.drivers[i].state = store::REMOVING.into();
+        s.drivers[i].removed_from = s.kept.clone().filter(|_| was == store::KEPT);
         s.drivers[i].since = now_rfc3339();
         self.save(&s)?;
         if was == store::KEPT {
@@ -736,9 +737,7 @@ impl<W: World> Engine<W> {
                 gone.push(d.clone());
             }
         }
-        for d in &gone {
-            s.say(store::SET_ASIDE, d, now);
-        }
+        s.say(store::SET_ASIDE, &gone, now);
         !gone.is_empty()
     }
 
@@ -778,15 +777,15 @@ impl<W: World> Engine<W> {
             s.kept = None;
             return Ok(());
         };
-        let first = s.drivers.iter().find(|d| d.state == store::KEPT).cloned();
-        let names: Vec<&str> = s.drivers.iter().filter(|d| d.state == store::KEPT).map(|d| d.name.as_str()).collect();
+        let kept: Vec<Driver> = s.drivers.iter().filter(|d| d.state == store::KEPT).cloned().collect();
+        let names: Vec<&str> = kept.iter().map(|d| d.name.as_str()).collect();
         let why = match joined {
             Ok((xkc, base)) => match self.boot().put(KEPT, &xkc, &base, &names.join(", ")) {
                 Ok(()) => {
                     s.kept = Some(sha256(&xkc));
                     // the window shows one thing: that a driver was set aside matters more
-                    if let Some(d) = first.filter(|_| !told) {
-                        s.say("rejoined", &d, now);
+                    if !told {
+                        s.say("rejoined", &kept, now);
                     }
                     return Ok(());
                 }
@@ -798,9 +797,8 @@ impl<W: World> Engine<W> {
         };
         self.boot().off(KEPT).map_err(no_esp)?;
         s.kept = None;
-        for (code, d) in s.kept_become(store::OFF_UPDATE, Some(&why), now) {
-            s.say(code, &d, now);
-        }
+        let off: Vec<Driver> = s.kept_become(store::OFF_UPDATE, Some(&why), now).into_iter().map(|(_, d)| d).collect();
+        s.say(store::OFF_UPDATE, &off, now);
         Ok(())
     }
 

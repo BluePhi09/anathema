@@ -39,6 +39,9 @@ pub struct Driver {
     pub reason: Option<String>,
     pub since: String,
     pub running: bool,
+    /// sha256 of the collection that still had it when "remove" began. Is it the one of the boot partition, "remove" got no further.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -49,6 +52,9 @@ pub struct Notice {
     pub code: String,
     pub id: String,
     pub name: String,
+    /// names of the others the same happened to at this start
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
     pub since: String,
 }
 
@@ -99,9 +105,12 @@ pub struct Todo {
 }
 
 impl Store {
-    pub fn say(&mut self, code: &str, d: &Driver, now: &str) {
+    /// One notice about all of `about`: only the newest one is shown.
+    pub fn say(&mut self, code: &str, about: &[Driver], now: &str) {
+        let Some((d, more)) = about.split_first() else { return };
         self.notices += 1;
-        self.notice = Some(Notice { n: self.notices, code: code.into(), id: d.id.clone(), name: d.name.clone(), since: now.into() });
+        let more = more.iter().map(|d| d.name.clone()).collect();
+        self.notice = Some(Notice { n: self.notices, code: code.into(), id: d.id.clone(), name: d.name.clone(), more, since: now.into() });
         self.notice_session = self.session.clone();
     }
 
@@ -143,10 +152,11 @@ impl Store {
             kept_runs = with(Kind::Kept, &self.kept);
         }
         // the same for "remove": the record still names the collection with it
-        let undone = self.kept.is_some() && s.kept.as_ref().map(|r| &r.sha256) == self.kept.as_ref();
+        let now_has = s.kept.as_ref().map(|r| &r.sha256);
         self.drivers.retain_mut(|d| {
             d.running = false;
-            if d.state == REMOVING && undone && kept_runs {
+            let from = d.removed_from.take();
+            if d.state == REMOVING && kept_runs && from.is_some() && from.as_ref() == now_has {
                 d.state = KEPT.into();
             }
             d.state != REMOVING
@@ -213,8 +223,9 @@ impl Store {
         if todo.kept_off {
             self.kept = None;
         }
-        for (code, d) in news {
-            self.say(code, &d, s.now);
+        for same in news.chunk_by(|a, b| a.0 == b.0) {
+            let about: Vec<Driver> = same.iter().map(|(_, d)| d.clone()).collect();
+            self.say(same[0].0, &about, s.now);
         }
         todo
     }

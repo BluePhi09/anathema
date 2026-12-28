@@ -935,3 +935,48 @@ fn short_starts_are_no_sudden_ends() {
         assert_eq!(s.states(), ["1.0 kept true"]);
     }
 }
+
+/// Of two kept drivers one is removed: it is gone with the next start, and doesn't come back into the list.
+#[test]
+fn removing_one_of_two_kept_drivers() {
+    let s = with_kit("one-of-two", true);
+    let store = s.d.join("Drivers/store.json");
+    let (before, esp) = (fs::read(&store).unwrap(), fs::read(s.img()).unwrap());
+    let r = line(s.e.remove(&ADMIN, "AnathemaRE", &pw(), &mut |_| {}));
+    assert!(r["ok"] == true && r["state"]["restart_needed"] == true, "{r}");
+    assert_eq!(s.states(), ["1.1 removing true", "1.0 kept true"]);
+    for _ in 0..2 {
+        assert_eq!(s.restart(false), Some(added::Kind::Kept));
+        assert_eq!(s.states(), ["1.0 kept true"]);
+    }
+    // cut short before the boot partition was written: the driver still runs, and the list says so
+    let mut cut: Value = serde_json::from_slice(&before).unwrap();
+    let kept = cut["kept"].clone();
+    cut["drivers"][0]["state"] = json!("removing");
+    cut["drivers"][0]["removed_from"] = kept;
+    fs::write(&store, serde_json::to_vec(&cut).unwrap()).unwrap();
+    fs::write(s.img(), &esp).unwrap();
+    assert_eq!(s.restart(false), Some(added::Kind::Kept));
+    assert_eq!(s.states(), ["1.1 kept true", "1.0 kept true"]);
+    // and it can be removed after all
+    assert_eq!(line(s.e.remove(&ADMIN, "AnathemaRE", &pw(), &mut |_| {}))["ok"], true);
+    s.restart(false);
+    assert_eq!(s.states(), ["1.0 kept true"]);
+}
+
+/// Two kits are set aside by one update: the notice names both.
+#[test]
+fn a_notice_names_every_driver_set_aside() {
+    let s = with_kit("aside-two", false);
+    let kit = kext(&s.d.join("kit2"), "AnathemaNew", NEW, "1.0", "__ZN3New10gMetaClassE", vec![4; 0x200], "_kernel_fn");
+    assert_eq!(s.try_it(&kit)["ok"], true);
+    s.restart(false);
+    assert!(s.e.keep(&ADMIN, NEW, &pw(), &mut |_| {}).is_ok());
+    s.restart(false);
+    put_file(s.img(), USUAL, &collections(&s.d, "1.2", &[NEW.into()]).0);
+    s.restart(false);
+    let st = s.state();
+    assert_eq!(s.states(), ["1.1 set-aside false", "1.0 set-aside false"]);
+    assert_eq!((st["notice"]["name"].clone(), st["notice"]["more"].clone()), (json!("AnathemaRE"), json!(["AnathemaNew"])));
+    assert_eq!(anathema_driver::words::window(&st).unwrap().0, "Drivers AnathemaRE and AnathemaNew");
+}

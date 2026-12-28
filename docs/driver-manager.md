@@ -120,7 +120,7 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
  "drivers":[{"id":"...","name":"AnathemaRE","version":"1.2","file":"AnathemaRE.zip","sha256":"...",
              "maker":{...as check}, "replaces_builtin":true,
              "state":STATE, "reason":null|CODE, "running":true, "since":"2026-12-24T13:59:00Z"}],
- "notice":null|{"n":7,"code":STATE or CODE,"id":"...","name":"AnathemaRE","since":"..."}}
+ "notice":null|{"n":7,"code":STATE or CODE,"id":"...","name":"AnathemaRE","more":["AnathemaHDA"],"since":"..."}}
 ```
 | STATE | meaning | what the user can do |
 |---|---|---|
@@ -136,6 +136,7 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
 
 After an update that brings matching parts, the service joins kept drivers again by itself: `kept`, `restart_needed:true`, notice `rejoined`.
 A kept driver is not joined again if the updated system has a driver under every identifier it has (only `net.summyt.anathema.*`), each as new or newer: state `set-aside`, notice `set-aside`. Its files stay; `keep NAME` takes it back until the next update decides again. A newer kept driver, and any driver Anathema doesn't have itself, stays kept. `store.json` writes it as `kept` with `aside:true`, so a system rolled back to an older Anathema joins it again by itself.
+`notice.more` (absent if empty): the names of the others the same happened to at this start; name them all.
 **Say it once:** `notice` is the newest thing the user has not caused himself (`trial-failed`, `trial-over`, `off-after-update`, `off-bad-starts`, `rejoined`, `set-aside`). `n` only grows: keep the last
 `n` you showed in the app's own settings, show it when it is higher. `trial-failed` is there within seconds of the first login after it.
 state.json is replaced whole (rename); watch the FOLDER `/Library/Anathema/Drivers`, not the file.

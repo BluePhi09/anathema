@@ -125,17 +125,30 @@ pub fn window(state: &Value) -> Option<(String, String, bool)> {
     let n = &state["notice"];
     let name = n["name"].as_str().filter(|_| state["notice_new"] == true)?;
     let code = n["code"].as_str()?;
+    let more: Vec<&str> = n["more"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let one = more.is_empty();
     let text = match code {
         "trial-failed" => "The start with this driver didn't work or ended suddenly, so the driver is off again. Nothing else was changed.",
-        "set-aside" => "This version of Anathema has its own driver that is as new or newer, so the one you added was set aside.",
+        "set-aside" if one => "This version of Anathema has its own driver that is as new or newer, so the one you added was set aside.",
+        "set-aside" => "This version of Anathema has its own drivers that are as new or newer, so the ones you added were set aside.",
         "trial-over" => "You tried this driver and didn't keep it. It is not in use any more. To use it, add it again from its file.",
-        "off-after-update" => "It doesn't fit the updated system and was switched off. Look for a newer version of it.",
-        "off-bad-starts" if all.iter().any(|d| d["id"] == n["id"] && d["reason"] == "ended-suddenly") => "The PC went down suddenly three times in a row while it was in use. It is off after the next restart.",
-        "off-bad-starts" => "The PC failed to start with it twice, so it was switched off.",
+        "off-after-update" if one => "It doesn't fit the updated system and was switched off. Look for a newer version of it.",
+        "off-after-update" => "Together they don't fit the updated system and were switched off. Look for newer versions of them.",
+        "off-bad-starts" if all.iter().any(|d| d["id"] == n["id"] && d["reason"] == "ended-suddenly") => match one {
+            true => "The PC went down suddenly three times in a row while it was in use. It is off after the next restart.",
+            false => "The PC went down suddenly three times in a row while they were in use. They are off after the next restart.",
+        },
+        "off-bad-starts" if one => "The PC failed to start with it twice, so it was switched off.",
+        "off-bad-starts" => "The PC failed to start with them twice, so they were all switched off. One of them may still be good: add them again one at a time.",
         "rejoined" => "Your added drivers were fitted to the updated system. They are in use after the next restart.",
         _ => return None,
     };
-    Some((format!("Driver {name}"), text.into(), !matches!(code, "trial-over" | "rejoined" | "set-aside")))
+    let title = match more.split_last() {
+        None => format!("Driver {name}"),
+        Some((last, [])) => format!("Drivers {name} and {last}"),
+        Some((last, rest)) => format!("Drivers {name}, {} and {last}", rest.join(", ")),
+    };
+    Some((title, text.into(), !matches!(code, "trial-over" | "rejoined" | "set-aside")))
 }
 
 #[cfg(test)]
@@ -157,5 +170,17 @@ mod tests {
             let state = json!({"drivers": [], "notice_new": true, "notice": {"id": "x", "name": "X", "code": code}});
             assert_eq!(window(&state).unwrap().2, wrong, "{code}");
         }
+    }
+
+    #[test]
+    fn a_window_names_every_driver_it_is_about() {
+        let window = |more: &[&str]| {
+            let state = json!({"drivers": [], "notice_new": true, "notice": {"id": "x", "name": "X", "more": more, "code": "set-aside"}});
+            super::window(&state).unwrap()
+        };
+        assert_eq!(window(&[]).0, "Driver X");
+        let two = window(&["Y"]);
+        assert!(two.0 == "Drivers X and Y" && two.1.contains("the ones you added were set aside"), "{two:?}");
+        assert_eq!(window(&["Y", "Z"]).0, "Drivers X, Y and Z");
     }
 }
