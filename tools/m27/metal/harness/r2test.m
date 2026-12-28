@@ -92,6 +92,10 @@ static NSString *const kTexSource = @"#include <metal_stdlib>\n"
 	"  o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0); o.uv = float2(p.x, 1.0 - p.y); return o; }\n"
 	"fragment float4 quad_fs(QOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, in.uv); }\n"
 	"fragment float4 quad_level_fs(QOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, in.uv, level(1)); }\n"
+	"fragment float4 quad_pick_fs(QOut in [[stage_in]], array<texture2d<float>, 2> ts [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+	"  return ts[uint(in.uv.x * 16) & 1].sample(s, in.uv); }\n"
+	"kernel void k_sarr(texture2d<float> t [[texture(0)]], array<sampler, 2> ss [[sampler(0)]], device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+	"  out[i] = t.sample(ss[i & 1], float2(1.25, 0.5), level(0)).x; }\n"
 	"fragment float4 quad_bias_fs(QOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, in.uv, bias(1)); }\n";
 
 // 03-T2 conformance cases (spec 06-tests/03)
@@ -1345,6 +1349,16 @@ static void textureCases(void)
 		const float *o = out.contents;
 		ok = ok && fabsf(o[0] * 255 - 50) < 0.01f && fabsf(o[1] * 255 - 100) < 0.01f && fabsf(o[2] * 255 - 150) < 0.01f;
 		result("tex-array-arg", ok, @"array<texture2d, 3>[i]: %.0f %.0f %.0f (want 50 100 150)", o[0] * 255, o[1] * 255, o[2] * 255);
+		// and samplers: 1.25 is the last texel clamped, the first one repeated
+		id<MTLTexture> two = tex2d(MTLPixelFormatRGBA8Unorm, 2, 1, NO, MTLTextureUsageShaderRead);
+		const uint8_t row[8] = {50, 0, 0, 255, 200, 0, 0, 255};
+		[two replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:row bytesPerRow:8];
+		NSArray *ss = @[samplerWith(MTLSamplerMinMagFilterNearest, MTLSamplerMipFilterNotMipmapped, MTLSamplerAddressModeClampToEdge, MTLCompareFunctionNever, 0),
+		                samplerWith(MTLSamplerMinMagFilterNearest, MTLSamplerMipFilterNotMipmapped, MTLSamplerAddressModeRepeat, MTLCompareFunctionNever, 0)];
+		memset(out.contents, 0, 16);
+		ok = runKernel(kernelNamed(@"k_sarr"), MTLSizeMake(2, 1, 1), @[two], ss, @[out]);
+		ok = ok && fabsf(o[0] * 255 - 200) < 0.01f && fabsf(o[1] * 255 - 50) < 0.01f;
+		result("sampler-array-arg", ok, @"array<sampler, 2>[i]: %.0f %.0f (want 200 50)", o[0] * 255, o[1] * 255);
 	}
 	// texture buffers over MTLBuffers (03 §10.9): read, write, width
 	{
@@ -1390,12 +1404,12 @@ static void textureCases(void)
 		fillLevels(t, colours);
 		id<MTLSamplerState> s = samplerWith(MTLSamplerMinMagFilterNearest, MTLSamplerMipFilterNearest, MTLSamplerAddressModeClampToEdge, MTLCompareFunctionNever, 0);
 		id<MTLTexture> rt = tex2d(MTLPixelFormatRGBA8Unorm, 16, 16, NO, MTLTextureUsageRenderTarget);
-		NSString *fs[3] = {@"quad_fs", @"quad_level_fs", @"quad_bias_fs"};
-		int wantLevel[3] = {2, 1, 3};
-		int got[3] = {-1, -1, -1};
+		NSString *fs[4] = {@"quad_fs", @"quad_level_fs", @"quad_bias_fs", @"quad_pick_fs"}; // the last picks one of two per pixel column: the level must not change
+		int wantLevel[4] = {2, 1, 3, 2};
+		int got[4] = {-1, -1, -1, -1};
 		id<MTLLibrary> keep = lib;
 		lib = texLib;
-		for (int i = 0; i < 3; i++) {
+		for (int i = 0; i < 4; i++) {
 			id<MTLRenderPipelineState> p = pipeline(@"quad_vs", fs[i], MTLPixelFormatRGBA8Unorm, nil, 1, MTLPixelFormatInvalid);
 			if (!p) continue;
 			MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -1405,6 +1419,7 @@ static void textureCases(void)
 			id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
 			[en setRenderPipelineState:p];
 			[en setFragmentTexture:t atIndex:0];
+			[en setFragmentTexture:t atIndex:1];
 			[en setFragmentSamplerState:s atIndex:0];
 			[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 			[en endEncoding];
@@ -1415,8 +1430,8 @@ static void textureCases(void)
 			for (int l = 0; l < 7; l++) if (!memcmp(px, colours[l], 4)) got[i] = l;
 		}
 		lib = keep;
-		BOOL ok = got[0] == wantLevel[0] && got[1] == wantLevel[1] && got[2] == wantLevel[2];
-		result("tex-fragment", ok, @"64x64 mipmapped on 16x16: implicit level %d (want 2), level(1) %d (want 1), bias(1) %d (want 3)", got[0], got[1], got[2]);
+		BOOL ok = got[0] == wantLevel[0] && got[1] == wantLevel[1] && got[2] == wantLevel[2] && got[3] == wantLevel[3];
+		result("tex-fragment", ok, @"64x64 mipmapped on 16x16: implicit level %d (want 2), level(1) %d (want 1), bias(1) %d (want 3), one of two textures %d (want 2)", got[0], got[1], got[2], got[3]);
 	}
 }
 

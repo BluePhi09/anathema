@@ -18,7 +18,7 @@ have() { command -v spirv-val > /dev/null || spirv-val() { :; }; }
 have
 case_() { # KERNEL[:VARIANT] BYTES MANIFEST-LINES
 	local n=${1/:/_} f=${1%:*} bytes=$2 k="$OUT/${1/:/_}"
-	mf() { echo "kernel $f"; echo "threads 8 8 1"; echo "tg 8 8 1"; [ "$bytes" = 0 ] || echo "buffer 0 out $bytes $w/$n.0 ${KIND:-f32 0.004}"; echo "$3" | sed "s#@#$w/$n.t#"; }
+	mf() { echo "kernel $f"; echo "threads ${THREADS:-8 8 1}"; echo "tg 8 8 1"; [ "$bytes" = 0 ] || echo "buffer 0 out $bytes $w/$n.0 ${KIND:-f32 0.004}"; echo "$3" | sed "s#@#$w/$n.t#"; }
 	mf "$@" > "$k.mf"
 	if [ -z "$given" ]; then
 		tr bindings.$f "$k.a" || { say "FAIL $n: $(tail -1 "$k.a.err")"; return; }
@@ -52,7 +52,19 @@ texture 3 2d rgba8 8 8 1 1
 texture 4 2d rgba8 8 8 1 1
 texture 5 2d rgba8 8 8 1 1"
 case_ bd_array 1024 "$A"
-case_ bd_dynamic 1024 "$A" REFUSED
+# picked at run time: with fixed bindings one access per texture that it can be (picks.cpp)
+case_ bd_dynamic 1024 "$A"
+KIND="i32 0" THREADS="8 1 1" case_ bd_dynquery 32 "texture 0 2d rgba8 8 6 1 1
+texture 2 2d rgba8 5 5 1 1"
+case_ bd_samplers 1024 "texture 0 2d rgba8 5 5 1 1
+texture 1 2d rgba8 8 8 1 1
+sampler 1 nearest clamp
+sampler 2 linear repeat
+sampler 3 linear clamp"
+case_ bd_dynwrite 0 "texture 0 2d rgba8 8 8 1 1
+texture 1 2d rgba8 8 8 1 1 @1
+texture 2 2d rgba8 8 8 1 1 @2
+texture 3 2d rgba8 8 8 1 1 @3"
 case_ bd_buffer 1024 "texture 0 buffer rgba32f 64 1 1 1
 texture 1 buffer rgba32f 64 1 1 1 @1"
 # a strip with textures in both stages

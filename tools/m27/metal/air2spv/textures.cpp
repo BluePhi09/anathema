@@ -436,7 +436,7 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 		return b.cU64(0);
 	Value *texV = A(0);
 	Id tex = value(texV);
-	bool nu = !uniform(texV);
+	bool nu = !opt.fixedBindings && !uniform(texV); // fixed bindings: always one descriptor, named by its number
 	if (opt.fixedBindings) {
 		texSrc = sourceOf(texV, "air.texture");
 		smpSrc = Source();
@@ -811,7 +811,7 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 	Value *smpV = A(1);
 	Id smp = value(smpV);
 	if (opt.fixedBindings) smpSrc = sourceOf(smpV, "air.sampler");
-	bool snu = !uniform(smpV);
+	bool snu = !opt.fixedBindings && !uniform(smpV);
 	const ConstSampler *cs = nullptr;
 	if (auto *g = dyn_cast<GlobalVariable>(smpV->stripPointerCasts()))
 		if (constSampler(g))

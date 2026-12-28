@@ -61,6 +61,32 @@ kernel void bd_pick(texture2d<float> a [[texture(0)]], texture2d<float> b [[text
     texture2d<float> t = (g.x ^ which) & 1 ? a : b;
     out[g.y * 8 + g.x] = t.sample(s, (float2(g) + 0.5) / 8.0, level(0));
 }
+// past the end of the array: slot 6 holds a texture the program did not name here, its texels must not come out
+kernel void bd_past(array<texture2d<float>, 4> ts [[texture(2)]], device float4 *out [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+{
+    out[g.y * 8 + g.x] = ts[g.x].read(g);
+}
+kernel void bd_samplers(array<texture2d<float>, 2> ts [[texture(0)]], array<sampler, 3> ss [[sampler(1)]], device float4 *out [[buffer(0)]],
+                        uint2 g [[thread_position_in_grid]])
+{
+    float4 sum = 0;
+    for (uint i = 0; i < 3; i++)
+        sum += ts[(g.y + i) & 1].sample(ss[(g.x + i) % 3], (float2(g) + 0.5) / 5.0, level(0));
+    out[g.y * 8 + g.x] = sum;
+}
+kernel void bd_dynwrite(array<texture2d<float, access::write>, 3> ws [[texture(1)]], texture2d<float> a [[texture(0)]], uint2 g [[thread_position_in_grid]])
+{
+    ws[(g.x + 2 * g.y) % 3].write(a.read(g), g);
+}
+kernel void bd_level(texture2d<float> a [[texture(0)]], texture2d<float, access::write> w [[texture(9)]], constant uint &shift [[buffer(1)]], uint2 g [[thread_position_in_grid]])
+{
+    uint l = (g.x ^ g.y ^ shift) & 3;
+    w.write(a.read(g) * 0.4, g >> l, l);
+}
+kernel void bd_dynquery(array<texture2d<float>, 3> ts [[texture(0)]], device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]])
+{
+    out[i] = ts[i % 3].get_width() * 100 + (is_null_texture(ts[(i + 1) % 3]) ? 7 : 0);
+}
 kernel void bd_buffer(texture_buffer<float> r [[texture(0)]], texture_buffer<float, access::write> w [[texture(1)]], device float4 *out [[buffer(0)]], uint2 g [[thread_position_in_grid]])
 {
     uint i = g.y * 8 + g.x;
@@ -82,4 +108,8 @@ vertex BV bd_vs(uint vid [[vertex_id]], texture2d<float> t [[texture(0)]], sampl
 fragment float4 bd_fs(BV in [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> m [[texture(3)]], sampler s [[sampler(0)]], sampler n [[sampler(1)]])
 {
     return t.sample(s, in.uv) * 0.5 + m.sample(n, in.uv * 2.0) * 0.25 + in.shade * 0.25;
+}
+fragment float4 bd_dynfs(BV in [[stage_in]], array<texture2d<float>, 4> ts [[texture(0)]], sampler s [[sampler(0)]])
+{
+    return ts[uint(in.uv.x * 4.0) & 3].sample(s, in.uv * 3.0) * 0.75 + in.shade * 0.25; // implicit derivatives across the pick
 }
