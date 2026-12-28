@@ -447,7 +447,9 @@ void Translator::run(std::vector<uint32_t> &out)
 		if (mdInt(n->getOperand(0)) != (int64_t)i)
 			throw Unsupported("malformed AIR: argument node order");
 		roles.push_back(parseArgNode(n, 1));
-		if (roles.back().role == "air.visible_function_table") roles.back().role = "air.buffer"; // fntables.cpp
+		// fntables.cpp. Only kernels: a render pipeline has no tables to hand out and its encoder has no call that binds one, so a
+		// program that got such a pipeline would end at its next call; with the pipeline refused it can take another way
+		if (stage == Stage::Kernel && roles.back().role == "air.visible_function_table") roles.back().role = "air.buffer";
 	}
 
 	// fast math: the compile options say whether IEEE semantics are required (03 §9)

@@ -1452,6 +1452,29 @@ int main(int argc, char **argv)
 				for (int k = 0; k < L / 4; k++) mixed += ((uint32_t *)all[i].contents)[k] != ((uint32_t *)all[i].contents)[0];
 			result(70, all.count == P + S && !none && !dirty && !mixed, @"%lu buffers, %d shared without contents, %d words not zero, %d overwritten", all.count, none, dirty, mixed);
 		}
+		if (want(only, 71)) { // a function table beside an argument buffer: a kernel's pipeline is made; in a fragment function: refused with an error, since render pipelines have no tables to bind
+			NSError *e = nil, *pe = nil, *re = nil;
+			id<MTLLibrary> l = [dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; using fn_t = float(float);\n[[visible]] float twice(float a) { return 2 * a; }\n"
+				"struct Num { device float *f [[id(0)]]; };\n"
+				"kernel void beside(device float *o [[buffer(0)]], constant Num &a [[buffer(1)]], visible_function_table<fn_t> t [[buffer(2)]], uint i [[thread_position_in_grid]]) { o[i] = t[0](a.f[i]); }\n"
+				"vertex float4 vs(uint i [[vertex_id]]) { return float4(i & 1, i >> 1, 0, 1); }\n"
+				"fragment float4 fs(float4 p [[position]], visible_function_table<fn_t> t [[buffer(0)]]) { return t[0](p.x); }" options:nil error:&e];
+			id<MTLComputePipelineState> c = nil;
+			id<MTLRenderPipelineState> r = nil;
+			if (l) {
+				MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
+				cd.computeFunction = [l newFunctionWithName:@"beside"];
+				cd.linkedFunctions = [MTLLinkedFunctions new];
+				cd.linkedFunctions.functions = @[ [l newFunctionWithName:@"twice"] ];
+				c = [dev newComputePipelineStateWithDescriptor:cd options:0 reflection:nil error:&pe];
+				MTLRenderPipelineDescriptor *rd = [MTLRenderPipelineDescriptor new];
+				rd.vertexFunction = [l newFunctionWithName:@"vs"];
+				rd.fragmentFunction = [l newFunctionWithName:@"fs"];
+				rd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+				r = [dev newRenderPipelineStateWithDescriptor:rd error:&re];
+			}
+			result(71, l && c && !r && re, @"kernel: %@; fragment: %@", c ? @"pipeline" : (pe ?: e).localizedDescription, r ? @"pipeline, with no way to bind the table" : re.localizedDescription);
+		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;
 			NSError *e = nil;
