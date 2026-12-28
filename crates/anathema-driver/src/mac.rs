@@ -362,9 +362,7 @@ fn watch_the_end(e: &Arc<Engine<Pc>>) {
         let mut sig = 0;
         // SAFETY: a set with SIGTERM alone
         while unsafe { libc::sigwait(&term, &mut sig) } != 0 {}
-        e.end(true);
-        // whatever is being written ends whole
-        drop(e.work.lock());
+        let _whole = e.stop();
         std::process::exit(0);
     });
 }
@@ -413,6 +411,7 @@ pub fn service() -> i32 {
         update_pending: "/Library/Anathema/Updates/update-pending".into(),
         world: Pc { esp, used: Mutex::new(None) },
         work: Mutex::new(()),
+        changes: Mutex::new(()),
     });
     watch_the_end(&e);
     let (busy, stay) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(1)));

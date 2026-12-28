@@ -50,11 +50,17 @@ impl Write for Disk {
 /// Set: the partition is mounted.
 static MOUNTED: AtomicBool = AtomicBool::new(false);
 
+/// Set: the partition of the test "slow" gives no answer.
+static SLOW: AtomicBool = AtomicBool::new(false);
+
 struct Image(PathBuf, Arc<AtomicI64>);
 impl EspOpener for Image {
     fn open(&self) -> Result<Box<dyn Dev>, String> {
         if MOUNTED.load(SeqCst) && self.0.parent().is_some_and(|p| p.to_string_lossy().contains("mounted")) {
             return Err("Could not open the boot partition: Resource busy (os error 16)".into());
+        }
+        while SLOW.load(SeqCst) && self.0.to_string_lossy().contains("slow-look") {
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let f = fs::OpenOptions::new().read(true).write(true).open(&self.0).map_err(|e| e.to_string())?;
         Ok(Box::new(Aligned::new(Disk(f, self.1.clone()), None).map_err(|e| e.to_string())?))
@@ -71,6 +77,9 @@ struct Fake {
     /// drivers of ours for the same device, and who runs devices
     shared: Mutex<Vec<String>>,
     used: Mutex<Vec<String>>,
+    /// set: who asks which drivers run gets no answer, and says here that it asked
+    stuck: AtomicBool,
+    asking: AtomicBool,
 }
 
 impl World for Fake {
@@ -99,6 +108,10 @@ impl World for Fake {
         Device { fits: "unknown", name: None, shared }
     }
     fn in_use(&self) -> Option<Vec<String>> {
+        while self.stuck.load(SeqCst) {
+            self.asking.store(true, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         Some(self.used.lock().unwrap().clone())
     }
     fn login_window(&self, on: bool) {
@@ -190,8 +203,8 @@ fn system(tag: &str) -> Sys {
     fatfs::FileSystem::new(f, fatfs::FsOptions::new()).unwrap().root_dir().create_dir("anathema").unwrap();
     put_file(&img, USUAL, &xkc);
     let power = Arc::new(AtomicI64::new(i64::MAX));
-    let world = Fake { esp: Image(img, power.clone()), session: AtomicU32::new(1), args: Mutex::new(String::new()), accepts: AtomicBool::new(true), asked: AtomicU32::new(0), window: AtomicBool::new(false), shared: Mutex::default(), used: Mutex::new(vec!["net.summyt.anathema.re".into()]) };
-    let e = Engine { dir: d.join("Drivers"), update_pending: d.join("none"), world, work: Mutex::new(()) };
+    let world = Fake { esp: Image(img, power.clone()), session: AtomicU32::new(1), args: Mutex::new(String::new()), accepts: AtomicBool::new(true), asked: AtomicU32::new(0), window: AtomicBool::new(false), shared: Mutex::default(), used: Mutex::new(vec!["net.summyt.anathema.re".into()]), stuck: AtomicBool::new(false), asking: AtomicBool::new(false) };
+    let e = Engine { dir: d.join("Drivers"), update_pending: d.join("none"), world, work: Mutex::new(()), changes: Mutex::new(()) };
     e.new_start().unwrap();
     Sys { d, e, power }
 }
@@ -229,7 +242,7 @@ impl Sys {
     /// A restart: the real loader's choice, then the service, unless the start `dies` before it.
     fn restart(&self, dies: bool) -> Option<added::Kind> {
         self.power.store(i64::MAX, SeqCst);
-        self.e.end(true);
+        drop(self.e.stop());
         self.fall(dies)
     }
     /// The same after the PC went down by itself.
@@ -735,4 +748,80 @@ fn archives() {
     f.add("Contents/Info.plist", info.to_vec()).unwrap();
     f.add("contents/info.plist", info.to_vec()).unwrap();
     assert!(f.write(&temp_dir("twice").join("x")).is_err());
+}
+
+/// launchd gives 5 s: a shutdown doesn't wait for the look at this start, which reads for up to a minute.
+#[test]
+fn a_shutdown_during_the_look_at_a_start() {
+    let s = system("slow-look");
+    s.try_it(&s.mine("1.0"));
+    s.restart(false);
+    s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
+    s.restart(false);
+    s.e.world.session.fetch_add(1, SeqCst);
+    SLOW.store(true, SeqCst);
+    let (tell, told) = std::sync::mpsc::channel();
+    let e = &s.e;
+    std::thread::scope(|t| {
+        t.spawn(|| e.new_start());
+        while e.work.try_lock().is_ok() {
+            std::thread::yield_now();
+        }
+        t.spawn(move || {
+            drop(e.stop());
+            let _ = tell.send(());
+        });
+        let gone = told.recv_timeout(std::time::Duration::from_secs(5));
+        SLOW.store(false, SeqCst);
+        assert!(gone.is_ok(), "the shutdown waited for the look");
+    });
+}
+
+/// The list everybody reads takes long too. A shutdown comes while it is made: after the look, and when macOS is up.
+#[test]
+fn a_shutdown_while_the_list_is_made() {
+    let s = system("slow-list");
+    let e = &s.e;
+    let leaves = |what: &str, work: &(dyn Fn() + Sync)| {
+        e.world.asking.store(false, SeqCst);
+        e.world.stuck.store(true, SeqCst);
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::scope(|t| {
+            t.spawn(work);
+            while !e.world.asking.load(SeqCst) {
+                std::thread::yield_now();
+            }
+            t.spawn(move || {
+                drop(e.stop());
+                let _ = tell.send(());
+            });
+            let gone = told.recv_timeout(std::time::Duration::from_secs(5));
+            e.world.stuck.store(false, SeqCst);
+            assert!(gone.is_ok(), "the shutdown waited for the list {what}");
+        });
+    };
+    e.world.session.fetch_add(1, SeqCst);
+    leaves("after the look", &|| {
+        let _ = e.new_start().unwrap();
+    });
+    leaves("of a good start", &|| e.good_start().unwrap());
+    // the list was made in the end, from what was saved
+    assert_eq!(e.state().unwrap()["state"]["session"], e.world.session().as_str());
+}
+
+/// Starts that are over before the look at them was done are no sudden ends: the kept driver stays.
+#[test]
+fn short_starts_are_no_sudden_ends() {
+    let s = system("short");
+    s.try_it(&s.mine("1.0"));
+    s.restart(false);
+    s.e.keep(&ADMIN, "org.example.mine", &pw(), &mut |_| {}).unwrap();
+    s.restart(false);
+    s.e.good_start().unwrap();
+    for _ in 0..4 {
+        s.restart(true);
+        s.restart(false);
+        s.e.good_start().unwrap();
+        assert_eq!(s.states(), ["1.0 kept true"]);
+    }
 }

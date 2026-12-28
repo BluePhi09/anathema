@@ -12,7 +12,7 @@ use anathema_xboot::added::{self, KEPT, TRIAL};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 /// The loader puts the collection below its log.
@@ -120,6 +120,9 @@ pub struct Engine<W> {
     pub update_pending: PathBuf,
     pub world: W,
     pub work: Mutex<()>,
+    /// Held while something lasting is changed; taken after `work`. A shutdown waits for this one alone: launchd kills
+    /// whoever isn't gone after 5 s, and reading the boot partition takes up to a minute after a start.
+    pub changes: Mutex<()>,
 }
 
 /// The parts unpacked, with the installed collection they belong to.
@@ -148,11 +151,16 @@ impl<W: World> Engine<W> {
     }
 
     fn save(&self, s: &Store) -> Result<(), Bad> {
-        write_atomic(&self.dir.join("store.json"), &serde_json::to_vec_pretty(s).map_err(internal)?, 0o600).map_err(internal)?;
+        self.remember(s)?;
         self.publish(s)
     }
 
-    /// What follows from a saved store: the list everybody reads, and the window after login.
+    fn remember(&self, s: &Store) -> Result<(), Bad> {
+        write_atomic(&self.dir.join("store.json"), &serde_json::to_vec_pretty(s).map_err(internal)?, 0o600).map_err(internal)
+    }
+
+    /// What follows from a saved store: the list everybody reads, and the window after login. It reads the whole
+    /// installed collection, so what runs at every start calls it without [`Self::changing`]: a shutdown waits for that.
     fn publish(&self, s: &Store) -> Result<(), Bad> {
         let state = self.state_of(s);
         write_atomic(&self.dir.join("state.json"), &serde_json::to_vec_pretty(&state).map_err(internal)?, 0o644).map_err(internal)?;
@@ -447,6 +455,7 @@ impl<W: World> Engine<W> {
         tell("password");
         self.world.password(peer, proof, &format!("Anathema wants to add the driver \"{}\" (checksum {}...) for one start on trial.", main.name, &sha[..12])).map_err(|c| Bad(c, json!({})))?;
         tell("writing");
+        let _changes = self.changing();
         let _held = self.quiet()?;
         if sha256(&self.installed()?) != base {
             return bad("update-waiting");
@@ -506,6 +515,7 @@ impl<W: World> Engine<W> {
         tell("password");
         self.world.password(peer, proof, &format!("Anathema wants to keep the driver \"{}\" for every start.", s.drivers[i].name)).map_err(|c| Bad(c, json!({})))?;
         tell("writing");
+        let _changes = self.changing();
         let _held = self.quiet()?;
         let r = self.boot().record(TRIAL).map_err(no_esp)?;
         if r.map(|r| r.sha256) != s.trial || s.trial.is_none() {
@@ -534,6 +544,7 @@ impl<W: World> Engine<W> {
         // the first request can be faster than the look at this start
         self.new_start()?;
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        let _changes = self.changing();
         let mut s = self.load();
         if !s.drivers.iter().any(|d| d.state == store::WAITING) {
             return bad("unknown-driver");
@@ -565,6 +576,7 @@ impl<W: World> Engine<W> {
         };
         let (id, was) = (s.drivers[i].id.clone(), s.drivers[i].state.clone());
         if was != store::ON_TRIAL && was != store::KEPT {
+            let _changes = self.changing();
             s.drivers.remove(i);
             self.save(&s)?;
             self.sweep(&s);
@@ -588,6 +600,7 @@ impl<W: World> Engine<W> {
         tell("password");
         self.world.password(peer, proof, &format!("Anathema wants to remove the driver \"{}\".", s.drivers[i].name)).map_err(|c| Bad(c, json!({})))?;
         tell("writing");
+        let _changes = self.changing();
         let _held = self.quiet()?;
         let runs = s.drivers[i].running;
         s.drivers[i].state = store::REMOVING.into();
@@ -663,42 +676,53 @@ impl<W: World> Engine<W> {
         }
         let _ = fs::remove_dir_all(self.work_dir("staged"));
         let boot = self.boot();
-        let installed = self.installed()?;
-        let base = sha256(&installed);
+        // only added drivers are compared with it, and it is the long part of this look
+        let base = if s.drivers.is_empty() { String::new() } else { sha256(&self.installed()?) };
         let now = now_rfc3339();
         let todo = s.new_start(&Start {
             session: &session, now: &now, with, base: &base, ended_well: self.ended_well(&s.session.clone()),
             trial: boot.record(TRIAL).map_err(no_esp)?, kept: boot.record(KEPT).map_err(no_esp)?,
         });
+        // all that takes long comes before the changes. Joining unpacks the parts too, which writes this list.
+        if !self.dir.join("builtin.json").exists() && !todo.join_again {
+            let _ = self.unpacked();
+        }
+        let mut changes = None;
         if todo != Default::default() {
             // not "quiet": a system update that waits for its restart has nothing to do with these files
             let _held = self.world.hold_boot().ok_or(Bad("busy", json!({})))?;
+            let joined = todo.join_again.then(|| self.joined(&s));
+            changes = Some(self.changing());
             if todo.trial_off {
                 boot.off(TRIAL).map_err(no_esp)?;
             }
             if todo.kept_off {
                 boot.off(KEPT).map_err(no_esp)?;
             }
-            if todo.join_again {
-                self.join_again(&mut s, &now)?;
+            if let Some(joined) = joined {
+                self.join_again(&mut s, joined, &now)?;
             }
             boot.tidy().map_err(no_esp)?;
         }
-        if !self.dir.join("builtin.json").exists() || todo.join_again {
-            let _ = self.unpacked();
-        }
-        self.save(&s)?;
+        let changes = changes.unwrap_or_else(|| self.changing());
+        self.remember(&s)?;
         self.sweep(&s);
+        drop(changes);
+        self.publish(&s)?;
         Ok(with.is_some())
     }
 
-    /// An update brought another xkc.bin: with its parts the kept drivers go into the new one, or they are out.
-    fn join_again(&self, s: &mut Store, now: &str) -> Result<(), Bad> {
-        let first = s.drivers.iter().find(|d| d.state == store::KEPT).cloned();
-        let joined = self.unpacked().and_then(|p| match add::join(&p.dir, &self.kept_kexts(s, None)?).map_err(|e| internal(format!("{e:#}")))? {
+    /// The collection of now with the kept drivers, and the checksum of the one without them. Only reads.
+    fn joined(&self, s: &Store) -> Result<(Vec<u8>, String), Bad> {
+        self.unpacked().and_then(|p| match add::join(&p.dir, &self.kept_kexts(s, None)?).map_err(|e| internal(format!("{e:#}")))? {
             Ok(l) => Ok((Self::collection(l, &p.installed)?, sha256(&p.installed))),
             Err((_, r)) => Err(refused(r.code, r.count, &r.names)),
-        });
+        })
+    }
+
+    /// An update brought another xkc.bin: with its parts the kept drivers go into the new one, or they are out.
+    fn join_again(&self, s: &mut Store, joined: Result<(Vec<u8>, String), Bad>, now: &str) -> Result<(), Bad> {
+        let first = s.drivers.iter().find(|d| d.state == store::KEPT).cloned();
         let names: Vec<&str> = s.drivers.iter().filter(|d| d.state == store::KEPT).map(|d| d.name.as_str()).collect();
         let why = match joined {
             Ok((xkc, base)) => match self.boot().put(KEPT, &xkc, &base, &names.join(", ")) {
@@ -737,14 +761,31 @@ impl<W: World> Engine<W> {
         }
     }
 
+    fn changing(&self) -> MutexGuard<'_, ()> {
+        self.changes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// macOS goes down. What is being changed ends whole and nothing new begins while the answer is held; what is only
+    /// read is given up, the next start looks again.
+    pub fn stop(&self) -> MutexGuard<'_, ()> {
+        // A start that was not looked at yet leaves the word about the one before it, which the next look asks for.
+        if self.load().session == self.world.session() {
+            self.end(true);
+        }
+        self.changing()
+    }
+
     /// macOS is up and stays up.
     pub fn good_start(&self) -> Result<(), Bad> {
         let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = self.load();
         let _held = self.world.hold_boot().ok_or(Bad("busy", json!({})))?;
+        let changes = self.changing();
         self.boot().good_start().map_err(no_esp)?;
         s.good = true;
-        self.save(&s)
+        self.remember(&s)?;
+        drop(changes);
+        self.publish(&s)
     }
 
     /// Files of drivers nobody lists any more.
