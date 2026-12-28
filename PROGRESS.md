@@ -6,13 +6,13 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-23.
+Updated 2026-12-28.
 
 Target: macOS 27.3, the final release (26C62). One row per PC. ✅ works · 🟡 partly or slow · ❌ not working yet · untested
 
 | PC | Starts | Login | Desktop | USB keyboard and mouse | Ethernet | Sound | Graphics | All cores |
 |---|---|---|---|---|---|---|---|---|
-| QEMU | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ❌ | 🟡 |
+| QEMU | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | 🟡 with virtio-gpu 3D (Venus) | 🟡 |
 | Dell OptiPlex 9020 (Haswell) | ✅ | ✅ | ✅ | ✅ | ✅ | untested | ❌ software rendering | ✅ 4 cores, one install |
 | HP ProDesk 400 G5 (Coffee Lake) | ✅ | untested | untested | ✅ | ✅ | untested | 🟡 | ✅ |
 | Ryzen 5 5500 + GTX 1650 (A520MHP) | ✅ | ✅ | ✅ | ✅ | untested | untested | 🟡 whole desktop in test starts | ✅ 12 threads |
@@ -23,6 +23,7 @@ These rows are machines with our own measurements. Reports from testers are [fur
 ### Reading the results
 
 - **QEMU** combines results from several runs. The [26C62 build](#2026-12-15) reached Finder, Dock and the menu bar clock with four CPUs. The single-CPU `full5` test used the earlier build with [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt). Individual apps still have [known issues](tools/m27/aot/KNOWN-ISSUES.md), including missing menu-bar status items.
+- **Other graphics cards** that have drawn the desktop in our tests (RTX 30 and 50, Radeon of the Ryzen 5000, HD 4600) were lent to a virtual machine, so they have no row: see [2026-12-28](#2026-12-28).
 - **Dell** results come from a native 26C62 install by the graphical installer (test13, 2026-12-20), beside an existing Linux on internal SATA. Its first boot reached the login window and the desktop on all cores, with Finder, the Dock, System Settings and Safari online. The kernel paused for about two minutes early in that boot. A Dell XPS 8700 (i7-4790K) also reached the desktop login from a test10 install, without `cpus=1`.
 - **HP** results cover [Coffee Lake recovery (PR #57)](https://github.com/summythq/anathema/pull/57), including partial Metal on UHD 630. Desktop login and the 27-only build were outside that test.
 - **HP 14" laptop** (Core 3 100U, Raptor Lake, iGPU `8086:a7ad`, 12 GB) boots from a USB SSD beside Ubuntu on the internal NVMe, which is left alone. The keyboard, touchpad, GPU driver and Metal results come from local builds that are not on `main` yet. Metal works in test programs; the desktop is still drawn in software. See [2026-12-22](#2026-12-22). It was booted on 26C62 from 2026-12-20 to 2026-12-22, with local builds that are not all on `main`; the loader's xHCI fix is still draft [#401](https://github.com/summythq/anathema/pull/401). There is no Ethernet port, and USB keyboard and mouse are untested. Laptop keyboard and touchpad support has since come into `main` (`aa7980c3`), tried there on emulated models, not on this laptop.
@@ -75,6 +76,17 @@ These were in the status table before. They have been tried in QEMU and on the m
 ## Log
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
+
+### 2026-12-28
+
+- **Everything we have been working on for 0.2.0 is on `main` now, with the drivers in [anathema-drivers](https://github.com/summythq/anathema-drivers): about 1,200 commits, the graphics drivers among them.** This is the development state, not a release. No finished 0.2.0 image has been made from this commit; what was tested, and where, is in the lines below and in the "tested" column of [kexts.json](crates/anathema-core/data/kexts.json) (`pc`: somebody's PC, `card`: a real card lent to a virtual machine, `model`: a simulated device only).
+  - On by default in an installation: NVIDIA RTX 30 with GA104 or GA107 and RTX 50 (NVClean, once the person has let the installer fetch NVIDIA's firmware), the graphics of AMD's Ryzen 5000 processors `1002:1638` on a laptop's own screen (AnathemaRadeon), and QEMU's virtio-gpu, with 3D where the host offers it (AnathemaFB). The desktop and programs then draw with the card, through our Metal layer. All of these have run in virtual machines only, the first two with a real card passed through; none has drawn the desktop of a macOS started straight on a PC in our own tests. If the screen stays black: `anx_off=radeon`, `nvc_accel=0`.
+  - There, but off or not installed: Intel HD 4600's 3D (AnathemaHSW, ran on a real chip in a virtual machine), other Radeon chips (stages to be started by hand), Intel's display part (`anfb=`). All other graphics cards: the processor draws, as before.
+  - On by default, but seen on simulated devices only: USB 1.1 and 2.0 controllers of old PCs, SD card readers, Ethernet from Broadcom, Aquantia, Marvell, Killer and Atheros, Intel's 2.5 and 10 gigabit, VMware's network card, NVMe behind Intel VMD, Intel RAID (read only) and the RAID guard, battery, lid and brightness of laptops, interrupts of AMD laptops' touchpads. Wi-Fi: one real Intel AX201 joined a network in a virtual machine; the other cards simulated, or with an earlier build. Most of these count as new: after three starts in a row that don't reach macOS the loader leaves them out by itself.
+  - Three open pull requests come in with it, under their authors' names: [#498](https://github.com/summythq/anathema/pull/498) by Aiyan (every program inside an app is translated, and what is left out is said), [#534](https://github.com/summythq/anathema/pull/534) by BluePhi09 (PCs without a serial port start all processors, and an NMI at that point shows its panic) and [#350](https://github.com/summythq/anathema/pull/350) by goldenarmyrebel on top of BluePhi09's [#343](https://github.com/summythq/anathema/pull/343) (AnathemaRadeon).
+  - **SECURITY, relaxed against `main` before this:** entitlements of 49 of Apple's own programs (#566; aiyan's review is still missing, so it is not approved for a release), sandboxed programs may read the Metal layer's Vulkan drivers, system updates widen the list of trusted programs until the next update has started, `andriveguard=SERIAL` frees a RAID-marked drive the user names. Each has its own line below.
+  - Not finished in the Metal layer: root's job that prepares macOS' own pipelines ahead of time, for graphics cards only. Not shown yet: its memory limit, what happens when it or its helper is killed, an update while a program runs, and that it stops within a second when somebody comes back to the PC. A program checks that the file is root's and unchanged before using it, and translates for itself otherwise.
+  - Seen with this Metal layer and these drivers: 26C62 in QEMU, desktop on virtio-gpu with 3D (Venus on a Radeon), "Metal: Supported", r2test 146 of 146, rttest 57 of 57; mtlref 1,750 results like a real Mac's, 21 different. In a second virtual machine 31 of our drivers loaded without an unresolved name or a panic.
 
 ### 2026-12-27
 
