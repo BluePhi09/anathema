@@ -1,6 +1,7 @@
 //! The real PC: the boot image this installer is the only program of.
 
 pub mod disks;
+mod hda;
 mod sensors;
 pub mod net;
 pub mod target;
@@ -294,6 +295,11 @@ impl Platform for Linux {
     }
     fn inventory(&self) -> crate::report::Inventory {
         let mut inv = crate::report::collect(std::path::Path::new("/"), &kernel_log());
+        // no sound driver in this image: the codecs are asked directly, once, and the answer kept
+        if inv.codecs.is_empty() {
+            static CODECS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            inv.codecs = CODECS.get_or_init(|| hda::codecs(&inv.pci)).clone();
+        }
         for &(vendor, device) in &self.fake_pci {
             inv.pci.push(crate::report::Pci { slot: "pretended".into(), vendor, device, class: 0x028000, ..Default::default() });
         }
