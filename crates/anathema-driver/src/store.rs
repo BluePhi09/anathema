@@ -8,6 +8,8 @@ pub const ON_TRIAL: &str = "on-trial";
 pub const TRIAL_OVER: &str = "trial-over";
 pub const TRIAL_FAILED: &str = "trial-failed";
 pub const KEPT: &str = "kept";
+/// Was kept, but this Anathema brings the same driver as new or newer. Its files stay, "keep" brings it back.
+pub const SET_ASIDE: &str = "set-aside";
 pub const OFF_UPDATE: &str = "off-after-update";
 pub const OFF_BAD: &str = "off-bad-starts";
 pub const REMOVING: &str = "removing";
@@ -27,6 +29,10 @@ pub struct Driver {
     pub copyright: Option<String>,
     /// ids of the drivers of the system it takes the place of
     pub replaces: Vec<String>,
+    /// Only on the drive: a set aside driver is written as kept with this, so the driver manager of an Anathema that
+    /// somebody rolls back to, which doesn't know it, takes the driver into its collection again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
     /// ids of the drivers for the same device, ours and those kept already: they stay, and get the device if this one doesn't take it
     pub instead_of: Vec<String>,
     pub state: String,
@@ -211,6 +217,25 @@ impl Store {
             self.say(code, &d, s.now);
         }
         todo
+    }
+
+    pub fn from_disk(bytes: &[u8]) -> Option<Store> {
+        let mut s: Store = serde_json::from_slice(bytes).ok()?;
+        for d in s.drivers.iter_mut() {
+            if std::mem::take(&mut d.aside) && d.state == KEPT {
+                d.state = SET_ASIDE.into();
+            }
+        }
+        Some(s)
+    }
+
+    pub fn to_disk(&self) -> serde_json::Result<Vec<u8>> {
+        let mut s = self.clone();
+        for d in s.drivers.iter_mut().filter(|d| d.state == SET_ASIDE) {
+            d.state = KEPT.into();
+            d.aside = true;
+        }
+        serde_json::to_vec_pretty(&s)
     }
 
     /// All kept drivers are out.

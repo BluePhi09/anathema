@@ -81,6 +81,7 @@ pub fn unused(d: &Value) -> String {
 pub fn state(d: &Value) -> &'static str {
     match d["state"].as_str().unwrap_or("") {
         "waiting-for-restart" => "will be tried after the next restart",
+        "set-aside" => "not in use: Anathema has its own, as new or newer",
         "on-trial" => "being tried now; without \"keep\" the next restart is without it",
         "trial-over" => "was tried, not kept; not in use",
         "trial-failed" => "the start with it didn't work or ended suddenly; not in use",
@@ -126,6 +127,7 @@ pub fn window(state: &Value) -> Option<(String, String, bool)> {
     let code = n["code"].as_str()?;
     let text = match code {
         "trial-failed" => "The start with this driver didn't work or ended suddenly, so the driver is off again. Nothing else was changed.",
+        "set-aside" => "This version of Anathema has its own driver that is as new or newer, so the one you added was set aside.",
         "trial-over" => "You tried this driver and didn't keep it. It is not in use any more. To use it, add it again from its file.",
         "off-after-update" => "It doesn't fit the updated system and was switched off. Look for a newer version of it.",
         "off-bad-starts" if all.iter().any(|d| d["id"] == n["id"] && d["reason"] == "ended-suddenly") => "The PC went down suddenly three times in a row while it was in use. It is off after the next restart.",
@@ -133,7 +135,7 @@ pub fn window(state: &Value) -> Option<(String, String, bool)> {
         "rejoined" => "Your added drivers were fitted to the updated system. They are in use after the next restart.",
         _ => return None,
     };
-    Some((format!("Driver {name}"), text.into(), !matches!(code, "trial-over" | "rejoined")))
+    Some((format!("Driver {name}"), text.into(), !matches!(code, "trial-over" | "rejoined" | "set-aside")))
 }
 
 #[cfg(test)]
@@ -151,7 +153,7 @@ mod tests {
     fn only_a_driver_that_was_switched_off_gets_a_warning() {
         let trial = json!({"drivers": [{"id": "x", "name": "X", "state": "on-trial", "in_use": true}]});
         assert!(!window(&trial).unwrap().2);
-        for (code, wrong) in [("trial-failed", true), ("off-bad-starts", true), ("off-after-update", true), ("trial-over", false), ("rejoined", false)] {
+        for (code, wrong) in [("trial-failed", true), ("off-bad-starts", true), ("off-after-update", true), ("trial-over", false), ("rejoined", false), ("set-aside", false)] {
             let state = json!({"drivers": [], "notice_new": true, "notice": {"id": "x", "name": "X", "code": code}});
             assert_eq!(window(&state).unwrap().2, wrong, "{code}");
         }

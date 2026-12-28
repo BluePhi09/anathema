@@ -130,11 +130,13 @@ Password only for `kept` and `on-trial`. For `trial-over`, `trial-failed`, `off-
 | `trial-failed` | the trial start never got as far as macOS's services, or ended suddenly (no shutdown in order) within 15 minutes | report, remove from the list |
 | `kept` | in every start (`running:false` = from the next one on) | remove |
 | `off-after-update` | an update brought another collection; reason `parts-other`, or a refused.code if it no longer fits | try again, remove |
+| `set-aside` | an update brought Anathema's own driver of the same identifiers, as new or newer. The files stay | keep (bring it back, password), remove |
 | `off-bad-starts` | two starts in a row didn't get to macOS's services; or, with reason `ended-suddenly`, three in a row ended suddenly within 15 minutes (the start that notices the third still runs it: `running:true`, `restart_needed:true`) | report, try again, remove |
 | `removing` | removed, still running until the restart | restart |
 
 After an update that brings matching parts, the service joins kept drivers again by itself: `kept`, `restart_needed:true`, notice `rejoined`.
-**Say it once:** `notice` is the newest thing the user has not caused himself (`trial-failed`, `trial-over`, `off-after-update`, `off-bad-starts`, `rejoined`). `n` only grows: keep the last
+A kept driver is not joined again if the updated system has a driver under every identifier it has (only `net.summyt.anathema.*`), each as new or newer: state `set-aside`, notice `set-aside`. Its files stay; `keep NAME` takes it back until the next update decides again. A newer kept driver, and any driver Anathema doesn't have itself, stays kept. `store.json` writes it as `kept` with `aside:true`, so a system rolled back to an older Anathema joins it again by itself.
+**Say it once:** `notice` is the newest thing the user has not caused himself (`trial-failed`, `trial-over`, `off-after-update`, `off-bad-starts`, `rejoined`, `set-aside`). `n` only grows: keep the last
 `n` you showed in the app's own settings, show it when it is higher. `trial-failed` is there within seconds of the first login after it.
 state.json is replaced whole (rename); watch the FOLDER `/Library/Anathema/Drivers`, not the file.
 No state.json at all = an installation from before 0.1.3 (`no-parts`).
