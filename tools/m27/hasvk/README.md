@@ -1,6 +1,6 @@
 # hasvk for macOS over AnathemaGPU
 
-Mesa's Vulkan driver for Intel's Gen7.5 (HD 4600) on our kernel part AnathemaHSW: `patches/`, twenty-three commits on Mesa `6ba18df` (Mesa's MIT licence; `git am patches/*`). Each builds for Linux.
+Mesa's Vulkan driver for Intel's Gen7.5 (HD 4600) on our kernel part AnathemaHSW: `patches/`, twenty-four commits on Mesa `6ba18df` (Mesa's MIT licence; `git am patches/*`). Each builds for Linux.
 
 | Patches | What | Of use to Mesa itself |
 |---|---|---|
@@ -15,6 +15,7 @@ Mesa's Vulkan driver for Intel's Gen7.5 (HD 4600) on our kernel part AnathemaHSW
 | 0021 | `VK_KHR_vertex_attribute_divisor` under its KHR name, which the Metal layer asks for (step rates above 1; r2test 03-T2-14) | yes |
 | 0022 | `VK_KHR_dynamic_rendering_local_read`: framebuffer fetch in the Metal layer. Without it the lock screen's clock, the Dock's calendar icon and the widgets' contents were missing | yes |
 | 0023 | The stencil shadow follows a global barrier inside a rendering: this chip can't sample stencil itself, and a program that read back the stencil it had just drawn got the old value (9 `local_read` conformance cases) | yes |
+| 0024 | Subgroup arithmetic on Gfx7, made of ballots and shuffles; hasvk offered none, and a program for subgroups of 32 hung when two of them went different ways | yes |
 
 ## State, 2026-12-23: runs in macOS 27.3 on a real HD 4600
 
