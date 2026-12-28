@@ -79,6 +79,7 @@ The [app](../tools/m27/r273/usb/app/M27Installer.m) and [copy script](../tools/m
 
 * **Whole disk** erases every partition and creates a new GPT, EFI partition and APFS container.
 * **Partition** erases the selected partition and **overwrites the EFI partition immediately before it**. This can replace another system's boot files even if its data partition survives.
+  It is refused when the drive holds any other partition, because erasing one partition can remove the entry of a Windows recovery partition from the partition table. Next to Windows or Linux use the graphical installer.
 
 The script copies the running root and writes the loader with the destination volume UUID. A completed copy and a successful boot from the destination without the USB device are separate milestones. Record both.
 
