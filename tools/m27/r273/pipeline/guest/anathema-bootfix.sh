@@ -36,13 +36,13 @@ follow() {
 		: > $6 && defaults write $1 $2 $3 $4 && chmod 644 $1.plist && say "no Metal: $2 is $4"
 	fi
 }
+# An accelerator that also says "AnathemaMetalApps" (AnathemaGA, AnathemaAccel) names a layer that the processor draws, only for
+# the programs on its list: that is no card, WebKit's pages lose their groups there all the same. One with Metal for all beside it is.
+card() { ioreg -rd1 -k MetalPluginName | awk '/\+-o /{ if (m && !a) f = 1; m = a = 0 } /"MetalPluginName" = /{ m = 1 }
+	/"AnathemaMetalApps" = Yes/{ a = 1 } END { exit !(f || (m && !a)) }'; }
 look() {
 	metal=no
-	r=$(ioreg -rd1 -k MetalPluginName)
-	printf '%s\n' "$r" | grep -q '"MetalPluginName"' && ! sysctl -n kern.bootargs | grep -Eq '(^| )anametal=1( |$)' && metal=yes
-	# The question is who draws the desktop: where no card has Metal, AnathemaGA and AnathemaAccel still name a layer that
-	# the processor draws, for programs only (AnathemaMetalApps). WebKit's pages lose their groups there all the same.
-	printf '%s\n' "$r" | grep -q '"AnathemaMetalApps" = Yes' && metal=no
+	card && ! sysctl -n kern.bootargs | grep -Eq '(^| )anametal=1( |$)' && metal=yes
 	follow $G WebKitDebugAcceleratedDrawingEnabled -bool false 0 /var/db/anathema-webkit-bitmaps
 	follow $D mineffect -string scale scale /var/db/anathema-dock-effect
 	follow $D minimize-to-application -bool true 1 /var/db/anathema-dock-icon

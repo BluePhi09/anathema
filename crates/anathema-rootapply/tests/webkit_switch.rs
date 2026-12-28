@@ -57,7 +57,19 @@ impl Mac {
     }
 
     fn metal(&self, on: bool) {
-        self.set("ioreg", Some(if on { "      \"MetalPluginName\" = \"AnathemaMetal\"\n" } else { "" }));
+        self.accelerators(if on { &[("AnathemaGA", false)] } else { &[] });
+    }
+
+    /// what ioreg prints for the accelerators that name the Metal layer; true: only for the programs on its list
+    fn accelerators(&self, list: &[(&str, bool)]) {
+        let one = |(class, apps): &(&str, bool)| {
+            let apps = if *apps { "      \"AnathemaMetalApps\" = Yes\n" } else { "" };
+            format!(
+                "+-o {class}  <class {class}, id 0x100000321, registered, matched, active, busy 0 (0 ms), retain 7>\n    {{\n{apps}      \
+                 \"MetalPluginName\" = \"AnathemaMetal-0123456789abcdef\"\n    }}\n    \n"
+            )
+        };
+        self.set("ioreg", Some(&list.iter().map(one).collect::<String>()));
     }
 
     fn get(&self, file: &str) -> Option<String> {
@@ -102,6 +114,29 @@ fn follows_the_card() {
     assert_eq!(m.run(), zero);
     m.set("bootargs", Some("-v anametal=12"));
     assert_eq!(m.run(), None);
+}
+
+/// A PC without a graphics driver of ours: the layer is named there too, but only for the programs on its list. WebKit
+/// isn't one, and without the switch web pages lose text (Safari on the installed 0.2.0, 2026-12-27).
+#[test]
+fn metal_for_listed_programs_only_is_none_for_webkit() {
+    let m = Mac::new("listed");
+    let zero = Some("0".to_string());
+    m.accelerators(&[("AnathemaMetalApps", true)]);
+    assert_eq!(m.run(), zero);
+    assert_eq!(m.run(), zero);
+    // the display's own accelerator names it for them
+    m.accelerators(&[("AnathemaGA", true)]);
+    assert_eq!(m.run(), zero);
+    // a card with Metal beside it, in either order
+    for both in [[("AnathemaGA", false), ("AnathemaGA", true)], [("AnathemaGA", true), ("AnathemaGA", false)]] {
+        m.accelerators(&both);
+        assert_eq!(m.run(), None);
+        assert_eq!(m.dock(), (None, None));
+        m.accelerators(&[("AnathemaGA", true)]);
+        assert_eq!(m.run(), zero);
+        assert_eq!(m.dock(), ours());
+    }
 }
 
 #[test]
