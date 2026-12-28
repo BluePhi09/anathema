@@ -40,6 +40,22 @@ class FreshFolder(unittest.TestCase):
         self.assertIn("usr/share/anathema/start-menu.efi", names)
 
 
+class CxxRuntime(unittest.TestCase):
+    """an image without aot_cxx.cpp.o only fails on the user's PC, after the drive was erased"""
+
+    def test_a_missing_cxx_object_stops_the_build(self):
+        text = (HERE / "build.sh").read_text()
+        part = text[text.index("export M27AOT_LIBCXX_INC="):text.index('if [ -f "$assets/rt/rt.manifest" ]')]
+        with tempfile.TemporaryDirectory() as d:
+            tool = Path(d, "target-aot/release/m27aot")
+            tool.parent.mkdir(parents=True)
+            for builds, rc in (("", 1), ('echo o > "$2/aot_cxx.cpp.o"', 0)):
+                tool.write_text(f'#!/bin/sh\nrm -rf "$2"; mkdir -p "$2"\n{builds}\n')
+                tool.chmod(0o755)
+                r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + part], env={**os.environ, "work": d, "assets": d, "libcxx": d}, capture_output=True, text=True)
+                self.assertEqual(r.returncode, rc, r.stderr)
+
+
 class DriveGuard(unittest.TestCase):
     """a release without the guard would let macOS change the drives of a firmware RAID"""
 

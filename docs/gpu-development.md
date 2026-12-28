@@ -128,6 +128,7 @@ The last line should say `FAIL 0`. The name of lavapipe's file differs between d
 Make an installer image with your parts. `Anathema.app` comes from the newest image on the
 [releases page](https://github.com/summythq/anathema/releases). Download the `.img.zst` file and `SHA256SUMS`, then check and unpack it
 (`VERSION` stands for the number in its name). `sha256sum` should say `OK`; its warning about one line is only the version number in that file.
+`build.sh` also fetches LLVM's libc++ headers from GitHub, for the runtime of the translated programs; `--libcxx DIR` takes ones you have.
 
 ```sh
 rustup target add x86_64-unknown-linux-musl x86_64-unknown-uefi

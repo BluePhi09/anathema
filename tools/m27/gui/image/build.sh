@@ -59,6 +59,19 @@ stage=$work/stage
 dist=$work/dist
 say() { printf '\n== %s\n' "$*"; }
 
+# aot_cxx.cpp needs LLVM's libc++ headers. Without them m27aot only warns, and an installation from the image stops
+# when it starts translating.
+libcxx=${libcxx:-${M27AOT_LIBCXX_INC:-}}
+if [ -z "$libcxx" ]; then
+	libcxx=$work/dl/libcxx/v1
+	if [ ! -f "$libcxx/__config_site" ]; then
+		say "libc++ headers (LLVM's) for the runtime objects"
+		rm -rf "${work:?}/dl/libcxx"
+		"$repo/tools/m27/aot/rt/sdkfree/fetch-libcxx.sh" "$work/dl/libcxx"
+	fi
+fi
+[ -f "$libcxx/__config_site" ] || { echo "build.sh: no libc++ headers in $libcxx (tools/m27/aot/rt/sdkfree/fetch-libcxx.sh DIR makes DIR/v1)" >&2; exit 1; }
+
 say "Buildroot $BR_VERSION"
 mkdir -p "$work/dl"
 if [ ! -d "$br" ]; then
@@ -137,8 +150,9 @@ install -D -m 644 "$repo/THIRD_PARTY_CRATES.txt" "$stage/ours/opt/anathema/LICEN
 # the licences of the fonts built into the installer travel with it (SIL OFL 1.1 asks for that)
 for f in "$repo"/installers/linux/fonts/OFL-*.txt "$here"/licenses/*.txt; do install -m 644 "$f" "$stage/ours/opt/anathema/LICENSES/${f##*/}"; done
 install -m 755 "$work/target-aot/$t/release/m27aot" "$assets/m27aot"
-if [ -n "$libcxx" ]; then export M27AOT_LIBCXX_INC=$libcxx; fi
+export M27AOT_LIBCXX_INC=$libcxx
 "$work/target-aot/release/m27aot" --build-rt "$assets/rt" --sdkfree
+[ -s "$assets/rt/aot_cxx.cpp.o" ] || { echo "build.sh: aot_cxx.cpp.o was not built; no installation would get through with this image" >&2; exit 1; }
 if [ -f "$assets/rt/rt.manifest" ]; then
 	echo "runtime objects: with a manifest"
 elif [ -n "$devrt" ]; then
