@@ -39,6 +39,7 @@ one AnathemaI2CHID test.cpp -Wno-missing-field-initializers
 one AnathemaPlatform test.cpp
 one AnathemaUSBConsole test.cpp
 one AnathemaACPIPlatform tests/ranges_test.cpp
+one AnathemaACPIPlatform tests/gpu_name_test.cpp
 one AnathemaACPIPlatform tests/irq_test.cpp
 one AnathemaACPIPlatform tests/capabilities_test.cpp
 one AnathemaACPIPlatform tests/ports_test.cpp
