@@ -111,6 +111,12 @@ shasum -a 256 -c SHA256SUMS
 `sign-sums.sh` needs the key, so it runs only on the machine that holds it. The draft's target must be the commit the
 files were built from.
 
+## The README
+
+With every release, on the same day: the version and date above "What works", every row of that table, "What we're working on",
+and whether the picture and its caption are still true. A row only turns green when it works in the released version, not in a test build.
+Between releases, change it when something people would notice changes.
+
 ## The text of the notes
 
 - The warning a person needs first goes first, for example "read this if your PC has Windows or Linux that you need".

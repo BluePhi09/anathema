@@ -4,75 +4,91 @@
 
 <p align="center">
   <a href="https://github.com/summythq/anathema/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/summythq/anathema?style=for-the-badge&logo=github&labelColor=000000&color=d11a20"></a>
-  <a href="https://github.com/summythq/anathema/forks"><img alt="Forks" src="https://img.shields.io/github/forks/summythq/anathema?style=for-the-badge&logo=github&labelColor=000000&color=d11a20"></a>
+  <a href="https://github.com/summythq/anathema/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/summythq/anathema?display_name=release&style=for-the-badge&label=latest&labelColor=000000&color=d11a20"></a>
   <a href="https://github.com/summythq/anathema/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/summythq/anathema/total?style=for-the-badge&logo=github&labelColor=000000&color=d11a20"></a>
   <a href="https://discord.gg/ZSQxYC8RT7"><img alt="Discord" src="https://img.shields.io/badge/discord-join-d11a20?style=for-the-badge&logo=discord&logoColor=white&labelColor=000000"></a>
-  <img alt="Written in Rust" src="https://img.shields.io/badge/rust-UEFI-d11a20?style=for-the-badge&logo=rust&logoColor=white&labelColor=000000">
   <img alt="macOS 27.3" src="https://img.shields.io/badge/macOS-27.3-d11a20?style=for-the-badge&logo=apple&logoColor=white&labelColor=000000">
 </p>
 
 <p align="center">
-  <a href="#where-it-stands"><b>Status</b></a> ·
-  <a href="#how-it-works"><b>How it works</b></a> ·
-  <a href="#build-and-test"><b>Build</b></a> ·
-  <a href="docs/install.md"><b>Install</b></a> ·
-  <a href="docs/hardware.md"><b>Hardware</b></a> ·
-  <a href="docs/troubleshooting.md"><b>Troubleshooting</b></a> ·
+  <a href="https://anathema.summyt.net"><b>Website</b></a> ·
+  <a href="https://anathema.summyt.net/download/"><b>Download</b></a> ·
+  <a href="https://anathema.summyt.net/pcs/"><b>Working PCs</b></a> ·
+  <a href="https://anathema.summyt.net/help/"><b>Help</b></a> ·
   <a href="FAQ.md"><b>FAQ</b></a> ·
   <a href="PROGRESS.md"><b>Progress</b></a> ·
-  <a href="docs/product-plan.md"><b>Roadmap</b></a> ·
-  <a href="CONTRIBUTING.md"><b>Contributing</b></a> ·
-  <a href="https://github.com/riftaway7-code/anathema-ideas"><b>Ideas</b></a>
+  <a href="CONTRIBUTING.md"><b>Contributing</b></a>
 </p>
 
----
- 
 # Anathema
 
-Anathema is a research project targeting **macOS 27.3 (26C62) on x86_64 PCs**. Its own UEFI loader starts Apple's Intel kernel directly, without OpenCore. The build tools reuse 27.3's Intel code and recompile selected arm64e programs to x86_64 ahead of time.
+**macOS 27 on an ordinary PC.** Apple's macOS 27 no longer supports Intel Macs. Anathema starts it on Intel and AMD PCs with its own boot loader, written in Rust. No OpenCore, and nothing from an older macOS.
 
-Project founder riftaway7-code continues to lead development under the [summythq organization](https://github.com/summythq/anathema).
+You make a USB drive, start your PC from it, and click through an installer. macOS comes straight from Apple, and Windows or Linux can stay on the PC.
 
 <p align="center">
-  <img src=".github/assets/desktop-27-3.png" alt="A macOS 27.3 desktop with a Dock and a TextEdit window, running on Anathema in QEMU" width="760">
+  <img src=".github/assets/desktop-glass.png" alt="A macOS 27.3 desktop on Anathema. Control Center is open, and its glass buttons bend and tint the wallpaper behind them, next to the Maps and Notes apps and the Dock." width="880">
   <br>
-  <sub>QEMU desktop captured on December 6, 2026. The alert refers to the test disk.</sub>
+  <sub>macOS 27.3 on Anathema, December 24, 2026. A real NVIDIA RTX 3070 draws it with our own graphics driver, in a virtual machine that was given the card.<br>That driver isn't in the download yet. Until it is, glass and animations look simpler and slower.</sub>
 </p>
 
 > [!WARNING]
-> **Experimental, unaudited software.** Use disposable test accounts and passwords only. Rebuild older sticks to get the [keyboard privacy fix](ARCHITECTURE.md#security-limitations). Signature, entitlement and sandbox checks remain relaxed. The installer can erase disks.
+> **This is a beta, and nobody outside the project has checked its security.** Use a spare PC or a spare drive, copy your files first, and keep private things off it. Privacy permissions don't protect you yet, and the installer can erase drives. Read [what to know first](docs/troubleshooting.md#stay-safe-while-you-use-this-beta).
 
-## Where it stands
+## Try it
 
-As of December 24, 2026:
+1. Check your PC: a UEFI BIOS, USB 3, at least 4 GB of memory, and a spare drive of 120 GB or about 114 GB of free space. Intel's 4th to 10th generation works best. AMD Ryzen is experimental.
+2. Get the app for Windows, Mac or Linux from the [download page](https://anathema.summyt.net/download/). It makes the USB drive (2 GB or more, it gets erased).
+3. Turn Secure Boot off, start the PC from the USB drive and follow the installer.
 
-1. The installer is in beta. You can get the 0.1.x [releases](https://github.com/summythq/anathema/releases): a USB drive installs macOS 27.3 (26C62) on a PC, and macOS comes straight from Apple.
-2. Complete installs on real PCs have worked with 0.1.0 and 0.1.1, and on a Dell XPS 8700 with a candidate of 0.1.2. 0.1.3 has only been installed in virtual machines so far. Other PCs stop while macOS starts, above all with low-power Intel processors; the new start code for 11th to 14th generation Intel chips has not been tried on a real PC.
-3. Graphics are not accelerated with the installer on most PCs. NVClean, for NVIDIA cards, draws the whole desktop in test starts and is not ready for everyone. It was started by m1guelkx, developed with destinal.
-4. Built-in Wi-Fi is new and slow, for [some cards](docs/hardware.md#wi-fi-cards) only; earlier builds of the drivers have joined networks on real PCs, the 0.1.3 build has not run on one. Drivers for many built-in laptop keyboards and touchpads are included, but we have tried this version's drivers only on simulated laptops. The new start menu, which keeps your other system starting first, has not been tried on a real PC with Windows.
-5. Programs that put a sandbox on themselves, such as browsers' page processes and Electron apps, are now held to it. The app sandbox, privacy permissions and signature checks still don't protect you as on a Mac. Use it for testing only.
+**Already have Anathema?** The [release notes](https://github.com/summythq/anathema/releases/latest) say for each older version whether you have to install again.
 
-Read [before you install](docs/troubleshooting.md#stay-safe-while-you-use-this-beta), [which PCs work](docs/hardware.md), [what to do when something goes wrong](docs/troubleshooting.md) and [how the PC decides what starts](docs/start-menu.md). [PROGRESS.md](PROGRESS.md) is the engineering log, and the [release checklist](docs/release-checklist.md) says how a version goes out.
+Stuck? The [help page](https://anathema.summyt.net/help/) is sorted by what you see on the screen, and people answer questions on [Discord](https://discord.gg/ZSQxYC8RT7).
+
+## What works
+
+This is about the released version, 0.1.4, and was last updated on December 28, 2026. It differs from PC to PC: see the [list of tried PCs](https://anathema.summyt.net/pcs/) and the [release notes](https://github.com/summythq/anathema/releases/latest).
+
+| | |
+|---|---|
+| ✅ **Installing** | Next to Windows or Linux, or on a drive of its own |
+| ✅ **The desktop** | Login, Finder, Safari, System Settings, and many apps from their makers' websites |
+| ✅ **USB and wired network** | Most Intel and Realtek network ports |
+| 🟡 **Wi-Fi** | [Some cards](docs/hardware.md#wi-fi-cards) from Intel, MediaTek, Qualcomm and Realtek. New, and still slow |
+| 🟡 **Sound** | Many mainboards, few laptops. Not over HDMI or DisplayPort |
+| 🟡 **Laptop keyboards and touchpads** | Some models. Keep a USB keyboard and mouse ready |
+| ❌ **Graphics acceleration** | Not in the download yet, see below |
+| ❌ **Sleep, FileVault, App Store** | Not yet. Shut the PC down instead of letting it sleep |
+
+### What we're working on
+
+- **Graphics.** Our own drivers have already drawn the desktop on real NVIDIA, Intel and AMD chips in tests. They come out when a failed start can't lock you out of your PC.
+- **Wi-Fi without internet.** The next small version brings the Wi-Fi files on the USB drive, so an offline installation gets Wi-Fi too.
+- **Everyday things:** faster Wi-Fi, more cards, sleep, and updates that keep your files.
+
+[PROGRESS.md](PROGRESS.md) has the details, test by test.
 
 ## How it works
 
 ```
 UEFI firmware -> anathema-xboot (loader) -> macOS 27 Intel kernel
                      |                          |
-                     |  patches + stand-ins     |  our kext collection
+                     |  patches + stand-ins     |  our own drivers
                      v                          v
-              commpage, sandbox,          storage, USB, APFS, ...
+              commpage, sandbox,          storage, USB, network, ...
               amfi, runtime services            |
                                                 v
                               Apple's launchd, dyld, WindowServer,
                               loginwindow, Dock, Finder
 ```
 
-The loader supplies the device tree, boot arguments and kernel collection metadata. The root combines native x86_64 binaries, the Rosetta cryptex's x86_64 shared cache and programs built by [m27aot](tools/m27/aot/). The [architecture guide](ARCHITECTURE.md) maps each stage to its source.
+macOS 27 still contains an Intel kernel and a lot of Intel code. Our loader starts that kernel directly. Apple ships some programs only for its own chips, so the installer translates them for your PC, once, while it installs. The translator, [m27aot](tools/m27/aot/), is ours too.
+
+The [architecture guide](ARCHITECTURE.md) goes through every stage with links to its source. The drivers have [their own repository](https://github.com/summythq/anathema-drivers).
 
 ## Build and test
 
-From the repository root with Rust and rustup installed, build the loader and run two independent test suites.
+You need Rust with rustup, and nothing from Apple:
 
 ```sh
 rustup target add x86_64-unknown-uefi
@@ -81,29 +97,28 @@ cargo test -p anathema-xboot
 cargo test --manifest-path tools/m27/aot/Cargo.toml
 ```
 
-The build produces `target/x86_64-unknown-uefi/release/anathema-xboot.efi`. These steps require no Apple files. A boot test also needs the kernel, kext collection and root volume. See [Contributing](CONTRIBUTING.md#quick-start) for the other host tests.
+This builds the loader, `target/x86_64-unknown-uefi/release/anathema-xboot.efi`, and runs two of the test suites. [Contributing](CONTRIBUTING.md#quick-start) has the others, and the [install guide](docs/install.md) covers developer builds.
 
-## Try it / help
+## Help out
 
-* 🔌 Test on real hardware: get the installer from the [releases](https://github.com/summythq/anathema/releases) and see the [hardware list](docs/hardware.md). Developer builds are covered by the [install guide](docs/install.md). Ask for help in the Discord `#hardware-support` channel and file structured reports in `#hardware-reports`.
-* 🛠️ Pick a task from [PROGRESS.md](PROGRESS.md) and say so in `dev-talk`.
-* 📦 Keep Apple software out of the repository. Build inputs depend on the pipeline you use.
-
-Issues and patches are welcome, and outside review especially. If you find a bug, an issue with the file and line and a short explanation is already a big help. For anything larger, open an issue first so work doesn't overlap. New tests are always welcome, especially for parsers and the instruction decoder.
+- **Try it on your PC** and tell us how it went, also when it didn't work: in `#hardware-reports` on [Discord](https://discord.gg/ZSQxYC8RT7).
+- **Fix something.** Pick a task from [PROGRESS.md](PROGRESS.md) and say so in `#dev-talk`, so nobody does it twice. For something big, open an issue first.
+- **Look for holes.** Outside review is what we need most. [SECURITY.md](SECURITY.md) says how to report one.
+- **Keep Apple's software out of the repository,** always.
 
 <p align="center">
   <a href="https://discord.gg/ZSQxYC8RT7"><img alt="Join the Discord" src="https://img.shields.io/badge/join%20the%20discord-d11a20?style=for-the-badge&logo=discord&logoColor=white"></a>
 </p>
 
----
+## Credits
+
+Founded by [riftaway7-code](https://github.com/riftaway7-code), who continues to lead development, and built by the Anathema team under [summythq](https://github.com/summythq): [everybody who has written code for it](https://github.com/summythq/anathema/graphs/contributors). NVClean, the NVIDIA driver, was started by m1guelkx and developed with destinal.
+
+Code by others is listed in the [third-party notices](THIRD_PARTY.md). Anathema isn't a fork of another project.
 
 ## Legal
 
-Anathema contains no Apple code, firmware or images. macOS is licensed by Apple for use on Apple branded hardware. This repository is research into how the platform works. What you do with it is your responsibility.
-
-## Credits and license
-
-See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY.md). Stela is a separate project and was looked at only for ideas. Anathema is not a fork of it.
+Anathema is free and open source under the [MIT license](LICENSE). It contains no Apple code, firmware or images. macOS is licensed by Apple for use on Apple branded hardware. This repository is research into how the platform works, and what you do with it is your responsibility. Anathema is not affiliated with Apple.
 
 <p align="center">
   <img src=".github/assets/emblem.png" alt="" width="96">
@@ -114,6 +129,5 @@ See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY.md). Stela 
     <img alt="Star history" src="https://api.star-history.com/svg?repos=summythq/anathema&type=Date&theme=dark" width="600">
   </a>
 </p>
-
 
 wow you see that huge jump ^^^? thats all cuz of r/hackintosh and the videos!! thanks!!
