@@ -124,6 +124,8 @@ class MissingPrograms(unittest.TestCase):
         r = self.run_with("bc")
         self.assertEqual((r.returncode, r.stdout), (1, ""))
         self.assertEqual(r.stderr, "build.sh: missing: bc rust-target:x86_64-unknown-linux-musl\n")
+        for name in ("which", "wget"):  # Buildroot's own check wants them, and small installations don't have them
+            self.assertIn(f" {name} ", self.run_with(name).stderr)
 
 
 if __name__ == "__main__":

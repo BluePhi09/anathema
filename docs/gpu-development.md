@@ -45,7 +45,7 @@ make in a running guest with `tools/m27/metal/fixtures/regen.sh`.
 
 You need a Linux PC with about 100 GB free, git, curl, rustup, clang, lld and LLVM (23.1 for the Metal layer), ninja, cmake,
 pkg-config, glslc, glslangValidator, the SPIR-V tools, bubblewrap, and Python 3.12 or newer. The installer image also needs gcc,
-make, patch, perl, bc, cpio, rsync, unzip, zstd, mtools and squashfs-tools. The scripts look for their programs first and name
+make, patch, perl, bc, cpio, file, rsync, unzip, wget, which, zstd, mtools and squashfs-tools. The scripts look for their programs first and name
 those that are missing. `WORK` is where downloads and builds go. Don't put it in `/tmp`.
 
 ```sh

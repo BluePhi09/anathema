@@ -40,7 +40,7 @@ done
 jobs=${JOBS:-8}
 # all at once and before the first download: Buildroot names one missing program per run, and mksquashfs is only called after an hour
 missing=
-for t in gcc g++ make ld readelf patch perl tar gzip bzip2 xz cpio unzip rsync file bc diff find sha256sum curl git \
+for t in gcc g++ make ld readelf patch perl tar gzip bzip2 xz cpio unzip rsync file bc diff cmp find xargs awk which wget sha256sum curl git \
 	python3 clang zstd mksquashfs mcopy mformat cargo rustup; do
 	command -v $t >/dev/null 2>&1 || missing="$missing $t"
 done
