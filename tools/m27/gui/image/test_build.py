@@ -65,5 +65,30 @@ class DriveGuard(unittest.TestCase):
             self.assertIn("the bundle has no AnathemaDriveGuard.kext", r.stderr)
 
 
+class CompanionApp(unittest.TestCase):
+    """an app for the wrong processor stops the installation in the middle, after the drive was erased"""
+
+    def check(self, heads):
+        text = (HERE / "pack-from-bundle.sh").read_text()
+        part = text[text.index("app_programs() {"):text.index("# anathema-core only logs that it is missing")]
+        with tempfile.TemporaryDirectory() as d:
+            programs = Path(d, "assets/Anathema.app/Contents/MacOS")
+            programs.mkdir(parents=True)
+            for name, head in heads.items():
+                (programs / name).write_bytes(bytes.fromhex(head) + bytes(24))
+            return subprocess.run(["bash", "-c", "set -euo pipefail\n" + part + "echo packed"], env={**os.environ, "b": d}, capture_output=True, text=True)
+
+    def test_all_three_programs_are_thin_arm64(self):
+        arm, intel, universal = "cffaedfe0c000001", "cffaedfe07000001", "cafebabe00000002"
+        names = ("Anathema", "anathema-driver", "anathema-update-helper")
+        good = dict.fromkeys(names, arm)
+        self.assertEqual(self.check(good).stdout, "packed\n")
+        for name in names:
+            for head in (intel, universal):
+                r = self.check({**good, name: head})
+                self.assertEqual((r.returncode, r.stdout), (1, ""), (name, head))
+                self.assertIn(f"{name} in the bundle's Anathema.app is not a thin arm64 program", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
