@@ -44,7 +44,7 @@
                 <StackPanel x:Name="StepList" Grid.Row="1" AutomationProperties.Name="Steps" />
 
                 <StackPanel Grid.Row="2" Spacing="2">
-                    <TextBlock Text="Windows  /  Beta 1" Style="{StaticResource SysSmall}" />
+                    <TextBlock Text="Windows" Style="{StaticResource SysSmall}" />
                     <TextBlock x:Name="VersionText" Style="{StaticResource SysSmall}" />
                 </StackPanel>
             </Grid>

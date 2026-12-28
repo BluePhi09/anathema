@@ -211,7 +211,7 @@ resizable is a native choice (section 9). The layout rules below hold at every s
 |  o Confirm                                         | links      buttons ||
 |  o Write & verify                                  +--------------------+|
 |  o Done                                                                  |
-|  Windows  /  Beta 1                                                      |
+|  Windows                                                                  |
 |  Version 1.2.3                                                           |
 +--------------------------------------------------------------------------+
 ```
@@ -225,7 +225,7 @@ resizable is a native choice (section 9). The layout rules below hold at every s
   - Now: 12 x 12 square, `ink` fill, 2 px `ink` border. Name `ink`, bold.
   - Done: 8 x 8 square, `muted` fill, centred in the 12 x 12 slot. Name `muted`, regular.
   - Later: 12 x 12 square, `desk` fill, 2 px `muted` border. Name `muted`, regular.
-- **Sidebar footer** (two lines, `sys-small`, `muted`): `{OS}  /  Beta 1` and `Version {x.y.z}`. The version line
+- **Sidebar footer** (two lines, `sys-small`, `muted`): `{OS}` and `Version {x.y.z}`. The version line
   is the installer's own version, always shown **(from macOS and CONTRACT.md)**.
 - **Headline**: `voice-headline`, `ink`, right aligned above the panel, 4 from the right edge, 16 above the panel.
   One line, never wraps, never truncates. If it does not fit, it drops to 38 first.

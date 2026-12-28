@@ -965,7 +965,7 @@ impl Ui {
         }
         self.sidebar.append(&self.side_steps);
         let foot = vbox(2);
-        foot.append(&text("Linux  /  Beta 1", Face::Sys, SYS_SMALL, false, MUTED));
+        foot.append(&text("Linux", Face::Sys, SYS_SMALL, false, MUTED));
         foot.append(&text(&format!("Version {}", env!("CARGO_PKG_VERSION")), Face::Sys, SYS_SMALL, false, MUTED));
         self.sidebar.append(&foot);
 

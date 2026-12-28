@@ -43,7 +43,7 @@ removes it before it checks free space and counts the space that frees.
 
 ## The USB flasher
 
-Beta 1 is installed from a small live USB drive that downloads macOS from Apple and builds Anathema on the PC's own disk. The apps only put that drive together: they download the installer image from the release, check its SHA-256 and the release signature, write it to a USB drive you pick, and read it back to check it. Nothing from Apple is downloaded or built on the computer you flash from.
+Anathema is installed from a small live USB drive that downloads macOS from Apple and builds the system on the PC's own disk. The apps only put that drive together: they download the installer image from the release, check its SHA-256 and the release signature, write it to a USB drive you pick, and read it back to check it. Nothing from Apple is downloaded or built on the computer you flash from.
 
 | Where | How |
 | --- | --- |

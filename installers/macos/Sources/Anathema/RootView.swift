@@ -112,7 +112,7 @@ struct StepList: View {
             .accessibilityLabel("Steps")
             Spacer()
             VStack(alignment: .leading, spacing: 2) {
-                Text("macOS\(Texts.separator)Beta 1").sys(.small, color: Theme.muted)
+                Text("macOS").sys(.small, color: Theme.muted)
                 Text("Version \(AppVersion.current ?? "dev")").sys(.small, color: Theme.muted)
             }
             .accessibilityElement(children: .combine)
