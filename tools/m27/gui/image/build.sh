@@ -84,8 +84,8 @@ assets=$stage/ours/opt/anathema/assets
 mkdir -p "$assets"
 for f in BOOTX64.EFI Anathema.app; do cp -a "$stage/bundle/assets/$f" "$assets/"; done
 cp -a "$stage/bundle"/assets/*.kext "$assets/"
-# the Vulkan drivers of NVClean and AnathemaHSW (payload.rs GPU_NVK, GPU_HASVK), checked with the kexts below
-for f in anathema-nvk-macos-x86_64.tar.gz anathema-hasvk-macos-x86_64.tar.gz; do
+# the Vulkan drivers of NVClean, AnathemaHSW and AnathemaRadeon (payload.rs GPU_NVK, GPU_HASVK, GPU_RADV), checked with the kexts below
+for f in anathema-nvk-macos-x86_64.tar.gz anathema-hasvk-macos-x86_64.tar.gz anathema-radv-macos-x86_64.tar.gz; do
 	for d in "$metal" "$stage/bundle/assets"; do
 		if [ -n "$d" ] && [ -f "$d/$f" ]; then cp -a "$d/$f" "$assets/"; break; fi
 	done
