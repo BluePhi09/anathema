@@ -39,5 +39,7 @@ static inline bool anaDriverFits(const char *path)
 			CFRelease(value);
 		return !match || anaService(match); // out of memory: let the driver ask
 	}
+	if (!strcmp(name, "libvulkan_radeon.dylib")) // andrm_iokit.c
+		return anaService(IOServiceMatching("AnathemaRadeon"));
 	return true;
 }

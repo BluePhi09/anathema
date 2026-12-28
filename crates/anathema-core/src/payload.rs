@@ -583,6 +583,8 @@ pub const GPU_METAL: &str = "AnathemaMetal.bundle";
 pub const GPU_NVK: &str = "anathema-nvk-macos-x86_64.tar.gz";
 /// hasvk, Mesa's Vulkan driver for the HD 4600 of 4th generation Core processors (tools/m27/hasvk/build.sh's tarball, the same three things)
 pub const GPU_HASVK: &str = "anathema-hasvk-macos-x86_64.tar.gz";
+/// RADV, Mesa's Vulkan driver for the Radeon inside AMD's processors (tools/m27/kext/AnathemaRadeon/user/build-radv.sh's tarball, the same three things)
+pub const GPU_RADV: &str = "anathema-radv-macos-x86_64.tar.gz";
 /// Whether the assets hold the Metal layer (both parts); a build without it still works, without Metal.
 pub fn has_metal_layer(assets: &Path) -> bool {
     assets.join(GPU_VULKAN).is_file() && assets.join(GPU_METAL).join("Contents/Info.plist").is_file()
@@ -598,13 +600,18 @@ pub fn has_hasvk(assets: &Path) -> bool {
     assets.join(GPU_HASVK).is_file() && crate::kexts::linked(assets, "AnathemaHSW")
 }
 
+/// The same for RADV and AnathemaRadeon.
+pub fn has_radv(assets: &Path) -> bool {
+    assets.join(GPU_RADV).is_file() && crate::kexts::linked(assets, "AnathemaRadeon")
+}
+
 /// For root-apply: the Vulkan package, unpacked from its gzip into gpu/vulkan.tar, and the Metal bundle
-/// (gpu/AnathemaMetal.bundle); NVK and hasvk the same way as gpu/nvk.tar and gpu/hasvk.tar.
+/// (gpu/AnathemaMetal.bundle); NVK, hasvk and RADV the same way as gpu/nvk.tar, gpu/hasvk.tar and gpu/radv.tar.
 pub fn metal_layer(out: &Path, assets: &Path) -> Result<()> {
     let g = out.join("gpu");
     let _ = fs::remove_dir_all(&g);
     fs::create_dir_all(&g)?;
-    for (from, to, goes_in) in [(GPU_VULKAN, "vulkan.tar", true), (GPU_NVK, "nvk.tar", has_nvk(assets)), (GPU_HASVK, "hasvk.tar", has_hasvk(assets))] {
+    for (from, to, goes_in) in [(GPU_VULKAN, "vulkan.tar", true), (GPU_NVK, "nvk.tar", has_nvk(assets)), (GPU_HASVK, "hasvk.tar", has_hasvk(assets)), (GPU_RADV, "radv.tar", has_radv(assets))] {
         if !goes_in {
             continue;
         }
@@ -743,6 +750,14 @@ mod tests {
         fs::write(assets.join("AnathemaHSW.kext/Contents/Info.plist"), b"info").unwrap();
         super::metal_layer(&out, &assets).unwrap();
         assert_eq!(out.join("gpu/hasvk.tar").exists(), crate::kexts::linkable().any(|k| k.name == "AnathemaHSW"), "with the kext or not at all");
+        // RADV with AnathemaRadeon, the same way
+        fs::copy(assets.join(super::GPU_VULKAN), assets.join(super::GPU_RADV)).unwrap();
+        super::metal_layer(&out, &assets).unwrap();
+        assert!(!out.join("gpu/radv.tar").exists());
+        fs::create_dir_all(assets.join("AnathemaRadeon.kext/Contents")).unwrap();
+        fs::write(assets.join("AnathemaRadeon.kext/Contents/Info.plist"), b"info").unwrap();
+        super::metal_layer(&out, &assets).unwrap();
+        assert_eq!(out.join("gpu/radv.tar").exists(), crate::kexts::linkable().any(|k| k.name == "AnathemaRadeon"), "with the kext or not at all");
         let _ = fs::remove_dir_all(&d);
     }
 

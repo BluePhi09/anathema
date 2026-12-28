@@ -25,7 +25,7 @@ def put(path, data, mode):
     files[path] = {"path": path, "sha256": hashlib.sha256(data).hexdigest(), "mode": mode}
     write(kit + "/layer" + path, data)
 
-for name in ("anathema-vulkan-macos-x86_64.tar.gz", "anathema-nvk-macos-x86_64.tar.gz", "anathema-hasvk-macos-x86_64.tar.gz"):
+for name in ("anathema-vulkan-macos-x86_64.tar.gz", "anathema-nvk-macos-x86_64.tar.gz", "anathema-hasvk-macos-x86_64.tar.gz", "anathema-radv-macos-x86_64.tar.gz"):
     if not os.path.exists(os.path.join(assets, name)): continue
     with tarfile.open(os.path.join(assets, name)) as t:
         for e in t:

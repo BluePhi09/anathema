@@ -63,14 +63,14 @@ class Layer(unittest.TestCase):
             with tarfile.open(f"{tmp}/anathema-vulkan-macos-x86_64.tar.gz", "w:gz") as t:
                 for n, data in package.items():
                     e = tarfile.TarInfo("." + old + n); e.size, e.mode = len(data), 0o755; t.addfile(e, io.BytesIO(data))
-            for n in ("nvk", "hasvk"):  # the drivers of real cards; their manifests below /usr/local are left out by the installer too
+            for n in ("nvk", "hasvk", "radv"):  # the drivers of real cards; their manifests below /usr/local are left out by the installer too
                 with tarfile.open(f"{tmp}/anathema-{n}-macos-x86_64.tar.gz", "w:gz") as t:
                     for q, data in ((f"{old}/lib/{n}.dylib", n.encode()), (f"/usr/local/share/vulkan/icd.d/{n}.json", b"manifest")):
                         e = tarfile.TarInfo("." + q); e.size, e.mode = len(data), 0o755; t.addfile(e, io.BytesIO(data))
             sha = lambda b: hashlib.sha256(b).hexdigest()
             with open(f"{tmp}/AnathemaMetal.bundle/Contents/Info.plist", "rb") as f: plist = f.read()
             layer = {f"{self.B}/Contents/Info.plist": sha(plist), f"{self.V}/lib/a.dylib": sha(b"driver"), f"{self.V}/icd.d/a.json": sha(f"{self.V}/lib/a.dylib".encode()),
-                     **{f"{self.V}/lib/{n}.dylib": sha(n.encode()) for n in ("nvk", "hasvk")}}
+                     **{f"{self.V}/lib/{n}.dylib": sha(n.encode()) for n in ("nvk", "hasvk", "radv")}}
             for n, v in (("started", {"layer": layer}), ("parts", {"files": [{"path": s.LAYER_JOB, "was": was, "old": ["aa"], "new": "bb"}]})):
                 with open(f"{tmp}/{n}.json", "w") as f: json.dump(v, f)
             r = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "metal-layer.py"), tmp, tmp + "/kit", tmp + "/parts.json", tmp + "/started.json"], capture_output=True, text=True)

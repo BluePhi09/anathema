@@ -673,6 +673,13 @@ fn metal_layer_in_every_build_and_no_coredisplay_setting() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(hasvk.join("Library/Anathema/Vulkan/lib/libvulkan_intel_hasvk.dylib"), fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // RADV's, the same way
+    let radv = work.join("radv");
+    put(&radv, "Library/Anathema/Vulkan/lib/libvulkan_radeon.dylib", b"radv");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(radv.join("Library/Anathema/Vulkan/lib/libvulkan_radeon.dylib"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/Info.plist", b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>AnathemaMetalMark</key><string>0123456789abcdef</string></dict></plist>");
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/Frameworks/libanametal.dylib", format!("..\0{}/lib\0", anathema_rootapply::vulkan_folder("0123456789abcdef")).as_bytes());
     put(&pay, "gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetalGate", b"gate");
@@ -692,7 +699,7 @@ fn metal_layer_in_every_build_and_no_coredisplay_setting() {
     let cd = "Library/Preferences/com.apple.CoreDisplay.plist";
     for drivers in [false, true] {
         if drivers {
-            for (from, to) in [(&nvk, "gpu/nvk.tar"), (&hasvk, "gpu/hasvk.tar")] {
+            for (from, to) in [(&nvk, "gpu/nvk.tar"), (&hasvk, "gpu/hasvk.tar"), (&radv, "gpu/radv.tar")] {
                 let st = std::process::Command::new("tar").args(["-C", from.to_str().unwrap(), "--format=ustar", "--owner=0", "--group=0", "--numeric-owner", "-cf"]).arg(pay.join(to)).arg(".").status().unwrap();
                 assert!(st.success());
             }
@@ -738,7 +745,7 @@ fn metal_layer_in_every_build_and_no_coredisplay_setting() {
         for (p, mode) in [(fw.to_string(), 0o755), (format!("{fw}/iwlwifi-cc-a0-77.ucode"), 0o644)] {
             assert_eq!((e(&p)["uid"].as_u64(), e(&p)["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(mode)), "only root writes there: {p}");
         }
-        for (p, mode) in [("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_nouveau.dylib", 0o755), ("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_intel_hasvk.dylib", 0o755)] {
+        for (p, mode) in [("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_nouveau.dylib", 0o755), ("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_intel_hasvk.dylib", 0o755), ("/System/Library/Extensions/AnathemaMetal-0123456789abcdef.bundle/Contents/Resources/Vulkan/lib/libvulkan_radeon.dylib", 0o755)] {
             assert_eq!(tree.join(&p[1..]).is_file(), drivers, "{p}");
             assert_eq!(m.get(p).map(|v| (v["uid"].as_u64(), v["gid"].as_u64(), v["mode"].as_u64().map(|m| m & 0o7777))), drivers.then_some((Some(0), Some(0), Some(mode))), "{p}");
         }

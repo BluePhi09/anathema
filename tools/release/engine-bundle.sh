@@ -93,7 +93,7 @@ cp "$out/BUILD-INFO.txt" "$b/BUILD-INFO.txt"
         ./anathema-core) why="sources: $(git -C "$repo" log --format=%h "$was..$commit" -- crates/anathema-core crates/anathema-media crates/anathema-rootapply crates/anathema-kc crates/anathema-setup crates/anathema-mediapack tools/m27/r273/pipeline | tr '\n' ' ')" ;;
         ./assets/BOOTX64.EFI) why="sources: $(git -C "$repo" log --format=%h "$was..$commit" -- crates/anathema-xboot | tr '\n' ' ')" ;;
         ./LICENSES/THIRD_PARTY_CRATES.txt) why="this checkout's list" ;;
-        ./assets/*.kext/* | ./assets/AnathemaMetal.bundle/* | ./assets/anathema-vulkan-macos-x86_64.tar.gz | ./assets/anathema-nvk-macos-x86_64.tar.gz | ./assets/anathema-hasvk-macos-x86_64.tar.gz)
+        ./assets/*.kext/* | ./assets/AnathemaMetal.bundle/* | ./assets/anathema-vulkan-macos-x86_64.tar.gz | ./assets/anathema-nvk-macos-x86_64.tar.gz | ./assets/anathema-hasvk-macos-x86_64.tar.gz | ./assets/anathema-radv-macos-x86_64.tar.gz)
             [ -n "$parts" ] && why="built from this checkout (parts.sh)" || why="UNEXPECTED" ;;
         *) why="UNEXPECTED" ;;
         esac

@@ -59,6 +59,7 @@
     {"match": {"pci": ["10de:2480-24ff", "10de:2580-25ff", "10de:2b80-2bff", "10de:2c00-2c7f", "10de:2d00-2dff", "10de:2f00-2fff"]}, "status": "partial", "detail": "NVIDIA RTX 30 and RTX 50 (NVClean): new, draws the desktop with the card once its firmware from NVIDIA is there (the installation asks); without it graphics will be slow"},
     {"match": {"vendor": 5549, "device": 1029}, "status": "partial", "detail": "VMware's virtual screen (AnathemaFB): drawn by the processor, no 3D; an early version drew the login screen in VMware Workstation 26, the rest was tried on QEMU's copy of this card only, please report"},
     {"match": {"vendor": 4318}, "status": "partial", "detail": "framebuffer only, no acceleration yet"},
+    {"match": {"vendor": 4098, "device": 5688}, "status": "partial", "detail": "Radeon of AMD's Ryzen 5000 processors (AnathemaRadeon): new, draws the desktop on a laptop's own screen; tried on one laptop's chip in a virtual machine; no other screens yet; if the screen stays black, start with anx_off=radeon"},
     {"match": {"vendor": 4098}, "status": "partial", "detail": "framebuffer only, not tried"}
   ],
   "audio": [
