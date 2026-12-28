@@ -420,13 +420,17 @@ pub fn service() -> i32 {
         let (e, stay) = (e.clone(), stay.clone());
         std::thread::spawn(move || {
             for n in 1.. {
-                match e.new_start() {
+                let looked = e.new_start();
+                if let Ok(true) = looked {
+                    e.end(false);
+                }
+                // also in a start without added drivers: that is the one in which some were set aside or left out
+                if looked.is_ok() && Path::new(AGENT).exists() && !login::tell_who_is_here(AGENT, person_here, |a| quiet("/bin/launchctl", a), || std::thread::sleep(Duration::from_secs(1))) {
+                    eprintln!("the window about the added drivers could not be opened");
+                }
+                match looked {
                     Ok(true) => {
-                        e.end(false);
                         let since = Instant::now();
-                        if Path::new(AGENT).exists() && !login::tell_who_is_here(AGENT, person_here, |a| quiet("/bin/launchctl", a), || std::thread::sleep(Duration::from_secs(1))) {
-                            eprintln!("the window about the added drivers could not be opened");
-                        }
                         wait_until_up();
                         if let Err(b) = e.good_start() {
                             eprintln!("this start was not noted as a good one: {b:?}");
