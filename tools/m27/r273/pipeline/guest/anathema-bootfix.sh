@@ -12,7 +12,7 @@ defaults read $P autoLoginUser >/dev/null 2>&1 &&
 [ "$(defaults read $P autoLoginUserScreenLocked 2>/dev/null)" = 1 ] && {
 	defaults write $P autoLoginUserScreenLocked -bool false; say "cleared autoLoginUserScreenLocked"; }
 
-# 2. What depends on whether there is Metal. That is the kernel's word at this moment: another card, a driver that gives
+# 2. What depends on whether a card draws with Metal. That is the kernel's word at this moment: another card, a driver that gives
 #    up or a plain start after a GPU fault all take MetalPluginName away. It is final only once WindowServer has looked
 #    at the card, so nothing is done before that. (anametal=1 gives Metal to listed programs only, WindowServer, the
 #    Dock and WebKit aren't among them.)
@@ -40,10 +40,10 @@ look() {
 	metal=no
 	r=$(ioreg -rd1 -k MetalPluginName)
 	printf '%s\n' "$r" | grep -q '"MetalPluginName"' && ! sysctl -n kern.bootargs | grep -Eq '(^| )anametal=1( |$)' && metal=yes
-	follow $G WebKitDebugAcceleratedDrawingEnabled -bool false 0 /var/db/anathema-webkit-bitmaps
-	# For the Dock the question is who draws the desktop: where no card has Metal, AnathemaAccel still names a layer that
-	# the processor draws, for programs only (AnathemaMetalApps).
+	# The question is who draws the desktop: where no card has Metal, AnathemaGA and AnathemaAccel still name a layer that
+	# the processor draws, for programs only (AnathemaMetalApps). WebKit's pages lose their groups there all the same.
 	printf '%s\n' "$r" | grep -q '"AnathemaMetalApps" = Yes' && metal=no
+	follow $G WebKitDebugAcceleratedDrawingEnabled -bool false 0 /var/db/anathema-webkit-bitmaps
 	follow $D mineffect -string scale scale /var/db/anathema-dock-effect
 	follow $D minimize-to-application -bool true 1 /var/db/anathema-dock-icon
 }

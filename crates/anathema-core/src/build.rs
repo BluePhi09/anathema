@@ -522,8 +522,9 @@ pub fn run(a: &Args) -> Result<()> {
     // 19: the default wallpaper's name and preview; 20: AirPlay's two helpers are on; 21: the login window's picture is
     // the JPEG; 22: airportd starts anew when a Wi-Fi card comes back, Installer Progress stays as a service and the start script ends a transfer;
     // 23: Sleep greyed out where the display cannot come back from it, audiomxd held back at an empty login window;
-    // 24: without Metal, windows are minimised with the Scale effect into the application's icon
-    const ROOT_REV: u32 = 24;
+    // 24: without Metal, windows are minimised with the Scale effect into the application's icon;
+    // 25: WebKit draws into bitmaps also where only the processor's Metal layer for programs is there
+    const ROOT_REV: u32 = 25;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {

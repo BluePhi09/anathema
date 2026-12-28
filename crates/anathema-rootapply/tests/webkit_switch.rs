@@ -203,3 +203,19 @@ fn metal_for_programs_only_is_no_card_for_the_dock() {
     m.run();
     assert_eq!(m.dock(), (None, None));
 }
+
+/// Also where 0.1.3 had set the switch: the layer for programs came with 0.2.0 and is no reason to take it away.
+#[test]
+fn metal_for_programs_only_is_no_card_for_web_pages() {
+    let m = Mac::new("appsweb");
+    let zero = Some("0".to_string());
+    let apps = Some("      \"MetalPluginName\" = \"AnathemaMetal\"\n      \"AnathemaMetalApps\" = Yes\n");
+    m.set("ioreg", apps);
+    assert_eq!(m.run(), zero);
+    m.metal(false);
+    assert_eq!(m.run(), zero);
+    m.set("ioreg", apps);
+    assert_eq!(m.run(), zero);
+    m.metal(true);
+    assert_eq!(m.run(), None);
+}
