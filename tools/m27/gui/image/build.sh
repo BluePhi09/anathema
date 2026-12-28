@@ -9,7 +9,7 @@
 # the companion app are taken from it; the core, the translator and its runtime are built from this checkout,
 # so they match each other. Needs: a Linux host with gcc, make, rustup (target x86_64-unknown-linux-musl and
 # x86_64-unknown-uefi), clang (only to build the translator's runtime objects, never shipped), python3, cpio,
-# zstd, squashfs-tools, mtools, binutils. Nothing here needs root.
+# zstd, squashfs-tools, mtools, binutils, bc, rsync, unzip (it looks for all of them first). Nothing here needs root.
 # The Metal layer (AnathemaMetal.bundle and anathema-vulkan-macos-x86_64.tar.gz, about 35 MB) comes from the
 # bundle's assets, or from --metal DIR (tools/m27/metal/assets.sh DIR builds both on Linux); the core puts it into
 # every system it installs. --no-metal makes an image whose systems get no Metal.
@@ -38,6 +38,19 @@ done
 [ -z "$parts" ] || [ -f "$parts/commit" ] || { echo "build.sh: --parts names a folder made by tools/release/parts.sh" >&2; exit 2; }
 [ -z "$parts" ] || [ -n "$metal" ] || metal=$parts/assets
 jobs=${JOBS:-8}
+# all at once and before the first download: Buildroot names one missing program per run, and mksquashfs is only called after an hour
+missing=
+for t in gcc g++ make ld readelf patch perl tar gzip bzip2 xz cpio unzip rsync file bc diff find sha256sum curl git \
+	python3 clang zstd mksquashfs mcopy mformat cargo rustup; do
+	command -v $t >/dev/null 2>&1 || missing="$missing $t"
+done
+if command -v rustup >/dev/null 2>&1; then
+	have=$(cd "$repo" && rustup target list --installed)
+	for t in x86_64-unknown-linux-musl x86_64-unknown-uefi; do
+		printf '%s\n' "$have" | grep -qx $t || missing="$missing rust-target:$t"
+	done
+fi
+[ -z "$missing" ] || { echo "build.sh: missing:$missing" >&2; exit 1; }
 BR_VERSION=2026.11
 BR_SHA256=55ca95e9c864403ebd87e346110a68d8c079644e9922cd886872674e4797d616
 br=$work/buildroot-$BR_VERSION
