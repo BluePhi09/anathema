@@ -276,7 +276,7 @@ private struct AddedRow: View {
             DriverTile(file: driver.file, off: driver.state.isOff)
             VStack(alignment: .leading, spacing: 1) {
                 Text("\(driver.file.name) \(driver.file.version)")
-                Text(driver.about).font(.subheadline).foregroundStyle(driver.state.isOff ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                Text(driver.about).font(.subheadline).foregroundStyle(driver.state.isTrouble ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
             }
             Spacer()
             if driver.state != .leaving, model.canChangeDrivers { Button("Remove…") { removing = driver } }
