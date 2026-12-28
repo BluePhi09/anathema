@@ -430,6 +430,13 @@ bool AnaVk::init(std::string &why)
 	// the program's own pages, only where the "card" is this process itself: a real card would keep them wired, and no kernel part of
 	// ours counts such pages or watches how long they are used
 	hasHostMemory &= onProcessor();
+	if (hasHostMemory) { // and not where it is switched off: HostImport false in the settings file
+		NSNumber *on = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"][@"HostImport"];
+		if ([on isKindOfClass:[NSNumber class]] && !on.boolValue) {
+			hasHostMemory = false;
+			anaLog("client memory: HostImport is off: copied");
+		}
+	}
 	if (hasHostMemory) devExts[nde++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
 	// last, so the retry below can drop it again
 	if (qci.pNext) devExts[nde++] = prioExt;
@@ -1275,8 +1282,18 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 bool AnaVk::importHost(void *p, uint64_t size, AnaAlloc &out)
 {
 	out = AnaAlloc();
-	if (!hostImport || !size || ((uintptr_t)p | size) & (hostImport - 1) || !vkGetMemoryHostPointerPropertiesEXT || getenv("ANATHEMA_METAL_NO_IMPORT"))
+	// a driver that refused the first 64 refuses every time: not asked for ever
+	if (!hostImport || !size || ((uintptr_t)p | size) & (hostImport - 1) || !vkGetMemoryHostPointerPropertiesEXT || (!hostMade && hostFailed >= 64))
 		return false;
+	const char *no = getenv("ANATHEMA_METAL_NO_IMPORT"); // "refuse": as if the driver had said no, for tests; anything else: not asked
+	const bool refuse = no && !strcmp(no, "refuse");
+	if (no && !refuse) return false;
+	auto refused = [&] {
+		const uint32_t k = ++hostFailed;
+		if ((k & (k - 1)) == 0)
+			anaLog("client memory: %u times not taken by the driver (%llu KiB): copied%s", k, (unsigned long long)(size >> 10), k == 64 && !hostMade ? ", not asked again" : "");
+		return false;
+	};
 	VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
 	if (vkGetMemoryHostPointerPropertiesEXT(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, p, &hp) != VK_SUCCESS)
 		return false;
@@ -1301,17 +1318,19 @@ bool AnaVk::importHost(void *p, uint64_t size, AnaAlloc &out)
 	VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &im};
 	ai.allocationSize = size;
 	ai.memoryTypeIndex = (uint32_t)std::max(type, 0);
-	if (type < 0 || req.size > size || vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS) {
+	if (refuse || type < 0 || req.size > size || vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS) {
 		out.mem = VK_NULL_HANDLE;
 		free(out);
-		return false;
+		return refused();
 	}
 	VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
 	da.buffer = out.buf;
 	if (vkBindBufferMemory(dev, out.buf, out.mem, 0) != VK_SUCCESS || !(out.addr = vkGetBufferDeviceAddress(dev, &da)) || out.addr & 15) {
 		free(out);
-		return false;
+		return refused();
 	}
+	const uint32_t k = ++hostMade;
+	if ((k & (k - 1)) == 0) anaLog("client memory: %u times used in place (%llu KiB)", k, (unsigned long long)(size >> 10));
 	out.map = p;
 	out.size = size;
 	out.host = true;

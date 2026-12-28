@@ -78,6 +78,7 @@ public:
 	// host's, which other VMs share); without it the host can run out first and Venus aborts in vn_relax (RT-1-42)
 	bool memoryBudget = false;
 	uint64_t hostImport = 0; // VK_EXT_external_memory_host: what an address must be aligned to; 0 without it
+	std::atomic<uint32_t> hostFailed{0}, hostMade{0}; // imports the driver refused, and made
 	// a device without descriptor indexing: the slots above are places in tables here, and a pipeline's textures and
 	// samplers are descriptors of its own layout (air2spv KernelInfo::bindings), pushed for each draw and dispatch
 	bool fixedBindings = false;

@@ -60,6 +60,7 @@ AnaImage::~AnaImage()
 	if (mem) vk->vkFreeMemory(vk->dev, mem, nullptr);
 	if (readback.buf) vk->free(readback);
 	if (twin.buf) vk->free(twin);
+	if (pages.buf) vk->free(pages);
 	if (surface) CFRelease(surface);
 }
 
@@ -309,6 +310,32 @@ static MTLTextureUsage anaUsage(MTLTextureUsage asked)
 {
 	return asked != MTLTextureUsageUnknown ? asked : MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget |
 	                                                     MTLTextureUsagePixelFormatView;
+}
+
+// The surface's pages as a buffer to copy from and to, with the copy that covers the plane; false: through the processor's
+// copies as everywhere else. With the image's surfaceLock held.
+static bool surfacePages(AnaImage *im, VkBufferImageCopy *c)
+{
+	AnaVk *vk = AnaVk::get();
+	if (!vk->hostImport)
+		return false;
+	const size_t pitch = IOSurfaceGetBytesPerRowOfPlane(im->surface, im->plane), px = im->fmt->bytes;
+	if (!im->pagesTried) {
+		im->pagesTried = true;
+		const uintptr_t base = (uintptr_t)IOSurfaceGetBaseAddressOfPlane(im->surface, im->plane), whole = vk->hostImport - 1;
+		const uintptr_t start = base & ~whole, end = (base + pitch * im->extent.height + whole) & ~whole; // a surface has whole pages
+		im->pagesOff = base - start;
+		if (base && pitch >= im->extent.width * px && !(pitch % px) && !(im->pagesOff % std::max<size_t>(4, px)))
+			vk->importHost((void *)start, end - start, im->pages);
+	}
+	if (!im->pages.buf)
+		return false;
+	*c = {};
+	c->bufferOffset = im->pagesOff;
+	c->bufferRowLength = (uint32_t)(pitch / px);
+	c->imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+	c->imageExtent = {im->extent.width, im->extent.height, 1};
+	return true;
 }
 
 @implementation AnaTexture {
@@ -1011,6 +1038,12 @@ static MTLTextureUsage anaUsage(MTLTextureUsage asked)
 		im->noTwin = true;
 		anaLog("surface %u: written by the processor while shown from video memory", IOSurfaceGetID(im->surface));
 	}
+	VkBufferImageCopy pc;
+	if (surfacePages(im, &pc)) {
+		self.anaDevice.vk->vkCmdCopyBufferToImage(cb, im->pages.buf, im->image, VK_IMAGE_LAYOUT_GENERAL, 1, &pc);
+		im->lastSeed = seed;
+		return;
+	}
 	IOSurfaceLock(im->surface, kIOSurfaceLockReadOnly, nullptr);
 	const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddressOfPlane(im->surface, im->plane);
 	size_t pitch = IOSurfaceGetBytesPerRowOfPlane(im->surface, im->plane);
@@ -1098,6 +1131,17 @@ static MTLTextureUsage anaUsage(MTLTextureUsage asked)
 	}
 	{
 		std::lock_guard<std::mutex> g(im->surfaceLock);
+		VkBufferImageCopy pc;
+		if (!tellTwin && !im->twinLost && surfacePages(im, &pc)) {
+			vk->vkCmdCopyImageToBuffer(cb, im->image, VK_IMAGE_LAYOUT_GENERAL, im->pages.buf, 1, &pc);
+			++im->wbSeq;
+			return ^{ // the pages have the picture; the others must see a new seed
+				std::lock_guard<std::mutex> g(keep->surfaceLock);
+				IOSurfaceLock(keep->surface, 0, nullptr);
+				IOSurfaceUnlock(keep->surface, 0, nullptr);
+				keep->lastSeed = IOSurfaceGetSeed(keep->surface);
+			};
+		}
 		if (!im->readback.buf && !vk->alloc(row * h, true, im->readback)) {
 			anaLog("IOSurface texture: no readback memory");
 			return nil;

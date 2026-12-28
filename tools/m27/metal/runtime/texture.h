@@ -33,6 +33,11 @@ struct AnaImage {
 	AnaAlloc twin;
 	// twinLost: the driver gave the twin up and shows nothing of this surface until it hears that the pages are right again
 	bool twinSet = false, noTwin = false, twinLost = false;
+	// the surface's own pages as a buffer (AnaVk::importHost, processor devices only), the plane at pagesOff: its contents go
+	// up and back in the command buffer itself, without a copy between
+	AnaAlloc pages;
+	uint64_t pagesOff = 0;
+	bool pagesTried = false;
 	// a linear texture's image (gRecycle): goes back to texture.mm's pool instead of being destroyed
 	bool recycle = false;
 	uint32_t createFlags = 0;
