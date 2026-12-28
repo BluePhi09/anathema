@@ -41,6 +41,8 @@ public struct DriverState: Decodable, Sendable, Equatable {
         public var n: Int
         public var code: String
         public var id, name: String?
+        /// The names of the others the same happened to. Absent when there are none.
+        public var more: [String]?
     }
     public var v: Int
     public var ready: Bool
@@ -70,6 +72,8 @@ public struct DriverState: Decodable, Sendable, Equatable {
         state.builtin = state.builtin?.map { var b = $0; b.name = shown(b.name); b.version = shown(b.version); return b }
         let noticed = state.notice?.name.map(shown)
         state.notice?.name = noticed
+        let others = state.notice?.more?.map(shown)
+        state.notice?.more = others
         return state
     }
 }

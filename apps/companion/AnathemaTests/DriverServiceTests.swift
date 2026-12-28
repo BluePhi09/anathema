@@ -64,7 +64,7 @@ nonisolated private final class Steps: @unchecked Sendable {
     @Test func everySampleIsCovered() throws {
         let all = try FileManager.default.contentsOfDirectory(atPath: samples.path).filter { !$0.hasPrefix("list-") }
         let covered = try names("state-") + names("check-") + names("error-") + ["report-ok.json", "try-ok.json", "try-whole-answer.jsonl"]
-        #expect(all.count == 53 && Set(all) == Set(covered))
+        #expect(all.count == 55 && Set(all) == Set(covered))
     }
 
     @Test func everyStateSample() throws {
@@ -73,7 +73,7 @@ nonisolated private final class Steps: @unchecked Sendable {
             "state-kept.json": [.kept], "state-none.json": [], "state-off-after-update.json": [.offAfterUpdate],
             "state-off-after-update-not-ready.json": [.offAfterUpdate], "state-off-bad-starts.json": [.leftOut],
             "state-on-trial-and-kept.json": [.trying, .kept], "state-on-trial.json": [.trying], "state-rejoined.json": [.kept],
-            "state-removing.json": [.leaving], "state-trial-failed.json": [.trialFailed], "state-trial-over.json": [.trialOver],
+            "state-removing.json": [.leaving], "state-set-aside.json": [.setAside], "state-set-aside-two.json": [.setAside, .setAside], "state-trial-failed.json": [.trialFailed], "state-trial-over.json": [.trialOver],
             "state-waiting.json": [.waiting],
         ]
         for name in try names("state-") {
@@ -102,6 +102,24 @@ nonisolated private final class Steps: @unchecked Sendable {
         model.readDriverNotice()
         real.apply(state, to: &model.facts)
         #expect(model.facts.driverNotice == nil)
+    }
+
+    @Test func aDriverSetAsideIsSaidAndNoTrouble() throws {
+        for (name, said) in [
+            ("state-set-aside.json", "Anathema now comes with its own driver in place of ExampleNetwork, so the one you added is off."),
+            ("state-set-aside-two.json", "Anathema now comes with its own drivers in place of ExampleNetwork and ExampleSound, so the ones you added are off."),
+        ] {
+            var facts = PCFacts()
+            source().apply(try #require(DriverState.parse(sample(name))), to: &facts)
+            #expect(facts.driverNotice?.sentence == said, "\(name): \(facts.driverNotice?.sentence ?? "nothing")")
+            for driver in facts.addedDrivers {
+                #expect(driver.state.isOff && !driver.state.isTrouble)
+                #expect(driver.about == "Off, because Anathema now comes with its own driver for this.")
+            }
+        }
+        #expect(DriverNotice(n: 1, code: "off-bad-starts", name: "A", more: ["B", "C"]).sentence == "This PC had trouble starting twice, so A, B, and C are off.")
+        #expect(DriverNotice(n: 1, code: "off-after-update", name: "A", more: ["B"]).sentence == "The update turned off A and B, because they don't fit the new version.")
+        #expect(DriverNotice(n: 1, code: "off-after-update", name: "A").sentence == "The update turned off A, because it doesn't fit the new version.")
     }
 
     @Test func aTrialThatWorkedOrFailedIsListedAndNotInUse() throws {
