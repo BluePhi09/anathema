@@ -65,6 +65,21 @@ class DriveGuard(unittest.TestCase):
             self.assertIn("the bundle has no AnathemaDriveGuard.kext", r.stderr)
 
 
+class NewDrivers(unittest.TestCase):
+    """the kernel step fails on the user's PC after the drive was erased, so it runs before an image is packed"""
+
+    def test_a_failing_kernel_step_stops_the_packing(self):
+        text = (HERE / "pack-from-bundle.sh").read_text()
+        part = text[text.index("drivers_check() {"):text.index("# Releases reuse bundles, and the app")]
+        with tempfile.TemporaryDirectory() as d:
+            core = Path(d, "anathema-core")
+            for rc in (0, 1):
+                core.write_text(f'#!/bin/sh\n[ "$1" = drivers-check ] && exit {rc}\nexit 9\n')
+                core.chmod(0o755)
+                r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + part + "echo packed"], env={**os.environ, "b": d, "work": d}, capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stdout), (rc, "" if rc else "packed\n"), r.stderr)
+
+
 class CompanionApp(unittest.TestCase):
     """an app for the wrong processor stops the installation in the middle, after the drive was erased"""
 
