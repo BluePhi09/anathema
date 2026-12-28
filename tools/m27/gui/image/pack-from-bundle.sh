@@ -142,7 +142,7 @@ grep -v '^#' "$img/board/firmware-extra.txt" | while read -r name fwcommit sha l
 	if [ -n "${ANATHEMA_FWEXTRA-}" ]; then
 		cp "$ANATHEMA_FWEXTRA/$(basename "$name")" "$f"
 	else
-		curl -sSL -A curl -o "$f" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$name?id=$fwcommit"
+		curl -fsSL -A curl -o "$f" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$name?id=$fwcommit"
 	fi
 	[ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sha" ] || { echo "pack-from-bundle.sh: $name is not the pinned file" >&2; exit 1; }
 done

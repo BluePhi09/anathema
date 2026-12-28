@@ -244,7 +244,8 @@ fn boot_files_are_only_for_installs_that_can_start_them() {
     // written another way the name can't slip past the floor: the script takes it for a boot file, the updater refuses it
     assert!(min_from(&[], "0.1.2", "esp:anathema/XCP3.BIN").unwrap_err().contains("no install could take"));
     // what the released installers write into an installation: 0.1.0 and 0.1.1 both "0.1.0"
-    min_from(&[], "0.1.4", "esp:anathema/xkc.bin:kexts").unwrap();
+    // (a version far ahead, so that this holds with every SYSTEM_VERSION to come)
+    min_from(&[], "0.99.0", "esp:anathema/xkc.bin:kexts").unwrap();
     let m = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
     for old in ["0.1.0", "0.1.2"] {
         assert!(manifest::check_applies(&m, old).unwrap_err().contains("needs 0.1.3 or newer"), "{old}");
