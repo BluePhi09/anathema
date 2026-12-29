@@ -25,7 +25,7 @@ pub enum Cmd {
     LicenceFetch,
     Disks,
     /// The user confirmed erasing this disk, having agreed to the licence with this digest.
-    InstallStart { disk: Disk, licence_sha256: String, firmware: Vec<String>, macos: Option<u64>, place: Place },
+    InstallStart { disk: Disk, licence_sha256: String, macos: Option<u64>, place: Place },
     /// The user confirmed erasing a drive that holds only an unfinished installation of ours.
     EraseUnfinished(Disk),
     /// look at what "Put my other system first" would do, do it (or undo it)
@@ -60,8 +60,6 @@ pub struct Shared {
     firmware_core: Running,
     target: Mutex<Option<Target>>,
     licence_sha: Mutex<String>,
-    /// the firmware licences that were agreed to
-    firmware_sha: Mutex<Vec<String>>,
     macos_size: Mutex<Option<u64>>,
     busy_net: AtomicBool,
     /// the newest network command that arrived while another one was under way; it runs when that one ends
@@ -167,7 +165,6 @@ impl Backend {
             firmware_core: Running::default(),
             target: Mutex::new(None),
             licence_sha: Mutex::new(String::new()),
-            firmware_sha: Mutex::new(vec![]),
             macos_size: Mutex::new(None),
             busy_net: AtomicBool::new(false),
             net_next: Mutex::new(None),
@@ -288,8 +285,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
                 s.disks_loaded = true;
             });
         }
-        Cmd::InstallStart { disk, licence_sha256, firmware, macos, place } => guarded(&sh.busy_install, || {
-            *sh.firmware_sha.lock().unwrap() = firmware;
+        Cmd::InstallStart { disk, licence_sha256, macos, place } => guarded(&sh.busy_install, || {
             *sh.licence_sha.lock().unwrap() = licence_sha256;
             *sh.macos_size.lock().unwrap() = macos;
             sh.set(|s| s.install.place = place);
@@ -929,7 +925,6 @@ fn licence_fetch(sh: &Arc<Shared>) {
         CoreEvent::Log { text, .. } | CoreEvent::Text(text) => sh.core_log("info", text),
         _ => {}
     });
-    let firmware = if matches!(r, Ok(3)) { firmware_terms(sh, &cache) } else { vec![] };
     let _ = std::fs::remove_dir_all(&cache);
     let lic = match (r, got) {
         // exit 3 is the core saying "here is the licence, nothing was downloaded"
@@ -948,47 +943,66 @@ fn licence_fetch(sh: &Arc<Shared>) {
     if let Licence::Failed(e) = &lic {
         sh.log("error", format!("licence: {e}"));
     }
-    sh.set(|s| {
-        s.licence = lic;
-        s.firmware = firmware;
-    });
+    sh.set(|s| s.licence = lic);
 }
 
-fn firmware_args(cmd: &core::CoreCmd, cache: String) -> Vec<String> {
-    let mut a = vec!["firmware".to_string(), "--cache".into(), cache];
-    if let Some(d) = &cmd.assets {
-        a.extend(["--assets".to_string(), d.display().to_string()]);
+/// How long the installation waits for the Wi-Fi firmware once everything else from outside is there: with no
+/// connection, or a server that doesn't answer, the core would go on trying for minutes.
+const FIRMWARE_WAIT: Duration = Duration::from_secs(20);
+
+/// The list the core takes that firmware by, for the sha256 of its licences.
+const FIRMWARE_LIST: &str = include_str!("../../../../../crates/anathema-core/data/firmware.json");
+
+fn firmware_licences() -> String {
+    let list: serde_json::Value = serde_json::from_str(FIRMWARE_LIST).unwrap_or_default();
+    let all = list["licences"].as_array().into_iter().flatten();
+    all.filter_map(|l| l["sha256"].as_str()).collect::<Vec<_>>().join(",")
+}
+
+/// The firmware of this PC's Wi-Fi card, beside macOS: from the installer's USB drive, which has it with its
+/// licences, and where that has none (a network boot), downloaded under the same licences. It never fails the
+/// installation: a card without it is said in the log. None: there is nowhere to take it from.
+fn firmware(sh: &Arc<Shared>, cache: String) -> Option<std::thread::JoinHandle<()>> {
+    let from = sh.platform.firmware_dir();
+    if from.is_none() && sh.state.lock().unwrap().net.phase != NetPhase::Online {
+        sh.log("warn", "firmware: none on the installer's drive and no connection; a Wi-Fi card that needs it stays without it");
+        return None;
     }
-    a
+    let sh = sh.clone();
+    Some(std::thread::spawn(move || {
+        let cmd = sh.platform.core();
+        let mut args = vec!["firmware".to_string(), "--cache".into(), cache];
+        if let Some(d) = &cmd.assets {
+            args.extend(["--assets".to_string(), d.display().to_string()]);
+        }
+        if let Some(d) = from {
+            args.extend(["--from".to_string(), d.display().to_string(), "--accept-shipped".into()]);
+        }
+        args.extend(["--accept-licence".to_string(), firmware_licences()]);
+        let r = core::run(&cmd, &args, None, &sh.firmware_core, &|l| sh.raw_event(l), &mut |e| match e {
+            CoreEvent::Error { text, .. } => sh.core_log("warn", text),
+            CoreEvent::Log { level, text } => sh.core_log(if level == "warn" { "warn" } else { "info" }, text),
+            CoreEvent::Text(text) => sh.core_log("info", text),
+            _ => {}
+        });
+        match r {
+            Ok(0) => sh.log("info", "firmware: ready"),
+            Ok(c) => sh.log("warn", format!("firmware: not complete (exit {c}); a Wi-Fi card that needs it stays without it")),
+            Err(e) => sh.log("warn", format!("firmware: {e}; a Wi-Fi card that needs it stays without it")),
+        }
+    }))
 }
 
-/// The licences of the firmware this PC's cards need. Whatever goes wrong here is no reason to stop: then nobody is
-/// asked, and the card stays without its firmware.
-fn firmware_terms(sh: &Arc<Shared>, cache: &std::path::Path) -> Vec<FirmwareTerms> {
-    let cmd = sh.platform.core();
-    let mut terms = vec![];
-    let r = core::run(&cmd, &firmware_args(&cmd, cache.display().to_string()), None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
-        CoreEvent::FirmwareLicence { sha256, text, card, bytes } => {
-            let digest: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-            let maker = match card.split(':').next() {
-                Some("8086") => "Intel",
-                Some("14c3") => "MediaTek",
-                Some("17cb") => "Qualcomm",
-                Some("10ec") => "Realtek",
-                _ => "The maker",
-            };
-            if digest == sha256 && !text.trim().is_empty() {
-                terms.push(FirmwareTerms { maker, text: text.into(), sha256, bytes });
-            } else {
-                sh.log("warn", format!("firmware: {maker}'s licence does not match its checksum"));
-            }
-        }
-        CoreEvent::Error { code, text, .. } if code != "licence" => sh.core_log("warn", text),
-        CoreEvent::Log { text, .. } | CoreEvent::Text(text) => sh.core_log("info", text),
-        _ => {}
-    });
-    sh.log("info", format!("firmware: {} licences to ask about ({})", terms.len(), match r { Ok(c) => format!("exit {c}"), Err(e) => e }));
-    terms
+fn firmware_wait(sh: &Shared, t: std::thread::JoinHandle<()>) {
+    let since = Instant::now();
+    while !t.is_finished() && since.elapsed() < FIRMWARE_WAIT && !sh.stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !t.is_finished() {
+        sh.log("warn", "firmware: not waited for any longer");
+        sh.firmware_core.stop();
+    }
+    let _ = t.join();
 }
 
 /// `fetch --media` when the installer's USB drive has a copy of macOS.
@@ -1254,6 +1268,9 @@ fn fresh_stages(from_drive: bool) -> Vec<Stage> {
 fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
     sh.stop.store(false, Ordering::SeqCst);
     sh.core.begin();
+    // one that an installation which failed left running is ended first
+    sh.firmware_core.stop();
+    sh.firmware_core.begin();
     let resume = disk.is_none() && sh.target.lock().unwrap().is_some();
     let Some(disk) = disk.or_else(|| sh.state.lock().unwrap().install.disk.clone()) else { return };
     let (_, cpus, _) = sh.platform.machine();
@@ -1383,26 +1400,7 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
     let cache = target.work.join("cache").display().to_string();
     let out = target.work.join("out");
 
-    // the cards' firmware comes beside macOS. It never fails the installation: a card without it is said in the log
-    let accepted = sh.firmware_sha.lock().unwrap().clone();
-    let beside = (!accepted.is_empty()).then(|| {
-        let (sh, cache) = (sh.clone(), cache.clone());
-        std::thread::spawn(move || {
-            let cmd = sh.platform.core();
-            let mut args = firmware_args(&cmd, cache);
-            args.extend(["--accept-licence".to_string(), accepted.join(",")]);
-            let r = core::run(&cmd, &args, None, &sh.firmware_core, &|l| sh.raw_event(l), &mut |e| match e {
-                CoreEvent::Error { text, .. } => sh.core_log("warn", text),
-                CoreEvent::Log { text, .. } | CoreEvent::Text(text) => sh.core_log("info", text),
-                _ => {}
-            });
-            match r {
-                Ok(0) | Ok(3) => sh.log("info", "firmware: downloaded"),
-                Ok(c) => sh.log("warn", format!("firmware: not downloaded (exit {c}); that card stays without it")),
-                Err(e) => sh.log("warn", format!("firmware: {e}")),
-            }
-        })
-    });
+    let beside = firmware(sh, cache.clone());
 
     // 2. the download starts now, while the account is still being typed
     let sha = sh.licence_sha.lock().unwrap().clone();
@@ -1430,9 +1428,9 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         }
     };
 
-    // the build puts the firmware onto the volume, so it has to be complete
+    // the build puts the firmware onto the volume, so it has to be finished with
     if let Some(t) = beside {
-        let _ = t.join();
+        firmware_wait(sh, t);
         if stopped() {
             return Err("account".into());
         }

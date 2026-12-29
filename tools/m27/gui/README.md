@@ -135,6 +135,7 @@ installer/                 the program (Rust): UI, orchestration, real-PC platfo
 stub/                      the UEFI program that carries kernel, initramfs and command line (one file for USB and PXE)
 fakecore/                  recorded event streams and the script that makes them
 image/                     the boot image: Buildroot external tree, kernel fragments, the Ubuntu reference,
-                           firmware selection and its check, mkefi.py, mkimage.py, build.sh
+                           firmware selection and its check, the Wi-Fi firmware of macOS (board/macfw.py),
+                           mkefi.py, mkimage.py, build.sh
 anathema-installer-debug   the debug port's client
 ```

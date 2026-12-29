@@ -1,7 +1,8 @@
 {
   "about": [
-    "Firmware the Wi-Fi drivers read from the installed system, DIR/FILE. Never in the repository, a bundle or a download of ours:",
-    "the person's own PC fetches the files of its cards from linux-firmware after the licence was shown and accepted.",
+    "Firmware the Wi-Fi drivers read from the installed system, DIR/FILE. Never in the repository or a bundle of ours: the installer's",
+    "USB drive carries the files with their licences (tools/m27/gui/image/board/macfw.py), and where it has none they are",
+    "fetched from linux-firmware.",
     "The kexts are built with these sizes and hashes (tools/m27/kext/shared/fw_pins.py) and take nothing else.",
     "cards: which files a PCI id (or a range of them) may need, asked for only when one of the kexts is in the installation; the driver picks among them by the chip's revision and radio."
   ],

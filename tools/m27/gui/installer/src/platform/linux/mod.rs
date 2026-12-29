@@ -235,6 +235,9 @@ impl Platform for Linux {
             (false, _) => WifiPack::Missing,
         }
     }
+    fn firmware_dir(&self) -> Option<PathBuf> {
+        Some(PathBuf::from("/run/anathema/fw/anathema-macos-firmware")).filter(|d| d.is_dir())
+    }
     fn sensors(&self) -> crate::cooling::Sensors {
         let test = cmdline("anathema.test_temp").map(|_| Path::new("/run/anathema/test-temp"));
         sensors::read(test)

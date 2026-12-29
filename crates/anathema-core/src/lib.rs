@@ -34,8 +34,9 @@ const USAGE: &str = "usage: anathema-core <command>
   check
   disks
   fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy] [--media PATH]
-  firmware [--cache DIR] [--all] [--accept-licence SHA256[,SHA256]]    the Wi-Fi firmware this PC's cards need (--all: every card's), from
-                          linux-firmware into CACHE/firmware; shows each licence, fetches only under the accepted ones
+  firmware [--cache DIR] [--all] [--accept-licence SHA256[,SHA256]] [--from DIR] [--accept-shipped]    the Wi-Fi firmware this PC's
+                          cards need (--all: every card's), from DIR or else linux-firmware into CACHE/firmware; shows each licence,
+                          takes files only under the accepted ones, and with --accept-shipped under those that DIR has whole
   build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--keyboard LAYOUT] [--timezone ZONE] [--region CC] [--language TAG] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES] [--store target]] [--gpu]
   write-stick --disk image:PATH --confirm image:PATH --out DIR
   collection --out DIR --installed-xkc XKC [--cache DIR] [--assets DIR] [--with-parts]    only the kernel collection, as DIR/xkc-try.bin: an
@@ -78,7 +79,7 @@ pub fn fail<T>(code: &'static str, text: impl Into<String>, hint: impl Into<Stri
 }
 
 /// The options that take no value.
-const FLAGS: [&str; 18] = ["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "gpu", "with-parts", "all"];
+const FLAGS: [&str; 19] = ["accept-license", "accept-shipped", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "gpu", "with-parts", "all"];
 
 pub struct Args {
     opts: HashMap<String, String>,

@@ -21,14 +21,7 @@ impl App {
             Screen::Network if self.snap.media.is_some() && !self.snap.net.ready() => "Internet is optional.",
             Screen::Network => "Get online.",
             Screen::ThisPc => "Will it run here?",
-            Screen::Licence => match self.firmware_page().map(|t| t.maker) {
-                None => "Apple’s terms.",
-                Some("Intel") => "Intel’s terms.",
-                Some("MediaTek") => "MediaTek’s terms.",
-                Some("Qualcomm") => "Qualcomm’s terms.",
-                Some("Realtek") => "Realtek’s terms.",
-                Some(_) => "One more license.",
-            },
+            Screen::Licence => "Apple’s terms.",
             Screen::Disk => "Choose a drive.",
             Screen::Region => "Where are you?",
             Screen::Account => "Choose a login.",
@@ -63,7 +56,6 @@ impl App {
             }
             // a check that could not be made is no reason to stop either: the screen says "you can still go on"
             Screen::ThisPc => Foot::default().back(true).button(Btn::Primary, "Next", s.hw.done || s.hw.error.is_some(), Act::Next),
-            Screen::Licence if self.firmware_page().is_some() => Foot::default().back(true).button(Btn::Plain, "Go on without", true, Act::Firmware(false)).button(Btn::Plain, "Agree", true, Act::Firmware(true)),
             // Agree has no ring and is not the default: Return never accepts (6.3)
             Screen::Licence => {
                 let ready = matches!(s.licence, Licence::Ready { .. });
@@ -669,15 +661,7 @@ impl App {
     }
 
     // ---- license (6.3) ---------------------------------------------------------------------------------------
-    fn firmware_page(&self) -> Option<&crate::model::FirmwareTerms> {
-        self.snap.firmware.get(self.terms_page.checked_sub(1)?)
-    }
-
     fn licence(&mut self, ui: &mut Ui) {
-        if let Some(t) = self.firmware_page().cloned() {
-            w::para(ui, Type::Title, INK, format!("The Wi-Fi card in this PC needs {}’s firmware, which has a license of its own. Without it Wi-Fi won’t work. Everything else is the same.", t.maker));
-            return self.terms_box(ui, &t.text, t.maker, &format!("If you agree, the installation downloads another {} from the internet.", human_size(t.bytes)));
-        }
         match self.snap.licence.clone() {
             Licence::Idle | Licence::Loading => w::waiting(ui, "Getting Apple’s license…", "This takes a few seconds."),
             Licence::Failed(e) => {
