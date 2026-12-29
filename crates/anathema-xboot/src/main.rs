@@ -175,27 +175,59 @@ mod uefi_app {
     }
 
     #[target_feature(enable = "rdrand")]
-    unsafe fn rdrand64() -> u64 {
+    unsafe fn rdrand64() -> Option<u64> {
         let mut v = 0u64;
-        for _ in 0..16 {
-            if core::arch::x86_64::_rdrand64_step(&mut v) == 1 {
-                return v;
-            }
-        }
-        core::arch::x86_64::_rdtsc()
+        (0..16).any(|_| core::arch::x86_64::_rdrand64_step(&mut v) == 1).then_some(v)
     }
 
-    fn random_seed() -> [u8; 64] {
-        let mut out = [0u8; 64];
-        let mut x = unsafe { core::arch::x86_64::_rdtsc() } | 1;
-        for i in 0..8 {
-            let r = unsafe { rdrand64() };
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            out[i * 8..i * 8 + 8].copy_from_slice(&(r ^ x).to_le_bytes());
+    // the kernel's 64 byte seed, then 16 bytes for a machine uuid
+    fn random_bytes() -> [u8; 80] {
+        use anathema_xboot::random::{gather, has_rdrand, Source};
+        use uefi::proto::rng::Rng;
+        use uefi::runtime::{VariableAttributes, VariableVendor};
+        let vendor = VariableVendor(uefi::guid!("fcd2cebc-9dce-468e-944b-2a8ea37e48d6"));
+        let name = cstr16!("AnathemaRandomSeed");
+        let processor = || {
+            let mut out = [0u8; 64];
+            if !has_rdrand(core::arch::x86_64::__cpuid(1).ecx) {
+                return None;
+            }
+            for part in out.chunks_mut(8) {
+                part.copy_from_slice(&unsafe { rdrand64() }?.to_le_bytes());
+            }
+            Some(out)
+        };
+        let firmware = || {
+            let mut out = [0u8; 64];
+            let mut rng = protocol::<Rng>(*boot::find_handles::<Rng>().ok()?.first()?)?;
+            rng.get_rng(None, &mut out).ok()?;
+            // a firmware that says yes and writes nothing
+            out.iter().any(|&b| b != 0).then_some(out)
+        };
+        let saved = || {
+            let mut buf = [0u8; 32];
+            let (v, _) = uefi::runtime::get_variable(name, &vendor, &mut buf).ok()?;
+            <[u8; 32]>::try_from(&*v).ok()
+        };
+        let mut machine = Vec::from(smbios_table().unwrap_or_default());
+        if let Ok(t) = uefi::runtime::get_time() {
+            machine.extend_from_slice(alloc::format!("{t:?}").as_bytes());
         }
-        out
+        let r = gather(processor, firmware, saved, || unsafe { core::arch::x86_64::_rdtsc() }, &machine);
+        let kept = r.keep.map(|k| {
+            uefi::runtime::set_variable(name, &vendor, VariableAttributes::NON_VOLATILE | VariableAttributes::BOOTSERVICE_ACCESS, &k).is_ok()
+        });
+        println!(
+            "random seed: {}{}",
+            match r.source {
+                Source::Processor => "the processor",
+                Source::Firmware => "the firmware",
+                Source::TimingAndSaved => "timing and the seed kept in nvram",
+                Source::Timing => "timing",
+            },
+            if kept == Some(false) { " (nvram write failed, nothing kept for the next start)" } else { "" }
+        );
+        r.bytes
     }
 
     // empty when the firmware gave no address
@@ -1193,17 +1225,13 @@ mod uefi_app {
 
     // the machine's uuid (IOPlatformUUID): the board's, else one made once and kept in NVRAM. It used to be random at
     // every boot, which gave the user a new data-protection keychain folder and a new key bag at every login
-    fn platform_uuid() -> [u8; 16] {
+    fn platform_uuid(fresh: [u8; 16]) -> [u8; 16] {
         use anathema_xboot::platform_uuid::{choose, smbios_system_uuid, Source};
         use uefi::runtime::{VariableAttributes, VariableVendor};
         let vendor = VariableVendor(uefi::guid!("fcd2cebc-9dce-468e-944b-2a8ea37e48d6"));
         let name = cstr16!("AnathemaPlatformUUID");
         let mut buf = [0u8; 16];
         let saved = uefi::runtime::get_variable(name, &vendor, &mut buf).ok().map(|(v, _)| &*v);
-        let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
-        let mut fresh = [0u8; 16];
-        fresh[..8].copy_from_slice(&sa.to_le_bytes());
-        fresh[8..].copy_from_slice(&sb.to_le_bytes());
         let (u, src) = choose(smbios_table().and_then(smbios_system_uuid), saved, fresh);
         let how = match src {
             Source::Smbios => "smbios",
@@ -1223,8 +1251,9 @@ mod uefi_app {
     }
 
     fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, display_dp: Option<&[u8]>, display_extra: &[(&str, &[u8])], extra: &[Vec<u8>]) -> Vec<u8> {
-        let seed = random_seed();
-        let sysid = platform_uuid();
+        let random = random_bytes();
+        let (seed, fresh) = random.split_first_chunk::<64>().unwrap();
+        let sysid = platform_uuid(fresh.try_into().unwrap());
         let mut cfg_tables: Vec<([u8; 16], u64)> = Vec::new();
         if let Some(st) = uefi::table::system_table_raw() {
             unsafe {
@@ -1240,7 +1269,7 @@ mod uefi_app {
                 }
             }
         }
-        build_device_tree_with_display_props(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp, display_extra, extra)
+        build_device_tree_with_display_props(seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp, display_extra, extra)
     }
 
     // the DSDT (through the FADT) and every SSDT. None: no ACPI 2.0 tables or no DSDT, so nothing can be said
