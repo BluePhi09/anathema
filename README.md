@@ -63,7 +63,6 @@ This is about the released version, 0.1.5, and was last updated on December 28, 
 ### What we're working on
 
 - **Graphics.** Our own drivers have already drawn the desktop on real NVIDIA, Intel and AMD chips in tests. They come out when a failed start can't lock you out of your PC.
-- **Wi-Fi without internet.** The next small version brings the Wi-Fi files on the USB drive, so an offline installation gets Wi-Fi too.
 - **Everyday things:** faster Wi-Fi, more cards, sleep, and updates that keep your files.
 
 [PROGRESS.md](PROGRESS.md) has the details, test by test.
