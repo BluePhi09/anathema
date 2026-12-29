@@ -54,7 +54,7 @@ This is about the released version, 0.1.5, and was last updated on December 28, 
 | ✅ **Installing** | Next to Windows or Linux, or on a drive of its own |
 | ✅ **The desktop** | Login, Finder, Safari, System Settings, and many apps from their makers' websites |
 | ✅ **USB and wired network** | Most Intel and Realtek network ports |
-| 🟡 **Wi-Fi** | [Some cards](docs/hardware.md#wi-fi-cards) from Intel, MediaTek, Qualcomm and Realtek. New, and still slow |
+| 🟡 **Wi-Fi** | [Some cards](docs/hardware.md#wi-fi-cards) from Intel, MediaTek, Qualcomm and Realtek. Works after an installation without internet too. New, and still slow |
 | 🟡 **Sound** | Many mainboards, few laptops. Not over HDMI or DisplayPort |
 | 🟡 **Laptop keyboards and touchpads** | Some models. Keep a USB keyboard and mouse ready |
 | ❌ **Graphics acceleration** | Not in the download yet, see below |
