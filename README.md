@@ -47,14 +47,14 @@ Stuck? The [help page](https://anathema.summyt.net/help/) is sorted by what you 
 
 ## What works
 
-This is about the released version, 0.1.4, and was last updated on December 28, 2026. It differs from PC to PC: see the [list of tried PCs](https://anathema.summyt.net/pcs/) and the [release notes](https://github.com/summythq/anathema/releases/latest).
+This is about the released version, 0.1.5, and was last updated on December 28, 2026. It differs from PC to PC: see the [list of tried PCs](https://anathema.summyt.net/pcs/) and the [release notes](https://github.com/summythq/anathema/releases/latest).
 
 | | |
 |---|---|
 | ✅ **Installing** | Next to Windows or Linux, or on a drive of its own |
 | ✅ **The desktop** | Login, Finder, Safari, System Settings, and many apps from their makers' websites |
 | ✅ **USB and wired network** | Most Intel and Realtek network ports |
-| 🟡 **Wi-Fi** | [Some cards](docs/hardware.md#wi-fi-cards) from Intel, MediaTek, Qualcomm and Realtek. New, and still slow |
+| 🟡 **Wi-Fi** | [Some cards](docs/hardware.md#wi-fi-cards) from Intel, MediaTek, Qualcomm and Realtek. Works after an installation without internet too. New, and still slow |
 | 🟡 **Sound** | Many mainboards, few laptops. Not over HDMI or DisplayPort |
 | 🟡 **Laptop keyboards and touchpads** | Some models. Keep a USB keyboard and mouse ready |
 | ❌ **Graphics acceleration** | Not in the download yet, see below |
@@ -63,7 +63,6 @@ This is about the released version, 0.1.4, and was last updated on December 28, 
 ### What we're working on
 
 - **Graphics.** Our own drivers have already drawn the desktop on real NVIDIA, Intel and AMD chips in tests. They come out when a failed start can't lock you out of your PC.
-- **Wi-Fi without internet.** The next small version brings the Wi-Fi files on the USB drive, so an offline installation gets Wi-Fi too.
 - **Everyday things:** faster Wi-Fi, more cards, sleep, and updates that keep your files.
 
 [PROGRESS.md](PROGRESS.md) has the details, test by test.
