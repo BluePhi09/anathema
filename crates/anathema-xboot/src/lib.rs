@@ -15,6 +15,7 @@ pub mod macho;
 pub mod patches;
 pub mod platform_uuid;
 pub mod pci64;
+pub mod random;
 pub mod rebar;
 pub mod report;
 pub mod s3;
