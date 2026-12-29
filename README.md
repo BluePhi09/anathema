@@ -47,7 +47,7 @@ Stuck? The [help page](https://anathema.summyt.net/help/) is sorted by what you 
 
 ## What works
 
-This is about the released version, 0.1.4, and was last updated on December 28, 2026. It differs from PC to PC: see the [list of tried PCs](https://anathema.summyt.net/pcs/) and the [release notes](https://github.com/summythq/anathema/releases/latest).
+This is about the released version, 0.1.5, and was last updated on December 28, 2026. It differs from PC to PC: see the [list of tried PCs](https://anathema.summyt.net/pcs/) and the [release notes](https://github.com/summythq/anathema/releases/latest).
 
 | | |
 |---|---|
